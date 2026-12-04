@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -28,15 +29,26 @@ sys.exit(code)
 '''
 
 
+# A twin name never starts with ".", so these names cannot be a stand-in's.
 def _log(twins_dir: Path, name: str) -> Path:
-    return twins_dir / f"{name}.calls.jsonl"
+    return twins_dir / f".{name}.calls.jsonl"
+
+
+def _script(twins_dir: Path, name: str) -> Path:
+    return twins_dir / f".{name}.py"
 
 
 def install(twins_dir: Path, name: str, twin: Path, twin_env: dict[str, str]) -> Path:
     twins_dir.mkdir(parents=True, exist_ok=True)
     config = {"twin": str(twin), "env": twin_env, "log": str(_log(twins_dir, name))}
+    script = _script(twins_dir, name)
+    script.write_text(f"CONFIG = {config!r}\n{BODY}", encoding="utf-8")
+    # -I: the program's PYTHONPATH or PYTHONHOME cannot reach the stand-in, and files
+    # next to the script (other stand-ins) cannot shadow the modules it imports.
     stand_in = twins_dir / name
-    stand_in.write_text(f"#!{sys.executable}\nCONFIG = {config!r}\n{BODY}", encoding="utf-8")
+    stand_in.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(script))} "$@"\n', encoding="utf-8",
+    )
     stand_in.chmod(0o755)
     return stand_in
 

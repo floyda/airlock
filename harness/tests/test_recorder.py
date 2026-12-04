@@ -32,3 +32,27 @@ def test_a_twin_that_exits_70_or_cannot_start_has_crashed(tmp_path, write_exec):
         stand_in = recorder.install(tmp_path / "twins", name, twin, {})
         assert subprocess.run([stand_in], input=b"").returncode == 70
         assert recorder.calls(tmp_path / "twins", name)[0]["crashed"] is True
+
+
+def test_the_program_python_settings_do_not_reach_the_stand_in(tmp_path, write_exec):
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    (planted / "json.py").write_text("raise SystemExit(99)\n")
+    twin = write_exec(tmp_path / "twin", "#!/bin/sh\necho ok\n")
+    stand_in = recorder.install(tmp_path / "twins", "t", twin, {})
+    for env in ({"PYTHONPATH": str(planted)}, {"PYTHONHOME": str(tmp_path / "nowhere")}):
+        proc = subprocess.run([stand_in], input=b"", capture_output=True, env={"PATH": "/usr/bin:/bin", **env})
+        assert (proc.returncode, proc.stdout) == (0, b"ok\n"), proc.stderr
+    assert len(recorder.calls(tmp_path / "twins", "t")) == 2
+
+
+def test_twin_names_cannot_shadow_modules_or_logs(tmp_path, write_exec):
+    twins = tmp_path / "with space's" / "twins"
+    twin = write_exec(tmp_path / "twin", "#!/bin/sh\necho \"$0\"\n")
+    for name in ("t", "json.py", "base64.py", "t.calls.jsonl"):
+        recorder.install(twins, name, twin, {})
+    for name in ("t", "json.py", "t.calls.jsonl"):
+        proc = subprocess.run([twins / name, name], input=b"", capture_output=True)
+        assert proc.returncode == 0, proc.stderr
+    assert [c["args"] for c in recorder.calls(twins, "t")] == [["t"]]
+    assert [c["args"] for c in recorder.calls(twins, "t.calls.jsonl")] == [["t.calls.jsonl"]]
