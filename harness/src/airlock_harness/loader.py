@@ -168,6 +168,8 @@ def load(root: Path) -> Holdouts:
     errors = _links(root) + check_manifest(manifest, root)
     errors += [f"scenarios/{path.name}: name scenario files .yaml, not .yml"
                for path in sorted((root / "scenarios").glob("*.yml"))]
+    errors += [f"scenarios/{path.name}: scenario files go directly in scenarios/, not in a folder"
+               for path in sorted((root / "scenarios").glob("*")) if path.is_dir()]
     scenarios: list[Scenario] = []
     for path in sorted((root / "scenarios").glob("*.yaml")):
         try:

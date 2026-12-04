@@ -142,6 +142,13 @@ airlock-sandbox validate --source <dir> --build-cmd <shell command> --built-dir 
 airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE] -- <command...>
 ```
 
-`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. `worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status.
+`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker.
+
+`worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. Four things a caller must know:
+
+- `--out/repo` must not exist beforehand; if it does, nothing runs and the exit status is 2.
+- Every copy of the token in the command's output is replaced with `<redacted>` before the files are written, and in any error message.
+- If the token is found anywhere in the repo that comes back (file contents, names, link targets, git objects), `repo/` is **withheld**: it is not written, a line on stderr says why, and the exit status is still the command's. A caller must check that `repo/` exists and not rely on the exit status. The design said "scrubbed"; withholding is what was built, because a scrubbed repo cannot be trusted.
+- If the command times out or the repo cannot be copied out, `--out` is left with none of the three, and the exit status is 2.
 
 Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current directory) and the spec at `/sandbox/spec`.

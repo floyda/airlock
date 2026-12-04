@@ -67,13 +67,18 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
             transfer.push_dir(sb, built, "/sandbox/built")
             transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
             openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
-            status = openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=3600).returncode
+            runs = [openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=3600)]
             if mutants:
-                status = max(status, openshell.exec(sb, ["sh", "-c", MUTANTS.format(seed=seed)], timeout=3600).returncode)
+                runs.append(openshell.exec(sb, ["sh", "-c", MUTANTS.format(seed=seed)], timeout=3600))
             openshell.exec(sb, ["sh", "-c", COLLECT, "sh", RESULTS])
             transfer.pull_dir(sb, RESULTS, pulled)
-        _keep_results(pulled, out, mutants)
-    return status
+        try:
+            _keep_results(pulled, out, mutants)
+        except SandboxError as exc:
+            # The harness's own last words are the only clue to why it wrote nothing.
+            said = [line for run in runs for line in run.stderr.decode(errors="replace").splitlines() if line.strip()]
+            raise SandboxError(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc)) from None
+    return max(run.returncode for run in runs)
 
 
 def _keep_results(pulled: Path, out: Path, mutants: bool) -> None:
@@ -98,6 +103,14 @@ def _keep_results(pulled: Path, out: Path, mutants: bool) -> None:
 def _redact(data: bytes, secret: str) -> bytes:
     """The data with every copy of the secret replaced."""
     return data.replace(secret.encode(), b"<redacted>") if secret else data
+
+
+def _without(exc: SandboxError, secret: str) -> SandboxError:
+    """The same error with the secret gone from its message and any output it carries."""
+    message = _redact(str(exc).encode(), secret).decode()
+    if isinstance(exc, openshell.SandboxTimeout):
+        return openshell.SandboxTimeout(message, _redact(exc.stdout, secret), _redact(exc.stderr, secret))
+    return type(exc)(message)
 
 
 def _scan_repo(root: Path, secret: str) -> str | None:
@@ -164,6 +177,10 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
             (out / "stderr.txt").write_bytes(_redact(proc.stderr, token))
             if withheld is None:
                 shutil.move(stage, out / "repo")
+    except SandboxError as exc:
+        _discard(out)
+        # An error from inside the sandbox can quote a file name or output the worker chose.
+        raise _without(exc, token) from None
     except BaseException:
         _discard(out)
         raise

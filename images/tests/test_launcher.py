@@ -331,3 +331,18 @@ def test_a_repo_folder_already_in_out_is_refused(fake, tmp_path):
     with pytest.raises(ValueError, match="already exists"):
         worker(tmp_path)
     assert fake.log == []
+
+
+def test_a_sandbox_error_never_carries_the_token(fake, tmp_path):
+    fake.raise_on_pull = SandboxError("packing /sandbox/repo failed: tar: ./tok-12345: Cannot open")
+    with pytest.raises(SandboxError) as caught:
+        worker(tmp_path)
+    assert "tok-12345" not in str(caught.value)
+    assert "packing /sandbox/repo failed" in str(caught.value)
+
+
+def test_a_missing_scorecard_reports_what_the_harness_said(fake, tmp_path):
+    fake.results = {}
+    fake.stderr = b"noise\ngenerator generators/x: exit status 127\n"
+    with pytest.raises(SandboxError, match="generator generators/x: exit status 127"):
+        validate(tmp_path)

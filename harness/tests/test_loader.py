@@ -123,3 +123,11 @@ def test_a_scenario_that_expects_nothing_is_refused(project):
 def test_expecting_a_twin_not_to_be_called_is_an_expectation(project):
     project.add("s1", steps=[{"run": "greet"}, {"run": "greet", "expect": {"twin_calls": {"names": []}}}])
     assert project.load().scenarios[0].id == "s1"
+
+
+def test_a_scenario_in_a_subfolder_is_refused_not_ignored(project):
+    project.add("s1")
+    (project.holdouts / "scenarios" / "more").mkdir()
+    (project.holdouts / "scenarios" / "s1.yaml").rename(project.holdouts / "scenarios" / "more" / "s1.yaml")
+    with pytest.raises(HoldoutsError, match="scenarios/more: scenario files go directly in scenarios/"):
+        project.load()
