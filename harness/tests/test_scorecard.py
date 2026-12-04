@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from airlock_harness import scorecard
@@ -107,3 +109,38 @@ def test_a_generated_scenario_that_expects_nothing_is_refused(project, write_exe
     add_generator(project, write_exec, "#!/bin/sh\nprintf 'id: g\\ncriteria: [AC-01]\\nsteps: [{run: greet}]\\n'\n")
     with pytest.raises(HoldoutsError, match="scenario g: no step expects anything"):
         scorecard.run_suite(project.load(), project.build, build_label="", seed=0)
+
+
+def test_fixtures_are_compared_as_they_were_when_loaded(project, write_exec):
+    # b rewrites a fixture and prints it, c puts it back: the folder hash ends unchanged,
+    # so only comparing with the copy read at load time can catch b.
+    target = project.holdouts / "fixtures" / "in.txt"
+    write_exec(project.build / "bin" / "greet", f"""\
+        #!/bin/sh
+        [ "$1" = b ] && echo changed > '{target}'
+        [ "$1" = c ] && echo 'fixture text' > '{target}'
+        cat '{target}'
+        """)
+    project.add("b", steps=[{"run": "greet", "args": ["b"], "expect": {"stdout": {"file": "in.txt"}}}])
+    project.add("b2", steps=[
+        {"run": "greet", "args": ["b"], "expect": {"exit": 0}},
+        {"run": "show", "args": ["copied.txt"], "files": {"copied.txt": "in.txt"},
+         "expect": {"stdout": {"exact": "fixture text\n"}}},
+    ])
+    project.add("c", steps=[{"run": "greet", "args": ["c"], "expect": {"exit": 0}}])
+    card = scorecard.run_suite(project.load(), project.build, build_label="", seed=0)
+    assert [(s.id, s.result, s.reason) for s in card.scenarios] == [
+        ("b", "fail", "stdout: differs from the expected file"), ("b2", "pass", None), ("c", "pass", None),
+    ]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read a file with mode 000")
+def test_hidden_tests_that_cannot_be_read_after_the_run_count_as_changed(project, write_exec):
+    target = project.holdouts / "fixtures" / "in.txt"
+    write_exec(project.build / "bin" / "greet", f"#!/bin/sh\nchmod 000 '{target}'\necho '{{\"hello\": \"World\"}}'\n")
+    project.add("s1", steps=[{"run": "greet", "expect": {"stdout": {"json": {"hello": "World"}}}}])
+    try:
+        card = scorecard.run_suite(project.load(), project.build, build_label="", seed=0)
+    finally:
+        target.chmod(0o644)
+    assert [(s.result, s.reason) for s in card.scenarios] == [("error", "the hidden tests changed during the run")]

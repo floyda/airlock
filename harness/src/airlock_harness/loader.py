@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,6 +47,7 @@ class Holdouts:
     root: Path
     manifest: Manifest
     scenarios: list[Scenario]
+    fixtures: dict[str, bytes]  # read once at load: a run compares with these, never with the disk
 
 
 def _brief(exc: ValidationError) -> str:
@@ -104,7 +106,7 @@ def _expects(expect: Expect) -> bool:
     return bool(expect.exit is not None or expect.stdout or expect.stderr or expect.files or expect.twin_calls)
 
 
-def check_scenarios(manifest: Manifest, scenarios: list[Scenario], root: Path) -> list[str]:
+def check_scenarios(manifest: Manifest, scenarios: list[Scenario], fixtures: dict[str, bytes]) -> list[str]:
     errors: list[str] = []
     seen: set[str] = set()
     for scenario in scenarios:
@@ -116,24 +118,33 @@ def check_scenarios(manifest: Manifest, scenarios: list[Scenario], root: Path) -
             if criterion not in manifest.criteria:
                 errors.append(f"{where}: unknown criterion {criterion}")
         twins = set(scenario.twin_env)
-        fixtures: list[str] = []
+        needed: list[str] = []
         for step in scenario.steps:
             if step.run not in manifest.entry_points:
                 errors.append(f"{where}: unknown entry point {step.run}")
             for text in (*step.args, *step.env.values()):
                 twins.update(TWIN_REF.findall(text))
             twins.update(step.expect.twin_calls)
-            fixtures.extend(step.files.values())
+            needed.extend(step.files.values())
             matches = (step.expect.stdout, step.expect.stderr, *step.expect.files.values())
-            fixtures.extend(m.value for m in matches if m is not None and m.kind == "file")
+            needed.extend(m.value for m in matches if m is not None and m.kind == "file")
         if not any(_expects(step.expect) for step in scenario.steps):
             errors.append(f"{where}: no step expects anything")
         for twin in sorted(twins - set(manifest.twins)):
             errors.append(f"{where}: unknown twin {twin}")
-        for fixture in fixtures:
-            if not (root / "fixtures" / fixture).is_file():
+        for fixture in needed:
+            if fixture not in fixtures:
                 errors.append(f"{where}: fixture {fixture} is missing")
     return errors
+
+
+def _read_fixtures(root: Path) -> dict[str, bytes]:
+    folder = root / "fixtures"
+    found: dict[str, bytes] = {}
+    for path in sorted(folder.rglob("*")):
+        if stat.S_ISREG(path.lstat().st_mode):
+            found[path.relative_to(folder).as_posix()] = path.read_bytes()
+    return found
 
 
 def _links(root: Path) -> list[str]:
@@ -163,6 +174,7 @@ def load(root: Path) -> Holdouts:
             scenarios.append(parse_scenario(_read_yaml(path), f"scenarios/{path.name}"))
         except HoldoutsError as exc:
             errors.append(str(exc))
-    errors += check_scenarios(manifest, scenarios, root)
+    fixtures = _read_fixtures(root)
+    errors += check_scenarios(manifest, scenarios, fixtures)
     require(errors)
-    return Holdouts(root, manifest, scenarios)
+    return Holdouts(root, manifest, scenarios, fixtures)

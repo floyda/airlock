@@ -1,9 +1,7 @@
-from pathlib import Path
-
 from airlock_harness.compare import matches
 from airlock_harness.models import Match
 
-NOWHERE = Path("unused")
+NOWHERE: dict[str, bytes] = {}
 
 
 def m(**form) -> Match:
@@ -41,10 +39,10 @@ def test_bytes_that_are_not_text_fail_an_exact_match_without_raising():
     assert matches(m(exact="a"), b"\xff", NOWHERE) == "differs from the expected text"
 
 
-def test_file_compares_with_the_fixture(tmp_path):
-    (tmp_path / "want.bin").write_bytes(b"\x00\x01")
-    assert matches(m(file="want.bin"), b"\x00\x01", tmp_path) is None
-    assert matches(m(file="want.bin"), b"\x00", tmp_path) == "differs from the expected file"
+def test_file_compares_with_the_fixture():
+    fixtures = {"want.bin": b"\x00\x01"}
+    assert matches(m(file="want.bin"), b"\x00\x01", fixtures) is None
+    assert matches(m(file="want.bin"), b"\x00", fixtures) == "differs from the expected file"
 
 
 def test_nan_infinity_and_repeated_keys_are_not_json():

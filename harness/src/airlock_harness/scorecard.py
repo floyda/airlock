@@ -44,18 +44,22 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int) -
         holdouts.manifest, holdouts.root, seed, taken=[s.id for s in holdouts.scenarios],
     )
     scenarios = [*holdouts.scenarios, *generated]
-    loader.require(loader.check_scenarios(holdouts.manifest, scenarios, holdouts.root))
+    loader.require(loader.check_scenarios(holdouts.manifest, scenarios, holdouts.fixtures))
 
     results: list[ScenarioResult] = []
     with tempfile.TemporaryDirectory(prefix="airlock-") as tmp:
         for number, scenario in enumerate(scenarios):
             began = time.monotonic()
-            outcome = runner.run_scenario(scenario, holdouts.manifest, holdouts.root, build, Path(tmp) / f"{number:05d}")
+            outcome = runner.run_scenario(scenario, holdouts, build, Path(tmp) / f"{number:05d}")
             results.append(ScenarioResult(
                 id=scenario.id, criteria=scenario.criteria, result=outcome.result,
                 step=outcome.step, reason=outcome.reason, duration_s=round(time.monotonic() - began, 3),
             ))
-    if holdouts_hash(holdouts.root) != before:
+    try:
+        after = holdouts_hash(holdouts.root)
+    except OSError:
+        after = None  # e.g. the program made a file unreadable: that is a change too
+    if after != before:
         # The program under test wrote to the hidden tests: nothing it "passed" can be trusted.
         changed = {"result": "error", "step": None, "reason": "the hidden tests changed during the run"}
         results = [r.model_copy(update=changed) for r in results]

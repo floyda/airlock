@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from collections.abc import Mapping
 
 from .models import Match
 
@@ -30,12 +30,12 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return found
 
 
-def matches(match: Match, actual: bytes, fixtures: Path) -> str | None:
+def matches(match: Match, actual: bytes, fixtures: Mapping[str, bytes]) -> str | None:
     """None when actual matches; otherwise a short reason. Never raises on any actual."""
     if match.kind == "exact":
         return None if actual == match.value.encode() else "differs from the expected text"
     if match.kind == "file":
-        return None if actual == (fixtures / match.value).read_bytes() else "differs from the expected file"
+        return None if actual == fixtures[match.value] else "differs from the expected file"
     try:
         got = json.loads(actual.decode("utf-8"), parse_constant=_refuse_constant, object_pairs_hook=_unique_keys)
     except (UnicodeDecodeError, ValueError, RecursionError):

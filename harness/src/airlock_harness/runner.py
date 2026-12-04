@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import os
 import resource
-import shutil
 import signal
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import compare, recorder
+from .loader import Holdouts
 from .models import Manifest, Scenario, Step, TwinCall
 
 OUTPUT_LIMIT = 16 * 1024 * 1024
@@ -22,21 +22,22 @@ class Outcome:
     reason: str | None = None
 
 
-def run_scenario(scenario: Scenario, manifest: Manifest, root: Path, build: Path, scratch: Path) -> Outcome:
+def run_scenario(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path) -> Outcome:
     """Never raises: a fault in the harness or a twin is an "error" outcome."""
     try:
-        return _run(scenario, manifest, Path(root).resolve(), Path(build).resolve(), Path(scratch).resolve())
+        return _run(scenario, holdouts, Path(build).resolve(), Path(scratch).resolve())
     except Exception as exc:
         return Outcome("error", None, f"harness: {type(exc).__name__}: {exc}")
 
 
-def _run(scenario: Scenario, manifest: Manifest, root: Path, build: Path, scratch: Path) -> Outcome:
+def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path) -> Outcome:
+    manifest, root = holdouts.manifest, holdouts.root.resolve()
     twins_dir = scratch / "twins"
     (scratch / "work").mkdir(parents=True)
     for name, rel in manifest.twins.items():
         recorder.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
     for index, step in enumerate(scenario.steps, start=1):
-        reason = _step(step, index, manifest, root, build, scratch)
+        reason = _step(step, index, manifest, holdouts.fixtures, build, scratch)
         if any(call["crashed"] for name in manifest.twins for call in recorder.calls(twins_dir, name)):
             return Outcome("error", index, "a twin failed")
         if reason is not None:
@@ -61,15 +62,17 @@ def _calls_differ(expected: list[TwinCall], got: list[dict]) -> str | None:
     return None
 
 
-def _step(step: Step, index: int, manifest: Manifest, root: Path, build: Path, scratch: Path) -> str | None:
-    work, twins_dir, fixtures = scratch / "work", scratch / "twins", root / "fixtures"
+def _step(
+    step: Step, index: int, manifest: Manifest, fixtures: dict[str, bytes], build: Path, scratch: Path,
+) -> str | None:
+    work, twins_dir = scratch / "work", scratch / "twins"
     entry = build / manifest.entry_points[step.run]
     if not entry.is_file() or not os.access(entry, os.X_OK):
         return f"entry point {step.run} is missing or not executable"
     for name, fixture in step.files.items():
         dest = work / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(fixtures / fixture, dest)
+        dest.write_bytes(fixtures[fixture])
 
     def fill(text: str) -> str:
         text = text.replace("{work}", str(work))

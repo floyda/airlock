@@ -13,7 +13,7 @@ def run(project, tmp_path):
 
     def go(**over):
         scratch = tmp_path / f"scratch-{next(counter)}"
-        outcome = runner.run_scenario(project.scenario(**over), hold.manifest, hold.root, project.build, scratch)
+        outcome = runner.run_scenario(project.scenario(**over), hold, project.build, scratch)
         return outcome, scratch
 
     return go
