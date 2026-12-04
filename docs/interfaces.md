@@ -15,6 +15,10 @@ broken/           broken builds (built folders)
 
 Every path written in these files is relative, uses `/`, and stays inside its folder. `..` and absolute paths are refused.
 
+A symbolic link anywhere in the folder is refused, and so is a `scenarios/*.yml` file (name it `.yaml`).
+
+In every YAML file, and in what a generator prints, a key given twice in one mapping is refused.
+
 ## The manifest, `airlock.yaml`
 
 ```yaml
@@ -58,11 +62,14 @@ steps:
 ```
 
 - Only `id`, `criteria`, `steps` and each step's `run` are required.
+- At least one step must expect something (`exit`, `stdout`, `stderr`, `files` or `twin_calls`); a scenario, written or generated, that expects nothing is refused.
 - Every argument is a string: write `"10"`, not `10`.
 - Each scenario gets a fresh, empty working folder. The entry point runs with that folder as its current directory. Files persist between the steps of one scenario.
 - The entry point's environment is `PATH`, `HOME` (the working folder), `LANG=C.UTF-8`, plus the step's `env`.
 - Placeholders, in `args` and `env` values: `{twin:NAME}` is the path of an executable that stands in for that twin; `{work}` is the working folder.
-- A match is exactly one of: `exact` (the bytes of this text), `json` (equal as JSON; member order and whitespace ignored; `1` and `1.0` are equal, `1` and `true` are not), `file` (the bytes of a file in `fixtures/`).
+- A match is exactly one of: `exact` (the bytes of this text), `json` (equal as JSON; member order and whitespace ignored; `1` and `1.0` are equal, `1` and `true` are not), `file` (the bytes of a file in `fixtures/`, as it was when the folder was loaded: the harness reads every fixture once, before any scenario runs).
+- Output that holds `NaN`, `Infinity` or a key twice in one object is not JSON. A `json` expectation must hold only JSON values: quote dates (`"2026-12-04"`), and no sets, binary, `.nan`, `.inf` or keys that are not text.
+- A file named in `expect.files` must be a regular file the program left in the working folder. A link (even to the right content), a FIFO or a folder there fails the step; the harness never follows a link in the working folder. Files the harness writes there (`files`, `save_stdout`) replace whatever the program left at that name.
 - `twin_calls` lists the calls a twin must have received **during that step**, in order. Each entry may give `args`, `stdin`, both or neither. `[]` means the twin must not be called.
 - Anything not listed here is refused.
 
@@ -70,11 +77,13 @@ steps:
 
 A twin is an executable. The program under test is handed a stand-in that records each call and passes it on: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin.
 
-A twin that exits with status 70, cannot be started, or runs longer than 30 seconds has failed: the scenario's result is `error`, not `fail`.
+A twin that exits with status 70, cannot be started, runs longer than 30 seconds, or has not finished when its step ends (it hung past the step's time limit, or was killed) has failed: the scenario's result is `error`, not `fail`, and the reason names the twin (`twin rates failed`, `twin rates did not finish`).
 
 ## Generators
 
-A generator is run as `<generator> <seed>` with the hidden-tests folder as its current directory. It prints scenarios to standard output as a YAML stream (documents separated by `---`) and exits 0. The same seed must give the same output.
+A generator is run as `<generator> <seed>` with the hidden-tests folder as its current directory. It prints scenarios to standard output as a YAML stream (documents separated by `---`) and exits 0. The same seed must give the same output. Its output is limited to 16 MiB and its run to 60 seconds; when it ends, any process it left behind is killed.
+
+`validate` runs every generator twice with seed 0 and checks what it prints like a scenario file; a generator that fails, prints anything that is not valid scenarios, or prints different bytes the second time makes `validate` exit 2, naming the generator. `run` and `mutants` run them once with their seed.
 
 ## The scorecard
 
@@ -99,6 +108,16 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 - A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
 - A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
 
+## What the harness does not defend against
+
+The program under test runs as the same user as the harness. Until it runs as a different user (planned hardening), a hostile program can do the following:
+
+- Find and rewrite the twin call logs and the stand-ins, so `twin_calls` can be made to pass.
+- Change twins or broken builds in the hidden-tests folder while scenarios run. Fixtures are safe: the harness reads them once, before any scenario runs. The hash taken after the run catches any change that is not put back.
+- Leave a process running after its step by starting it in a new session (`setsid`). The harness kills the step's process group, not such a process.
+
+`twin_calls` and the tamper check are reliable against honest mistakes in a build, not against a hostile build.
+
 ## Commands
 
 ```
@@ -109,9 +128,11 @@ airlock-harness mutants --holdouts <dir> --good <dir> [--seed N]
 
 | Command | Exit 0 | Exit 1 | Exit 2 |
 |---|---|---|---|
-| `validate` | The folder is well formed | | It is not; every problem is on standard error |
+| `validate` | The folder is well formed and every generator works | | It is not; the problems are on standard error |
 | `run` | Every criterion is `met` | Some criterion is `not_met` or `not_tested` | The folder is malformed, or some criterion is `error` |
 | `mutants` | The good build meets everything and every broken build is caught | Otherwise | Malformed folder, or an `error` anywhere |
+
+Any fault in the harness itself (an unreadable folder, an `--out` that cannot be written) also exits 2, with one line on standard error.
 
 `mutants` prints a JSON report: `{"ok": bool, "error": bool, "good": {"ok": bool, "criteria": {...}}, "broken": [{"name", "must_fail", "caught", "criteria"}]}`. A broken build is caught when every criterion in its `must_fail` is `not_met`.
 

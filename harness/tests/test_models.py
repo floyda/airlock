@@ -1,4 +1,5 @@
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from airlock_harness.models import Manifest, Match, Scenario
@@ -53,3 +54,22 @@ def test_timeout_has_bounds():
     for bad in (0, -1, 601):
         with pytest.raises(ValidationError):
             Scenario.model_validate(SCENARIO | {"steps": [{"run": "greet", "timeout": bad}]})
+
+
+@pytest.mark.parametrize("text", [
+    "json: 2026-12-04",            # a date
+    "json: {when: 2026-12-04 10:00:00}",
+    "json: !!set {a: null}",
+    "json: !!binary aGk=",
+    "json: {1: one}",              # a key that is not text
+    "json: [.nan]",
+    "json: .inf",
+])
+def test_a_json_match_takes_only_json_values(text):
+    with pytest.raises(ValidationError):
+        Match.model_validate(yaml.safe_load(text))
+
+
+def test_a_json_match_accepts_plain_json_values():
+    value = {"a": [1, 2.5, "x", None, True, {"b": {}}], "c": []}
+    assert Match.model_validate({"json": value}).value == value
