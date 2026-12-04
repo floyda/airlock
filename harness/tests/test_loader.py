@@ -112,3 +112,14 @@ def test_a_yml_scenario_file_is_refused_not_ignored(project):
     (project.holdouts / "scenarios" / "s1.yaml").rename(project.holdouts / "scenarios" / "s1.yml")
     with pytest.raises(HoldoutsError, match=r"scenarios/s1.yml: .*\.yaml"):
         project.load()
+
+
+def test_a_scenario_that_expects_nothing_is_refused(project):
+    project.add("s1", steps=[{"run": "greet"}, {"run": "greet", "expect": {}}])
+    with pytest.raises(HoldoutsError, match="scenario s1: no step expects anything"):
+        project.load()
+
+
+def test_expecting_a_twin_not_to_be_called_is_an_expectation(project):
+    project.add("s1", steps=[{"run": "greet"}, {"run": "greet", "expect": {"twin_calls": {"names": []}}}])
+    assert project.load().scenarios[0].id == "s1"

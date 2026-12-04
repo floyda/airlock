@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
-from .models import Manifest, Scenario
+from .models import Expect, Manifest, Scenario
 
 TWIN_REF = re.compile(r"\{twin:([^}]*)\}")
 
@@ -100,6 +100,10 @@ def check_manifest(manifest: Manifest, root: Path) -> list[str]:
     return errors
 
 
+def _expects(expect: Expect) -> bool:
+    return bool(expect.exit is not None or expect.stdout or expect.stderr or expect.files or expect.twin_calls)
+
+
 def check_scenarios(manifest: Manifest, scenarios: list[Scenario], root: Path) -> list[str]:
     errors: list[str] = []
     seen: set[str] = set()
@@ -122,6 +126,8 @@ def check_scenarios(manifest: Manifest, scenarios: list[Scenario], root: Path) -
             fixtures.extend(step.files.values())
             matches = (step.expect.stdout, step.expect.stderr, *step.expect.files.values())
             fixtures.extend(m.value for m in matches if m is not None and m.kind == "file")
+        if not any(_expects(step.expect) for step in scenario.steps):
+            errors.append(f"{where}: no step expects anything")
         for twin in sorted(twins - set(manifest.twins)):
             errors.append(f"{where}: unknown twin {twin}")
         for fixture in fixtures:

@@ -5,7 +5,7 @@ import pytest
 from airlock_harness.cli import main
 
 FAILING = [{"run": "greet", "args": ["x"], "env": {"NAMES_CMD": "{twin:names}"}, "expect": {"exit": 9}}]
-CRASHING = [{"run": "greet", "args": ["crash"], "env": {"NAMES_CMD": "{twin:names}"}}]
+CRASHING = [{"run": "greet", "args": ["crash"], "env": {"NAMES_CMD": "{twin:names}"}, "expect": {"exit": 0}}]
 
 
 def test_version(capsys):

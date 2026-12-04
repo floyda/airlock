@@ -62,6 +62,7 @@ steps:
 ```
 
 - Only `id`, `criteria`, `steps` and each step's `run` are required.
+- At least one step must expect something (`exit`, `stdout`, `stderr`, `files` or `twin_calls`); a scenario, written or generated, that expects nothing is refused.
 - Every argument is a string: write `"10"`, not `10`.
 - Each scenario gets a fresh, empty working folder. The entry point runs with that folder as its current directory. Files persist between the steps of one scenario.
 - The entry point's environment is `PATH`, `HOME` (the working folder), `LANG=C.UTF-8`, plus the step's `env`.

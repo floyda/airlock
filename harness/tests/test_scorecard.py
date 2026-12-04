@@ -59,7 +59,7 @@ steps:
 ---
 id: gen-$1-b
 criteria: [AC-02]
-steps: [{run: greet, args: ["anyone"], env: {NAMES_CMD: "{twin:names}"}}]
+steps: [{run: greet, args: ["anyone"], env: {NAMES_CMD: "{twin:names}"}, expect: {exit: 0}}]
 EOF
 """
 
@@ -100,4 +100,10 @@ def test_a_repeated_key_in_generator_output_is_refused(project, write_exec):
     project.add("s1")
     add_generator(project, write_exec, "#!/bin/sh\nprintf 'id: g\\nid: h\\ncriteria: [AC-01]\\nsteps: [{run: greet}]\\n'\n")
     with pytest.raises(HoldoutsError, match=r"generator generators/gen: key 'id' is repeated"):
+        scorecard.run_suite(project.load(), project.build, build_label="", seed=0)
+
+
+def test_a_generated_scenario_that_expects_nothing_is_refused(project, write_exec):
+    add_generator(project, write_exec, "#!/bin/sh\nprintf 'id: g\\ncriteria: [AC-01]\\nsteps: [{run: greet}]\\n'\n")
+    with pytest.raises(HoldoutsError, match="scenario g: no step expects anything"):
         scorecard.run_suite(project.load(), project.build, build_label="", seed=0)
