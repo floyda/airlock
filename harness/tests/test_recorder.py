@@ -1,4 +1,7 @@
+import os
+import signal
 import subprocess
+import time
 
 from airlock_harness import recorder
 
@@ -56,3 +59,16 @@ def test_twin_names_cannot_shadow_modules_or_logs(tmp_path, write_exec):
         assert proc.returncode == 0, proc.stderr
     assert [c["args"] for c in recorder.calls(twins, "t")] == [["t"]]
     assert [c["args"] for c in recorder.calls(twins, "t.calls.jsonl")] == [["t.calls.jsonl"]]
+
+
+def test_a_call_that_never_finished_has_crashed(tmp_path, write_exec):
+    twin = write_exec(tmp_path / "twin", "#!/bin/sh\nsleep 30\n")
+    stand_in = recorder.install(tmp_path / "twins", "t", twin, {})
+    proc = subprocess.Popen([stand_in, "a"], stdin=subprocess.PIPE, start_new_session=True)
+    proc.stdin.close()
+    deadline = time.monotonic() + 5
+    while not recorder.calls(tmp_path / "twins", "t") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait()
+    assert recorder.calls(tmp_path / "twins", "t") == [{"args": ["a"], "stdin": b"", "exit": None, "crashed": True}]

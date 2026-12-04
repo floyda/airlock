@@ -53,6 +53,7 @@ def project(tmp_path):
         #!/bin/sh
         [ "$1" = "crash" ] && exit 70
         [ "$1" = "nobody" ] && exit 1
+        [ "$1" = "hang" ] && sleep 30
         echo "${TWIN_NAME:-World}"
         """)
     _write_exec(build / "bin" / "greet", """\

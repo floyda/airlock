@@ -78,7 +78,8 @@ class Match(Strict):
         if self.kind == "file":
             safe_rel(self.value)
         if self.kind == "json" and not is_json(self.value):
-            raise ValueError("json takes only JSON values: no dates, sets, bytes, NaN, infinities or keys that are not text")
+            raise ValueError("json takes only JSON values: no dates, sets, bytes, NaN, infinities "
+                             "or keys that are not text")
         return self
 
 

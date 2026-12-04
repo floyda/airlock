@@ -11,7 +11,18 @@ from pathlib import Path
 BODY = r'''
 import base64, json, os, subprocess, sys
 
+def record(entry):
+    fd = os.open(CONFIG["log"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, (json.dumps(entry) + "\n").encode())
+    finally:
+        os.close(fd)
+
 data = sys.stdin.buffer.read()
+call = os.urandom(8).hex()
+# "started" before the real twin runs, "finished" after: a call that is started but never
+# finished hung or was killed, and the harness reports it as a failed twin.
+record({"call": call, "event": "started", "args": sys.argv[1:], "stdin": base64.b64encode(data).decode()})
 env = dict(os.environ)
 env.update(CONFIG["env"])
 try:
@@ -20,9 +31,7 @@ try:
     crashed = code == 70
 except (OSError, subprocess.TimeoutExpired) as exc:
     code, out, err, crashed = 70, b"", str(exc).encode(), True
-record = {"args": sys.argv[1:], "stdin": base64.b64encode(data).decode(), "exit": code, "crashed": crashed}
-with open(CONFIG["log"], "a", encoding="utf-8") as log:
-    log.write(json.dumps(record) + "\n")
+record({"call": call, "event": "finished", "exit": code, "crashed": crashed})
 sys.stdout.buffer.write(out)
 sys.stderr.buffer.write(err)
 sys.exit(code)
@@ -54,12 +63,16 @@ def install(twins_dir: Path, name: str, twin: Path, twin_env: dict[str, str]) ->
 
 
 def calls(twins_dir: Path, name: str) -> list[dict]:
+    """Each call as {args, stdin, exit, crashed}. A call that never finished has exit None and crashed True."""
     log = _log(twins_dir, name)
     if not log.is_file():
         return []
-    found = []
+    found: dict[str, dict] = {}  # in the order the calls started
     for line in log.read_text(encoding="utf-8").splitlines():
-        record = json.loads(line)
-        record["stdin"] = base64.b64decode(record["stdin"])
-        found.append(record)
-    return found
+        entry = json.loads(line)
+        if entry["event"] == "started":
+            stdin = base64.b64decode(entry["stdin"])
+            found[entry["call"]] = {"args": entry["args"], "stdin": stdin, "exit": None, "crashed": True}
+        else:
+            found[entry["call"]].update(exit=entry["exit"], crashed=entry["crashed"])
+    return list(found.values())

@@ -64,7 +64,7 @@ def test_twin_calls_are_checked_per_step(run):
 
 def test_a_failing_twin_is_an_error_not_a_fail(run):
     outcome, _ = run(steps=[step(args=["crash"])])
-    assert outcome == runner.Outcome("error", 1, "a twin failed")
+    assert outcome == runner.Outcome("error", 1, "twin names failed")
 
 
 def test_a_twin_saying_no_is_not_an_error(run):
@@ -190,3 +190,14 @@ def test_a_fifo_where_the_next_step_output_goes_does_not_block(run, shell):
     outcome, _ = run(steps=[sh("mkfifo ../stdout-2 ../stderr-2", expect={"exit": 0}),
                             sh("echo hi", expect={"stdout": {"exact": "hi\n"}})])
     assert outcome.result == "pass"
+
+
+def test_a_twin_that_hangs_past_the_step_time_limit_is_an_error(run):
+    outcome, _ = run(steps=[step(args=["hang"], timeout=1)])
+    assert outcome == runner.Outcome("error", 1, "twin names did not finish")
+
+
+def test_a_twin_call_killed_by_the_program_is_an_error(run, shell):
+    outcome, _ = run(steps=[sh('"$NAMES_CMD" hang </dev/null & sleep 1; kill -9 $!; echo ok',
+                               env={"NAMES_CMD": "{twin:names}"}, expect={"stdout": {"exact": "ok\n"}})])
+    assert outcome == runner.Outcome("error", 1, "twin names did not finish")

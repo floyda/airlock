@@ -43,8 +43,11 @@ def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path) -> 
         recorder.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
     for index, step in enumerate(scenario.steps, start=1):
         reason = _step(step, index, manifest, holdouts.fixtures, build, scratch)
-        if any(call["crashed"] for name in manifest.twins for call in recorder.calls(twins_dir, name)):
-            return Outcome("error", index, "a twin failed")
+        for name in manifest.twins:
+            for call in recorder.calls(twins_dir, name):
+                if call["crashed"]:
+                    what = "did not finish" if call["exit"] is None else "failed"
+                    return Outcome("error", index, f"twin {name} {what}")
         if reason is not None:
             return Outcome("fail", index, reason)
     return Outcome("pass")
