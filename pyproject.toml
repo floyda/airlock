@@ -1,0 +1,23 @@
+[project]
+name = "airlock"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["harness", "images"]
+
+[tool.uv.sources]
+airlock-harness = { workspace = true }
+airlock-sandbox = { workspace = true }
+
+[dependency-groups]
+dev = ["pytest>=8", "airlock-harness", "airlock-sandbox"]
+
+[tool.pytest.ini_options]
+testpaths = ["harness/tests", "images/tests", "examples/toy/tests", "tools"]
+markers = ["sandbox: needs a running OpenShell gateway (slow)"]
+addopts = "-m 'not sandbox'"
