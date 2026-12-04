@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Prints this machine's non-loopback IPv4 addresses as a JSON list."""
+"""Prints what network this machine has, as one JSON object.
+
+{"interfaces": [names], "ipv4": [non-loopback IPv4 addresses], "routes": [route table lines, minus the header]}
+"""
 import fcntl
 import json
 import socket
@@ -19,5 +22,8 @@ def address(interface: str) -> str | None:
         probe.close()
 
 
-found = [a for _, name in socket.if_nameindex() if (a := address(name)) and not a.startswith("127.")]
-print(json.dumps(sorted(set(found))))
+names = [name for _, name in socket.if_nameindex()]
+ipv4 = sorted({a for name in names if (a := address(name)) and not a.startswith("127.")})
+with open("/proc/net/route") as table:
+    routes = table.read().splitlines()[1:]
+print(json.dumps({"interfaces": names, "ipv4": ipv4, "routes": routes}))
