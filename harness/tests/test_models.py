@@ -1,0 +1,55 @@
+import pytest
+from pydantic import ValidationError
+
+from airlock_harness.models import Manifest, Match, Scenario
+
+MANIFEST = {"project": "tiny", "criteria": ["AC-01"], "entry_points": {"greet": "bin/greet"}}
+SCENARIO = {"id": "s1", "criteria": ["AC-01"], "steps": [{"run": "greet"}]}
+
+
+def test_minimal_manifest_and_scenario_load_with_defaults():
+    assert Manifest.model_validate(MANIFEST).twins == {}
+    step = Scenario.model_validate(SCENARIO).steps[0]
+    assert (step.args, step.stdin, step.timeout, step.save_stdout) == ([], "", 10, None)
+
+
+def test_unknown_members_are_refused():
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(MANIFEST | {"extra": 1})
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(SCENARIO | {"steps": [{"run": "greet", "retries": 3}]})
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "../x", "a/../../x", "", "a\\b"])
+def test_paths_must_stay_inside_the_folder(path):
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(MANIFEST | {"entry_points": {"greet": path}})
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(SCENARIO | {"steps": [{"run": "greet", "save_stdout": path}]})
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(SCENARIO | {"steps": [{"run": "greet", "files": {path: "in.txt"}}]})
+
+
+def test_a_match_takes_exactly_one_form():
+    assert Match.model_validate({"json": None}).kind == "json"
+    assert Match.model_validate({"exact": "a\n"}).value == "a\n"
+    for bad in ({}, {"exact": "a", "json": 1}, {"regex": "a"}, {"exact": 5}, {"file": "../x"}):
+        with pytest.raises(ValidationError):
+            Match.model_validate(bad)
+
+
+def test_arguments_must_be_strings():
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(SCENARIO | {"steps": [{"run": "greet", "args": [10]}]})
+
+
+@pytest.mark.parametrize("name", ["", "-x", "a b", "x" * 65])
+def test_names_follow_the_rule(name):
+    with pytest.raises(ValidationError):
+        Scenario.model_validate(SCENARIO | {"id": name})
+
+
+def test_timeout_has_bounds():
+    for bad in (0, -1, 601):
+        with pytest.raises(ValidationError):
+            Scenario.model_validate(SCENARIO | {"steps": [{"run": "greet", "timeout": bad}]})

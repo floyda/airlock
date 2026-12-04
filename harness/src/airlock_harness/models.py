@@ -1,0 +1,113 @@
+"""The file formats: manifest, scenario, scorecard. See docs/interfaces.md."""
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+from typing import Annotated, Any, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+
+def safe_rel(value: str) -> str:
+    path = PurePosixPath(value)
+    if not value or path.is_absolute() or ".." in path.parts or "\\" in value:
+        raise ValueError(f"must be a relative path that stays inside its folder: {value!r}")
+    return value
+
+
+Ident = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+RelPath = Annotated[str, AfterValidator(safe_rel)]
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class BrokenBuild(Strict):
+    name: Ident
+    path: RelPath
+    must_fail: list[Ident] = Field(min_length=1)
+
+
+class Manifest(Strict):
+    project: Ident
+    criteria: list[Ident] = Field(min_length=1)
+    entry_points: dict[Ident, RelPath] = Field(min_length=1)
+    twins: dict[Ident, RelPath] = {}
+    generators: list[RelPath] = []
+    broken_builds: list[BrokenBuild] = []
+
+
+class Match(Strict):
+    kind: Literal["exact", "json", "file"]
+    value: Any
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_form(cls, data: Any) -> Any:
+        if isinstance(data, dict) and set(data) != {"kind", "value"}:
+            if len(data) != 1 or next(iter(data)) not in ("exact", "json", "file"):
+                raise ValueError("a match has exactly one of: exact, json, file")
+            kind, value = next(iter(data.items()))
+            return {"kind": kind, "value": value}
+        return data
+
+    @model_validator(mode="after")
+    def _check_value(self) -> Match:
+        if self.kind in ("exact", "file") and not isinstance(self.value, str):
+            raise ValueError(f"{self.kind} takes text")
+        if self.kind == "file":
+            safe_rel(self.value)
+        return self
+
+
+class TwinCall(Strict):
+    args: list[str] | None = None
+    stdin: str | None = None
+
+
+class Expect(Strict):
+    exit: int | None = None
+    stdout: Match | None = None
+    stderr: Match | None = None
+    files: dict[RelPath, Match] = {}
+    twin_calls: dict[Ident, list[TwinCall]] = {}
+
+
+class Step(Strict):
+    run: Ident
+    args: list[str] = []
+    stdin: str = ""
+    env: dict[str, str] = {}
+    files: dict[RelPath, RelPath] = {}
+    timeout: float = Field(default=10, gt=0, le=600, strict=False)
+    save_stdout: RelPath | None = None
+    expect: Expect = Expect()
+
+
+class Scenario(Strict):
+    id: Ident
+    criteria: list[Ident] = Field(min_length=1)
+    twin_env: dict[Ident, dict[str, str]] = {}
+    steps: list[Step] = Field(min_length=1)
+
+
+class ScenarioResult(Strict):
+    id: str
+    criteria: list[str]
+    result: Literal["pass", "fail", "error"]
+    step: int | None = None
+    reason: str | None = None
+    duration_s: float = Field(strict=False)
+
+
+class Scorecard(Strict):
+    schema_version: Literal[1] = 1
+    harness_version: str
+    project: str
+    holdouts_hash: str
+    build_label: str
+    seed: int
+    started_at: str
+    duration_s: float = Field(strict=False)
+    scenarios: list[ScenarioResult]
+    criteria: dict[str, Literal["met", "not_met", "not_tested", "error"]]

@@ -1,0 +1,126 @@
+# Interfaces
+
+The formats and command lines every part of airlock agrees on.
+
+## A hidden-tests folder
+
+```
+airlock.yaml      the manifest
+scenarios/*.yaml  one hidden test per file
+fixtures/         input files and expected-output files
+twins/            fake dependencies (executables)
+generators/       executables that print scenarios
+broken/           broken builds (built folders)
+```
+
+Every path written in these files is relative, uses `/`, and stays inside its folder. `..` and absolute paths are refused.
+
+## The manifest, `airlock.yaml`
+
+```yaml
+project: toy-converter            # a name
+criteria: [AC-01, AC-02]          # every criterion a scenario may name
+entry_points:                     # name -> path inside a built folder
+  convert: bin/convert
+twins:                            # name -> executable in this folder (optional)
+  rates: twins/rates
+generators:                       # executables in this folder (optional)
+  - generators/rounding
+broken_builds:                    # optional
+  - name: fixed-rate
+    path: broken/fixed-rate       # a built folder inside this folder
+    must_fail: [AC-04]            # criteria this build must not meet
+```
+
+Names (project, criteria, entry points, twins, broken builds, scenario ids) are 1 to 64 characters from `A-Z a-z 0-9 . _ -`, starting with a letter or digit.
+
+## A scenario
+
+```yaml
+id: convert-uses-live-rate
+criteria: [AC-04]
+twin_env:                          # optional: settings for a twin
+  rates: {TWIN_RATES: '{"GBP EUR": "1.17"}'}
+steps:
+  - run: convert                   # an entry point
+    args: ["--from", "GBP", "--to", "EUR", "10"]
+    stdin: ""                      # text sent on standard input
+    env: {RATES_CMD: "{twin:rates}"}
+    files: {in.txt: data/in.txt}   # name in the working folder <- fixtures/ path
+    timeout: 2                     # seconds; default 10, at most 600
+    save_stdout: out.json          # keep standard output for a later step
+    expect:
+      exit: 0
+      stdout: {json: {amount: "11.70", currency: "EUR"}}
+      stderr: {exact: ""}
+      files: {out.json: {file: expected/out.json}}
+      twin_calls: {rates: [{args: ["GBP", "EUR"]}]}
+```
+
+- Only `id`, `criteria`, `steps` and each step's `run` are required.
+- Every argument is a string: write `"10"`, not `10`.
+- Each scenario gets a fresh, empty working folder. The entry point runs with that folder as its current directory. Files persist between the steps of one scenario.
+- The entry point's environment is `PATH`, `HOME` (the working folder), `LANG=C.UTF-8`, plus the step's `env`.
+- Placeholders, in `args` and `env` values: `{twin:NAME}` is the path of an executable that stands in for that twin; `{work}` is the working folder.
+- A match is exactly one of: `exact` (the bytes of this text), `json` (equal as JSON; member order and whitespace ignored; `1` and `1.0` are equal, `1` and `true` are not), `file` (the bytes of a file in `fixtures/`).
+- `twin_calls` lists the calls a twin must have received **during that step**, in order. Each entry may give `args`, `stdin`, both or neither. `[]` means the twin must not be called.
+- Anything not listed here is refused.
+
+## Twins
+
+A twin is an executable. The program under test is handed a stand-in that records each call and passes it on: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin.
+
+A twin that exits with status 70, cannot be started, or runs longer than 30 seconds has failed: the scenario's result is `error`, not `fail`.
+
+## Generators
+
+A generator is run as `<generator> <seed>` with the hidden-tests folder as its current directory. It prints scenarios to standard output as a YAML stream (documents separated by `---`) and exits 0. The same seed must give the same output.
+
+## The scorecard
+
+```json
+{
+  "schema_version": 1,
+  "harness_version": "0.1.0",
+  "project": "toy-converter",
+  "holdouts_hash": "sha256:...",
+  "build_label": "abc123",
+  "seed": 0,
+  "started_at": "2026-12-04T10:00:00+00:00",
+  "duration_s": 1.2,
+  "scenarios": [
+    {"id": "convert-uses-live-rate", "criteria": ["AC-04"], "result": "pass",
+     "step": null, "reason": null, "duration_s": 0.05}
+  ],
+  "criteria": {"AC-04": "met"}
+}
+```
+
+- A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
+- A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
+
+## Commands
+
+```
+airlock-harness validate <hidden tests>
+airlock-harness run --holdouts <dir> --build <dir> --out <file> [--build-label TEXT] [--seed N]
+airlock-harness mutants --holdouts <dir> --good <dir> [--seed N]
+```
+
+| Command | Exit 0 | Exit 1 | Exit 2 |
+|---|---|---|---|
+| `validate` | The folder is well formed | | It is not; every problem is on standard error |
+| `run` | Every criterion is `met` | Some criterion is `not_met` or `not_tested` | The folder is malformed, or some criterion is `error` |
+| `mutants` | The good build meets everything and every broken build is caught | Otherwise | Malformed folder, or an `error` anywhere |
+
+`mutants` prints a JSON report: `{"ok": bool, "error": bool, "good": {"ok": bool, "criteria": {...}}, "broken": [{"name", "must_fail", "caught", "criteria"}]}`. A broken build is caught when every criterion in its `must_fail` is `not_met`.
+
+```
+airlock-sandbox build-image
+airlock-sandbox validate --source <dir> --build-cmd <shell command> --built-dir <relative path> --holdouts <dir> --out <dir> [--label TEXT] [--seed N] [--mutants]
+airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE] -- <command...>
+```
+
+`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. `worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status.
+
+Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current directory) and the spec at `/sandbox/spec`.
