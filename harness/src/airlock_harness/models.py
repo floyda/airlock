@@ -1,6 +1,7 @@
 """The file formats: manifest, scenario, scorecard. See docs/interfaces.md."""
 from __future__ import annotations
 
+import math
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
@@ -12,6 +13,25 @@ def safe_rel(value: str) -> str:
     if not value or path.is_absolute() or ".." in path.parts or "\\" in value:
         raise ValueError(f"must be a relative path that stays inside its folder: {value!r}")
     return value
+
+
+def is_json(value: Any) -> bool:
+    """True when value holds only what JSON can say: text keys, finite numbers, no dates, sets or bytes."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            if not all(isinstance(key, str) for key in item):
+                return False
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                return False
+        elif item is not None and not isinstance(item, (str, int)):
+            return False
+    return True
 
 
 Ident = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
@@ -57,6 +77,8 @@ class Match(Strict):
             raise ValueError(f"{self.kind} takes text")
         if self.kind == "file":
             safe_rel(self.value)
+        if self.kind == "json" and not is_json(self.value):
+            raise ValueError("json takes only JSON values: no dates, sets, bytes, NaN, infinities or keys that are not text")
         return self
 
 

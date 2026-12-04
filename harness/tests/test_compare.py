@@ -45,3 +45,8 @@ def test_file_compares_with_the_fixture(tmp_path):
     (tmp_path / "want.bin").write_bytes(b"\x00\x01")
     assert matches(m(file="want.bin"), b"\x00\x01", tmp_path) is None
     assert matches(m(file="want.bin"), b"\x00", tmp_path) == "differs from the expected file"
+
+
+def test_nan_infinity_and_repeated_keys_are_not_json():
+    for actual in (b"NaN", b'{"n": Infinity}', b"[-Infinity]", b'{"a": 1, "a": 1}', b'{"x": {"a": 1, "a": 2}}'):
+        assert matches(m(json={"a": 1}), actual, NOWHERE) == "is not JSON", actual

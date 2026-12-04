@@ -67,6 +67,7 @@ steps:
 - The entry point's environment is `PATH`, `HOME` (the working folder), `LANG=C.UTF-8`, plus the step's `env`.
 - Placeholders, in `args` and `env` values: `{twin:NAME}` is the path of an executable that stands in for that twin; `{work}` is the working folder.
 - A match is exactly one of: `exact` (the bytes of this text), `json` (equal as JSON; member order and whitespace ignored; `1` and `1.0` are equal, `1` and `true` are not), `file` (the bytes of a file in `fixtures/`).
+- Output that holds `NaN`, `Infinity` or a key twice in one object is not JSON. A `json` expectation must hold only JSON values: quote dates (`"2026-12-04"`), and no sets, binary, `.nan`, `.inf` or keys that are not text.
 - `twin_calls` lists the calls a twin must have received **during that step**, in order. Each entry may give `args`, `stdin`, both or neither. `[]` means the twin must not be called.
 - Anything not listed here is refused.
 

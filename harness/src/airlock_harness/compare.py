@@ -19,6 +19,17 @@ def _same(a: object, b: object) -> bool:
     return type(a) is type(b) and a == b
 
 
+def _refuse_constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a key is repeated")
+    return found
+
+
 def matches(match: Match, actual: bytes, fixtures: Path) -> str | None:
     """None when actual matches; otherwise a short reason. Never raises on any actual."""
     if match.kind == "exact":
@@ -26,7 +37,7 @@ def matches(match: Match, actual: bytes, fixtures: Path) -> str | None:
     if match.kind == "file":
         return None if actual == (fixtures / match.value).read_bytes() else "differs from the expected file"
     try:
-        got = json.loads(actual.decode("utf-8"))
+        got = json.loads(actual.decode("utf-8"), parse_constant=_refuse_constant, object_pairs_hook=_unique_keys)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return "is not JSON"
     return None if _same(got, match.value) else "differs from the expected JSON"
