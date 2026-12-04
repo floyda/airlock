@@ -120,6 +120,8 @@ airlock-harness mutants --holdouts <dir> --good <dir> [--seed N]
 | `run` | Every criterion is `met` | Some criterion is `not_met` or `not_tested` | The folder is malformed, or some criterion is `error` |
 | `mutants` | The good build meets everything and every broken build is caught | Otherwise | Malformed folder, or an `error` anywhere |
 
+Any fault in the harness itself (an unreadable folder, an `--out` that cannot be written) also exits 2, with one line on standard error.
+
 `mutants` prints a JSON report: `{"ok": bool, "error": bool, "good": {"ok": bool, "criteria": {...}}, "broken": [{"name", "must_fail", "caught", "criteria"}]}`. A broken build is caught when every criterion in its `must_fail` is `not_met`.
 
 ```

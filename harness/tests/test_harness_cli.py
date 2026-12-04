@@ -79,3 +79,19 @@ def test_a_generator_that_prints_junk_stops_the_run_with_status_2(project, write
     code, out = run(project, tmp_path)
     assert code == 2 and not out.exists()
     assert "generator generators/gen, document 1" in capsys.readouterr().err
+
+
+def test_an_out_file_in_a_missing_folder_exits_2_with_one_line(project, tmp_path, capsys):
+    project.add("s1")
+    code = main(["run", "--holdouts", str(project.holdouts), "--build", str(project.build),
+                 "--out", str(tmp_path / "nowhere" / "card.json")])
+    err = capsys.readouterr().err
+    assert code == 2 and len(err.splitlines()) == 1 and "Traceback" not in err and "nowhere" in err
+
+
+def test_any_unexpected_fault_exits_2_with_one_line(project, monkeypatch, capsys):
+    project.add("s1")
+    monkeypatch.setattr("airlock_harness.cli.loader.load", lambda root: 1 / 0)
+    assert main(["validate", str(project.holdouts)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("airlock-harness: ") and "ZeroDivisionError" in err and len(err.splitlines()) == 1

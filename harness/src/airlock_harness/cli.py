@@ -49,3 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     except loader.HoldoutsError as exc:
         print(exc, file=sys.stderr)
         return 2
+    except Exception as exc:
+        # A fault in the harness itself: one line, and status 2 so it is never read as "not met".
+        print(f"airlock-harness: {type(exc).__name__}: {' '.join(str(exc).split())}", file=sys.stderr)
+        return 2
