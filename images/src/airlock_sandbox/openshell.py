@@ -1,0 +1,86 @@
+"""A thin wrapper over the `openshell` command."""
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+
+class SandboxError(RuntimeError):
+    """A sandbox could not be created, reached or copied from."""
+
+
+def _openshell(*args: str, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(
+            ["openshell", *args], capture_output=True, timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
+    except FileNotFoundError:
+        raise SandboxError("openshell is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise SandboxError(f"openshell {' '.join(args[:2])} did not finish in {timeout}s") from None
+
+
+def _checked(*args: str, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
+    proc = _openshell(*args, timeout=timeout, env=env)
+    if proc.returncode != 0:
+        detail = proc.stderr.decode(errors="replace").strip()[-500:]
+        raise SandboxError(f"openshell {' '.join(args[:2])} failed: {detail}")
+    return proc
+
+
+def _is_ready(name: str) -> bool:
+    for line in _checked("sandbox", "list").stdout.decode().splitlines():
+        words = line.split()
+        if words and words[0] == name and words[-1] == "Ready":
+            return True
+    return False
+
+
+def _create(name: str, image: Path, policy: Path, env: dict[str, str]) -> None:
+    args = ["sandbox", "create", "--name", name, "--from", str(image), "--policy", str(policy), "--detach", "--no-tty"]
+    for key in env:
+        args += ["--env-from", key]
+    _checked(*args, "--", "sleep", "infinity", timeout=600, env=env)
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        if _is_ready(name):
+            return
+        time.sleep(1)
+    raise SandboxError(f"sandbox {name} was not ready after 180s")
+
+
+def delete(name: str) -> None:
+    """Best effort: never raises, so it is safe in a finally block."""
+    try:
+        _openshell("sandbox", "delete", name, timeout=120)
+    except SandboxError:
+        pass
+
+
+@contextmanager
+def sandbox(prefix: str, *, image: Path, policy: Path, env: dict[str, str] | None = None) -> Iterator[str]:
+    """A fresh sandbox that stays up until the block ends, then is deleted whatever happened."""
+    name = f"{prefix}-{uuid.uuid4().hex[:8]}"
+    try:
+        _create(name, image, policy, env or {})
+        yield name
+    finally:
+        delete(name)
+
+
+def exec(name: str, argv: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
+    return _openshell("sandbox", "exec", "-n", name, "--no-tty", "--", *argv, timeout=timeout)
+
+
+def upload(name: str, local: Path, dest: str) -> None:
+    _checked("sandbox", "upload", "--no-git-ignore", name, str(local), dest)
+
+
+def download(name: str, remote: str, local: Path) -> None:
+    _checked("sandbox", "download", name, remote, str(local))
