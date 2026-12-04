@@ -99,7 +99,9 @@ def test_exec_returns_the_result_without_raising(fake):
     fake.fail_on = "false"
     proc = openshell.exec("sb", ["false"])
     assert proc.returncode == 1
-    assert fake.calls[0][0] == ["openshell", "sandbox", "exec", "-n", "sb", "--no-tty", "--", "false"]
+    assert fake.calls[0][0] == [
+        "openshell", "sandbox", "exec", "-n", "sb", "--no-tty", "--no-login-shell", "--", "false",
+    ]
 
 
 def test_a_missing_openshell_is_a_sandbox_error(monkeypatch):

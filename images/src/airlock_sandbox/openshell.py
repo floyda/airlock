@@ -89,7 +89,8 @@ def sandbox(prefix: str, *, image: Path, policy: Path, env: dict[str, str] | Non
 
 
 def exec(name: str, argv: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
-    return _openshell("sandbox", "exec", "-n", name, "--no-tty", "--", *argv, timeout=timeout)
+    # --no-login-shell: a login profile in the sandbox must not change what runs.
+    return _openshell("sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell", "--", *argv, timeout=timeout)
 
 
 def upload(name: str, local: Path, dest: str) -> None:
