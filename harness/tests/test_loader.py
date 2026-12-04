@@ -89,3 +89,26 @@ def test_a_repeated_key_in_the_manifest_is_refused(project):
     (project.holdouts / "airlock.yaml").write_text(text + "project: other\n")
     with pytest.raises(HoldoutsError, match=r"airlock.yaml: key 'project' is repeated"):
         project.load()
+
+
+@pytest.mark.parametrize("where", ["fixtures/link.txt", "twins/link", "scenarios/link.yaml", "deep/er/link"])
+def test_a_link_anywhere_in_the_folder_is_refused(project, where):
+    project.add("s1")
+    link = project.holdouts / where
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(project.holdouts / "scenarios" / "s1.yaml")
+    with pytest.raises(HoldoutsError, match=f"{where}: is a link"):
+        project.load()
+
+
+def test_a_linked_folder_is_refused(project):
+    (project.holdouts / "fixtures" / "more").symlink_to(project.holdouts / "twins")
+    with pytest.raises(HoldoutsError, match="fixtures/more: is a link"):
+        project.load()
+
+
+def test_a_yml_scenario_file_is_refused_not_ignored(project):
+    project.add("s1")
+    (project.holdouts / "scenarios" / "s1.yaml").rename(project.holdouts / "scenarios" / "s1.yml")
+    with pytest.raises(HoldoutsError, match=r"scenarios/s1.yml: .*\.yaml"):
+        project.load()

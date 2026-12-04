@@ -130,6 +130,16 @@ def check_scenarios(manifest: Manifest, scenarios: list[Scenario], root: Path) -
     return errors
 
 
+def _links(root: Path) -> list[str]:
+    found = []
+    for folder, dirs, files in os.walk(root):
+        for name in (*dirs, *files):
+            path = Path(folder) / name
+            if path.is_symlink():
+                found.append(f"{path.relative_to(root).as_posix()}: is a link; links are refused")
+    return sorted(found)
+
+
 def load(root: Path) -> Holdouts:
     root = Path(root)
     if not (root / "airlock.yaml").is_file():
@@ -138,7 +148,9 @@ def load(root: Path) -> Holdouts:
         manifest = Manifest.model_validate(_read_yaml(root / "airlock.yaml"))
     except ValidationError as exc:
         raise HoldoutsError(f"airlock.yaml: {_brief(exc)}") from None
-    errors = check_manifest(manifest, root)
+    errors = _links(root) + check_manifest(manifest, root)
+    errors += [f"scenarios/{path.name}: name scenario files .yaml, not .yml"
+               for path in sorted((root / "scenarios").glob("*.yml"))]
     scenarios: list[Scenario] = []
     for path in sorted((root / "scenarios").glob("*.yaml")):
         try:
