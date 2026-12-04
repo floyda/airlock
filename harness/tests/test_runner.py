@@ -95,17 +95,14 @@ def test_a_program_that_never_exits_is_stopped_at_the_time_limit(run):
 
 
 def test_child_processes_left_behind_are_killed(run):
+    # The child appends to `beat` in a loop; once the step is over the file must stop growing.
     outcome, scratch = run(steps=[{"run": "fork", "expect": {"stdout": {"exact": "done\n"}}}])
     assert outcome.result == "pass"
-    pid = int((scratch / "work" / "pid").read_text())
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    pytest.fail("the child process is still running")
+    beat = scratch / "work" / "beat"
+    time.sleep(0.3)
+    size = beat.stat().st_size if beat.exists() else 0
+    time.sleep(0.5)
+    assert (beat.stat().st_size if beat.exists() else 0) == size, "the child process is still running"
 
 
 def test_endless_output_is_stopped(run, monkeypatch):

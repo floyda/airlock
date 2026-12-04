@@ -62,7 +62,7 @@ def project(tmp_path):
         """)
     _write_exec(build / "bin" / "show", '#!/bin/sh\ncat "$1"\n')
     _write_exec(build / "bin" / "slow", "#!/bin/sh\nsleep 30\n")
-    _write_exec(build / "bin" / "fork", "#!/bin/sh\nsleep 30 &\necho $! > pid\necho done\n")
+    _write_exec(build / "bin" / "fork", "#!/bin/sh\n(while true; do echo . >> beat; sleep 0.05; done) &\necho done\n")
     _write_exec(build / "bin" / "flood", "#!/bin/sh\nwhile true; do echo 0123456789; done\n")
 
     def manifest(**over):
