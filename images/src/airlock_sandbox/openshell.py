@@ -27,7 +27,7 @@ class SandboxTimeout(SandboxError):
 def _openshell(*args: str, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(
-            ["openshell", *args], capture_output=True, timeout=timeout,
+            ["openshell", *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout,
             env={**os.environ, **(env or {})},
         )
     except FileNotFoundError:

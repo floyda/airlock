@@ -126,3 +126,15 @@ def test_a_failed_delete_is_reported_on_stderr_and_does_not_raise(fake, capsys):
     openshell.delete("airlock-x-1234")
     err = capsys.readouterr().err
     assert "airlock-x-1234" in err and "boom" in err
+
+
+def test_commands_never_read_the_callers_stdin(monkeypatch):
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(openshell.subprocess, "run", run)
+    openshell.exec("sb", ["true"])
+    assert seen["stdin"] is subprocess.DEVNULL
