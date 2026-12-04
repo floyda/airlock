@@ -43,7 +43,11 @@ def pull_dir(name: str, remote: str, local: Path) -> None:
         if not found:
             raise SandboxError(f"nothing came back from {remote}")
         local.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(found[0]) as tar:
-            # The archive was made by untrusted code: the "data" filter refuses
-            # absolute paths, links out of the folder and device files.
-            tar.extractall(local, filter="data")
+        try:
+            with tarfile.open(found[0]) as tar:
+                # The archive was made by untrusted code: the "data" filter refuses
+                # absolute paths, links out of the folder and device files.
+                tar.extractall(local, filter="data")
+        except tarfile.TarError as exc:
+            # Members before the refused one may already be extracted: callers pull into a temporary folder.
+            raise SandboxError(f"unpacking {remote} failed: {exc}") from exc

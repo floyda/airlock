@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from airlock_sandbox import cli, launcher
+from airlock_sandbox import cli, launcher, paths
 from airlock_sandbox.openshell import SandboxError
 
 VALIDATE = ["validate", "--source", "s", "--build-cmd", "make", "--built-dir", "out", "--holdouts", "h", "--out", "o"]
@@ -39,3 +39,25 @@ def test_worker_without_a_command_is_a_usage_error(monkeypatch):
     with pytest.raises(SystemExit) as stop:
         cli.main(["worker", "--repo", "r", "--spec", "s", "--out", "o"])
     assert stop.value.code == 2
+
+
+WORKER = ["worker", "--repo", "r", "--spec", "s", "--out", "o"]
+
+
+def test_an_explicit_token_file_that_is_missing_is_an_error(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(launcher, "worker", lambda **kw: pytest.fail("the worker must not start"))
+    assert cli.main([*WORKER, "--token-file", str(tmp_path / "nope"), "--", "x"]) == 2
+    assert "token file not found" in capsys.readouterr().err
+
+
+def test_the_default_token_path_may_be_absent(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(launcher, "worker", lambda **kw: seen.update(kw) or launcher.WorkerResult(0, False))
+    assert cli.main([*WORKER, "--", "x"]) == 0
+    assert seen["token_file"] == paths.TOKEN_FILE
+
+
+def test_a_withheld_repo_is_explained_on_stderr(monkeypatch, capsys):
+    monkeypatch.setattr(launcher, "worker", lambda **kw: launcher.WorkerResult(0, True, "the token is in a path name"))
+    assert cli.main([*WORKER, "--", "x"]) == 0
+    assert "repo not delivered: the token is in a path name" in capsys.readouterr().err

@@ -28,7 +28,8 @@ def _parser() -> argparse.ArgumentParser:
     worker.add_argument("--repo", type=Path, required=True)
     worker.add_argument("--spec", type=Path, required=True)
     worker.add_argument("--out", type=Path, required=True)
-    worker.add_argument("--token-file", type=Path, default=paths.TOKEN_FILE)
+    worker.add_argument("--token-file", type=Path, default=None,
+                        help="defaults to ~/.config/airlock/claude-token, which may be absent")
     worker.add_argument("cmd", nargs=argparse.REMAINDER)
     return parser
 
@@ -48,9 +49,16 @@ def main(argv: list[str] | None = None) -> int:
         command = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
         if not command:
             parser.error("worker needs a command after --")
-        return launcher.worker(
-            repo=args.repo, spec=args.spec, command=command, out=args.out, token_file=args.token_file,
-        ).exit_code
+        if args.token_file is not None and not args.token_file.is_file():
+            print(f"token file not found: {args.token_file}", file=sys.stderr)
+            return 2
+        result = launcher.worker(
+            repo=args.repo, spec=args.spec, command=command, out=args.out,
+            token_file=args.token_file if args.token_file is not None else paths.TOKEN_FILE,
+        )
+        if result.withheld is not None:
+            print(f"repo not delivered: {result.withheld}", file=sys.stderr)
+        return result.exit_code
     except launcher.BuildFailed as exc:
         print(f"build failed: {exc}", file=sys.stderr)
         return 3

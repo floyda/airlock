@@ -1,6 +1,8 @@
 """Runs workers and validation inside sandboxes."""
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -24,6 +26,7 @@ class BuildFailed(Exception):
 class WorkerResult:
     exit_code: int
     token_seen: bool
+    withheld: str | None = None  # why the repo was not delivered, if it was not
 
 
 def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path,
@@ -58,32 +61,79 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
     return status
 
 
-def _redact(folder: Path, secret: str) -> bool:
-    """Remove the secret from every file under folder. True if it was there."""
-    seen = False
-    for path in folder.rglob("*"):
-        if path.is_file() and not path.is_symlink():
-            data = path.read_bytes()
-            if secret.encode() in data:
-                seen = True
-                path.write_bytes(data.replace(secret.encode(), b"<redacted>"))
-    return seen
+def _redact(data: bytes, secret: str) -> bytes:
+    """The data with every copy of the secret replaced."""
+    return data.replace(secret.encode(), b"<redacted>") if secret else data
+
+
+def _scan_repo(root: Path, secret: str) -> str | None:
+    """Why the repo must not leave the host, or None if the secret appears nowhere in it.
+
+    Checks path names, file contents, symlink targets and git objects (loose and packed).
+    Encoded copies (base64, gzip, a secret split across files) are not detected; that is
+    accepted for this piece. Any failure to check git counts as a hit.
+    """
+    for path in root.rglob("*"):
+        if secret in str(path.relative_to(root)):
+            return "the token is in a path name"
+        if path.is_symlink():
+            if secret in os.readlink(path):
+                return "the token is in a symlink target"
+        elif path.is_file() and secret.encode() in path.read_bytes():
+            return "the token is in a file's contents"
+    if (root / ".git").exists():
+        try:
+            listing = subprocess.run(
+                ["git", "-C", str(root), "cat-file", "--batch-all-objects", "--batch"],
+                capture_output=True, check=False,
+            )
+        except OSError:
+            return "the git objects could not be checked"
+        if listing.returncode != 0:
+            return "the git objects could not be checked"
+        if secret.encode() in listing.stdout:
+            return "the token is in a git object"
+    return None
+
+
+def _discard(out: Path) -> None:
+    """Remove everything a failed worker run may have left in out."""
+    shutil.rmtree(out / "repo", ignore_errors=True)
+    for name in ("stdout.txt", "stderr.txt"):
+        (out / name).unlink(missing_ok=True)
 
 
 def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str = paths.IMAGE,
            token_file: Path | None = paths.TOKEN_FILE, timeout: int = 3600) -> WorkerResult:
-    """Run a command in a worker sandbox holding one repo and its spec."""
+    """Run a command in a worker sandbox holding one repo and its spec.
+
+    The repo is pulled into a temporary folder, scanned, and moved into out only when the
+    token appears nowhere in it. Output is redacted in memory before anything is written.
+    If anything fails, out is left without the repo or the output files.
+    """
     token = token_file.read_text().strip() if token_file is not None and token_file.is_file() else ""
     env = {paths.TOKEN_ENV: token} if token else {}
+    if (out / "repo").exists():
+        raise ValueError(f"{out / 'repo'} already exists; give an empty output folder")
     out.mkdir(parents=True, exist_ok=True)
-    with openshell.sandbox("airlock-worker", image=image, policy=paths.POLICIES / "worker.yaml", env=env) as sb:
-        transfer.push_dir(sb, repo, "/sandbox/repo")
-        transfer.push_dir(sb, spec, "/sandbox/spec")
-        proc = openshell.exec(sb, ["sh", "-c", WORKER, "sh", *command], timeout=timeout)
-        (out / "stdout.txt").write_bytes(proc.stdout)
-        (out / "stderr.txt").write_bytes(proc.stderr)
-        transfer.pull_dir(sb, "/sandbox/repo", out / "repo")
-    return WorkerResult(proc.returncode, _redact(out, token) if token else False)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "repo"
+            with openshell.sandbox("airlock-worker", image=image, policy=paths.POLICIES / "worker.yaml", env=env) as sb:
+                transfer.push_dir(sb, repo, "/sandbox/repo")
+                transfer.push_dir(sb, spec, "/sandbox/spec")
+                proc = openshell.exec(sb, ["sh", "-c", WORKER, "sh", *command], timeout=timeout)
+                transfer.pull_dir(sb, "/sandbox/repo", stage)
+            output_seen = bool(token) and (token.encode() in proc.stdout or token.encode() in proc.stderr)
+            withheld = _scan_repo(stage, token) if token else None
+            (out / "stdout.txt").write_bytes(_redact(proc.stdout, token))
+            (out / "stderr.txt").write_bytes(_redact(proc.stderr, token))
+            if withheld is None:
+                shutil.move(stage, out / "repo")
+    except BaseException:
+        _discard(out)
+        raise
+    return WorkerResult(proc.returncode, token_seen=output_seen or withheld is not None, withheld=withheld)
 
 
 def build_image() -> str:
