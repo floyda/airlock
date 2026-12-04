@@ -35,7 +35,7 @@ def _brief(exc: ValidationError) -> str:
 def _read_yaml(path: Path) -> object:
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         raise HoldoutsError(f"{path.name}: cannot be read as YAML ({type(exc).__name__})") from None
 
 
