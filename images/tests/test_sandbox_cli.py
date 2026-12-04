@@ -74,3 +74,24 @@ def test_other_errors_exit_2_with_one_line(monkeypatch, capsys, error, text):
     assert cli.main(VALIDATE) == 2
     err = capsys.readouterr().err.splitlines()
     assert err == [text]
+
+
+def test_sigterm_runs_cleanup_before_exiting(monkeypatch):
+    import os
+    import signal
+
+    ran = []
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def work(**kw):
+        try:
+            os.kill(os.getpid(), signal.SIGTERM)
+            pytest.fail("the signal did not stop the work")
+        finally:
+            ran.append("cleanup")
+
+    monkeypatch.setattr(launcher, "validate", work)
+    with pytest.raises(SystemExit) as stop:
+        cli.main(VALIDATE)
+    assert ran == ["cleanup"] and stop.value.code == 143
+    assert signal.getsignal(signal.SIGTERM) is previous

@@ -119,3 +119,10 @@ def test_a_timed_out_command_keeps_its_partial_output(monkeypatch):
     with pytest.raises(SandboxTimeout) as caught:
         openshell.exec("sb", ["sleep", "9"])
     assert caught.value.stdout == b"partial" and caught.value.stderr == b"e"
+
+
+def test_a_failed_delete_is_reported_on_stderr_and_does_not_raise(fake, capsys):
+    fake.fail_on = "delete"
+    openshell.delete("airlock-x-1234")
+    err = capsys.readouterr().err
+    assert "airlock-x-1234" in err and "boom" in err

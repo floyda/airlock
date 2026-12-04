@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 import uuid
 from collections.abc import Iterator
@@ -67,11 +68,15 @@ def _create(name: str, image: Path, policy: Path, env: dict[str, str]) -> None:
 
 
 def delete(name: str) -> None:
-    """Best effort: never raises, so it is safe in a finally block."""
+    """Best effort: never raises, so it is safe in a finally block. A failure is reported on stderr."""
     try:
-        _openshell("sandbox", "delete", name, timeout=120)
-    except SandboxError:
-        pass
+        proc = _openshell("sandbox", "delete", name, timeout=120)
+    except SandboxError as exc:
+        print(f"could not delete sandbox {name}: {exc}", file=sys.stderr)
+        return
+    if proc.returncode != 0:
+        detail = proc.stderr.decode(errors="replace").strip()[-300:]
+        print(f"could not delete sandbox {name}: {detail}", file=sys.stderr)
 
 
 @contextmanager
