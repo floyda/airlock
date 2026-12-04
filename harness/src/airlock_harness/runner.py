@@ -42,12 +42,16 @@ def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path) -> 
     for name, rel in manifest.twins.items():
         recorder.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
     for index, step in enumerate(scenario.steps, start=1):
+        before = {name: len(recorder.calls(twins_dir, name)) for name in manifest.twins}
         reason = _step(step, index, manifest, holdouts.fixtures, build, scratch)
         for name in manifest.twins:
-            for call in recorder.calls(twins_dir, name):
-                if call["crashed"]:
-                    what = "did not finish" if call["exit"] is None else "failed"
-                    return Outcome("error", index, f"twin {name} {what}")
+            for call in recorder.calls(twins_dir, name)[before[name]:]:
+                if call["exit"] is not None and call["crashed"]:
+                    return Outcome("error", index, f"twin {name} failed")
+                # An unfinished call is the twin's fault only if the step ran out of time waiting;
+                # a program that gives up on a slow twin and carries on has made its own choice.
+                if call["exit"] is None and reason == "timed out":
+                    return Outcome("error", index, f"twin {name} did not finish")
         if reason is not None:
             return Outcome("fail", index, reason)
     return Outcome("pass")

@@ -197,7 +197,16 @@ def test_a_twin_that_hangs_past_the_step_time_limit_is_an_error(run):
     assert outcome == runner.Outcome("error", 1, "twin names did not finish")
 
 
-def test_a_twin_call_killed_by_the_program_is_an_error(run, shell):
-    outcome, _ = run(steps=[sh('"$NAMES_CMD" hang </dev/null & sleep 1; kill -9 $!; echo ok',
-                               env={"NAMES_CMD": "{twin:names}"}, expect={"stdout": {"exact": "ok\n"}})])
-    assert outcome == runner.Outcome("error", 1, "twin names did not finish")
+def test_a_twin_call_the_program_gave_up_on_is_not_an_error(run, shell):
+    # A program may stop waiting for a slow twin and kill it; that is the program's choice, and the call still counts.
+    give_up = sh('"$NAMES_CMD" hang </dev/null & sleep 1; kill -9 $!; echo ok', env={"NAMES_CMD": "{twin:names}"},
+                 expect={"stdout": {"exact": "ok\n"}, "twin_calls": {"names": [{"args": ["hang"]}]}})
+    outcome, _ = run(steps=[give_up])
+    assert outcome == runner.Outcome("pass")
+
+
+def test_a_call_given_up_on_earlier_is_not_blamed_for_a_later_time_limit(run, shell):
+    give_up = sh('"$NAMES_CMD" hang </dev/null & sleep 1; kill -9 $!; echo ok', env={"NAMES_CMD": "{twin:names}"},
+                 expect={"stdout": {"exact": "ok\n"}})
+    outcome, _ = run(steps=[give_up, sh("sleep 5", timeout=1, expect={"exit": 0})])
+    assert outcome == runner.Outcome("fail", 2, "timed out")
