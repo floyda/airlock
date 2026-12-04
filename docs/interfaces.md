@@ -108,6 +108,16 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 - A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
 - A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
 
+## What the harness does not defend against
+
+The program under test runs as the same user as the harness. Until it runs as a different user (planned hardening), a hostile program can do the following:
+
+- Find and rewrite the twin call logs and the stand-ins, so `twin_calls` can be made to pass.
+- Change twins or broken builds in the hidden-tests folder while scenarios run. Fixtures are safe: the harness reads them once, before any scenario runs. The hash taken after the run catches any change that is not put back.
+- Leave a process running after its step by starting it in a new session (`setsid`). The harness kills the step's process group, not such a process.
+
+`twin_calls` and the tamper check are reliable against honest mistakes in a build, not against a hostile build.
+
 ## Commands
 
 ```
