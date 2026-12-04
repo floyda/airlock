@@ -1,0 +1,12 @@
+id: ac01-zero-amount
+criteria: [AC-01]
+twin_env:
+  rates: {TWIN_RATES: '{"USD GBP": "0.125"}'}
+steps:
+  - run: convert
+    args: ["--from", "USD", "--to", "GBP", "0"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "0.00", currency: "GBP"}}
+      stderr: {exact: ""}

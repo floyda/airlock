@@ -1,0 +1,20 @@
+id: ac05-rates-cmd-missing
+criteria: [AC-05]
+twin_env:
+  rates: {TWIN_RATES: '{"BRL ARS": "171.25"}'}
+steps:
+  - run: convert
+    args: ["--from", "BRL", "--to", "ARS", "40"]
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "BRL", "--to", "ARS", "40"]
+    env: {RATES_CMD: ""}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}

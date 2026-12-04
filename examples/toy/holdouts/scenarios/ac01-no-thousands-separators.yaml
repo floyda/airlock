@@ -1,0 +1,12 @@
+id: ac01-no-thousands-separators
+criteria: [AC-01]
+twin_env:
+  rates: {TWIN_RATES: '{"SEK NOK": "2"}'}
+steps:
+  - run: convert
+    args: ["--from", "SEK", "--to", "NOK", "123456789"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "246913578.00", currency: "NOK"}}
+      stderr: {exact: ""}

@@ -1,0 +1,11 @@
+id: ac02-spec-half-0125
+criteria: [AC-02]
+twin_env:
+  rates: {TWIN_RATES: '{"EUR USD": "0.25"}'}
+steps:
+  - run: convert
+    args: ["--from", "EUR", "--to", "USD", "0.5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "0.13", currency: "USD"}}

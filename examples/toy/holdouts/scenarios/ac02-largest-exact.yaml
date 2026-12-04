@@ -1,0 +1,17 @@
+id: ac02-largest-exact
+criteria: [AC-02]
+twin_env:
+  rates: {TWIN_RATES: '{"ZAR INR": "999999999999.999999", "INR ZAR": "0.5"}'}
+steps:
+  - run: convert
+    args: ["--from", "ZAR", "--to", "INR", "999999999999.99"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "999999999999989999000000.00", currency: "INR"}}
+  - run: convert
+    args: ["--from", "INR", "--to", "ZAR", "999999999999.99"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "500000000000.00", currency: "ZAR"}}

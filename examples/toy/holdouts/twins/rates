@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Twin for the rates command: run as `rates <FROM> <TO>`.
+
+Behaviour comes from these environment variables. Each is optional and each
+is a JSON object keyed by the requested pair, written "FROM TO", so one
+scenario can give different pairs different behaviour from step to step:
+
+  TWIN_RATES   pair -> rate text, for example '{"GBP EUR": "1.17"}'.
+               The rate is printed followed by one newline.
+  TWIN_STDOUT  pair -> exact text to print instead (UTF-8, no newline
+               added). Use it for output that is not a rate, or a rate
+               without a trailing newline. Takes precedence over TWIN_RATES.
+  TWIN_EXIT    pair -> exit status after printing (default 0). Never 70.
+  TWIN_SLEEP   pair -> seconds to sleep before printing (default 0). Keep it
+               well under 30.
+
+A pair found in neither TWIN_RATES nor TWIN_STDOUT, or a call without exactly
+two arguments, prints nothing on standard output, a note on standard error,
+and exits 1 (TWIN_EXIT still applies): the program sees "no rate", and the
+scenario's twin_calls check reports the unexpected call as a failure.
+
+The twin exits 70 only when its own settings are malformed.
+"""
+import json
+import os
+import sys
+import time
+
+
+def misconfigured(message):
+    sys.stderr.write("rates twin misconfigured: " + message + "\n")
+    sys.exit(70)
+
+
+def setting(name):
+    text = os.environ.get(name, "{}")
+    try:
+        value = json.loads(text)
+    except ValueError as exc:
+        misconfigured("%s is not JSON: %s" % (name, exc))
+    if not isinstance(value, dict):
+        misconfigured("%s is not a JSON object" % name)
+    return value
+
+
+def main():
+    rates = setting("TWIN_RATES")
+    stdouts = setting("TWIN_STDOUT")
+    exits = setting("TWIN_EXIT")
+    sleeps = setting("TWIN_SLEEP")
+
+    args = sys.argv[1:]
+    key = " ".join(args) if len(args) == 2 else None
+
+    try:
+        status = int(exits.get(key, 0)) if key else 1
+        delay = float(sleeps.get(key, 0)) if key else 0.0
+    except (TypeError, ValueError) as exc:
+        misconfigured(str(exc))
+    if status == 70:
+        misconfigured("TWIN_EXIT must not be 70")
+
+    if delay > 0:
+        time.sleep(delay)
+
+    if key in stdouts:
+        out = str(stdouts[key])
+    elif key in rates:
+        out = str(rates[key]) + "\n"
+    else:
+        sys.stderr.write("rates twin: no rate for %r\n" % (args,))
+        sys.exit(status if key in exits else 1)
+
+    sys.stdout.buffer.write(out.encode("utf-8"))
+    sys.stdout.flush()
+    sys.exit(status)
+
+
+if __name__ == "__main__":
+    main()

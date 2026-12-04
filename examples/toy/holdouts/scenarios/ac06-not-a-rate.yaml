@@ -1,0 +1,104 @@
+id: ac06-not-a-rate
+criteria: [AC-06]
+twin_env:
+  rates:
+    TWIN_STDOUT: '{"USD KRW": "01.5", "KRW USD": "+1.17", "EUR TRY": "1.17e0", "TRY EUR": " 1.17", "GBP ILS": "1.17\n\n", "ILS GBP": "", "CNY TWD": "1.1234567", "TWD CNY": "1234567890123", "PHP IDR": "1.", "IDR PHP": ".5", "EGP MAD": "-1.17", "MAD EGP": "rate unavailable\n", "QAR KWD": "1.17 ", "KWD QAR": "1,17"}'
+steps:
+  - run: convert
+    args: ["--from", "USD", "--to", "KRW", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["USD", "KRW"]}]}
+  - run: convert
+    args: ["--from", "KRW", "--to", "USD", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["KRW", "USD"]}]}
+  - run: convert
+    args: ["--from", "EUR", "--to", "TRY", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["EUR", "TRY"]}]}
+  - run: convert
+    args: ["--from", "TRY", "--to", "EUR", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["TRY", "EUR"]}]}
+  - run: convert
+    args: ["--from", "GBP", "--to", "ILS", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["GBP", "ILS"]}]}
+  - run: convert
+    args: ["--from", "ILS", "--to", "GBP", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["ILS", "GBP"]}]}
+  - run: convert
+    args: ["--from", "CNY", "--to", "TWD", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["CNY", "TWD"]}]}
+  - run: convert
+    args: ["--from", "TWD", "--to", "CNY", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["TWD", "CNY"]}]}
+  - run: convert
+    args: ["--from", "PHP", "--to", "IDR", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["PHP", "IDR"]}]}
+  - run: convert
+    args: ["--from", "IDR", "--to", "PHP", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["IDR", "PHP"]}]}
+  - run: convert
+    args: ["--from", "EGP", "--to", "MAD", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["EGP", "MAD"]}]}
+  - run: convert
+    args: ["--from", "MAD", "--to", "EGP", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["MAD", "EGP"]}]}
+  - run: convert
+    args: ["--from", "QAR", "--to", "KWD", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["QAR", "KWD"]}]}
+  - run: convert
+    args: ["--from", "KWD", "--to", "QAR", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["KWD", "QAR"]}]}

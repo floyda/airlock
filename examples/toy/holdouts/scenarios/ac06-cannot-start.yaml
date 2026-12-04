@@ -1,0 +1,15 @@
+id: ac06-cannot-start
+criteria: [AC-06]
+steps:
+  - run: convert
+    args: ["--from", "RON", "--to", "HUF", "10"]
+    env: {RATES_CMD: "{work}/no-such-rates-command"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+  - run: convert
+    args: ["--from", "RON", "--to", "HUF", "10"]
+    env: {RATES_CMD: "{work}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}

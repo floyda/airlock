@@ -1,0 +1,11 @@
+id: ac02-smallest-amount-half
+criteria: [AC-02]
+twin_env:
+  rates: {TWIN_RATES: '{"CAD MXN": "0.5"}'}
+steps:
+  - run: convert
+    args: ["--from", "CAD", "--to", "MXN", "0.01"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "0.01", currency: "MXN"}}

@@ -1,0 +1,69 @@
+id: ac05-bad-currencies
+criteria: [AC-05]
+twin_env:
+  rates: {TWIN_RATES: '{"GBP EUR": "1.16"}'}
+steps:
+  - run: convert
+    args: ["--from", "gbp", "--to", "EUR", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "GBP", "--to", "eur", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "GB", "--to", "EUR", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "GBPX", "--to", "EUR", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "G1P", "--to", "EUR", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "GBP", "--to", "E-R", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "GBP", "--to", "", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "eur", "--to", "eur", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}

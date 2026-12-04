@@ -1,0 +1,12 @@
+id: ac04-rate-without-newline
+criteria: [AC-04]
+twin_env:
+  rates: {TWIN_STDOUT: '{"DKK PLN": "0.8"}'}
+steps:
+  - run: convert
+    args: ["--from", "DKK", "--to", "PLN", "25"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "20.00", currency: "PLN"}}
+      twin_calls: {rates: [{args: ["DKK", "PLN"]}]}

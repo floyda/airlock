@@ -1,0 +1,12 @@
+id: ac04-asks-for-pair
+criteria: [AC-04]
+twin_env:
+  rates: {TWIN_RATES: '{"CHF JPY": "190.5"}'}
+steps:
+  - run: convert
+    args: ["--from", "CHF", "--to", "JPY", "3"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "571.50", currency: "JPY"}}
+      twin_calls: {rates: [{args: ["CHF", "JPY"]}]}

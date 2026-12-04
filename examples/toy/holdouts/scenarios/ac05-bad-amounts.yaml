@@ -1,0 +1,133 @@
+id: ac05-bad-amounts
+criteria: [AC-05]
+twin_env:
+  rates: {TWIN_RATES: '{"NOK SEK": "0.97"}'}
+steps:
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "-1"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "+1"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "1e3"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "01"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "00"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", ".5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "1."]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "1.234"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "1234567890123"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", " 10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "10 "]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "1,000"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", ""]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "abc"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "NOK", "--to", "SEK", "0x10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "SEK", "--to", "SEK", "1.234"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}

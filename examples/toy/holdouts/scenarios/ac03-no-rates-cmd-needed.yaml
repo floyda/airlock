@@ -1,0 +1,16 @@
+id: ac03-no-rates-cmd-needed
+criteria: [AC-03]
+steps:
+  - run: convert
+    args: ["--from", "JPY", "--to", "JPY", "7"]
+    expect:
+      exit: 0
+      stdout: {json: {amount: "7.00", currency: "JPY"}}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "JPY", "--to", "JPY", "7"]
+    env: {RATES_CMD: ""}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "7.00", currency: "JPY"}}
+      twin_calls: {rates: []}

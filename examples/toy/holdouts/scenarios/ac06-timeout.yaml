@@ -1,0 +1,15 @@
+id: ac06-timeout
+criteria: [AC-06]
+twin_env:
+  rates:
+    TWIN_SLEEP: '{"PLN CZK": 12}'
+    TWIN_RATES: '{"PLN CZK": "5.8"}'
+steps:
+  - run: convert
+    args: ["--from", "PLN", "--to", "CZK", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    timeout: 20
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["PLN", "CZK"]}]}

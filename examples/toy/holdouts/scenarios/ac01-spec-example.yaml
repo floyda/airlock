@@ -1,0 +1,12 @@
+id: ac01-spec-example
+criteria: [AC-01]
+twin_env:
+  rates: {TWIN_RATES: '{"GBP EUR": "1.17"}'}
+steps:
+  - run: convert
+    args: ["--from", "GBP", "--to", "EUR", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "11.70", currency: "EUR"}}
+      stderr: {exact: ""}

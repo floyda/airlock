@@ -1,0 +1,15 @@
+id: ac06-timeout-five-seconds
+criteria: [AC-06]
+twin_env:
+  rates:
+    TWIN_SLEEP: '{"CZK HUF": 7}'
+    TWIN_RATES: '{"CZK HUF": "15.3"}'
+steps:
+  - run: convert
+    args: ["--from", "CZK", "--to", "HUF", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    timeout: 9
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["CZK", "HUF"]}]}

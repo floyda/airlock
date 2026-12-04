@@ -1,0 +1,77 @@
+id: ac05-wrong-arguments
+criteria: [AC-05]
+twin_env:
+  rates: {TWIN_RATES: '{"HKD SGD": "0.172"}'}
+steps:
+  - run: convert
+    args: []
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "HKD", "--to", "SGD"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "HKD", "--to", "SGD", "5", "6"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--to", "SGD", "--from", "HKD", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["5", "--from", "HKD", "--to", "SGD"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "HKD", "SGD", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from=HKD", "--to=SGD", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["-f", "HKD", "-t", "SGD", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "HKD", "--from", "SGD", "5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 2
+      stdout: {exact: ""}
+      stderr: {not_empty: true}
+      twin_calls: {rates: []}

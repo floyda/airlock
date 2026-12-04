@@ -1,0 +1,26 @@
+id: ac03-amount-unchanged
+criteria: [AC-03]
+twin_env:
+  rates: {TWIN_RATES: '{"USD USD": "2"}'}
+steps:
+  - run: convert
+    args: ["--from", "USD", "--to", "USD", "12.34"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "12.34", currency: "USD"}}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "USD", "--to", "USD", "0.5"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "0.50", currency: "USD"}}
+      twin_calls: {rates: []}
+  - run: convert
+    args: ["--from", "USD", "--to", "USD", "999999999999.99"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "999999999999.99", currency: "USD"}}
+      twin_calls: {rates: []}

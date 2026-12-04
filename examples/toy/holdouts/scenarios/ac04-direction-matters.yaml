@@ -1,0 +1,12 @@
+id: ac04-direction-matters
+criteria: [AC-04]
+twin_env:
+  rates: {TWIN_RATES: '{"EUR USD": "1.08", "USD EUR": "0.93"}'}
+steps:
+  - run: convert
+    args: ["--from", "EUR", "--to", "USD", "100"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 0
+      stdout: {json: {amount: "108.00", currency: "USD"}}
+      twin_calls: {rates: [{args: ["EUR", "USD"]}]}

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Print 40 AC-02 rounding scenarios as a YAML stream: generators/rounding <seed>.
+
+Work in integers: an amount is n hundredths and a rate is m millionths, so
+the exact product is n*m / 10**8, and it lies exactly halfway between two
+cents when n*m leaves 500000 modulo 10**6. Half the scenarios hit that
+exactly; the rest miss it by d / 10**8 for a small d of either sign, so
+the product falls just below or just above a half. Expected results come
+from the decimal module, with ROUND_HALF_UP to two places.
+"""
+import decimal
+import json
+import math
+import random
+import sys
+
+COUNT = 40
+M = 10 ** 6                       # rate scale: millionths
+MAX_AMOUNT = 10 ** 14 - 1         # 999999999999.99 in hundredths
+MAX_RATE = 10 ** 18 - 1           # 999999999999.999999 in millionths
+CURRENCIES = ["AUD", "BRL", "CAD", "CHF", "CNY", "CZK", "DKK", "EUR", "GBP",
+              "HKD", "INR", "JPY", "KRW", "MXN", "NOK", "NZD", "PLN", "SEK",
+              "SGD", "USD", "ZAR"]
+
+
+def fixed(units, places):
+    """Write units / 10**places as a valid amount or rate, trailing zeros dropped."""
+    whole, frac = divmod(units, 10 ** places)
+    digits = str(frac).rjust(places, "0").rstrip("0")
+    return str(whole) + ("." + digits if digits else "")
+
+
+def pick(rng, offset):
+    """Return (n, m) with n*m % M == 500000 + offset, within the spec's limits."""
+    target = (500000 + offset) % M
+    while True:
+        # Trailing zeros on m let n be small (down to a few cents).
+        m = rng.randrange(1, 10 ** rng.randint(1, 12)) * 10 ** rng.randint(0, 5)
+        g = math.gcd(m, M)
+        if target % g:
+            continue
+        step = M // g
+        n = (target // g) * pow(m // g, -1, step) % step
+        if n == 0:
+            n = step
+        # Spread amounts over many sizes, from cents to the largest allowed.
+        room = (MAX_AMOUNT - n) // step
+        n += step * rng.randrange(0, min(room, 10 ** rng.randint(0, 12)) + 1)
+        if 0 < n <= MAX_AMOUNT and 0 < m <= MAX_RATE:
+            return n, m
+
+
+def expected(amount, rate):
+    with decimal.localcontext() as ctx:
+        ctx.prec = 60             # 14 + 18 digits fit exactly
+        ctx.traps[decimal.Inexact] = True    # the product must be exact
+        product = decimal.Decimal(amount) * decimal.Decimal(rate)
+        ctx.traps[decimal.Inexact] = False
+        result = product.quantize(decimal.Decimal("0.01"), decimal.ROUND_HALF_UP)
+    return format(result, "f"), product
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.stderr.write("usage: rounding <seed>\n")
+        return 2
+    seed = sys.argv[1]
+    rng = random.Random(seed)
+    kinds = ["half"] * (COUNT // 2) + ["near"] * (COUNT - COUNT // 2)
+    rng.shuffle(kinds)
+
+    docs = []
+    for i, kind in enumerate(kinds, 1):
+        offset = 0
+        if kind == "near":
+            offset = rng.choice([-1, 1]) * rng.choice([1, rng.randint(2, 99), rng.randint(100, 999)])
+        n, m = pick(rng, offset)
+        amount, rate = fixed(n, 2), fixed(m, 6)
+        want, product = expected(amount, rate)
+        assert ((product * 100) % 1 == decimal.Decimal("0.5")) == (kind == "half")
+        frm, to = rng.sample(CURRENCIES, 2)
+        sid = "rounding-%s-%02d" % (seed, i)
+        docs.append("\n".join([
+            "id: " + sid,
+            "criteria: [AC-02]",
+            "# %s x %s = %s" % (amount, rate, product),
+            "twin_env:",
+            "  rates: {TWIN_RATES: '%s'}" % json.dumps({frm + " " + to: rate}),
+            "steps:",
+            "  - run: convert",
+            "    args: [%s]" % ", ".join(json.dumps(a) for a in ["--from", frm, "--to", to, amount]),
+            '    env: {RATES_CMD: "{twin:rates}"}',
+            "    expect:",
+            "      exit: 0",
+            "      stdout: {json: {amount: %s, currency: %s}}" % (json.dumps(want), json.dumps(to)),
+        ]))
+    sys.stdout.write("\n---\n".join(docs) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

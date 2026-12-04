@@ -1,0 +1,28 @@
+id: ac06-nonzero-exit
+criteria: [AC-06]
+twin_env:
+  rates:
+    TWIN_STDOUT: '{"USD CAD": "1.42\n", "CAD USD": "", "THB VND": "0.7"}'
+    TWIN_EXIT: '{"USD CAD": 3, "CAD USD": 1, "THB VND": 255}'
+steps:
+  - run: convert
+    args: ["--from", "USD", "--to", "CAD", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["USD", "CAD"]}]}
+  - run: convert
+    args: ["--from", "CAD", "--to", "USD", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["CAD", "USD"]}]}
+  - run: convert
+    args: ["--from", "THB", "--to", "VND", "10"]
+    env: {RATES_CMD: "{twin:rates}"}
+    expect:
+      exit: 1
+      stdout: {json: {error: "RATE_UNAVAILABLE"}}
+      twin_calls: {rates: [{args: ["THB", "VND"]}]}
