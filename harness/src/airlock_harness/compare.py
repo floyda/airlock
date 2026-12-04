@@ -34,6 +34,8 @@ def matches(match: Match, actual: bytes, fixtures: Mapping[str, bytes]) -> str |
     """None when actual matches; otherwise a short reason. Never raises on any actual."""
     if match.kind == "exact":
         return None if actual == match.value.encode() else "differs from the expected text"
+    if match.kind == "not_empty":
+        return None if actual else "is empty"
     if match.kind == "file":
         return None if actual == fixtures[match.value] else "differs from the expected file"
     try:

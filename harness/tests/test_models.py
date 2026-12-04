@@ -73,3 +73,10 @@ def test_a_json_match_takes_only_json_values(text):
 def test_a_json_match_accepts_plain_json_values():
     value = {"a": [1, 2.5, "x", None, True, {"b": {}}], "c": []}
     assert Match.model_validate({"json": value}).value == value
+
+
+def test_not_empty_takes_only_true():
+    assert Match.model_validate({"not_empty": True}).kind == "not_empty"
+    for bad in (False, "yes", 1, None):
+        with pytest.raises(ValidationError):
+            Match.model_validate({"not_empty": bad})

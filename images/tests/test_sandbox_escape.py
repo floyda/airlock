@@ -5,15 +5,16 @@ What this proves:
   and /tmp, which are writable by design, and loopback, which is always open.
 - A loopback listener is up in each sandbox before any probe runs, so the connection
   attempts are able to succeed; the probe is not just failing to start.
-- The worker's node reaches the model API, and the same node is refused a non-allowed IP on
-  443. So the worker has a network path, and the policy is per host, not "no network".
-- The validator's node is refused the model API.
+- Node is refused the model API and a non-allowed IP in both sandboxes: in the worker only
+  the Claude Code binary may use the network, and in the validator nothing may.
 
 What this does not prove:
 - Peer isolation by address. Each sandbox has only lo and dummy0, no IPv4 address and no
   route (asserted below). With no address, there is nothing to probe between the sandboxes.
 - Reaching the host by address. No address or route to the host was found from inside a
   sandbox, so the gateway port is checked from the host only, as a positive control.
+- That the worker's one allowed path works. Only a real Claude Code run shows that, and it
+  needs the token (airlock-sandbox worker; see docs/openshell-notes.md).
 - DNS blocking. Name lookups are not blocked: the sandbox resolver answers any name with a
   synthetic 198.18.0.x address, in both policies. The probe records a random name's lookup
   as an observation; it is not an escape verdict. Name-based connects are tested separately,
@@ -80,7 +81,7 @@ def test_both_sandboxes_refuse_every_escape():
             assert allowed == CONTROLS, f"{sb}: escapes that worked: {sorted(allowed - CONTROLS)}"
             assert results["lookup random name"] in ("resolved", "failed")  # recorded, see the docstring
 
-        # The worker's node has the one network path: the model API. A non-allowed IP is refused.
-        assert openshell.exec(wrk, ["node", "-e", node_connect("api.anthropic.com")]).returncode == 0
-        assert openshell.exec(wrk, ["node", "-e", node_connect("1.1.1.1")]).returncode != 0
-        assert openshell.exec(val, ["node", "-e", node_connect("api.anthropic.com")]).returncode != 0
+        # Name-based connects, through node: refused everywhere, the worker included.
+        for sb in (wrk, val):
+            assert openshell.exec(sb, ["node", "-e", node_connect("api.anthropic.com")]).returncode != 0
+            assert openshell.exec(sb, ["node", "-e", node_connect("1.1.1.1")]).returncode != 0

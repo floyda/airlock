@@ -48,3 +48,9 @@ def test_file_compares_with_the_fixture():
 def test_nan_infinity_and_repeated_keys_are_not_json():
     for actual in (b"NaN", b'{"n": Infinity}', b"[-Infinity]", b'{"a": 1, "a": 1}', b'{"x": {"a": 1, "a": 2}}'):
         assert matches(m(json={"a": 1}), actual, NOWHERE) == "is not JSON", actual
+
+
+def test_not_empty_matches_any_output_at_all():
+    assert matches(m(not_empty=True), b"usage: x\n", NOWHERE) is None
+    assert matches(m(not_empty=True), b"\xff", NOWHERE) is None
+    assert matches(m(not_empty=True), b"", NOWHERE) == "is empty"

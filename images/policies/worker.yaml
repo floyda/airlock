@@ -13,4 +13,4 @@ network_policies:
         port: 443
         protocol: tcp
     binaries:
-      - path: /usr/local/bin/node
+      - path: /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe
