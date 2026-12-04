@@ -1,11 +1,51 @@
-"""Command line for the harness."""
-import argparse
+"""Command line for the harness. See docs/interfaces.md for the exit statuses."""
+from __future__ import annotations
 
-from . import __version__
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import __version__, loader, mutants, scorecard
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="airlock-harness")
+    parser.add_argument("--version", action="version", version=f"airlock-harness {__version__}")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    validate = commands.add_parser("validate", help="check a hidden-tests folder")
+    validate.add_argument("holdouts", type=Path)
+
+    run = commands.add_parser("run", help="run the hidden tests against a built folder")
+    run.add_argument("--holdouts", type=Path, required=True)
+    run.add_argument("--build", type=Path, required=True)
+    run.add_argument("--out", type=Path, required=True)
+    run.add_argument("--build-label", default="")
+    run.add_argument("--seed", type=int, default=0)
+
+    check = commands.add_parser("mutants", help="check that every broken build is caught")
+    check.add_argument("--holdouts", type=Path, required=True)
+    check.add_argument("--good", type=Path, required=True)
+    check.add_argument("--seed", type=int, default=0)
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="airlock-harness")
-    parser.add_argument("--version", action="version", version=f"airlock-harness {__version__}")
-    parser.parse_args(argv)
-    return 0
+    args = _parser().parse_args(argv)
+    try:
+        holdouts = loader.load(args.holdouts)
+        if args.command == "validate":
+            print(f"ok: {len(holdouts.scenarios)} scenarios, {len(holdouts.manifest.criteria)} criteria")
+            return 0
+        if args.command == "run":
+            card = scorecard.run_suite(holdouts, args.build, build_label=args.build_label, seed=args.seed)
+            args.out.write_text(card.model_dump_json(indent=2) + "\n", encoding="utf-8")
+            statuses = set(card.criteria.values())
+            return 2 if "error" in statuses else 0 if statuses == {"met"} else 1
+        report = mutants.check(holdouts, args.good, args.seed)
+        print(json.dumps(report, indent=2))
+        return 2 if report["error"] else 0 if report["ok"] else 1
+    except loader.HoldoutsError as exc:
+        print(exc, file=sys.stderr)
+        return 2
