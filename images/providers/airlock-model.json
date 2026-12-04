@@ -1,0 +1,26 @@
+{
+  "id": "airlock-model",
+  "display_name": "Model API token",
+  "description": "Holds the model API token outside the sandbox. A sandbox given this provider sees a placeholder; the proxy puts the real token on requests to the model API, from Claude Code only.",
+  "category": "other",
+  "credentials": [
+    {
+      "name": "CLAUDE_CODE_OAUTH_TOKEN",
+      "description": "Claude Code OAuth token",
+      "env_vars": ["CLAUDE_CODE_OAUTH_TOKEN"],
+      "required": true,
+      "auth_style": "bearer",
+      "header_name": "Authorization"
+    }
+  ],
+  "endpoints": [
+    {
+      "host": "api.anthropic.com",
+      "port": 443,
+      "protocol": "rest",
+      "access": "full",
+      "enforcement": "enforce"
+    }
+  ],
+  "binaries": ["/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"]
+}

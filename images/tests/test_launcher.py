@@ -29,10 +29,13 @@ class FakeSandboxes:
         self.raise_on_pull: BaseException | None = None
         self.repo_tree: Path | None = None   # copied out of the sandbox as /sandbox/repo
 
+    def provider(self, name, *, profile, credential):
+        self.log.append(("provider", name, Path(profile).name, dict(credential)))
+
     @contextmanager
-    def sandbox(self, prefix, *, image, policy, env=None):
+    def sandbox(self, prefix, *, image, policy, env=None, providers=()):
         name = f"{prefix}-{len(self.log)}"
-        self.log.append(("create", prefix, Path(policy).name, sorted(env or {})))
+        self.log.append(("create", prefix, Path(policy).name, sorted(env or {}), list(providers)))
         self.alive.add(name)
         try:
             yield name
@@ -68,7 +71,7 @@ class FakeSandboxes:
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeSandboxes()
-    for name in ("sandbox", "exec"):
+    for name in ("sandbox", "exec", "provider"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
     for name in ("push_dir", "pull_dir"):
         monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))
@@ -86,8 +89,8 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
     kinds = [entry[:2] for entry in fake.log]
     assert kinds.index(("push", "/sandbox/holdouts")) > kinds.index(("delete", "airlock-build"))
     assert [e for e in fake.log if e[0] in ("create", "delete")] == [
-        ("create", "airlock-build", "validator.yaml", []), ("delete", "airlock-build"),
-        ("create", "airlock-test", "validator.yaml", []), ("delete", "airlock-test"),
+        ("create", "airlock-build", "validator.yaml", [], []), ("delete", "airlock-build"),
+        ("create", "airlock-test", "validator.yaml", [], []), ("delete", "airlock-test"),
     ]
     assert ("pull", "/sandbox/src/out") in fake.log and ("pull", "/sandbox/results") in fake.log
     assert (tmp_path / "result" / "scorecard.json").is_file()
@@ -220,7 +223,9 @@ def make_git_repo(path: Path, secret: bytes, *, pack: bool) -> Path:
 def test_a_worker_gets_the_repo_and_spec_and_only_the_repo_comes_back(fake, tmp_path):
     result = worker(tmp_path)
     assert result.exit_code == 0
-    assert fake.log[0] == ("create", "airlock-worker", "worker.yaml", ["CLAUDE_CODE_OAUTH_TOKEN"])
+    # The token goes to the provider; the sandbox is given the provider and no secret of its own.
+    assert fake.log[0] == ("provider", "airlock-model", "airlock-model.json", {"CLAUDE_CODE_OAUTH_TOKEN": "tok-12345"})
+    assert fake.log[1] == ("create", "airlock-worker", "worker.yaml", [], ["airlock-model"])
     assert [e[1] for e in fake.log if e[0] == "push"] == ["/sandbox/repo", "/sandbox/spec"]
     assert [e[1] for e in fake.log if e[0] == "pull"] == ["/sandbox/repo"]
     run = next(e[1] for e in fake.log if e[0] == "exec")
@@ -346,3 +351,8 @@ def test_a_missing_scorecard_reports_what_the_harness_said(fake, tmp_path):
     fake.stderr = b"noise\ngenerator generators/x: exit status 127\n"
     with pytest.raises(SandboxError, match="generator generators/x: exit status 127"):
         validate(tmp_path)
+
+
+def test_a_worker_with_no_token_gets_no_provider(fake, tmp_path):
+    worker(tmp_path, token_file=None)
+    assert fake.log[0] == ("create", "airlock-worker", "worker.yaml", [], [])

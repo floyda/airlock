@@ -154,19 +154,24 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
            token_file: Path | None = paths.TOKEN_FILE, timeout: int = 3600) -> WorkerResult:
     """Run a command in a worker sandbox holding one repo and its spec.
 
-    The repo is pulled into a temporary folder, scanned, and moved into out only when the
-    token appears nowhere in it. Output is redacted in memory before anything is written.
+    The token is handed to a provider and never enters the sandbox, which sees a placeholder.
+    As a backstop, the repo is pulled into a temporary folder, scanned, and moved into out only
+    when the token appears nowhere in it. Output is redacted in memory before anything is written.
     If anything fails, out is left without the repo or the output files.
     """
     token = token_file.read_text().strip() if token_file is not None and token_file.is_file() else ""
-    env = {paths.TOKEN_ENV: token} if token else {}
     if (out / "repo").exists():
         raise ValueError(f"{out / 'repo'} already exists; give an empty output folder")
     out.mkdir(parents=True, exist_ok=True)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "repo"
-            with openshell.sandbox("airlock-worker", image=image, policy=paths.POLICIES / "worker.yaml", env=env) as sb:
+            # The provider holds the token; the sandbox gets a placeholder. Without a token there is no way out at all.
+            providers = [paths.PROVIDER] if token else []
+            if token:
+                openshell.provider(paths.PROVIDER, profile=paths.PROFILE, credential={paths.TOKEN_ENV: token})
+            with openshell.sandbox("airlock-worker", image=image, policy=paths.POLICIES / "worker.yaml",
+                                   providers=providers) as sb:
                 transfer.push_dir(sb, repo, "/sandbox/repo")
                 transfer.push_dir(sb, spec, "/sandbox/spec")
                 proc = openshell.exec(sb, ["sh", "-c", WORKER, "sh", *command], timeout=timeout)

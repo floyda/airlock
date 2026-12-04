@@ -1,12 +1,14 @@
 """A thin wrapper over the `openshell` command."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -54,10 +56,53 @@ def _is_ready(name: str) -> bool:
     return False
 
 
-def _create(name: str, image: str, policy: Path, env: dict[str, str]) -> None:
+def _says(current: object, wanted: object) -> bool:
+    """Whether current holds everything wanted does. The gateway adds members of its own; those are ignored."""
+    if isinstance(wanted, dict):
+        return isinstance(current, dict) and all(key in current and _says(current[key], value) for key, value in wanted.items())
+    if isinstance(wanted, list):
+        return isinstance(current, list) and len(current) == len(wanted) and all(map(_says, current, wanted))
+    return current == wanted
+
+
+def _sync_profile(profile: Path) -> str:
+    """The gateway's copy of the profile says what the file says. Returns the profile's id."""
+    wanted = json.loads(profile.read_text())
+    kind = wanted["id"]
+    exported = _openshell("profile", "export", kind, "-o", "json")
+    if exported.returncode != 0:
+        _checked("profile", "import", "-f", str(profile))
+        return kind
+    current = json.loads(exported.stdout)
+    if not _says(current, wanted):
+        # An update is accepted only at the version the gateway holds now.
+        with tempfile.TemporaryDirectory() as tmp:
+            upload = Path(tmp) / profile.name
+            upload.write_text(json.dumps(wanted | {"resource_version": current["resource_version"]}))
+            _checked("profile", "update", "--file", str(upload), kind)
+    return kind
+
+
+def provider(name: str, *, profile: Path, credential: dict[str, str]) -> None:
+    """A provider of this name exists, follows the profile file, and holds this credential.
+
+    The credential's value travels in the environment, never on the command line. The gateway
+    keeps it, encrypted, until the provider is deleted.
+    """
+    kind = _sync_profile(profile)
+    exists = _openshell("provider", "get", name).returncode == 0
+    args = ["provider", "update", name] if exists else ["provider", "create", "--name", name, "--type", kind]
+    for key in credential:
+        args += ["--credential", key]
+    _checked(*args, env=credential)
+
+
+def _create(name: str, image: str, policy: Path, env: dict[str, str], providers: Sequence[str]) -> None:
     args = ["sandbox", "create", "--name", name, "--from", image, "--policy", str(policy), "--detach", "--no-tty"]
     for key in env:
         args += ["--env-from", key]
+    for each in providers:
+        args += ["--provider", each]
     _checked(*args, "--", "sleep", "infinity", timeout=600, env=env)
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
@@ -80,14 +125,15 @@ def delete(name: str) -> None:
 
 
 @contextmanager
-def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None = None) -> Iterator[str]:
+def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None = None,
+            providers: Sequence[str] = ()) -> Iterator[str]:
     """A fresh sandbox that stays up until the block ends, then is deleted whatever happened."""
     # OpenShell refuses names longer than 19 characters, so the prefix must leave room for "-" and four hex digits.
     name = f"{prefix}-{uuid.uuid4().hex[:4]}"
     if len(name) > 19:
         raise ValueError(f"sandbox name {name!r} is longer than OpenShell's 19-character limit")
     try:
-        _create(name, image, policy, env or {})
+        _create(name, image, policy, env or {}, providers)
         yield name
     finally:
         delete(name)

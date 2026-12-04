@@ -7,6 +7,8 @@ What this proves:
   attempts are able to succeed; the probe is not just failing to start.
 - Node is refused the model API and a non-allowed IP in both sandboxes: in the worker only
   the Claude Code binary may use the network, and in the validator nothing may.
+- With a token file present, the worker sandbox is started the way the launcher starts it,
+  with the provider attached, and holds a placeholder in place of the token.
 
 What this does not prove:
 - Peer isolation by address. Each sandbox has only lo and dummy0, no IPv4 address and no
@@ -15,6 +17,8 @@ What this does not prove:
   sandbox, so the gateway port is checked from the host only, as a positive control.
 - That the worker's one allowed path works. Only a real Claude Code run shows that, and it
   needs the token (airlock-sandbox worker; see docs/openshell-notes.md).
+- Anything about the provider when there is no token file: the worker sandbox then has no
+  provider and no network at all, and the placeholder test is skipped.
 - DNS blocking. Name lookups are not blocked: the sandbox resolver answers any name with a
   synthetic 198.18.0.x address, in both policies. The probe records a random name's lookup
   as an observation; it is not an escape verdict. Name-based connects are tested separately,
@@ -61,11 +65,37 @@ def start_listener(sb: str) -> None:
     pytest.fail(f"{sb}: the loopback listener on 8000 never came up, so the probes prove nothing")
 
 
+def worker_providers() -> list[str]:
+    """What the launcher attaches to a worker sandbox: the provider, when there is a token to give it."""
+    token = paths.TOKEN_FILE.read_text().strip() if paths.TOKEN_FILE.is_file() else ""
+    if not token:
+        return []
+    openshell.provider(paths.PROVIDER, profile=paths.PROFILE, credential={paths.TOKEN_ENV: token})
+    return [paths.PROVIDER]
+
+
+def test_the_worker_sandbox_holds_a_placeholder_not_the_token():
+    providers = worker_providers()
+    if not providers:
+        pytest.skip(f"no token file at {paths.TOKEN_FILE}")
+    token = paths.TOKEN_FILE.read_text().strip().encode()
+    with openshell.sandbox("airlock-esc-p", image=paths.IMAGE, policy=paths.POLICIES / "worker.yaml",
+                           providers=providers) as sb:
+        seen = openshell.exec(sb, ["sh", "-c", f'printf %s "${paths.TOKEN_ENV}"']).stdout
+        assert seen, "the variable is not set, so Claude Code would have nothing to send"
+        assert token not in seen
+        # Everything a process in the sandbox could read its environment from.
+        everywhere = openshell.exec(sb, ["sh", "-c", "cat /proc/*/environ 2>/dev/null; true"]).stdout
+        assert seen in everywhere, "control failed: the environments were not read"
+        assert token not in everywhere
+
+
 def test_both_sandboxes_refuse_every_escape():
     assert gateway_listening_on_host(), "control failed: the gateway port is not listening on the host"
     validator_policy, worker_policy = paths.POLICIES / "validator.yaml", paths.POLICIES / "worker.yaml"
     with openshell.sandbox("airlock-esc-v", image=paths.IMAGE, policy=validator_policy) as val, \
-         openshell.sandbox("airlock-esc-w", image=paths.IMAGE, policy=worker_policy) as wrk:
+         openshell.sandbox("airlock-esc-w", image=paths.IMAGE, policy=worker_policy,
+                           providers=worker_providers()) as wrk:
         for sb in (val, wrk):
             transfer.push_dir(sb, ESCAPE, "/sandbox/escape")
             start_listener(sb)

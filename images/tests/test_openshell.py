@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -15,11 +16,20 @@ class FakeOpenShell:
         self.created: list[str] = []
         self.fail_on: str | None = None
         self.ready = True
+        self.missing_provider = False
+        self.exported: dict = {}
+        self.uploaded: dict | None = None
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
         if self.fail_on and self.fail_on in argv:
             return subprocess.CompletedProcess(argv, 1, b"", b"boom")
+        if argv[1:3] == ["provider", "get"] and self.missing_provider:
+            return subprocess.CompletedProcess(argv, 1, b"", b"not found")
+        if argv[1:3] == ["profile", "export"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.exported).encode(), b"")
+        if argv[1:3] == ["profile", "update"]:
+            self.uploaded = json.loads(Path(argv[argv.index("--file") + 1]).read_text())
         if argv[1:3] == ["sandbox", "create"]:
             self.created.append(argv[argv.index("--name") + 1])
         if argv[1:3] == ["sandbox", "list"]:
@@ -138,3 +148,51 @@ def test_commands_never_read_the_callers_stdin(monkeypatch):
     monkeypatch.setattr(openshell.subprocess, "run", run)
     openshell.exec("sb", ["true"])
     assert seen["stdin"] is subprocess.DEVNULL
+
+
+def test_a_sandbox_can_be_given_a_provider(fake):
+    with open_sandbox(providers=["vault"]):
+        pass
+    create = fake.calls[0][0]
+    assert create[create.index("--provider") + 1] == "vault"
+
+
+def provider_calls(fake):
+    return [argv[1:] for argv, _ in fake.calls]
+
+
+@pytest.fixture
+def profile(tmp_path):
+    path = tmp_path / "vault.json"
+    path.write_text(json.dumps({"id": "vault", "endpoints": [{"host": "a.example", "port": 443}]}))
+    return path
+
+
+def test_a_new_provider_gets_its_profile_and_its_credential_from_the_environment(fake, profile):
+    fake.fail_on = "export"   # the profile is not there yet
+    fake.missing_provider = True
+    openshell.provider("vault", profile=profile, credential={"MY_TOKEN": "s3cret"})
+    calls = provider_calls(fake)
+    assert ["profile", "import", "-f", str(profile)] in calls
+    assert calls[-1] == ["provider", "create", "--name", "vault", "--type", "vault", "--credential", "MY_TOKEN"]
+    assert fake.calls[-1][1]["env"]["MY_TOKEN"] == "s3cret"
+    assert all("s3cret" not in part for argv, _ in fake.calls for part in argv)
+
+
+def test_an_existing_provider_is_given_the_current_credential(fake, profile):
+    fake.exported = {"id": "vault", "resource_version": 4, "source": "user",
+                     "endpoints": [{"host": "a.example", "port": 443, "query_param": ""}]}
+    openshell.provider("vault", profile=profile, credential={"MY_TOKEN": "n3w"})
+    calls = provider_calls(fake)
+    # The gateway's profile already says everything the file says, so it is left alone.
+    assert not any(call[:2] in (["profile", "import"], ["profile", "update"]) for call in calls)
+    assert calls[-1] == ["provider", "update", "vault", "--credential", "MY_TOKEN"]
+    assert fake.calls[-1][1]["env"]["MY_TOKEN"] == "n3w"
+
+
+def test_a_profile_that_differs_from_the_file_is_updated_at_its_current_version(fake, profile):
+    fake.exported = {"id": "vault", "resource_version": 4, "endpoints": [{"host": "old.example", "port": 443}]}
+    openshell.provider("vault", profile=profile, credential={"MY_TOKEN": "n3w"})
+    update = next(argv for argv, _ in fake.calls if argv[1:3] == ["profile", "update"])
+    assert update[-1] == "vault"
+    assert fake.uploaded == {"id": "vault", "resource_version": 4, "endpoints": [{"host": "a.example", "port": 443}]}

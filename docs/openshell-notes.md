@@ -54,7 +54,7 @@ The policy has to name three paths beyond the obvious folders. Without `/dev/nul
 
 Claude Code 2.1.314 runs headless in a worker sandbox with the subscription token.
 
-- The only host it needs is `api.anthropic.com:443`, with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` set. No other host was added.
+- The only host it needs is `api.anthropic.com:443`. No other host was added. The first check set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; the launcher does not, and Claude Code runs without it.
 - Claude Code is a native program, not a node script. The policy must name `/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe`; a policy naming `/usr/local/bin/node` lets nothing through.
 - Command: `claude -p "<prompt>" --output-format json --dangerously-skip-permissions --max-turns N </dev/null`, with `HOME=/tmp/home` and the working folder `/sandbox`. Without `</dev/null` it waits on stdin.
 - The JSON result has `total_cost_usd` (about $0.02 for a one-word reply on a first run), `num_turns`, `usage` and `modelUsage`.
@@ -68,48 +68,27 @@ Other things found while building the launcher:
 - Sandbox DNS answers every name with a made-up `198.18.0.x` address, so a successful lookup proves nothing about reachability.
 - The first start from a new image takes about 30 seconds; later starts about 2 seconds.
 
-## Hiding the token with a provider
+## The token stays outside the sandbox
 
-It works. With a provider, the sandbox never holds the real token: the environment variable holds a placeholder (`openshell:resolve:env:v…_CLAUDE_CODE_OAUTH_TOKEN`) and the proxy swaps in the real value on requests to the model API.
+The launcher gives a worker sandbox an OpenShell **provider** in place of the token. The sandbox's `CLAUDE_CODE_OAUTH_TOKEN` holds a placeholder (`openshell:resolve:env:v…`), and the proxy swaps in the real token on requests to the model API.
 
-No provider profiles ship with OpenShell 0.1.11, so one has to be imported:
+How it is set up, on every `airlock-sandbox worker` run that has a token file:
 
-```yaml
-id: model-token
-display_name: Model API token
-description: Subscription token for the model API, added by the proxy.
-category: other
-credentials:
-  - name: CLAUDE_CODE_OAUTH_TOKEN
-    description: OAuth token
-    env_vars: [CLAUDE_CODE_OAUTH_TOKEN]
-    required: true
-    auth_style: bearer
-    header_name: Authorization
-endpoints:
-  - host: api.anthropic.com
-    port: 443
-    protocol: rest
-    access: full
-binaries:
-  - /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe
-```
+- The profile is `images/providers/airlock-model.json`. No profiles ship with OpenShell 0.1.11. The launcher imports it if the gateway does not have it, and updates the gateway's copy when it says something different from the file. An update must carry the `resource_version` the gateway holds now, which is why the launcher exports the profile first; the file is JSON so the two can be compared without a YAML library.
+- The provider `airlock-model` is created, or given the token file's current value. The value travels in the environment of the `openshell` command, never on its command line.
+- The sandbox is started with `--provider airlock-model`. With no token file there is no provider, and the sandbox has no way out at all.
 
-```bash
-openshell profile lint -f model-token.yaml
-openshell profile import -f model-token.yaml
-CLAUDE_CODE_OAUTH_TOKEN="$(cat ~/.config/airlock/claude-token)" \
-  openshell provider create --name model-token --type model-token --credential CLAUDE_CODE_OAUTH_TOKEN
-openshell sandbox create --name NAME --from airlock-base:dev --policy images/policies/validator.yaml \
-  --provider model-token --env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 --detach --no-tty -- sleep infinity
-```
+What was checked:
 
-What was seen:
+- The real token is not in the environment of any process in the sandbox (`images/tests/test_sandbox_escape.py`).
+- The provider brings the network rule for `api.anthropic.com:443`. A policy file that lists the same host is refused as a conflict, so `worker.yaml` has no network section.
+- Only Claude Code gets through: `curl` and `node` are refused the model API, and every other host is refused to everything.
+- The endpoint's enforcement is set to `enforce`. The other value, `audit`, is the default; the difference was not explored, since nothing is allowed beyond the one host.
+- A longer real run works through the proxy: 21 turns, 157 seconds, writing and running tests in the toy repo.
+- On the host, the gateway keeps the token encrypted in `~/.local/state/openshell/gateway/openshell.db`, with the key in `credentials/key-encryption-key.bin` beside it. Both are mode 600. No plain, base64 or hex copy of the token was found there. This protects it about as well as the token file does: the same user can read both.
 
-- Claude Code replied normally; the real token was not in the environment of any process in the sandbox, nor in any file under `/tmp`, `/sandbox`, `/etc` or `/run`.
-- The provider brings its own network rule. A policy that also lists `api.anthropic.com:443` is refused as a conflict, so the policy file must have no network section (the validator policy was used).
-- `curl` to the model API from the same sandbox was refused, and so was `example.com`: only the named program gets through.
-- The provider keeps the token in the gateway's store until it is deleted. The provider and profile made for this check were deleted afterwards.
-- Not checked: the profile's endpoint shows "Enforcement: audit (default)"; what that means for requests outside `access: full` was not explored.
+What it does not do: stop a worker spending the subscription. A worker can still run Claude Code for as long as its sandbox lives.
 
-Piece 2 still uses `--env-from`. Moving the launcher to a provider is a piece 3 decision; it would remove the need for most of the token scanning.
+To remove the token from the gateway: `openshell provider delete airlock-model`.
+
+The redaction of worker output and the scan of the returned repo are kept as a backstop.

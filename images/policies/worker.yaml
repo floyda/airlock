@@ -1,4 +1,6 @@
-# Worker sandbox: may reach the model API and nothing else.
+# Worker sandbox: no network of its own. The one path out, to the model API, comes with the
+# provider the launcher attaches (images/providers/airlock-model.json), which also keeps the
+# token outside the sandbox. A rule for the same host here would conflict with the provider's.
 version: 1
 filesystem_policy:
   include_workdir: true
@@ -6,11 +8,3 @@ filesystem_policy:
   read_write: [/tmp, /dev/null]
 landlock:
   compatibility: hard_requirement
-network_policies:
-  model_api:
-    endpoints:
-      - host: api.anthropic.com
-        port: 443
-        protocol: tcp
-    binaries:
-      - path: /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe
