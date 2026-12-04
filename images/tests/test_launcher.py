@@ -1,0 +1,333 @@
+import io
+import os
+import shutil
+import subprocess
+import tarfile
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from airlock_sandbox import launcher, openshell
+from airlock_sandbox.openshell import SandboxError, SandboxTimeout
+
+REAL_PULL = launcher.transfer.pull_dir
+
+
+class FakeSandboxes:
+    """Stands in for the openshell and transfer modules; keeps a log of what happened."""
+
+    def __init__(self):
+        self.log: list[tuple] = []
+        self.alive: set[str] = set()
+        self.codes: dict[str, int] = {}      # text found in a command -> exit status
+        self.stdout = b"out"
+        self.stderr = b"err"
+        self.results: dict[str, bytes] = {"scorecard.json": b'{"schema_version": 1}'}  # what the test stage leaves
+        self.timeout_on: str | None = None   # text in a command that makes it time out
+        self.raise_on_exec = False
+        self.raise_on_pull: BaseException | None = None
+        self.repo_tree: Path | None = None   # copied out of the sandbox as /sandbox/repo
+
+    @contextmanager
+    def sandbox(self, prefix, *, image, policy, env=None):
+        name = f"{prefix}-{len(self.log)}"
+        self.log.append(("create", prefix, Path(policy).name, sorted(env or {})))
+        self.alive.add(name)
+        try:
+            yield name
+        finally:
+            self.alive.discard(name)
+            self.log.append(("delete", prefix))
+
+    def exec(self, name, argv, *, timeout=600):
+        if self.raise_on_exec:
+            raise SandboxError("lost contact")
+        text = " ".join(argv)
+        self.log.append(("exec", text))
+        if self.timeout_on and self.timeout_on in text:
+            raise SandboxTimeout("timed out", stdout=b"partial", stderr=b"")
+        code = next((c for key, c in self.codes.items() if key in text), 0)
+        return subprocess.CompletedProcess(argv, code, self.stdout, self.stderr)
+
+    def push_dir(self, name, local, dest):
+        self.log.append(("push", dest))
+
+    def pull_dir(self, name, remote, local):
+        self.log.append(("pull", remote))
+        if self.raise_on_pull is not None:
+            raise self.raise_on_pull
+        local.mkdir(parents=True, exist_ok=True)
+        if remote == "/sandbox/results":
+            for name, data in self.results.items():
+                (local / name).write_bytes(data)
+        if remote == "/sandbox/repo" and self.repo_tree is not None:
+            shutil.copytree(self.repo_tree, local, symlinks=True, dirs_exist_ok=True)
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    fake = FakeSandboxes()
+    for name in ("sandbox", "exec"):
+        monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
+    for name in ("push_dir", "pull_dir"):
+        monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))
+    return fake
+
+
+def validate(tmp_path, **over):
+    args = dict(source=tmp_path / "src", build_cmd="sh build.sh", built_dir="out",
+                holdouts=tmp_path / "holdouts", out=tmp_path / "result")
+    return launcher.validate(**(args | over))
+
+
+def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, tmp_path):
+    assert validate(tmp_path) == 0
+    kinds = [entry[:2] for entry in fake.log]
+    assert kinds.index(("push", "/sandbox/holdouts")) > kinds.index(("delete", "airlock-build"))
+    assert [e for e in fake.log if e[0] in ("create", "delete")] == [
+        ("create", "airlock-build", "validator.yaml", []), ("delete", "airlock-build"),
+        ("create", "airlock-test", "validator.yaml", []), ("delete", "airlock-test"),
+    ]
+    assert ("pull", "/sandbox/src/out") in fake.log and ("pull", "/sandbox/results") in fake.log
+    assert (tmp_path / "result" / "scorecard.json").is_file()
+    assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
+    assert fake.alive == set()
+
+
+def test_the_harness_exit_status_is_returned(fake, tmp_path):
+    fake.codes = {"airlock-harness run": 1}
+    assert validate(tmp_path) == 1
+
+
+def test_a_failed_build_never_reaches_the_test_stage(fake, tmp_path):
+    fake.codes = {"sh build.sh": 2}
+    with pytest.raises(launcher.BuildFailed, match="exit status 2"):
+        validate(tmp_path)
+    assert not any(entry[:2] == ("create", "airlock-test") for entry in fake.log)
+    assert (tmp_path / "result" / "build.log").is_file()
+    assert fake.alive == set()
+
+
+def test_a_missing_scorecard_is_a_sandbox_error_not_a_verdict(fake, tmp_path):
+    fake.results = {}
+    with pytest.raises(SandboxError, match="no scorecard"):
+        validate(tmp_path)
+
+
+def test_a_build_that_times_out_is_a_build_failure_with_its_partial_output(fake, tmp_path):
+    fake.timeout_on = "sh build.sh"
+    with pytest.raises(launcher.BuildFailed, match="timed out"):
+        validate(tmp_path)
+    log = (tmp_path / "result" / "build.log").read_bytes()
+    assert log.startswith(b"partial") and b"timed out" in log
+    assert fake.alive == set()
+
+
+def test_a_build_that_leaves_no_built_folder_is_a_build_failure(fake, tmp_path):
+    fake.codes = {"test -d": 1}
+    with pytest.raises(launcher.BuildFailed, match="no folder"):
+        validate(tmp_path)
+    assert (tmp_path / "result" / "build.log").is_file()
+    assert not any(entry[:2] == ("create", "airlock-test") for entry in fake.log)
+
+
+def test_only_the_result_files_come_back_from_the_test_stage(fake, tmp_path):
+    fake.results = {"scorecard.json": b"{}", "build.log": b"forged", "junk.txt": b"x"}
+    assert validate(tmp_path) == 0
+    assert sorted(p.name for p in (tmp_path / "result").iterdir()) == ["build.log", "scorecard.json"]
+    assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
+
+
+@pytest.mark.parametrize("payload", [b"not json", b"[1, 2]"], ids=["not-json", "not-an-object"])
+def test_a_result_that_is_not_a_json_object_is_a_sandbox_error(fake, tmp_path, payload):
+    fake.results = {"scorecard.json": payload}
+    with pytest.raises(SandboxError, match="scorecard.json"):
+        validate(tmp_path)
+    assert not (tmp_path / "result" / "scorecard.json").exists()
+
+
+def test_stale_results_are_removed_before_a_new_validation(fake, tmp_path):
+    out = tmp_path / "result"
+    out.mkdir()
+    for name in ("scorecard.json", "mutants.json", "build.log"):
+        (out / name).write_bytes(b"old")
+    fake.codes = {"sh build.sh": 2}
+    with pytest.raises(launcher.BuildFailed):
+        validate(tmp_path, mutants=True)
+    assert not (out / "scorecard.json").exists() and not (out / "mutants.json").exists()
+    assert (out / "build.log").read_bytes() == b"outerr"
+
+
+def test_the_label_is_one_argument_in_the_equals_form(fake, tmp_path):
+    validate(tmp_path, label="--evil")
+    harness = next(e[1] for e in fake.log if e[0] == "exec" and "airlock-harness run" in e[1])
+    assert "--build-label=--evil" in harness.split(" ")
+
+
+def test_mutants_run_in_the_test_stage_and_the_worse_status_wins(fake, tmp_path):
+    fake.codes = {"airlock-harness mutants": 1}
+    fake.results["mutants.json"] = b"{}"
+    assert validate(tmp_path, mutants=True) == 1
+    assert (tmp_path / "result" / "mutants.json").is_file()
+    assert any(e[0] == "exec" and "airlock-harness mutants" in e[1] and "/sandbox/out/mutants.json" in e[1] for e in fake.log)
+
+
+@pytest.mark.parametrize("built_dir", ["../x", "/abs", "a/../../b", ""])
+def test_the_built_folder_must_be_inside_the_source(fake, tmp_path, built_dir):
+    with pytest.raises(ValueError):
+        validate(tmp_path, built_dir=built_dir)
+    assert fake.log == []
+
+
+def worker(tmp_path, **over):
+    token = tmp_path / "token"
+    token.write_text("tok-12345\n")
+    args = dict(repo=tmp_path / "repo", spec=tmp_path / "spec", command=["agent", "--go"],
+                out=tmp_path / "result", token_file=token)
+    return launcher.worker(**(args | over))
+
+
+def make_tree(path: Path, files: dict[str, bytes]) -> Path:
+    for rel, data in files.items():
+        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (path / rel).write_bytes(data)
+    return path
+
+
+def make_git_repo(path: Path, secret: bytes, *, pack: bool) -> Path:
+    """A repo whose first commit holds the secret and whose working tree no longer does."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(path),
+           "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(path), *args], check=True, env=env, capture_output=True)
+
+    path.mkdir(parents=True)
+    git("init", "-q")
+    (path / "notes.txt").write_bytes(secret)
+    git("add", "notes.txt")
+    git("commit", "-q", "-m", "first")
+    (path / "notes.txt").write_bytes(b"clean now")
+    git("add", "notes.txt")
+    git("commit", "-q", "-m", "second")
+    if pack:
+        git("gc", "-q", "--prune=now")
+    return path
+
+
+def test_a_worker_gets_the_repo_and_spec_and_only_the_repo_comes_back(fake, tmp_path):
+    result = worker(tmp_path)
+    assert result.exit_code == 0
+    assert fake.log[0] == ("create", "airlock-worker", "worker.yaml", ["CLAUDE_CODE_OAUTH_TOKEN"])
+    assert [e[1] for e in fake.log if e[0] == "push"] == ["/sandbox/repo", "/sandbox/spec"]
+    assert [e[1] for e in fake.log if e[0] == "pull"] == ["/sandbox/repo"]
+    run = next(e[1] for e in fake.log if e[0] == "exec")
+    assert "cd /sandbox/repo" in run and run.endswith("agent --go")
+    assert fake.log[-1] == ("delete", "airlock-worker")
+
+
+def test_a_clean_repo_is_delivered(fake, tmp_path):
+    fake.repo_tree = make_tree(tmp_path / "tree", {"notes.txt": b"clean"})
+    result = worker(tmp_path)
+    assert result.token_seen is False and result.withheld is None
+    assert (tmp_path / "result" / "repo" / "notes.txt").read_bytes() == b"clean"
+
+
+def test_output_is_redacted_before_anything_is_written(fake, tmp_path):
+    fake.stdout = b"my token is tok-12345, honest"
+    fake.stderr = b"tok-12345"
+    result = worker(tmp_path)
+    assert result.token_seen is True
+    assert (tmp_path / "result" / "stdout.txt").read_bytes() == b"my token is <redacted>, honest"
+    assert (tmp_path / "result" / "stderr.txt").read_bytes() == b"<redacted>"
+
+
+def test_no_token_file_means_no_token(fake, tmp_path):
+    result = worker(tmp_path, token_file=tmp_path / "absent")
+    assert fake.log[0][3] == [] and result.token_seen is False
+
+
+def test_the_worker_sandbox_is_deleted_when_the_run_breaks(fake, tmp_path):
+    fake.raise_on_exec = True
+    with pytest.raises(SandboxError):
+        worker(tmp_path)
+    assert fake.alive == set()
+
+
+def test_a_secret_in_a_file_name_withholds_the_repo(fake, tmp_path):
+    fake.repo_tree = make_tree(tmp_path / "tree", {"tok-12345.txt": b"x"})
+    result = worker(tmp_path)
+    assert result.token_seen is True and "path name" in result.withheld
+    assert not (tmp_path / "result" / "repo").exists()
+
+
+def test_a_secret_in_file_contents_withholds_the_repo_without_editing_it(fake, tmp_path):
+    fake.repo_tree = make_tree(tmp_path / "tree", {"notes.txt": b"token tok-12345"})
+    result = worker(tmp_path)
+    assert result.token_seen is True and "contents" in result.withheld
+    assert not (tmp_path / "result" / "repo").exists()
+
+
+def test_a_secret_in_a_symlink_target_withholds_the_repo(fake, tmp_path):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "link").symlink_to("tok-12345")
+    fake.repo_tree = tree
+    result = worker(tmp_path)
+    assert result.token_seen is True and "symlink" in result.withheld
+    assert not (tmp_path / "result" / "repo").exists()
+
+
+@pytest.mark.parametrize("pack", [False, True], ids=["loose-objects", "packed-objects"])
+def test_a_secret_only_in_git_history_withholds_the_repo(fake, tmp_path, pack):
+    fake.repo_tree = make_git_repo(tmp_path / "tree", b"history has tok-12345", pack=pack)
+    assert b"tok-12345" not in (fake.repo_tree / "notes.txt").read_bytes()
+    result = worker(tmp_path)
+    assert result.token_seen is True and "git object" in result.withheld
+    assert not (tmp_path / "result" / "repo").exists()
+
+
+@pytest.mark.parametrize("error", [
+    SandboxError("lost contact"),
+    tarfile.FilterError(tarfile.TarInfo("x")),
+    KeyboardInterrupt(),
+], ids=["sandbox-error", "tar-filter", "interrupt"])
+def test_a_failed_pull_leaves_nothing_unredacted_in_out(fake, tmp_path, error):
+    fake.stdout = b"tok-12345"
+    fake.raise_on_pull = error
+    with pytest.raises(type(error)):
+        worker(tmp_path)
+    leftovers = [p for p in (tmp_path / "result").rglob("*") if p.is_file()]
+    assert all(b"tok-12345" not in p.read_bytes() for p in leftovers)
+    assert not (tmp_path / "result" / "repo").exists()
+
+
+def test_an_absolute_symlink_in_the_pulled_archive_leaves_nothing_unredacted(fake, tmp_path, monkeypatch):
+    archive = tmp_path / "evil.tar"
+    with tarfile.open(archive, "w") as tar:
+        link = tarfile.TarInfo("link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc/passwd"
+        tar.addfile(link)
+        payload = b"tok-12345"
+        data = tarfile.TarInfo("notes.txt")
+        data.size = len(payload)
+        tar.addfile(data, io.BytesIO(payload))
+
+    monkeypatch.setattr(launcher.openshell, "download", lambda name, remote, local: shutil.copy(archive, local))
+    monkeypatch.setattr(launcher.transfer, "pull_dir", REAL_PULL)
+    fake.stdout = b"tok-12345"
+    with pytest.raises(SandboxError):
+        worker(tmp_path)
+    leftovers = [p for p in (tmp_path / "result").rglob("*") if p.is_file()]
+    assert all(b"tok-12345" not in p.read_bytes() for p in leftovers)
+    assert not (tmp_path / "result" / "repo").exists()
+
+
+def test_a_repo_folder_already_in_out_is_refused(fake, tmp_path):
+    (tmp_path / "result" / "repo").mkdir(parents=True)
+    with pytest.raises(ValueError, match="already exists"):
+        worker(tmp_path)
+    assert fake.log == []
