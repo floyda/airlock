@@ -66,7 +66,10 @@ def delete(name: str) -> None:
 @contextmanager
 def sandbox(prefix: str, *, image: Path, policy: Path, env: dict[str, str] | None = None) -> Iterator[str]:
     """A fresh sandbox that stays up until the block ends, then is deleted whatever happened."""
-    name = f"{prefix}-{uuid.uuid4().hex[:8]}"
+    # OpenShell refuses names longer than 19 characters, so the prefix must leave room for "-" and four hex digits.
+    name = f"{prefix}-{uuid.uuid4().hex[:4]}"
+    if len(name) > 19:
+        raise ValueError(f"sandbox name {name!r} is longer than OpenShell's 19-character limit")
     try:
         _create(name, image, policy, env or {})
         yield name
