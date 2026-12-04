@@ -14,6 +14,15 @@ class SandboxError(RuntimeError):
     """A sandbox could not be created, reached or copied from."""
 
 
+class SandboxTimeout(SandboxError):
+    """An openshell command ran past its time limit. The output produced so far is kept."""
+
+    def __init__(self, message: str, stdout: bytes = b"", stderr: bytes = b"") -> None:
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
+
+
 def _openshell(*args: str, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(
@@ -22,8 +31,10 @@ def _openshell(*args: str, timeout: int = 300, env: dict[str, str] | None = None
         )
     except FileNotFoundError:
         raise SandboxError("openshell is not installed") from None
-    except subprocess.TimeoutExpired:
-        raise SandboxError(f"openshell {' '.join(args[:2])} did not finish in {timeout}s") from None
+    except subprocess.TimeoutExpired as exc:
+        raise SandboxTimeout(
+            f"openshell {' '.join(args[:2])} did not finish in {timeout}s", exc.stdout or b"", exc.stderr or b"",
+        ) from None
 
 
 def _checked(*args: str, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:

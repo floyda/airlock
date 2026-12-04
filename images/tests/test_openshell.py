@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from airlock_sandbox import openshell
-from airlock_sandbox.openshell import SandboxError
+from airlock_sandbox.openshell import SandboxError, SandboxTimeout
 
 
 class FakeOpenShell:
@@ -108,3 +108,12 @@ def test_a_missing_openshell_is_a_sandbox_error(monkeypatch):
     monkeypatch.setattr(openshell.subprocess, "run", missing)
     with pytest.raises(SandboxError, match="not installed"):
         openshell.exec("sb", ["true"])
+
+
+def test_a_timed_out_command_keeps_its_partial_output(monkeypatch):
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired("openshell", 5, output=b"partial", stderr=b"e")
+    monkeypatch.setattr(openshell.subprocess, "run", slow)
+    with pytest.raises(SandboxTimeout) as caught:
+        openshell.exec("sb", ["sleep", "9"])
+    assert caught.value.stdout == b"partial" and caught.value.stderr == b"e"

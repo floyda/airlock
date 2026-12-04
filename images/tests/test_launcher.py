@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from airlock_sandbox import launcher
-from airlock_sandbox.openshell import SandboxError
+from airlock_sandbox import launcher, openshell
+from airlock_sandbox.openshell import SandboxError, SandboxTimeout
 
 REAL_PULL = launcher.transfer.pull_dir
 
@@ -23,7 +23,8 @@ class FakeSandboxes:
         self.codes: dict[str, int] = {}      # text found in a command -> exit status
         self.stdout = b"out"
         self.stderr = b"err"
-        self.scorecard = True
+        self.results: dict[str, bytes] = {"scorecard.json": b'{"schema_version": 1}'}  # what the test stage leaves
+        self.timeout_on: str | None = None   # text in a command that makes it time out
         self.raise_on_exec = False
         self.raise_on_pull: BaseException | None = None
         self.repo_tree: Path | None = None   # copied out of the sandbox as /sandbox/repo
@@ -44,6 +45,8 @@ class FakeSandboxes:
             raise SandboxError("lost contact")
         text = " ".join(argv)
         self.log.append(("exec", text))
+        if self.timeout_on and self.timeout_on in text:
+            raise SandboxTimeout("timed out", stdout=b"partial", stderr=b"")
         code = next((c for key, c in self.codes.items() if key in text), 0)
         return subprocess.CompletedProcess(argv, code, self.stdout, self.stderr)
 
@@ -55,8 +58,9 @@ class FakeSandboxes:
         if self.raise_on_pull is not None:
             raise self.raise_on_pull
         local.mkdir(parents=True, exist_ok=True)
-        if remote == "/sandbox/out" and self.scorecard:
-            (local / "scorecard.json").write_text("{}")
+        if remote == "/sandbox/results":
+            for name, data in self.results.items():
+                (local / name).write_bytes(data)
         if remote == "/sandbox/repo" and self.repo_tree is not None:
             shutil.copytree(self.repo_tree, local, symlinks=True, dirs_exist_ok=True)
 
@@ -85,7 +89,8 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
         ("create", "airlock-build", "validator.yaml", []), ("delete", "airlock-build"),
         ("create", "airlock-test", "validator.yaml", []), ("delete", "airlock-test"),
     ]
-    assert ("pull", "/sandbox/src/out") in fake.log and ("pull", "/sandbox/out") in fake.log
+    assert ("pull", "/sandbox/src/out") in fake.log and ("pull", "/sandbox/results") in fake.log
+    assert (tmp_path / "result" / "scorecard.json").is_file()
     assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
     assert fake.alive == set()
 
@@ -105,14 +110,66 @@ def test_a_failed_build_never_reaches_the_test_stage(fake, tmp_path):
 
 
 def test_a_missing_scorecard_is_a_sandbox_error_not_a_verdict(fake, tmp_path):
-    fake.scorecard = False
+    fake.results = {}
     with pytest.raises(SandboxError, match="no scorecard"):
         validate(tmp_path)
 
 
+def test_a_build_that_times_out_is_a_build_failure_with_its_partial_output(fake, tmp_path):
+    fake.timeout_on = "sh build.sh"
+    with pytest.raises(launcher.BuildFailed, match="timed out"):
+        validate(tmp_path)
+    log = (tmp_path / "result" / "build.log").read_bytes()
+    assert log.startswith(b"partial") and b"timed out" in log
+    assert fake.alive == set()
+
+
+def test_a_build_that_leaves_no_built_folder_is_a_build_failure(fake, tmp_path):
+    fake.codes = {"test -d": 1}
+    with pytest.raises(launcher.BuildFailed, match="no folder"):
+        validate(tmp_path)
+    assert (tmp_path / "result" / "build.log").is_file()
+    assert not any(entry[:2] == ("create", "airlock-test") for entry in fake.log)
+
+
+def test_only_the_result_files_come_back_from_the_test_stage(fake, tmp_path):
+    fake.results = {"scorecard.json": b"{}", "build.log": b"forged", "junk.txt": b"x"}
+    assert validate(tmp_path) == 0
+    assert sorted(p.name for p in (tmp_path / "result").iterdir()) == ["build.log", "scorecard.json"]
+    assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
+
+
+@pytest.mark.parametrize("payload", [b"not json", b"[1, 2]"], ids=["not-json", "not-an-object"])
+def test_a_result_that_is_not_a_json_object_is_a_sandbox_error(fake, tmp_path, payload):
+    fake.results = {"scorecard.json": payload}
+    with pytest.raises(SandboxError, match="scorecard.json"):
+        validate(tmp_path)
+    assert not (tmp_path / "result" / "scorecard.json").exists()
+
+
+def test_stale_results_are_removed_before_a_new_validation(fake, tmp_path):
+    out = tmp_path / "result"
+    out.mkdir()
+    for name in ("scorecard.json", "mutants.json", "build.log"):
+        (out / name).write_bytes(b"old")
+    fake.codes = {"sh build.sh": 2}
+    with pytest.raises(launcher.BuildFailed):
+        validate(tmp_path, mutants=True)
+    assert not (out / "scorecard.json").exists() and not (out / "mutants.json").exists()
+    assert (out / "build.log").read_bytes() == b"outerr"
+
+
+def test_the_label_is_one_argument_in_the_equals_form(fake, tmp_path):
+    validate(tmp_path, label="--evil")
+    harness = next(e[1] for e in fake.log if e[0] == "exec" and "airlock-harness run" in e[1])
+    assert "--build-label=--evil" in harness.split(" ")
+
+
 def test_mutants_run_in_the_test_stage_and_the_worse_status_wins(fake, tmp_path):
     fake.codes = {"airlock-harness mutants": 1}
+    fake.results["mutants.json"] = b"{}"
     assert validate(tmp_path, mutants=True) == 1
+    assert (tmp_path / "result" / "mutants.json").is_file()
     assert any(e[0] == "exec" and "airlock-harness mutants" in e[1] and "/sandbox/out/mutants.json" in e[1] for e in fake.log)
 
 

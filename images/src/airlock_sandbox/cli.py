@@ -63,5 +63,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"build failed: {exc}", file=sys.stderr)
         return 3
     except SandboxError as exc:
-        print(f"sandbox error: {exc}", file=sys.stderr)
+        print(f"sandbox error: {_one_line(exc)}", file=sys.stderr)
         return 2
+    except ValueError as exc:
+        print(f"usage error: {_one_line(exc)}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # a bug or an unexpected system error: still a clean one-line failure
+        print(f"unexpected error: {type(exc).__name__}: {_one_line(exc)}", file=sys.stderr)
+        return 2
+
+
+def _one_line(exc: BaseException) -> str:
+    lines = str(exc).strip().splitlines()
+    return lines[0] if lines else type(exc).__name__

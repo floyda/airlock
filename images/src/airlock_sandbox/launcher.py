@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import json
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -14,6 +15,11 @@ from .openshell import SandboxError
 HARNESS = ["airlock-harness", "run", "--holdouts", "/sandbox/holdouts", "--build", "/sandbox/built",
            "--out", "/sandbox/out/scorecard.json"]
 MUTANTS = "airlock-harness mutants --holdouts /sandbox/holdouts --good /sandbox/built --seed {seed} > /sandbox/out/mutants.json"
+RESULT_FILES = ("scorecard.json", "mutants.json")
+# Copy only the result files into a fresh folder, so that nothing else the test stage left behind is pulled out.
+RESULTS = "/sandbox/results"
+COLLECT = ('rm -rf "$1" && mkdir -p "$1" && for f in scorecard.json mutants.json; do '
+           'if [ -f "/sandbox/out/$f" ]; then cp "/sandbox/out/$f" "$1/$f"; fi; done')
 # Claude Code needs a home folder it can write; the image's own is read-only.
 WORKER = 'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && exec "$@"'
 
@@ -37,28 +43,56 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
         raise ValueError(f"built_dir must be a relative path inside the source: {built_dir!r}")
     policy = paths.POLICIES / "validator.yaml"
     out.mkdir(parents=True, exist_ok=True)
+    for name in (*RESULT_FILES, "build.log"):
+        (out / name).unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         built = Path(tmp) / "built"
+        pulled = Path(tmp) / "results"
         # Stage 1: the hidden tests are not here, so a hostile build has nothing to find.
         with openshell.sandbox("airlock-build", image=image, policy=policy) as sb:
             transfer.push_dir(sb, source, "/sandbox/src")
-            proc = openshell.exec(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], timeout=1800)
+            try:
+                proc = openshell.exec(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], timeout=1800)
+            except openshell.SandboxTimeout as exc:
+                (out / "build.log").write_bytes(exc.stdout + exc.stderr + b"\nthe build command timed out\n")
+                raise BuildFailed("the build command timed out") from None
             (out / "build.log").write_bytes(proc.stdout + proc.stderr)
             if proc.returncode != 0:
                 raise BuildFailed(f"the build command ended with exit status {proc.returncode}")
+            if openshell.exec(sb, ["test", "-d", f"/sandbox/src/{built_dir}"]).returncode != 0:
+                raise BuildFailed(f"the build left no folder at {built_dir}")
             transfer.pull_dir(sb, f"/sandbox/src/{built_dir}", built)
         # Stage 2: a fresh sandbox with the built folder and the hidden tests.
         with openshell.sandbox("airlock-test", image=image, policy=policy) as sb:
             transfer.push_dir(sb, built, "/sandbox/built")
             transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
             openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
-            status = openshell.exec(sb, [*HARNESS, "--build-label", label, "--seed", str(seed)], timeout=3600).returncode
+            status = openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=3600).returncode
             if mutants:
                 status = max(status, openshell.exec(sb, ["sh", "-c", MUTANTS.format(seed=seed)], timeout=3600).returncode)
-            transfer.pull_dir(sb, "/sandbox/out", out)
-    if not (out / "scorecard.json").is_file():
-        raise SandboxError("the test stage produced no scorecard")
+            openshell.exec(sb, ["sh", "-c", COLLECT, "sh", RESULTS])
+            transfer.pull_dir(sb, RESULTS, pulled)
+        _keep_results(pulled, out, mutants)
     return status
+
+
+def _keep_results(pulled: Path, out: Path, mutants: bool) -> None:
+    """Copy the result files into out, once each one is a JSON object. Nothing is copied on error."""
+    wanted = ["scorecard.json", *(["mutants.json"] if mutants else [])]
+    checked: dict[str, bytes] = {}
+    for name in wanted:
+        if not (pulled / name).is_file():
+            raise SandboxError(f"the test stage produced no {name}")
+        data = (pulled / name).read_bytes()
+        try:
+            value = json.loads(data)
+        except ValueError:
+            raise SandboxError(f"{name} from the test stage is not JSON") from None
+        if not isinstance(value, dict):
+            raise SandboxError(f"{name} from the test stage is not a JSON object")
+        checked[name] = data
+    for name, data in checked.items():
+        (out / name).write_bytes(data)
 
 
 def _redact(data: bytes, secret: str) -> bytes:

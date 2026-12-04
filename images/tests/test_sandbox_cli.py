@@ -61,3 +61,16 @@ def test_a_withheld_repo_is_explained_on_stderr(monkeypatch, capsys):
     monkeypatch.setattr(launcher, "worker", lambda **kw: launcher.WorkerResult(0, True, "the token is in a path name"))
     assert cli.main([*WORKER, "--", "x"]) == 0
     assert "repo not delivered: the token is in a path name" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("error, text", [
+    (ValueError("built folder outside the source"), "usage error: built folder outside the source"),
+    (RuntimeError("first line\nsecond line"), "unexpected error: RuntimeError: first line"),
+])
+def test_other_errors_exit_2_with_one_line(monkeypatch, capsys, error, text):
+    def fail(**kw):
+        raise error
+    monkeypatch.setattr(launcher, "validate", fail)
+    assert cli.main(VALIDATE) == 2
+    err = capsys.readouterr().err.splitlines()
+    assert err == [text]
