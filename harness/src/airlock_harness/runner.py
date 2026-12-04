@@ -1,12 +1,17 @@
 """Runs one scenario against a built folder."""
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
 import resource
+import shutil
 import signal
+import stat
 import subprocess
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 from . import compare, recorder
 from .loader import Holdouts
@@ -51,6 +56,78 @@ def _limit_output() -> None:
     resource.setrlimit(resource.RLIMIT_FSIZE, (2 * OUTPUT_LIMIT, 2 * OUTPUT_LIMIT))
 
 
+FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# What opening something that is not a regular file can give: a link, a socket, a file used as a folder.
+NOT_REGULAR = {errno.ELOOP, errno.ENOTDIR, errno.ENXIO, errno.EOPNOTSUPP}
+
+
+def _folder(top: Path, rel: str, make: bool) -> tuple[int, str]:
+    """Opens the folder that holds top/rel without following any link, and returns it with the last name.
+    With make, missing folders are created and anything else in their way is removed."""
+    *folders, name = PurePosixPath(rel).parts
+    fd = os.open(top, FOLDER)
+    try:
+        for part in folders:
+            if make:
+                _clear(fd, part, keep_folder=True)
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=fd)
+            inner = os.open(part, FOLDER, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, name
+
+
+def _clear(folder: int, name: str, keep_folder: bool = False) -> None:
+    try:
+        mode = os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(mode):
+        os.unlink(name, dir_fd=folder)
+    elif not keep_folder:
+        shutil.rmtree(name, dir_fd=folder)
+
+
+def _create(top: Path, rel: str) -> BinaryIO:
+    """A new, empty regular file at top/rel, open for reading and writing.
+    Whatever the program left at that name (a link, a FIFO, a folder) is removed first."""
+    folder, name = _folder(top, rel, make=True)
+    try:
+        _clear(folder, name)
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+    finally:
+        os.close(folder)
+    return os.fdopen(fd, "w+b")
+
+
+def _read(top: Path, rel: str) -> bytes | str:
+    """The bytes of the regular file at top/rel, or why there are none. Never follows a link."""
+    try:
+        folder, name = _folder(top, rel, make=False)
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        finally:
+            os.close(folder)
+    except FileNotFoundError:
+        return "missing"
+    except PermissionError:
+        return "cannot be read"
+    except OSError as exc:
+        if exc.errno in NOT_REGULAR:
+            return "is not a regular file"
+        raise
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        return "is not a regular file"
+    with os.fdopen(fd, "rb") as file:
+        data = file.read(OUTPUT_LIMIT + 1)
+    return "too large" if len(data) > OUTPUT_LIMIT else data
+
+
 def _calls_differ(expected: list[TwinCall], got: list[dict]) -> str | None:
     if len(got) != len(expected):
         return f"received {len(got)} calls, expected {len(expected)}"
@@ -70,9 +147,8 @@ def _step(
     if not entry.is_file() or not os.access(entry, os.X_OK):
         return f"entry point {step.run} is missing or not executable"
     for name, fixture in step.files.items():
-        dest = work / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(fixtures[fixture])
+        with _create(work, name) as dest:
+            dest.write(fixtures[fixture])
 
     def fill(text: str) -> str:
         text = text.replace("{work}", str(work))
@@ -83,8 +159,7 @@ def _step(
     env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(work), "LANG": "C.UTF-8"}
     env.update({key: fill(value) for key, value in step.env.items()})
     before = {name: len(recorder.calls(twins_dir, name)) for name in manifest.twins}
-    out_path, err_path = scratch / f"stdout-{index}", scratch / f"stderr-{index}"
-    with open(out_path, "wb") as out, open(err_path, "wb") as err:
+    with _create(scratch, f"stdout-{index}") as out, _create(scratch, f"stderr-{index}") as err:
         try:
             proc = subprocess.Popen(
                 [str(entry), *map(fill, step.args)], cwd=work, env=env,
@@ -105,15 +180,16 @@ def _step(
             except (ProcessLookupError, PermissionError):
                 pass
             proc.wait()
-    if max(out_path.stat().st_size, err_path.stat().st_size) > OUTPUT_LIMIT:
-        return "output too large"
-    if timed_out:
-        return "timed out"
-    stdout, stderr = out_path.read_bytes(), err_path.read_bytes()
+        if max(os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size) > OUTPUT_LIMIT:
+            return "output too large"
+        if timed_out:
+            return "timed out"
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
     if step.save_stdout is not None:
-        saved = work / step.save_stdout
-        saved.parent.mkdir(parents=True, exist_ok=True)
-        saved.write_bytes(stdout)
+        with _create(work, step.save_stdout) as saved:
+            saved.write(stdout)
 
     expect = step.expect
     if expect.exit is not None and proc.returncode != expect.exit:
@@ -122,10 +198,10 @@ def _step(
         if match is not None and (why := compare.matches(match, actual, fixtures)):
             return f"{label}: {why}"
     for name, match in expect.files.items():
-        path = work / name
-        if not path.is_file():
-            return f"file {name}: missing"
-        if why := compare.matches(match, path.read_bytes(), fixtures):
+        got = _read(work, name)
+        if isinstance(got, str):
+            return f"file {name}: {got}"
+        if why := compare.matches(match, got, fixtures):
             return f"file {name}: {why}"
     for name, expected in expect.twin_calls.items():
         if why := _calls_differ(expected, recorder.calls(twins_dir, name)[before[name]:]):

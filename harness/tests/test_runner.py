@@ -1,4 +1,5 @@
 import os
+import signal
 import time
 
 import pytest
@@ -129,3 +130,63 @@ def test_a_harness_fault_is_an_error(run, monkeypatch):
     monkeypatch.setattr(runner.recorder, "install", lambda *a: 1 / 0)
     outcome, _ = run()
     assert outcome.result == "error" and outcome.reason.startswith("harness: ZeroDivisionError")
+
+
+@pytest.fixture
+def shell(project, write_exec):
+    """`greet` runs its first argument as a shell command."""
+    write_exec(project.build / "bin" / "greet", '#!/bin/sh\nsh -c "$1"\n')
+    signal.signal(signal.SIGALRM, lambda *_: pytest.fail("the harness blocked"))
+    signal.alarm(20)
+    yield
+    signal.alarm(0)
+
+
+def sh(command, **over):
+    return {"run": "greet", "args": [command]} | over
+
+
+@pytest.mark.parametrize("command", [
+    "ln -s {fixture} out.txt",                     # a link to the very file expected
+    "mkfifo out.txt",
+    "mkdir out.txt",
+])
+def test_an_expected_file_must_be_a_regular_file(run, project, shell, command):
+    fixture = project.holdouts / "fixtures" / "in.txt"
+    outcome, _ = run(steps=[sh(command.format(fixture=fixture), expect={"files": {"out.txt": {"file": "in.txt"}}})])
+    assert outcome == runner.Outcome("fail", 1, "file out.txt: is not a regular file")
+
+
+def test_an_expected_file_is_not_reached_through_a_linked_folder(run, project, shell):
+    fixtures = project.holdouts / "fixtures"
+    outcome, _ = run(steps=[sh(f"ln -s {fixtures} d", expect={"files": {"d/in.txt": {"file": "in.txt"}}})])
+    assert outcome == runner.Outcome("fail", 1, "file d/in.txt: is not a regular file")
+
+
+def test_saving_output_replaces_a_fifo_the_program_left(run, shell):
+    outcome, scratch = run(steps=[
+        sh("mkfifo kept.txt", expect={"exit": 0}),
+        sh("echo hi", save_stdout="kept.txt", expect={"exit": 0}),
+        {"run": "show", "args": ["kept.txt"], "expect": {"stdout": {"exact": "hi\n"}}},
+    ])
+    assert outcome.result == "pass"
+
+
+def test_harness_writes_do_not_follow_links_the_program_left(run, shell, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a").write_text("keep\n")
+    (outside / "b").write_text("keep\n")
+    outcome, scratch = run(steps=[
+        sh(f"ln -s {outside}/a a.txt && ln -s {outside} d", expect={"exit": 0}),
+        sh("echo hi", save_stdout="a.txt", files={"d/b": "in.txt"},
+           expect={"files": {"a.txt": {"exact": "hi\n"}, "d/b": {"exact": "fixture text\n"}}}),
+    ])
+    assert outcome.result == "pass"
+    assert (outside / "a").read_text() == (outside / "b").read_text() == "keep\n"
+
+
+def test_a_fifo_where_the_next_step_output_goes_does_not_block(run, shell):
+    outcome, _ = run(steps=[sh("mkfifo ../stdout-2 ../stderr-2", expect={"exit": 0}),
+                            sh("echo hi", expect={"stdout": {"exact": "hi\n"}})])
+    assert outcome.result == "pass"
