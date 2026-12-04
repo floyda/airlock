@@ -1,0 +1,122 @@
+"""Reads a hidden-tests folder and refuses anything malformed."""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+from pydantic import ValidationError
+
+from .models import Manifest, Scenario
+
+TWIN_REF = re.compile(r"\{twin:([^}]*)\}")
+
+
+class HoldoutsError(Exception):
+    """The hidden-tests folder is malformed. The message lists every problem."""
+
+
+@dataclass(frozen=True)
+class Holdouts:
+    root: Path
+    manifest: Manifest
+    scenarios: list[Scenario]
+
+
+def _brief(exc: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(str(part) for part in error['loc']) or 'file'}: {error['msg']}"
+        for error in exc.errors()
+    )
+
+
+def _read_yaml(path: Path) -> object:
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise HoldoutsError(f"{path.name}: cannot be read as YAML ({type(exc).__name__})") from None
+
+
+def parse_scenario(data: object, source: str) -> Scenario:
+    try:
+        return Scenario.model_validate(data)
+    except ValidationError as exc:
+        raise HoldoutsError(f"{source}: {_brief(exc)}") from None
+
+
+def require(errors: list[str]) -> None:
+    if errors:
+        raise HoldoutsError("\n".join(errors))
+
+
+def check_manifest(manifest: Manifest, root: Path) -> list[str]:
+    errors: list[str] = []
+    if len(set(manifest.criteria)) != len(manifest.criteria):
+        errors.append("airlock.yaml: criteria ids repeat")
+    for kind, paths in (("twin", manifest.twins.values()), ("generator", manifest.generators)):
+        for rel in paths:
+            path = root / rel
+            if not path.is_file() or not os.access(path, os.X_OK):
+                errors.append(f"airlock.yaml: {kind} {rel} is missing or not executable")
+    names = [broken.name for broken in manifest.broken_builds]
+    if len(set(names)) != len(names):
+        errors.append("airlock.yaml: broken build names repeat")
+    for broken in manifest.broken_builds:
+        if not (root / broken.path).is_dir():
+            errors.append(f"airlock.yaml: broken build {broken.name}: folder {broken.path} is missing")
+        for criterion in broken.must_fail:
+            if criterion not in manifest.criteria:
+                errors.append(f"airlock.yaml: broken build {broken.name}: unknown criterion {criterion}")
+    return errors
+
+
+def check_scenarios(manifest: Manifest, scenarios: list[Scenario], root: Path) -> list[str]:
+    errors: list[str] = []
+    seen: set[str] = set()
+    for scenario in scenarios:
+        where = f"scenario {scenario.id}"
+        if scenario.id in seen:
+            errors.append(f"{where}: id is used twice")
+        seen.add(scenario.id)
+        for criterion in scenario.criteria:
+            if criterion not in manifest.criteria:
+                errors.append(f"{where}: unknown criterion {criterion}")
+        twins = set(scenario.twin_env)
+        fixtures: list[str] = []
+        for step in scenario.steps:
+            if step.run not in manifest.entry_points:
+                errors.append(f"{where}: unknown entry point {step.run}")
+            for text in (*step.args, *step.env.values()):
+                twins.update(TWIN_REF.findall(text))
+            twins.update(step.expect.twin_calls)
+            fixtures.extend(step.files.values())
+            matches = (step.expect.stdout, step.expect.stderr, *step.expect.files.values())
+            fixtures.extend(m.value for m in matches if m is not None and m.kind == "file")
+        for twin in sorted(twins - set(manifest.twins)):
+            errors.append(f"{where}: unknown twin {twin}")
+        for fixture in fixtures:
+            if not (root / "fixtures" / fixture).is_file():
+                errors.append(f"{where}: fixture {fixture} is missing")
+    return errors
+
+
+def load(root: Path) -> Holdouts:
+    root = Path(root)
+    if not (root / "airlock.yaml").is_file():
+        raise HoldoutsError(f"{root}: no airlock.yaml")
+    try:
+        manifest = Manifest.model_validate(_read_yaml(root / "airlock.yaml"))
+    except ValidationError as exc:
+        raise HoldoutsError(f"airlock.yaml: {_brief(exc)}") from None
+    errors = check_manifest(manifest, root)
+    scenarios: list[Scenario] = []
+    for path in sorted((root / "scenarios").glob("*.yaml")):
+        try:
+            scenarios.append(parse_scenario(_read_yaml(path), f"scenarios/{path.name}"))
+        except HoldoutsError as exc:
+            errors.append(str(exc))
+    errors += check_scenarios(manifest, scenarios, root)
+    require(errors)
+    return Holdouts(root, manifest, scenarios)
