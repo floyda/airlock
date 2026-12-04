@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, generators, loader, runner
+from . import __version__, generators, runner
 from .loader import Holdouts
 from .models import ScenarioResult, Scorecard
 
@@ -40,11 +40,7 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int) -
     started = datetime.now(timezone.utc)
     clock = time.monotonic()
     before = holdouts_hash(holdouts.root)
-    generated = generators.generate(
-        holdouts.manifest, holdouts.root, seed, taken=[s.id for s in holdouts.scenarios],
-    )
-    scenarios = [*holdouts.scenarios, *generated]
-    loader.require(loader.check_scenarios(holdouts.manifest, scenarios, holdouts.fixtures))
+    scenarios = [*holdouts.scenarios, *generators.generate(holdouts, seed)]
 
     results: list[ScenarioResult] = []
     with tempfile.TemporaryDirectory(prefix="airlock-") as tmp:

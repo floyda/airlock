@@ -95,3 +95,32 @@ def test_any_unexpected_fault_exits_2_with_one_line(project, monkeypatch, capsys
     assert main(["validate", str(project.holdouts)]) == 2
     err = capsys.readouterr().err
     assert err.startswith("airlock-harness: ") and "ZeroDivisionError" in err and len(err.splitlines()) == 1
+
+
+GOOD_GENERATOR = """#!/bin/sh
+printf 'id: gen-%s\\ncriteria: [AC-02]\\nsteps: [{run: greet, expect: {exit: 0}}]\\n' "$1"
+"""
+
+
+def test_validate_runs_the_generators(project, write_exec, capsys):
+    project.add("s1")
+    write_exec(project.holdouts / "generators" / "gen", GOOD_GENERATOR)
+    project.manifest(generators=["generators/gen"])
+    assert main(["validate", str(project.holdouts)]) == 0
+    assert "1 scenarios, 1 generated" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("body, message", [
+    ("#!/bin/sh\necho 'just text'\n", "generator generators/gen, document 1"),
+    ("#!/bin/sh\nexit 3\n", "generator generators/gen: exit status 3"),
+    ("#!/bin/sh\nprintf 'id: g\\ncriteria: [AC-77]\\nsteps: [{run: greet, expect: {exit: 0}}]\\n'\n",
+     "generator generators/gen: scenario g: unknown criterion AC-77"),
+    ("#!/bin/sh\nprintf 'id: g%s\\ncriteria: [AC-01]\\nsteps: [{run: greet, expect: {exit: 0}}]\\n' $$\n",
+     "generator generators/gen: the same seed gave different output"),
+])
+def test_validate_refuses_a_bad_generator(project, write_exec, capsys, body, message):
+    project.add("s1")
+    write_exec(project.holdouts / "generators" / "gen", body)
+    project.manifest(generators=["generators/gen"])
+    assert main(["validate", str(project.holdouts)]) == 2
+    assert message in capsys.readouterr().err

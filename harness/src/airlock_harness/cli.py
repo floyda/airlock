@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, loader, mutants, scorecard
+from . import __version__, generators, loader, mutants, scorecard
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -36,7 +36,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         holdouts = loader.load(args.holdouts)
         if args.command == "validate":
-            print(f"ok: {len(holdouts.scenarios)} scenarios, {len(holdouts.manifest.criteria)} criteria")
+            generated = generators.generate(holdouts, 0, twice=True)
+            print(f"ok: {len(holdouts.scenarios)} scenarios, {len(generated)} generated (seed 0), "
+                  f"{len(holdouts.manifest.criteria)} criteria")
             return 0
         if args.command == "run":
             card = scorecard.run_suite(holdouts, args.build, build_label=args.build_label, seed=args.seed)

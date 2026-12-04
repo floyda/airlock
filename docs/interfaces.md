@@ -81,7 +81,9 @@ A twin that exits with status 70, cannot be started, runs longer than 30 seconds
 
 ## Generators
 
-A generator is run as `<generator> <seed>` with the hidden-tests folder as its current directory. It prints scenarios to standard output as a YAML stream (documents separated by `---`) and exits 0. The same seed must give the same output.
+A generator is run as `<generator> <seed>` with the hidden-tests folder as its current directory. It prints scenarios to standard output as a YAML stream (documents separated by `---`) and exits 0. The same seed must give the same output. Its output is limited to 16 MiB and its run to 60 seconds; when it ends, any process it left behind is killed.
+
+`validate` runs every generator twice with seed 0 and checks what it prints like a scenario file; a generator that fails, prints anything that is not valid scenarios, or prints different bytes the second time makes `validate` exit 2, naming the generator. `run` and `mutants` run them once with their seed.
 
 ## The scorecard
 
@@ -116,7 +118,7 @@ airlock-harness mutants --holdouts <dir> --good <dir> [--seed N]
 
 | Command | Exit 0 | Exit 1 | Exit 2 |
 |---|---|---|---|
-| `validate` | The folder is well formed | | It is not; every problem is on standard error |
+| `validate` | The folder is well formed and every generator works | | It is not; the problems are on standard error |
 | `run` | Every criterion is `met` | Some criterion is `not_met` or `not_tested` | The folder is malformed, or some criterion is `error` |
 | `mutants` | The good build meets everything and every broken build is caught | Otherwise | Malformed folder, or an `error` anywhere |
 
