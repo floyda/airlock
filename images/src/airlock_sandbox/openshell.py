@@ -54,8 +54,8 @@ def _is_ready(name: str) -> bool:
     return False
 
 
-def _create(name: str, image: Path, policy: Path, env: dict[str, str]) -> None:
-    args = ["sandbox", "create", "--name", name, "--from", str(image), "--policy", str(policy), "--detach", "--no-tty"]
+def _create(name: str, image: str, policy: Path, env: dict[str, str]) -> None:
+    args = ["sandbox", "create", "--name", name, "--from", image, "--policy", str(policy), "--detach", "--no-tty"]
     for key in env:
         args += ["--env-from", key]
     _checked(*args, "--", "sleep", "infinity", timeout=600, env=env)
@@ -80,7 +80,7 @@ def delete(name: str) -> None:
 
 
 @contextmanager
-def sandbox(prefix: str, *, image: Path, policy: Path, env: dict[str, str] | None = None) -> Iterator[str]:
+def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None = None) -> Iterator[str]:
     """A fresh sandbox that stays up until the block ends, then is deleted whatever happened."""
     # OpenShell refuses names longer than 19 characters, so the prefix must leave room for "-" and four hex digits.
     name = f"{prefix}-{uuid.uuid4().hex[:4]}"

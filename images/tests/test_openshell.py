@@ -41,7 +41,7 @@ def fake(monkeypatch):
 
 
 def open_sandbox(**extra):
-    return openshell.sandbox("airlock-test", image=Path("/img.tar"), policy=Path("/p.yaml"), **extra)
+    return openshell.sandbox("airlock-test", image="/img.tar", policy=Path("/p.yaml"), **extra)
 
 
 def test_a_sandbox_is_created_detached_and_deleted_afterwards(fake):
