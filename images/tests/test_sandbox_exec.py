@@ -1,6 +1,7 @@
 """How `openshell sandbox exec` runs commands: no login profile, arguments intact, create-time variables set."""
 import json
 import subprocess
+import time
 
 import pytest
 
@@ -44,3 +45,25 @@ def test_a_variable_set_at_create_time_is_visible_to_exec():
         proc = openshell.exec(sb, ["sh", "-c", 'printf %s "$AIRLOCK_TEST_VAR"'])
     assert proc.returncode == 0
     assert proc.stdout == value.encode()
+
+
+def test_a_sandbox_whose_main_process_is_killed_says_why():
+    with pytest.raises(openshell.SandboxError, match="MainProcessFailed") as caught:
+        with openshell.sandbox("airlock-dies", image=paths.IMAGE, policy=POLICY) as sb:
+            openshell.exec(sb, ["pkill", "-x", "tail"])
+            for _ in range(20):   # the gateway notices a moment later
+                proc = openshell.exec(sb, ["true"])
+                if proc.returncode != 0:
+                    break
+                time.sleep(0.5)
+            raise openshell.SandboxError(proc.stderr.decode().strip())
+    assert "phase Error" in str(caught.value)
+
+
+def test_a_worker_killing_sleep_does_not_kill_the_sandbox():
+    with openshell.sandbox("airlock-sleep", image=paths.IMAGE, policy=POLICY) as sb:
+        started = openshell.exec(sb, ["sh", "-c", "sleep 60 >/dev/null 2>&1 & sleep 1; pgrep -x sleep"])
+        assert started.returncode == 0 and started.stdout.strip(), "the control found no sleep to kill"
+        openshell.exec(sb, ["pkill", "-x", "sleep"])
+        assert openshell.exec(sb, ["true"]).returncode == 0
+        assert openshell._state_note(sb) == ""

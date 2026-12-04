@@ -26,6 +26,9 @@ class SandboxTimeout(SandboxError):
         self.stderr = stderr
 
 
+KEEP_ALIVE = ["tail", "-f", "/dev/null"]
+
+
 def _openshell(*args: str, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(
@@ -103,13 +106,43 @@ def _create(name: str, image: str, policy: Path, env: dict[str, str], providers:
         args += ["--env-from", key]
     for each in providers:
         args += ["--provider", each]
-    _checked(*args, "--", "sleep", "infinity", timeout=600, env=env)
+    # Not `sleep infinity`: a worker tidying up with `pkill sleep` would kill it, and the sandbox with it.
+    _checked(*args, "--", *KEEP_ALIVE, timeout=600, env=env)
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
         if _is_ready(name):
             return
         time.sleep(1)
     raise SandboxError(f"sandbox {name} was not ready after 180s")
+
+
+def _state_note(name: str) -> str:
+    """One line on why the sandbox is not Ready, or "" when it is Ready or its state cannot be read."""
+    try:
+        got = json.loads(_openshell("sandbox", "get", name, "-o", "json", timeout=30).stdout)
+        phase = got["phase"]
+        if phase == "Ready":
+            return ""
+        note = f"phase {phase}"
+        if got.get("exit_code") is not None:
+            note += f", exit code {got['exit_code']}"
+        for each in got.get("conditions") or []:
+            if each.get("status") != "True":
+                note += f"; {each.get('type')} {each.get('status')} {each.get('reason')}: {each.get('message')}"
+        return " ".join(note.split())
+    except (SandboxError, ValueError, KeyError, AttributeError, TypeError):
+        return ""
+
+
+def _explained(exc: SandboxError, name: str) -> SandboxError:
+    """The same error, with the sandbox's state added to its message when that says something."""
+    note = _state_note(name)
+    if not note:
+        return exc
+    message = f"{exc} (sandbox {name}: {note})"
+    if isinstance(exc, SandboxTimeout):
+        return SandboxTimeout(message, exc.stdout, exc.stderr)
+    return type(exc)(message)
 
 
 def delete(name: str) -> None:
@@ -127,7 +160,10 @@ def delete(name: str) -> None:
 @contextmanager
 def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None = None,
             providers: Sequence[str] = ()) -> Iterator[str]:
-    """A fresh sandbox that stays up until the block ends, then is deleted whatever happened."""
+    """A fresh sandbox that stays up until the block ends, then is deleted whatever happened.
+
+    A SandboxError that leaves the block says, in its message, why the sandbox is not Ready (if it is not).
+    """
     # OpenShell refuses names longer than 19 characters, so the prefix must leave room for "-" and four hex digits.
     name = f"{prefix}-{uuid.uuid4().hex[:4]}"
     if len(name) > 19:
@@ -135,6 +171,9 @@ def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None
     try:
         _create(name, image, policy, env or {}, providers)
         yield name
+    except SandboxError as exc:
+        # The state is gone once the sandbox is deleted, so it is read here.
+        raise _explained(exc, name) from None
     finally:
         delete(name)
 

@@ -8,7 +8,7 @@ Sandboxes start from the local Docker image by name:
 
     docker build -f images/Dockerfile -t airlock-base:dev .
     openshell sandbox create --name airlock-check --from airlock-base:dev \
-      --policy images/policies/validator.yaml --detach --no-tty -- sleep infinity
+      --policy images/policies/validator.yaml --detach --no-tty -- tail -f /dev/null
 
 The MicroVM driver exports the image's root filesystem itself ("Exporting local image rootfs"). The first start from a new image took about 30 seconds; later starts took about 2 seconds.
 
@@ -92,3 +92,7 @@ What it does not do: stop a worker spending the subscription. A worker can still
 To remove the token from the gateway: `openshell provider delete airlock-model`.
 
 The redaction of worker output and the scan of the returned repo are kept as a backstop.
+
+## The sandbox's main process
+
+Every sandbox is created with `tail -f /dev/null` as its main process. It used to be `sleep infinity`, and a worker that ran `pkill -x sleep` killed it. OpenShell then reported the sandbox with phase `Error`, `exit_code` 143 and a condition `Ready`, status `False`, reason `MainProcessFailed` ("Canonical main process exited with status 143"), and refused every later `sandbox exec` with "is not ready (phase: Error)". `openshell sandbox get NAME -o json` shows this; the launcher reads it into the error before it deletes the sandbox. `exec -a` does not hide a process from `pkill`, which matches the executable's name. A worker that kills `tail` would still do the same.

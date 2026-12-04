@@ -150,6 +150,12 @@ def _discard(out: Path) -> None:
         (out / name).unlink(missing_ok=True)
 
 
+def _keep_output(out: Path, proc: subprocess.CompletedProcess[bytes], secret: str) -> None:
+    """Write the command's output into out, redacted."""
+    (out / "stdout.txt").write_bytes(_redact(proc.stdout, secret))
+    (out / "stderr.txt").write_bytes(_redact(proc.stderr, secret))
+
+
 def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str = paths.IMAGE,
            token_file: Path | None = paths.TOKEN_FILE, timeout: int = 3600) -> WorkerResult:
     """Run a command in a worker sandbox holding one repo and its spec.
@@ -157,12 +163,14 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
     The token is handed to a provider and never enters the sandbox, which sees a placeholder.
     As a backstop, the repo is pulled into a temporary folder, scanned, and moved into out only
     when the token appears nowhere in it. Output is redacted in memory before anything is written.
-    If anything fails, out is left without the repo or the output files.
+    If anything fails, out is left without the repo. The output files stay (redacted) when the
+    command had finished, and are absent when it had not.
     """
     token = token_file.read_text().strip() if token_file is not None and token_file.is_file() else ""
     if (out / "repo").exists():
         raise ValueError(f"{out / 'repo'} already exists; give an empty output folder")
     out.mkdir(parents=True, exist_ok=True)
+    proc: subprocess.CompletedProcess[bytes] | None = None
     try:
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "repo"
@@ -178,16 +186,19 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
                 transfer.pull_dir(sb, "/sandbox/repo", stage)
             output_seen = bool(token) and (token.encode() in proc.stdout or token.encode() in proc.stderr)
             withheld = _scan_repo(stage, token) if token else None
-            (out / "stdout.txt").write_bytes(_redact(proc.stdout, token))
-            (out / "stderr.txt").write_bytes(_redact(proc.stderr, token))
+            _keep_output(out, proc, token)
             if withheld is None:
                 shutil.move(stage, out / "repo")
     except SandboxError as exc:
         _discard(out)
+        if proc is not None:
+            _keep_output(out, proc, token)
         # An error from inside the sandbox can quote a file name or output the worker chose.
         raise _without(exc, token) from None
     except BaseException:
         _discard(out)
+        if proc is not None:
+            _keep_output(out, proc, token)
         raise
     return WorkerResult(proc.returncode, token_seen=output_seen or withheld is not None, withheld=withheld)
 

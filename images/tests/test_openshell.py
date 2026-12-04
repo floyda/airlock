@@ -19,6 +19,7 @@ class FakeOpenShell:
         self.missing_provider = False
         self.exported: dict = {}
         self.uploaded: dict | None = None
+        self.state: bytes | None = None   # what `sandbox get -o json` prints; None makes it fail
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
@@ -32,6 +33,10 @@ class FakeOpenShell:
             self.uploaded = json.loads(Path(argv[argv.index("--file") + 1]).read_text())
         if argv[1:3] == ["sandbox", "create"]:
             self.created.append(argv[argv.index("--name") + 1])
+        if argv[1:3] == ["sandbox", "get"]:
+            if self.state is None:
+                return subprocess.CompletedProcess(argv, 1, b"", b"gone")
+            return subprocess.CompletedProcess(argv, 0, self.state, b"")
         if argv[1:3] == ["sandbox", "list"]:
             phase = "Ready" if self.ready else "Provisioning"
             lines = [f"{name}  2026-12-04 10:00:00  {phase}" for name in self.created]
@@ -62,7 +67,7 @@ def test_a_sandbox_is_created_detached_and_deleted_afterwards(fake):
     assert create[create.index("--from") + 1] == "/img.tar"
     assert create[create.index("--policy") + 1] == "/p.yaml"
     assert "--detach" in create and "--no-tty" in create
-    assert create[-3:] == ["--", "sleep", "infinity"]
+    assert create[-4:] == ["--", "tail", "-f", "/dev/null"]
     assert fake.calls[-1][0] == ["openshell", "sandbox", "delete", name]
 
 
@@ -196,3 +201,80 @@ def test_a_profile_that_differs_from_the_file_is_updated_at_its_current_version(
     update = next(argv for argv, _ in fake.calls if argv[1:3] == ["profile", "update"])
     assert update[-1] == "vault"
     assert fake.uploaded == {"id": "vault", "resource_version": 4, "endpoints": [{"host": "a.example", "port": 443}]}
+
+
+def state(phase="Ready", exit_code=None, conditions=()):
+    return json.dumps({"name": "x", "phase": phase, "exit_code": exit_code, "conditions": list(conditions)}).encode()
+
+
+DEAD = state("Error", 143, [
+    {"type": "Ready", "status": "False", "reason": "MainProcessFailed",
+     "message": "Canonical main process exited with status 143"},
+    {"type": "Scheduled", "status": "True", "reason": "Ok", "message": "fine"},
+])
+
+
+def test_a_failure_in_a_sandbox_that_is_not_ready_says_why(fake):
+    fake.state = DEAD
+    with pytest.raises(SandboxError) as caught:
+        with open_sandbox() as name:
+            raise SandboxError("packing /sandbox/repo failed")
+    text = str(caught.value)
+    assert text.startswith("packing /sandbox/repo failed")
+    assert f"{name}: phase Error, exit code 143" in text
+    assert "MainProcessFailed: Canonical main process exited with status 143" in text
+    assert "\n" not in text and "fine" not in text
+    assert [argv[1:5] for argv, _ in fake.calls if argv[2] == "get"] == [["sandbox", "get", name, "-o"]]
+    assert fake.commands()[-1] == "delete"
+
+
+def test_the_state_is_read_before_the_sandbox_is_deleted(fake):
+    fake.state = DEAD
+    with pytest.raises(SandboxError):
+        with open_sandbox():
+            raise SandboxError("x")
+    assert fake.commands()[-2:] == ["get", "delete"]
+
+
+def test_a_failure_in_a_ready_sandbox_is_left_as_it_was(fake):
+    fake.state = state()
+    with pytest.raises(SandboxError) as caught:
+        with open_sandbox():
+            raise SandboxError("plain")
+    assert str(caught.value) == "plain"
+
+
+@pytest.mark.parametrize("unreadable", [None, b"not json", b"[]"])
+def test_a_state_that_cannot_be_read_never_masks_the_error(fake, unreadable):
+    fake.state = unreadable
+    with pytest.raises(SandboxError) as caught:
+        with open_sandbox():
+            raise SandboxError("plain")
+    assert str(caught.value) == "plain"
+
+
+def test_a_timeout_stays_a_timeout_with_its_output_and_gains_the_reason(fake):
+    fake.state = DEAD
+    with pytest.raises(SandboxTimeout) as caught:
+        with open_sandbox():
+            raise SandboxTimeout("too slow", b"so far", b"e")
+    assert caught.value.stdout == b"so far" and caught.value.stderr == b"e"
+    assert "too slow" in str(caught.value) and "MainProcessFailed" in str(caught.value)
+
+
+def test_other_exceptions_pass_through_without_a_state_read(fake):
+    fake.state = DEAD
+    with pytest.raises(ZeroDivisionError):
+        with open_sandbox():
+            1 / 0
+    assert "get" not in fake.commands()
+
+
+def test_a_sandbox_that_never_becomes_ready_says_its_phase(fake, monkeypatch):
+    fake.ready = False
+    fake.state = state("Provisioning", conditions=[{"type": "Ready", "status": "False", "reason": "Pulling", "message": "slow"}])
+    ticks = iter(range(0, 10_000, 60))
+    monkeypatch.setattr(openshell.time, "monotonic", lambda: next(ticks))
+    with pytest.raises(SandboxError, match="phase Provisioning.*Pulling: slow"):
+        with open_sandbox():
+            pytest.fail("the body must not run")

@@ -309,6 +309,29 @@ def test_a_failed_pull_leaves_nothing_unredacted_in_out(fake, tmp_path, error):
     assert not (tmp_path / "result" / "repo").exists()
 
 
+def test_a_failed_copy_out_still_keeps_the_commands_redacted_output(fake, tmp_path):
+    fake.stdout = b"ran, tok-12345"
+    fake.stderr = b"warned"
+    fake.raise_on_pull = SandboxError("not ready (phase: Error)")
+    with pytest.raises(SandboxError, match="not ready"):
+        worker(tmp_path)
+    assert (tmp_path / "result" / "stdout.txt").read_bytes() == b"ran, <redacted>"
+    assert (tmp_path / "result" / "stderr.txt").read_bytes() == b"warned"
+    assert not (tmp_path / "result" / "repo").exists()
+
+
+def test_a_command_that_never_finished_leaves_no_output_files(fake, tmp_path):
+    fake.timeout_on = "agent"
+    with pytest.raises(SandboxTimeout):
+        worker(tmp_path)
+    assert not [p for p in (tmp_path / "result").rglob("*")]
+
+
+def test_the_reason_a_sandbox_died_survives_the_redaction(monkeypatch):
+    exc = SandboxError("failed (sandbox x: phase Error; Ready False MainProcessFailed: exited with status 143)")
+    assert "MainProcessFailed" in str(launcher._without(exc, "tok-12345"))
+
+
 def test_an_absolute_symlink_in_the_pulled_archive_leaves_nothing_unredacted(fake, tmp_path, monkeypatch):
     archive = tmp_path / "evil.tar"
     with tarfile.open(archive, "w") as tar:

@@ -144,12 +144,13 @@ airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE]
 
 `validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker.
 
-`worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. Four things a caller must know:
+`worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. Five things a caller must know:
 
 - `--out/repo` must not exist beforehand; if it does, nothing runs and the exit status is 2.
 - The token never enters the sandbox. The launcher hands it to an OpenShell provider, which the gateway keeps until `openshell provider delete airlock-model`; the sandbox holds a placeholder, and only Claude Code's requests to the model API get the real value. With no token file the sandbox has no network at all. The next two points are a backstop.
 - Every copy of the token in the command's output is replaced with `<redacted>` before the files are written, and in any error message.
 - If the token is found anywhere in the repo that comes back (file contents, names, link targets, git objects), `repo/` is **withheld**: it is not written, a line on stderr says why, and the exit status is still the command's. A caller must check that `repo/` exists and not rely on the exit status. The design said "scrubbed"; withholding is what was built, because a scrubbed repo cannot be trusted.
-- If the command times out or the repo cannot be copied out, `--out` is left with none of the three, and the exit status is 2.
+- If the command times out, `--out` is left with none of the three, and the exit status is 2.
+- If the command finished but the repo cannot be copied out (for example the sandbox died during the run), `stdout.txt` and `stderr.txt` are still written, redacted as above, there is no `repo/`, and the exit status is 2. The error on stderr says why the sandbox was not Ready, when OpenShell can tell: its phase, exit code, and the reason and message of each condition that is not true. The same text is added to any sandbox error from `validate`.
 
 Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current directory) and the spec at `/sandbox/spec`.
