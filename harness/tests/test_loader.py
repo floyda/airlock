@@ -75,3 +75,17 @@ def test_repeated_criteria_are_refused(project):
     project.manifest(criteria=["AC-01", "AC-01"])
     with pytest.raises(HoldoutsError, match="criteria ids repeat"):
         project.load()
+
+
+def test_a_repeated_key_in_a_scenario_is_refused(project):
+    (project.holdouts / "scenarios" / "s1.yaml").write_text(
+        "id: s1\ncriteria: [AC-01]\nsteps:\n  - run: greet\n    expect: {exit: 0, exit: 1}\n")
+    with pytest.raises(HoldoutsError, match=r"s1.yaml: key 'exit' is repeated"):
+        project.load()
+
+
+def test_a_repeated_key_in_the_manifest_is_refused(project):
+    text = (project.holdouts / "airlock.yaml").read_text()
+    (project.holdouts / "airlock.yaml").write_text(text + "project: other\n")
+    with pytest.raises(HoldoutsError, match=r"airlock.yaml: key 'project' is repeated"):
+        project.load()

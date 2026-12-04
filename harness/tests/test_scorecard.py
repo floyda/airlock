@@ -94,3 +94,10 @@ def test_changing_the_hidden_tests_during_a_run_makes_everything_an_error(projec
     card = scorecard.run_suite(project.load(), project.build, build_label="", seed=0)
     assert card.criteria["AC-01"] == "error"
     assert card.scenarios[0].reason == "the hidden tests changed during the run"
+
+
+def test_a_repeated_key_in_generator_output_is_refused(project, write_exec):
+    project.add("s1")
+    add_generator(project, write_exec, "#!/bin/sh\nprintf 'id: g\\nid: h\\ncriteria: [AC-01]\\nsteps: [{run: greet}]\\n'\n")
+    with pytest.raises(HoldoutsError, match=r"generator generators/gen: key 'id' is repeated"):
+        scorecard.run_suite(project.load(), project.build, build_label="", seed=0)

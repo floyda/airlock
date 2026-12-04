@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from .loader import HoldoutsError, parse_scenario
+from .loader import HoldoutsError, RepeatedKey, parse_scenario, yaml_documents
 from .models import Manifest, Scenario
 
 
@@ -24,7 +24,9 @@ def generate(manifest: Manifest, root: Path, seed: int, taken: Collection[str] =
         if proc.returncode != 0:
             raise HoldoutsError(f"{name}: exit status {proc.returncode}")
         try:
-            documents = [doc for doc in yaml.safe_load_all(proc.stdout.decode("utf-8")) if doc is not None]
+            documents = [doc for doc in yaml_documents(proc.stdout.decode("utf-8")) if doc is not None]
+        except RepeatedKey as exc:
+            raise HoldoutsError(f"{name}: {exc}") from None
         except (UnicodeDecodeError, yaml.YAMLError, RecursionError):
             raise HoldoutsError(f"{name}: output is not YAML") from None
         for number, document in enumerate(documents, start=1):

@@ -18,6 +18,29 @@ class HoldoutsError(Exception):
     """The hidden-tests folder is malformed. The message lists every problem."""
 
 
+class RepeatedKey(yaml.YAMLError):
+    """A YAML mapping gives the same key twice."""
+
+
+class _UniqueKeys(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=True)
+            try:
+                if key in seen:
+                    raise RepeatedKey(f"key {key!r} is repeated (line {key_node.start_mark.line + 1})")
+                seen.add(key)
+            except TypeError:
+                pass  # an unhashable key: the base class refuses it
+        return super().construct_mapping(node, deep)
+
+
+def yaml_documents(text: str) -> list:
+    """Every document in a YAML stream, read safely; a repeated key raises RepeatedKey."""
+    return list(yaml.load_all(text, Loader=_UniqueKeys))
+
+
 @dataclass(frozen=True)
 class Holdouts:
     root: Path
@@ -34,9 +57,14 @@ def _brief(exc: ValidationError) -> str:
 
 def _read_yaml(path: Path) -> object:
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8"))
+        documents = yaml_documents(path.read_text(encoding="utf-8"))
+    except RepeatedKey as exc:
+        raise HoldoutsError(f"{path.name}: {exc}") from None
     except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         raise HoldoutsError(f"{path.name}: cannot be read as YAML ({type(exc).__name__})") from None
+    if len(documents) > 1:
+        raise HoldoutsError(f"{path.name}: holds more than one YAML document")
+    return documents[0] if documents else None
 
 
 def parse_scenario(data: object, source: str) -> Scenario:

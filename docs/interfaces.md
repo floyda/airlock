@@ -15,6 +15,8 @@ broken/           broken builds (built folders)
 
 Every path written in these files is relative, uses `/`, and stays inside its folder. `..` and absolute paths are refused.
 
+In every YAML file, and in what a generator prints, a key given twice in one mapping is refused.
+
 ## The manifest, `airlock.yaml`
 
 ```yaml
