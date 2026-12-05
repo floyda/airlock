@@ -28,6 +28,7 @@ class FakeSandboxes:
         self.raise_on_exec = False
         self.raise_on_pull: BaseException | None = None
         self.repo_tree: Path | None = None   # copied out of the sandbox as /sandbox/repo
+        self.state = ""                      # what state_note reports
 
     def provider(self, name, *, profile, credential):
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
@@ -53,6 +54,15 @@ class FakeSandboxes:
         code = next((c for key, c in self.codes.items() if key in text), 0)
         return subprocess.CompletedProcess(argv, code, self.stdout, self.stderr)
 
+    def stream(self, name, argv, *, on_line, timeout=600):
+        proc = self.exec(name, argv, timeout=timeout)
+        for line in proc.stdout.splitlines(keepends=True):
+            on_line(line)
+        return subprocess.CompletedProcess(argv, proc.returncode, b"", proc.stderr)
+
+    def state_note(self, name):
+        return self.state
+
     def push_dir(self, name, local, dest):
         self.log.append(("push", dest))
 
@@ -71,7 +81,7 @@ class FakeSandboxes:
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeSandboxes()
-    for name in ("sandbox", "exec", "provider"):
+    for name in ("sandbox", "exec", "stream", "state_note", "provider"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
     for name in ("push_dir", "pull_dir"):
         monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))

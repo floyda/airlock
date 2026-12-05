@@ -9,3 +9,6 @@ TOKEN_FILE = Path.home() / ".config" / "airlock" / "claude-token"
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 PROFILE = HERE / "providers" / "airlock-model.json"
 PROVIDER = "airlock-model"
+
+# kind of credential -> (provider name, profile file, environment variable the provider fills)
+CREDENTIALS = {"subscription": (PROVIDER, PROFILE, TOKEN_ENV)}

@@ -1,7 +1,6 @@
 """Runs workers and validation inside sandboxes."""
 from __future__ import annotations
 
-import os
 import shutil
 import json
 import subprocess
@@ -9,7 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import openshell, paths, transfer
+from . import guard, openshell, paths, session, transfer
 from .openshell import SandboxError
 
 HARNESS = ["airlock-harness", "run", "--holdouts", "/sandbox/holdouts", "--build", "/sandbox/built",
@@ -20,8 +19,6 @@ RESULT_FILES = ("scorecard.json", "mutants.json")
 RESULTS = "/sandbox/results"
 COLLECT = ('rm -rf "$1" && mkdir -p "$1" && for f in scorecard.json mutants.json; do '
            'if [ -f "/sandbox/out/$f" ]; then cp "/sandbox/out/$f" "$1/$f"; fi; done')
-# Claude Code needs a home folder it can write; the image's own is read-only.
-WORKER = 'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && exec "$@"'
 
 
 class BuildFailed(Exception):
@@ -100,47 +97,12 @@ def _keep_results(pulled: Path, out: Path, mutants: bool) -> None:
         (out / name).write_bytes(data)
 
 
-def _redact(data: bytes, secret: str) -> bytes:
-    """The data with every copy of the secret replaced."""
-    return data.replace(secret.encode(), b"<redacted>") if secret else data
-
-
 def _without(exc: SandboxError, secret: str) -> SandboxError:
     """The same error with the secret gone from its message and any output it carries."""
-    message = _redact(str(exc).encode(), secret).decode()
+    message = guard.redact(str(exc).encode(), secret).decode()
     if isinstance(exc, openshell.SandboxTimeout):
-        return openshell.SandboxTimeout(message, _redact(exc.stdout, secret), _redact(exc.stderr, secret))
+        return openshell.SandboxTimeout(message, guard.redact(exc.stdout, secret), guard.redact(exc.stderr, secret))
     return type(exc)(message)
-
-
-def _scan_repo(root: Path, secret: str) -> str | None:
-    """Why the repo must not leave the host, or None if the secret appears nowhere in it.
-
-    Checks path names, file contents, symlink targets and git objects (loose and packed).
-    Encoded copies (base64, gzip, a secret split across files) are not detected; that is
-    accepted for this piece. Any failure to check git counts as a hit.
-    """
-    for path in root.rglob("*"):
-        if secret in str(path.relative_to(root)):
-            return "the token is in a path name"
-        if path.is_symlink():
-            if secret in os.readlink(path):
-                return "the token is in a symlink target"
-        elif path.is_file() and secret.encode() in path.read_bytes():
-            return "the token is in a file's contents"
-    if (root / ".git").exists():
-        try:
-            listing = subprocess.run(
-                ["git", "-C", str(root), "cat-file", "--batch-all-objects", "--batch"],
-                capture_output=True, check=False,
-            )
-        except OSError:
-            return "the git objects could not be checked"
-        if listing.returncode != 0:
-            return "the git objects could not be checked"
-        if secret.encode() in listing.stdout:
-            return "the token is in a git object"
-    return None
 
 
 def _discard(out: Path) -> None:
@@ -150,10 +112,10 @@ def _discard(out: Path) -> None:
         (out / name).unlink(missing_ok=True)
 
 
-def _keep_output(out: Path, proc: subprocess.CompletedProcess[bytes], secret: str) -> None:
-    """Write the command's output into out, redacted."""
-    (out / "stdout.txt").write_bytes(_redact(proc.stdout, secret))
-    (out / "stderr.txt").write_bytes(_redact(proc.stderr, secret))
+def _keep_output(out: Path, ran: session.Ran) -> None:
+    """Write the command's output into out. It is already redacted."""
+    (out / "stdout.txt").write_bytes(ran.stdout)
+    (out / "stderr.txt").write_bytes(ran.stderr)
 
 
 def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str = paths.IMAGE,
@@ -170,37 +132,27 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
     if (out / "repo").exists():
         raise ValueError(f"{out / 'repo'} already exists; give an empty output folder")
     out.mkdir(parents=True, exist_ok=True)
-    proc: subprocess.CompletedProcess[bytes] | None = None
+    credential = session.Credential("subscription", token) if token else None
+    ran: session.Ran | None = None
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            stage = Path(tmp) / "repo"
-            # The provider holds the token; the sandbox gets a placeholder. Without a token there is no way out at all.
-            providers = [paths.PROVIDER] if token else []
-            if token:
-                openshell.provider(paths.PROVIDER, profile=paths.PROFILE, credential={paths.TOKEN_ENV: token})
-            with openshell.sandbox("airlock-worker", image=image, policy=paths.POLICIES / "worker.yaml",
-                                   providers=providers) as sb:
-                transfer.push_dir(sb, repo, "/sandbox/repo")
-                transfer.push_dir(sb, spec, "/sandbox/spec")
-                proc = openshell.exec(sb, ["sh", "-c", WORKER, "sh", *command], timeout=timeout)
-                transfer.pull_dir(sb, "/sandbox/repo", stage)
-            output_seen = bool(token) and (token.encode() in proc.stdout or token.encode() in proc.stderr)
-            withheld = _scan_repo(stage, token) if token else None
-            _keep_output(out, proc, token)
-            if withheld is None:
-                shutil.move(stage, out / "repo")
+        with session.open_worker(repo=repo, spec=spec, credential=credential, image=image) as sb:
+            ran = sb.run(command, timeout=timeout)
+            if ran.timed_out:
+                raise openshell.SandboxTimeout(f"the command timed out after {timeout}s")
+            withheld = sb.pull_repo(out / "repo")
+        _keep_output(out, ran)
     except SandboxError as exc:
         _discard(out)
-        if proc is not None:
-            _keep_output(out, proc, token)
+        if ran is not None and not ran.timed_out:
+            _keep_output(out, ran)
         # An error from inside the sandbox can quote a file name or output the worker chose.
         raise _without(exc, token) from None
     except BaseException:
         _discard(out)
-        if proc is not None:
-            _keep_output(out, proc, token)
+        if ran is not None and not ran.timed_out:
+            _keep_output(out, ran)
         raise
-    return WorkerResult(proc.returncode, token_seen=output_seen or withheld is not None, withheld=withheld)
+    return WorkerResult(ran.exit_code, token_seen=ran.secret_seen or withheld is not None, withheld=withheld)
 
 
 def build_image() -> str:

@@ -155,3 +155,13 @@ airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE]
 - If the command finished but the repo cannot be copied out (for example the sandbox died during the run), `stdout.txt` and `stderr.txt` are still written, redacted as above, there is no `repo/`, and the exit status is 2. The error on stderr says why the sandbox was not Ready, when OpenShell can tell: its phase, exit code, and the reason and message of each condition that is not true. The same text is added to any sandbox error from `validate`.
 
 Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current directory) and the spec at `/sandbox/spec`.
+
+## A held-open worker
+
+`airlock_sandbox.session.open_worker(repo=, spec=, credential=, on_start=)` starts a worker sandbox and returns a session. The caller must `close()` it; closing deletes the sandbox.
+
+- `run(command, timeout=, on_line=)` runs a command in `/sandbox/repo`. It may be called any number of times. With `on_line`, each line of standard output is handed over as it arrives. Output is redacted for the credential before the caller sees it, line by line; the credential holds no line break.
+- A command still running at its time limit is ended inside the sandbox, one process at a time, and `run` returns with `timed_out` set. The sandbox stays up.
+- `pull_repo(dest)` copies the repo out and scans it. It returns `None`, or the reason the repo was withheld.
+- `state()` returns why the sandbox is not Ready, or `""`.
+- `on_start` is called with the sandbox's name as soon as it exists, so a caller can record it before anything else can fail.
