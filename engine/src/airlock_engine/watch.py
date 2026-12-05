@@ -198,6 +198,19 @@ class Follower:
             self._unshown = 0
         return found
 
+    def _left_behind(self) -> list[str]:
+        """A note, if the viewer is leaving a trajectory it did not read to its end."""
+        if self._trajectory is None:
+            return []
+        try:
+            size = self._trajectory.stat().st_size
+        except OSError:
+            return []
+        unread = max(size - self._offset, 0) + len(self._partial)
+        if not unread:
+            return []
+        return [f"{BLANK} ~ {_text(self._trajectory.name)}: {unread} bytes not read, its remaining actions are not shown"]
+
     def _prime(self) -> None:
         """A viewer started past the run's close has no new event to tell it the run is over: look at the latest."""
         last = self._ledger.next_seq(self._run_id) - 1
@@ -220,6 +233,7 @@ class Follower:
             lines += self._flush()            # what the worker did before this event comes first
             self._closed = event.kind == "run_closed"
             if event.kind == "stage_started":
+                lines += self._left_behind()
                 named = event.body.get("trajectory")
                 self._trajectory, self._offset, self._partial, self._skipping, self._behind = (
                     self._folder / named if isinstance(named, str) else None), 0, b"", False, False

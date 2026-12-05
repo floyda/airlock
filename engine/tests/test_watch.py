@@ -298,3 +298,23 @@ def test_a_shorter_file_is_read_again_from_the_start_and_the_last_line_is_flushe
     assert follower.poll() == []
     ctx.event("run_closed", {})
     assert [tail(line) for line in follower.poll()] == ["> bash   last"] and follower.done is True
+
+
+def test_moving_on_from_a_trajectory_not_read_to_its_end_is_marked(project, monkeypatch):
+    ctx = make_context(project)
+    said = json.dumps(tool("Bash", command="ls")).encode() + b"\n"
+    size = len(said)
+    monkeypatch.setattr(watch, "MAX_CHUNK", 3 * size)
+    for number, lines in ((1, 1), (2, 10), (3, 1)):
+        name = f"trajectory-{number}.jsonl"
+        ctx.event("stage_started", {"stage": "implement", "iteration": number, "mode": "fresh", "trajectory": name})
+        (ctx.folder / name).write_bytes(said * lines)
+        ctx.event("stage_finished", {"stage": "implement", "iteration": number, "signal": "done", "duration_s": 1.0,
+                                     "output": {}})
+    ctx.event("stage_started", {"stage": "collect", "iteration": 3})
+    follower = watch.Follower(ctx.ledger, ctx.run_id, ctx.folder, zone=UTC)
+    lines = follower.poll()
+    notes = [line for line in lines if "not read" in line]
+    assert notes == [f"{' ' * 8} ~ trajectory-2.jsonl: {8 * size} bytes not read, its remaining actions are not shown",
+                     f"{' ' * 8} ~ trajectory-3.jsonl: {size} bytes not read, its remaining actions are not shown"]
+    assert sum("> bash" in line for line in lines) == 3          # one from the first, two from the second
