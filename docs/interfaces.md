@@ -166,3 +166,145 @@ Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current di
 - `state()` returns why the sandbox is not Ready, or `""`.
 - `on_start` is called with the sandbox's name as soon as it exists, so a caller can record it before anything else can fail.
 - Errors a session raises are redacted for the credential too, as its output is.
+
+## The engine
+
+```
+airlock check   [--lanes FILE]
+airlock run     [--lanes FILE] --lane NAME [TICKET] [--quiet]
+airlock status  [--lanes FILE] [RUN]
+airlock watch   [--lanes FILE] [RUN]
+airlock report  [--lanes FILE] RUN
+airlock resume  [--lanes FILE] RUN [--quiet]
+airlock list    [--lanes FILE]
+```
+
+`--lanes` defaults to `lanes.yaml` in the current folder. `RUN` is a run id; `status` and `watch` take the latest run when none is named.
+
+| Command | What it does |
+|---|---|
+| `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. |
+| `run` | Runs the named ticket, or the first one with no run yet, and prints the live view (below) while it goes. `--quiet` prints only the result line, `RUN: passed`, or `RUN: failed: REASON`, or `RUN: stopped: REASON`. |
+| `status` | Where a run is: its state, stage, time and cost so far. |
+| `watch` | The status, then the live view of a run, until it closes. A run with no runner working on it is shown as far as it got, and `watch` returns. |
+| `report` | Time, tokens and cost for each stage of each iteration, the total, and faults. |
+| `resume` | Carries on a run that stopped or was cut short. Prints only what is new since it began, and the result line. `--quiet` prints only the result line. |
+| `list` | Each ticket in each lane and the state of its latest run. |
+
+Exit statuses: `run` and `resume` exit 0 when the run passed, 1 when it failed, and 2 when it stopped for a person or could not start. `check` exits 0, or 2 with the problems on standard error. The other commands exit 0, or 2 when there is no such run (or no run at all). Whatever stops a command from doing its job (a lane file or ticket that cannot be used, an unknown lane, ticket or run, a run that another runner is working on, a ledger that cannot be read) is one plain message on standard error with status 2, never a traceback. These messages are shown on the terminal only and are not recorded in the ledger. `status`, `watch`, `report` and `list` open the ledger for reading only; asked about a project where nothing has run, they say so and create nothing.
+
+Run files live beside the lane file in `.airlock/`: `ledger.db`, and `runs/<run id>/` with `lock` (held while a runner works on the run), `clone.git` (the host's clone), a `trajectory-<seq>.jsonl` for each worker stage (what the worker printed), and a `stage-<seq>/` folder for each stage's other files (a worker stage's checkout, spec copy, `stderr.txt` and `summary.md`, the worker's closing summary; the copied-out `repo/`; the `source/` and `validation/` folders with `build.log` and `scorecard.json`). `<seq>` is the number of the stage's `stage_started` event. Scorecards never leave the host.
+
+### The live view
+
+`watch`, and `run` and `resume` unless quiet, print one line per event that is shown. The first nine characters of a line say where it came from:
+
+- a time (`HH:MM:SS`) and two spaces: a line from the ledger (a stage starting or finishing, a sandbox, a fault, the result);
+- the time, a space and `>`: something the worker did, taken from its trajectory (a tool it called, something it said, a tool call that failed);
+- eight spaces, a space and `~`: a note from the viewer itself, such as how many actions it left out or that a trajectory was not read to its end.
+
+A worker cannot make a line look like a ledger line: whatever it prints comes after its `>`. Text that did not come from the engine is cut to one plain line of 80 characters (200 for a fault's detail or a reason). Of the hidden tests the view shows only the count of criteria met.
+
+### A lane file
+
+```yaml
+version: 1
+lanes:
+  NAME:
+    repo:       {forge: github, name: owner/repo, base: main}   # forge: github, or local (name: path of a bare repo)
+    commit:     {name: ..., email: ...}      # the identity the worker commits with
+    spec:       spec                         # folder in the repo, handed to the worker
+    holdouts:   holdouts                     # the hidden-tests folder, on the host only
+    build:      {command: "sh build.sh", built_dir: out}
+    tickets:    tickets
+    credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; leave out for no model
+    budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
+    graph:      default
+graphs:
+  default: [...]
+```
+
+`holdouts`, `tickets`, the credential file and a local `repo.name` are relative to the lane file unless absolute or starting with `~/`; `spec` and `build.built_dir` are relative paths inside the repository with no `..`. A github `repo.name` is `owner/name`. The credential file holds the secret and is read only when a worker sandbox is started; its contents go to an OpenShell provider and nowhere else. A lane file names the file, never the secret.
+
+### A ticket
+
+A Markdown file in the lane's tickets folder: a header between two lines of `---` with `id`, `title` and `gate` (the criteria it must meet, each named once), then a body that is given to the worker as written. Ids are unique in a folder, and every gate criterion must have hidden tests. The next ticket is the first file, in name order, with no run of that lane in the ledger. A run id is the ticket id and a counter (`T-001-1`); its branch is `ticket/<run id>`.
+
+### A graph
+
+A list of these parts:
+
+- `{stage: NAME, ...settings, repeat_on: [...], stop_on: [...]}`. A signal in `stop_on` ends the run as stopped. In a loop, a signal in `repeat_on` ends the iteration there.
+- `{loop: NAME, max: N or a budget's name, body: [stages], until: {STAGE: SIGNAL}}`. It ends `converged` or `exhausted`.
+- `{choice: LOOP, converged: [...], exhausted: [...]}`.
+- `{fail: REASON}` ends the run as failed.
+
+| Stage | Signals (the first continues) | Settings |
+|---|---|---|
+| `intake` | `accepted`, `refused` | |
+| `prepare` | `ready` | |
+| `implement` | `done`, `timeout` (both continue) | `model`, `max_turns`, `session` (`continue` or `fresh`), `fresh_after`, `program` |
+| `collect` | `new_commit`, `no_commit` | |
+| `validate` | `scored`, `build_failed` | |
+| `filter` | `passed`, `not_passed`, `untestable` | |
+| `deliver` | `delivered` | |
+
+`program` is the worker's command, by default `["claude"]`. Anything put there is run in the worker sandbox with Claude Code's arguments and must print what Claude Code prints in streaming JSON mode. A signal that is neither continuing nor named in `repeat_on` or `stop_on` stops the run outside a loop.
+
+### What may cross to a worker
+
+The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it). Nothing else. `airlock_engine/crossing.py` is the only module that builds text for a worker.
+
+### The ledger
+
+`ledger.db` is SQLite with two tables, `runs(run_id, ticket, lane, graph_hash, created_at)` and `events(run_id, seq, at, kind, body)`. Events are only ever added; `body` is JSON.
+
+| Event | Body |
+|---|---|
+| `run_started` | `ticket`, `lane`, `graph_hash`, `budgets`, `resumed`; on a resume also `swept` (what the sweep of sandboxes left behind did, in the shape of a `run_closed` body) |
+| `stage_started` | `stage`, `iteration` (0 outside a loop); for a worker: `mode` (`fresh` or `resumed`), `prompt_hash`, `trajectory` (a file name in the run's folder) |
+| `sandbox_started` | `name`, `role` (`worker`, `build` or `test`) |
+| `model_call` | `stage`, `iteration`, `session`, `message`, `model`, `input`, `cache_read`, `cache_write`, `cache_write_1h` (tokens) |
+| `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd` |
+| `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`) |
+| `iteration_restarted` | `iteration`, `reason` (the fault kind); written straight after a `fresh_worker` fault |
+| `repo_refused` | `reason`: the worker's repo was refused as unsafe, and counts as no commit |
+| `session_close_failed` | `error` (an exception type name): the worker sandbox did not close cleanly |
+| `graph_result` | `result` (`passed`, `failed`, `stopped`), `reason`, `stopped_at` (`{stage, iteration}` or null) |
+| `run_closed` | `sandboxes_deleted`; `sandboxes_left` (names) when any remain; `list_failed` (an exception type name) when the live sandboxes could not be listed, and then `sandboxes_deleted` means "delete was attempted and did not fail"; `record_failed` when the run's recorded sandboxes could not be read |
+
+A stage's output tokens are in its `output.output_tokens`, from Claude Code's closing line; the count on each model call in the stream is an early one. A stage's cost is Claude Code's running total for the conversation less the previous total, so it is right across resumes. A `filter` output holds `verdicts` (each gate criterion's id and `met` or `not met`) on every signal, built from the ticket's gate and never from a scorecard's own words.
+
+A resumed worker stage is called **cold** in the report when its first model call read less than half of its input from the cache.
+
+### Faults
+
+A fault is something other than the work failing. Each kind has one fixed response, found from structured values (exit statuses, OpenShell's phase, Claude Code's result fields) and never from message text.
+
+| Kind | What happened | Response |
+|---|---|---|
+| `worker_lost` | The worker sandbox was lost, or was ended from inside | `fresh_worker` |
+| `worker_crashed` | Claude Code ended without a result, or its output was unreadable | `fresh_worker` |
+| `sandbox_failed` | A sandbox failed to start or was lost, or validation ran past its limit | `retry`, twice |
+| `forge_unreachable` | The forge adapter has already retried the failed call | `stop` |
+| `login_rejected` | The credential was refused | `stop`, never retried |
+| `usage_limit` | The model's usage limit was reached | `stop` |
+| `holdouts_faulty` | A fault in the hidden tests, such as no readable scorecard | `stop` |
+| `secret_in_repo` | The credential was found in a repo copied out of a worker | `stop` |
+| `misconfigured` | The lane names something that is not there | `stop` |
+| `budget_spent` | `ticket_usd` was reached, checked before each worker stage | `fail` |
+
+`fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
+
+### Resuming
+
+`resume` takes the run's lock, reads its events, and walks the graph again; a stage that finished is not run again, with these rules:
+
+- The lane, ticket and hidden tests are read afresh and the lane file is checked again. A run is carried on whatever the lane file now says; the ledger records the lane's settings as of the resume.
+- A stage that was cut short, or that stopped the run, runs again once a person has dealt with what stopped it; so does `validate` when `filter` stopped the run (the tests were at fault, so the build is scored again).
+- An iteration restarted with a fresh worker forgets its stages from before the restart.
+- When `collect` never finished, `implement` runs again only if the clone's ticket branch is still where `implement` began; otherwise the commit the worker made already reached the clone, `implement` stays done and `collect` pushes it. A worker's commit that had not left its sandbox is lost with it.
+- Dollars spent and restarts used are counted from the ledger, so budgets and the restart limit hold across resumes.
+- Sandboxes the run left behind are deleted first, and the `run_started` event of the resume says what was done.
+- A run that passed or failed cannot be resumed: its ticket is named to `run` to run it again. When it was killed after its result and before its clean-up, `resume` does the clean-up and then refuses.
+- Another runner holding the run's lock gives `Busy`; a viewer looking at the lock does not stop a resume.

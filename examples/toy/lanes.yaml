@@ -1,0 +1,42 @@
+# The toy project's lanes. Run from the repo root:
+#   uv run airlock check --lanes examples/toy/lanes.yaml
+#   uv run airlock run   --lanes examples/toy/lanes.yaml --lane toy
+# Both lanes build the same project; they differ only in how the worker pays for the model.
+version: 1
+lanes:
+  toy:                                     # the worker uses a Claude subscription
+    repo:       {forge: github, name: floyda/airlock-toy, base: main}
+    commit:     {name: airlock worker, email: 2824846+floyda@users.noreply.github.com}
+    spec:       spec                       # folder in the repo, handed to the worker
+    holdouts:   holdouts                   # on the host only
+    build:      {command: "sh build.sh", built_dir: out}
+    tickets:    tickets
+    credential: {kind: subscription, file: ~/.config/airlock/claude-token}
+    budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
+    graph:      default
+  toy-key:                                 # the same, with an API key: costs are then real money
+    repo:       {forge: github, name: floyda/airlock-toy, base: main}
+    commit:     {name: airlock worker, email: 2824846+floyda@users.noreply.github.com}
+    spec:       spec
+    holdouts:   holdouts
+    build:      {command: "sh build.sh", built_dir: out}
+    tickets:    tickets
+    credential: {kind: api_key, file: ~/.config/airlock/anthropic-key}
+    budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
+    graph:      default
+graphs:
+  default:
+    - {stage: intake, stop_on: [refused]}
+    - {stage: prepare}
+    - loop: build
+      max: iterations
+      body:
+        - {stage: implement, model: claude-sonnet-5-5, max_turns: 60,
+           session: continue, fresh_after: 2}
+        - {stage: collect,  repeat_on: [no_commit]}
+        - {stage: validate, repeat_on: [build_failed]}
+        - {stage: filter,   stop_on: [untestable]}
+      until: {filter: passed}
+    - choice: build
+      converged: [{stage: deliver}]
+      exhausted: [{fail: attempts_exhausted}]

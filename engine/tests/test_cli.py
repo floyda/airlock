@@ -1,0 +1,159 @@
+from pathlib import Path
+
+import pytest
+
+from airlock_engine import checks, cli, control, forge
+from airlock_engine.context import Services
+from conftest import LANES
+from helpers import FakeSandboxes, commits
+
+MET = {"AC-01": "met", "AC-02": "met"}
+HALF = {"AC-01": "met", "AC-02": "not_met"}
+
+
+@pytest.fixture
+def box(tmp_path, monkeypatch):
+    box = FakeSandboxes(tmp_path / "sandboxes")
+    monkeypatch.setattr(cli, "SERVICES", Services(sandboxes=box, forge=forge.Local(sleep=lambda seconds: None)))
+    return box
+
+
+@pytest.fixture
+def airlock(project, capsys):
+    def call(command: str, *args: str) -> tuple[int, str, str]:
+        code = cli.main([command, "--lanes", str(project / "lanes.yaml"), *args])
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+    return call
+
+
+def test_check_says_nothing_is_wrong_or_lists_what_is(airlock, project):
+    code, out, err = airlock("check")
+    assert code == 0 and "nothing wrong" in out and err == ""
+    (project / "lanes.yaml").write_text(LANES.replace("- {stage: prepare}", "- {stage: polish}"))
+    code, out, err = airlock("check")
+    assert code == 2 and out == "" and "unknown stage polish" in err
+
+
+def test_run_shows_the_run_as_it_happens_and_exits_0_when_it_passes(airlock, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    code, out, err = airlock("run", "--lane", "toy")
+    lines = out.splitlines()
+    assert code == 0 and lines[-1] == "T-001-1: passed"
+    shown = [line[10:].strip() for line in lines[:-1]]   # past the time and the two-column marker
+    assert shown[0] == "run started: ticket T-001, lane toy"
+    assert "iteration 1  implement (fresh)  started" in shown and "bash   sh build.sh" in shown
+    assert shown.index("bash   sh build.sh") < shown.index("iteration 1  collect  started")
+    assert shown[-1] == "result: passed"
+
+
+def test_quiet_prints_only_the_result(airlock, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert airlock("run", "--lane", "toy", "--quiet") == (0, "T-001-1: passed\n", "")
+
+
+def test_a_failed_run_exits_1_and_a_stopped_one_2(airlock, box):
+    box.rounds += [commits("a.py"), commits("b.py", message="m-2"), commits("c.py", message="m-3")]
+    box.cards += [HALF, HALF, HALF]
+    assert airlock("run", "--lane", "toy", "--quiet") == (1, "T-001-1: failed: attempts_exhausted\n", "")
+    box.rounds.append(commits("a.py"))
+    box.cards.append({"AC-01": "met", "AC-02": "error"})
+    assert airlock("run", "--lane", "toy", "T-001", "--quiet") == (2, "T-001-2: stopped: filter gave untestable\n", "")
+
+
+def test_a_run_that_cannot_start_exits_2_and_says_why(airlock, box):
+    code, out, err = airlock("run", "--lane", "other")
+    assert (code, out) == (2, "") and "there is no lane other" in err
+    code, out, err = airlock("run", "--lane", "toy", "T-404")
+    assert (code, out) == (2, "") and "there is no ticket T-404" in err
+
+
+def test_the_reading_commands(airlock, box):
+    code, out, err = airlock("status")
+    assert code == 2 and "there are no runs yet" in err
+    assert airlock("list")[1] == "toy\n  T-001  Write the thing  none\n"
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    airlock("run", "--lane", "toy", "--quiet")
+    code, out, err = airlock("status")
+    assert code == 0 and out.startswith("T-001-1  toy  passed\n")
+    code, out, err = airlock("report", "T-001-1")
+    assert code == 0 and "iteration 1" in out and "implement (fresh)" in out and out.count("$0.10") == 2
+    assert "passed (T-001-1)" in airlock("list")[1]
+    code, out, err = airlock("watch", "T-001-1")
+    assert code == 0 and out.startswith("T-001-1  toy  passed\n") and "result: passed" in out
+    code, out, err = airlock("report", "T-009-1")
+    assert code == 2 and "there is no run T-009-1" in err
+
+
+def test_the_viewers_say_so_plainly_when_there_is_no_ledger(airlock, project):
+    for command in ("status", "watch"):
+        code, out, err = airlock(command)
+        assert (code, out) == (2, "") and "there are no runs yet" in err
+    code, out, err = airlock("report", "T-001-1")
+    assert (code, out) == (2, "") and "there is no run T-001-1" in err
+    assert not (project / ".airlock" / "ledger.db").exists()   # looking never creates it
+
+
+def test_the_viewers_never_write_to_the_ledger(airlock, box, project):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    airlock("run", "--lane", "toy", "--quiet")
+    db = project / ".airlock" / "ledger.db"
+    before = db.read_bytes()
+    for command, args in (("status", ()), ("watch", ()), ("report", ("T-001-1",)), ("list", ())):
+        assert airlock(command, *args)[0] == 0
+    assert db.read_bytes() == before
+
+
+def test_a_lane_file_that_is_missing_or_wrong_is_a_message_not_a_traceback(airlock, project, capsys):
+    (project / "lanes.yaml").write_text("version: 1\nlanes: [")
+    for command, args in (("status", ()), ("list", ()), ("run", ("--lane", "toy")), ("resume", ("T-001-1",))):
+        code, out, err = airlock(command, *args)
+        assert code == 2 and out == "" and err.strip() and "Traceback" not in err
+    assert cli.main(["check", "--lanes", str(project / "nothing.yaml")]) == 2
+    assert "nothing.yaml" in capsys.readouterr().err
+
+
+def test_a_ticket_that_cannot_be_read_is_a_message_too(airlock, project):
+    (project / "tickets" / "T-002.md").write_text("no header here\n")
+    code, out, err = airlock("run", "--lane", "toy")
+    assert (code, out) == (2, "") and "T-002.md" in err and "Traceback" not in err
+    code, out, err = airlock("list")
+    assert code == 0 and "T-002.md  cannot be read" in out
+
+
+def test_a_run_that_another_runner_holds_is_busy(airlock, box, project):
+    box.rounds.append(commits("thing.py"))
+    box.cards += [RuntimeError("killed")]
+    with pytest.raises(RuntimeError):
+        airlock("run", "--lane", "toy", "--quiet")
+    with control.locked(project / ".airlock" / "runs" / "T-001-1"):
+        code, out, err = airlock("resume", "T-001-1", "--quiet")
+    assert (code, out) == (2, "") and "another runner is working on T-001-1" in err
+
+
+def test_resume_carries_on_a_run_that_was_cut_short(airlock, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards += [RuntimeError("killed"), MET]
+    with pytest.raises(RuntimeError):
+        airlock("run", "--lane", "toy", "--quiet")
+    assert airlock("status")[1].splitlines()[0] == "T-001-1  toy  interrupted"
+    code, out, err = airlock("resume", "T-001-1")
+    assert code == 0 and out.splitlines()[-1] == "T-001-1: passed"
+    assert "implement (fresh)  started" not in out and "iteration 1  validate  started" in out   # only what is new
+    assert airlock("resume", "T-001-1")[0] == 2
+
+
+def test_resume_of_an_unknown_run_is_a_message(airlock, box):
+    code, out, err = airlock("resume", "T-001-1")
+    assert (code, out) == (2, "") and "there is no run T-001-1" in err
+
+
+def test_the_toys_own_lane_file_is_sound():
+    toy = Path(__file__).resolve().parents[2] / "examples" / "toy"
+    found = checks.problems(toy / "lanes.yaml")
+    # The credential files are the user's own and may not exist on this machine.
+    assert all("credential file not found" in problem for problem in found), found

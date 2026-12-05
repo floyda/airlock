@@ -1,0 +1,187 @@
+"""The `airlock` command. See docs/interfaces.md."""
+from __future__ import annotations
+
+import argparse
+import signal
+import sqlite3
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from . import checks, control, lanes, report, tickets, watch
+from .context import Services
+from .ledger import Ledger, Run
+
+SERVICES: Services | None = None   # tests put fakes here; None means the real sandboxes and forge
+CODES = {"passed": 0, "failed": 1}  # anything else, stopped included, is 2
+POLL_S = 0.1                        # how often a resume looks for its first new event
+
+
+def _parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--lanes", type=Path, default=Path("lanes.yaml"), help="the lane file (default: ./lanes.yaml)")
+    parser = argparse.ArgumentParser(prog="airlock")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", parents=[common], help="check the lane file, its graphs and its tickets; start nothing")
+    run = commands.add_parser("run", parents=[common], help="run the named ticket, or the next one")
+    run.add_argument("--lane", required=True)
+    run.add_argument("ticket", nargs="?")
+    run.add_argument("--quiet", action="store_true", help="print only the result")
+    for name, text in (("status", "where a run is"), ("watch", "follow a run as it happens")):
+        commands.add_parser(name, parents=[common], help=f"{text}; the latest run if none is named").add_argument("run", nargs="?")
+    commands.add_parser("report", parents=[common], help="time, tokens and cost per stage").add_argument("run")
+    resume = commands.add_parser("resume", parents=[common], help="carry on a run that stopped or was cut short")
+    resume.add_argument("run")
+    resume.add_argument("--quiet", action="store_true", help="print only the result")
+    commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
+    return parser
+
+
+def _say(line: str) -> None:
+    print(line, flush=True)
+
+
+def _fail(*lines: str) -> int:
+    for line in lines:
+        print(line, file=sys.stderr)
+    return 2
+
+
+def _ledger(config: lanes.Config) -> Ledger | None:
+    """The ledger, opened for reading only, or None when nothing has run yet."""
+    path = control.home(config) / "ledger.db"
+    return Ledger(path, readonly=True) if path.is_file() else None
+
+
+def _view(config: lanes.Config, run_id: str, stop: threading.Event, after: int, wait: bool) -> None:
+    """Write the run's lines as they come, from its own read-only ledger. With `wait`, from the first event past `after`."""
+    ledger = _ledger(config)
+    if ledger is None:
+        return
+    try:
+        if wait:
+            # A run that ended before has nothing to say about this one until the resume writes: start from there.
+            while ledger.next_seq(run_id) - 1 <= after:
+                if stop.is_set():
+                    return
+                time.sleep(POLL_S)
+        watch.follow(ledger, run_id, control.home(config) / "runs" / run_id, _say, stop=stop.is_set, after=after)
+    except sqlite3.Error:
+        pass   # the live view is a convenience: the run goes on, and `airlock status` says where it got to
+    finally:
+        ledger.close()
+
+
+def _live(config: lanes.Config, quiet: bool, after: int = 0, wait: bool = False
+          ) -> tuple[Callable[[str], None], Callable[[], None]]:
+    """The same view `watch` gives, for a run this process is making. Returns (start it, finish it)."""
+    stop = threading.Event()
+    threads: list[threading.Thread] = []
+
+    def begin(run_id: str) -> None:
+        if quiet:
+            return
+        thread = threading.Thread(target=_view, args=(config, run_id, stop, after, wait), daemon=True)
+        thread.start()
+        threads.append(thread)
+
+    def finish() -> None:
+        stop.set()
+        for thread in threads:
+            thread.join(10)
+
+    return begin, finish
+
+
+def _ended(run_id: str, result: str, reason: str) -> int:
+    _say(f"{run_id}: {result}" + (f": {reason}" if reason else ""))
+    return CODES.get(result, 2)
+
+
+def _terminate(signum: int, frame: object) -> None:
+    """Turn SIGTERM into an exit, so that the worker sandbox is closed on the way out."""
+    raise SystemExit(128 + signum)
+
+
+def main(argv: list[str] | None = None) -> int:
+    previous = signal.signal(signal.SIGTERM, _terminate)
+    try:
+        return _main(_parser().parse_args(argv))
+    except (control.CannotStart, lanes.LaneError) as exc:
+        return _fail(*exc.problems)
+    except (control.Busy, tickets.TicketError) as exc:
+        return _fail(str(exc))
+    except sqlite3.Error as exc:
+        return _fail(f"the ledger cannot be read ({type(exc).__name__})")
+    except KeyboardInterrupt:
+        return _fail("interrupted; a run that was going can be carried on with `airlock resume`")
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _main(args: argparse.Namespace) -> int:
+    if args.command == "check":
+        if found := checks.problems(args.lanes):
+            return _fail(*found)
+        _say(f"{args.lanes}: nothing wrong")
+        return 0
+    config = lanes.load(args.lanes)
+    if args.command == "run":
+        begin, finish = _live(config, args.quiet)
+        try:
+            run_id, result, reason = control.start(args.lanes, args.lane, args.ticket, services=SERVICES, on_run=begin)
+        finally:
+            finish()
+        return _ended(run_id, result, reason)
+    ledger = _ledger(config)
+    try:
+        return _with_ledger(args, config, ledger)
+    finally:
+        if ledger is not None:
+            ledger.close()
+
+
+def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger | None) -> int:
+    if args.command == "resume":
+        known = ledger is not None and ledger.run(args.run) is not None
+        seen = ledger.next_seq(args.run) - 1 if known else 0
+        begin, finish = _live(config, args.quiet, after=seen, wait=True)
+        if known:
+            begin(args.run)
+        try:
+            result, reason = control.resume(args.lanes, args.run, services=SERVICES)
+        finally:
+            finish()
+        return _ended(args.run, result, reason)
+    if args.command == "list":
+        print(report.list_text(config, ledger), end="")
+        return 0
+    run = _find(ledger, args.run)
+    if run is None:
+        return _fail(f"there is no run {args.run}" if args.run else "there are no runs yet")
+    folder = control.home(config) / "runs" / run.run_id
+    running = control.is_locked(folder)
+    if args.command == "report":
+        print(report.report_text(run, ledger.events(run.run_id), running=running), end="")
+        return 0
+    print(report.status_text(run, ledger.events(run.run_id), running=running), end="", flush=True)
+    if args.command == "watch":
+        # With no runner working on it, show what there is and leave.
+        watch.follow(ledger, run.run_id, folder, _say, stop=lambda: not control.is_locked(folder))
+    return 0
+
+
+def _find(ledger: Ledger | None, wanted: str | None) -> Run | None:
+    """The named run, or the latest one."""
+    if ledger is None:
+        return None
+    if wanted:
+        return ledger.run(wanted)
+    runs = ledger.runs()
+    return runs[-1] if runs else None
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
