@@ -36,6 +36,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # Only a commit that builds on the branch counts: nothing uncommitted, nothing that rewrites what was pushed.
     if after is None or after == before or not gitio.is_ancestor(clone, before, after):
         return "no_commit", {"before": before, "after": before, "pushed": False}
+    # The branch moves before the push. A failed push is safe only because forge_unreachable stops the run and
+    # a resume, with no session, takes the recovery path above, which pushes the branch tip. If that fault is
+    # ever retried in the same process, this stage would find after == before and wrongly say no_commit.
     gitio.set_branch(clone, branch, after)
     ctx.services.forge.push(clone, ctx.lane.repo.name, branch)
     return "new_commit", {"before": before, "after": after, "pushed": True}

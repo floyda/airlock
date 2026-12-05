@@ -417,3 +417,18 @@ def test_the_test_limit_is_the_harness_runs_time_limit(fake, tmp_path, monkeypat
     monkeypatch.setattr(launcher.openshell, "exec", spy)
     validate(tmp_path, test_limit=7)
     assert limits["airlock-harness run"] == 7
+
+
+@pytest.mark.parametrize("results", [{}, {"scorecard.json": b"not json"}], ids=["missing", "not-json"])
+def test_a_test_stage_that_ends_without_results_has_its_own_error_type(fake, tmp_path, results):
+    fake.results = results
+    fake.stderr = b"the harness's last words\n"
+    with pytest.raises(launcher.NoResults, match="the harness said"):
+        validate(tmp_path)
+
+
+def test_other_failures_of_validation_are_not_taken_for_missing_results(fake, tmp_path):
+    fake.raise_on_pull = SandboxError("not ready (phase: Error)")
+    with pytest.raises(SandboxError) as caught:
+        validate(tmp_path)
+    assert not isinstance(caught.value, launcher.NoResults)

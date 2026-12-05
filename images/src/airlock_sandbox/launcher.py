@@ -26,6 +26,11 @@ class BuildFailed(Exception):
     """The project's build command did not succeed."""
 
 
+class NoResults(SandboxError):
+    """The test stage ended without a result file that can be read. Its message can quote the harness,
+    which ran beside the hidden tests, so it is for the operator only."""
+
+
 @dataclass(frozen=True)
 class WorkerResult:
     exit_code: int
@@ -83,7 +88,7 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
         except SandboxError as exc:
             # The harness's own last words are the only clue to why it wrote nothing.
             said = [line for run in runs for line in run.stderr.decode(errors="replace").splitlines() if line.strip()]
-            raise SandboxError(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc)) from None
+            raise NoResults(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc)) from None
     return max(run.returncode for run in runs)
 
 
@@ -93,14 +98,14 @@ def _keep_results(pulled: Path, out: Path, mutants: bool) -> None:
     checked: dict[str, bytes] = {}
     for name in wanted:
         if not (pulled / name).is_file():
-            raise SandboxError(f"the test stage produced no {name}")
+            raise NoResults(f"the test stage produced no {name}")
         data = (pulled / name).read_bytes()
         try:
             value = json.loads(data)
         except ValueError:
-            raise SandboxError(f"{name} from the test stage is not JSON") from None
+            raise NoResults(f"{name} from the test stage is not JSON") from None
         if not isinstance(value, dict):
-            raise SandboxError(f"{name} from the test stage is not a JSON object")
+            raise NoResults(f"{name} from the test stage is not a JSON object")
         checked[name] = data
     for name, data in checked.items():
         (out / name).write_bytes(data)

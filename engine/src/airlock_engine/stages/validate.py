@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from airlock_sandbox.launcher import BuildFailed
+from airlock_sandbox.launcher import BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 
 from .. import gitio
@@ -26,6 +26,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         # The work's own fault. build.log holds only the build sandbox's output, which never held the hidden
         # tests; it is the one file here a worker may be shown. The harness's output is never written to it.
         return "build_failed", {"commit": commit, "build_log": str(out / "build.log"), "reason": str(exc)}
+    except NoResults:
+        # A harness that leaves no readable scorecard is a fault in the hidden tests. Its message quotes the
+        # harness, which ran beside them, so none of it is kept: the detail is fixed.
+        raise Fault("holdouts_faulty", "the test stage produced no results") from None
     except SandboxError as exc:
         # The message can name a hidden test. It goes to the ledger for the operator and never to a worker.
         raise Fault("sandbox_failed", (str(exc).strip().splitlines() or ["validation failed"])[0]) from None

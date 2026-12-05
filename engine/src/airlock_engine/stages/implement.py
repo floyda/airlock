@@ -35,7 +35,8 @@ def _clean(ctx: Context, value: object) -> object:
 def given(ctx: Context, node: StageNode) -> dict:
     """Decide, before the stage starts, whether the worker is fresh and what it is told."""
     settings = node.settings
-    fresh = (ctx.session is None or settings.get("session", "continue") == "fresh"
+    # A session that never printed its conversation's id has nothing to resume.
+    fresh = (ctx.session is None or ctx.session_id is None or settings.get("session", "continue") == "fresh"
              or ctx.session_rounds >= settings.get("fresh_after", ctx.lane.budgets.iterations + 1))
     try:
         crossed = crossing.from_run(ctx.signals, ctx.outputs, ctx.iteration - 1)

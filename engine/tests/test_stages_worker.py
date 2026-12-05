@@ -3,8 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from airlock_sandbox.launcher import BuildFailed
+from airlock_sandbox.launcher import BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
+from airlock_sandbox.session import Ran
 
 from airlock_engine import gitio
 from airlock_engine.faults import Fault
@@ -307,3 +308,25 @@ def test_real_sandboxes_hand_the_credential_only_to_the_session(tmp_path, monkey
                                          credential=lanes.Credential(kind="subscription", file=path))
         assert caught.value.kind == "misconfigured" and "tok-fake" not in str(caught.value)
     assert len(seen) == 1
+
+
+def test_a_test_stage_with_no_results_is_a_fault_in_the_hidden_tests_that_quotes_nothing(ctx, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(NoResults("the test stage produced no scorecard.json; the harness said: SCN-MARKER-7 expected 11.70"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    drive(ctx, "collect", 1)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "validate", 1)
+    assert caught.value.kind == "holdouts_faulty" and caught.value.detail == "the test stage produced no results"
+    assert "SCN-MARKER-7" not in str(caught.value)
+    assert all("SCN-MARKER-7" not in json.dumps(e.body) for e in ctx.ledger.events(ctx.run_id))
+
+
+def test_a_round_after_one_that_never_named_its_conversation_is_fresh(ctx, box):
+    box.rounds.append(lambda repo, command: ([], Ran(None, b"", b"", timed_out=True)))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    box.rounds.append(idle(message="m-2"))
+    _, output = drive(ctx, "implement", 2, **IMPLEMENT)
+    assert output["mode"] == "fresh" and "--resume" not in box.commands[1]
+    started = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "stage_started"][-1]
+    assert started["mode"] == "fresh"
