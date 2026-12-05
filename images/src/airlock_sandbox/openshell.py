@@ -6,9 +6,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -116,7 +117,7 @@ def _create(name: str, image: str, policy: Path, env: dict[str, str], providers:
     raise SandboxError(f"sandbox {name} was not ready after 180s")
 
 
-def _state_note(name: str) -> str:
+def state_note(name: str) -> str:
     """One line on why the sandbox is not Ready, or "" when it is Ready or its state cannot be read."""
     try:
         got = json.loads(_openshell("sandbox", "get", name, "-o", "json", timeout=30).stdout)
@@ -136,7 +137,7 @@ def _state_note(name: str) -> str:
 
 def _explained(exc: SandboxError, name: str) -> SandboxError:
     """The same error, with the sandbox's state added to its message when that says something."""
-    note = _state_note(name)
+    note = state_note(name)
     if not note:
         return exc
     message = f"{exc} (sandbox {name}: {note})"
@@ -181,6 +182,53 @@ def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None
 def exec(name: str, argv: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
     # --no-login-shell: a login profile in the sandbox must not change what runs.
     return _openshell("sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell", "--", *argv, timeout=timeout)
+
+
+def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
+    """Like exec, but each line of standard output is handed to on_line as it arrives.
+
+    The result's stdout is empty. A command still running after timeout seconds is a SandboxTimeout;
+    only the local openshell process is ended, so the caller must end the command inside the sandbox.
+    """
+    args = ["openshell", "sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell", "--", *argv]
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        raise SandboxError("openshell is not installed") from None
+    expired = threading.Event()
+
+    def expire() -> None:
+        expired.set()
+        proc.kill()
+
+    errors: list[bytes] = []
+    reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)
+    timer = threading.Timer(timeout, expire)
+    reader.start()
+    timer.start()
+    try:
+        for line in proc.stdout:
+            on_line(line)
+        proc.wait()
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        reader.join(5)
+    if expired.is_set():
+        raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s", b"", b"".join(errors))
+    return subprocess.CompletedProcess(args, proc.returncode, b"", b"".join(errors))
+
+
+def names() -> set[str]:
+    """The names of all sandboxes the gateway lists."""
+    found: set[str] = set()
+    for line in _checked("sandbox", "list").stdout.decode().splitlines():
+        words = line.split()
+        if len(words) >= 2 and words[0] != "NAME" and not line.startswith("No sandboxes"):
+            found.add(words[0])
+    return found
 
 
 def upload(name: str, local: Path, dest: str) -> None:
