@@ -1,0 +1,229 @@
+import json
+
+import pytest
+
+from airlock_engine import graph, lanes
+from airlock_engine.faults import Fault
+from airlock_engine.runner import Runner
+from airlock_engine.specs import SPECS
+from airlock_engine.stages import Stage
+from conftest import git
+from helpers import FakeSandboxes, commits, make_context
+
+
+def scripted(script: dict[str, list]) -> dict[str, Stage]:
+    """Stages that do nothing but give the next thing in their list: a signal, (signal, output), or a fault."""
+    def make(name: str) -> Stage:
+        def run(ctx, node):
+            step = script[name].pop(0)
+            if isinstance(step, BaseException):
+                raise step
+            return step if isinstance(step, tuple) else (step, {})
+        return Stage(run)
+    return {name: make(name) for name in SPECS}
+
+
+def round_(filter_signal="passed", cost=0.0):
+    return {"implement": [("done", {"cost_usd": cost})], "collect": ["new_commit"], "validate": ["scored"],
+            "filter": [filter_signal]}
+
+
+def script(*rounds, **other) -> dict[str, list]:
+    whole = {"intake": ["accepted"], "prepare": ["ready"], "implement": [], "collect": [], "validate": [], "filter": [],
+             "deliver": ["delivered"]}
+    for each in rounds:
+        for name, steps in each.items():
+            whole[name] += steps
+    return whole | other
+
+
+@pytest.fixture
+def box(tmp_path):
+    return FakeSandboxes(tmp_path / "sandboxes")
+
+
+@pytest.fixture
+def ctx(project, box):
+    return make_context(project, sandboxes=box)
+
+
+def go(ctx, steps, **settings):
+    parsed = graph.parse(lanes.load(ctx.folder.parents[2] / "lanes.yaml").graphs["default"])
+    return Runner(ctx, parsed, stages=scripted(steps), **settings).run()
+
+
+def trail(ctx, kind="stage_finished") -> list[tuple]:
+    return [(e.body["stage"], e.body["iteration"], e.body.get("signal") or e.body.get("response"))
+            for e in ctx.ledger.events(ctx.run_id) if e.kind == kind]
+
+
+def result(ctx) -> dict:
+    return [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "graph_result"][-1]
+
+
+def test_a_ticket_that_passes_first_time_goes_straight_through(ctx):
+    assert go(ctx, script(round_())) == ("passed", "")
+    assert trail(ctx) == [("intake", 0, "accepted"), ("prepare", 0, "ready"), ("implement", 1, "done"),
+                          ("collect", 1, "new_commit"), ("validate", 1, "scored"), ("filter", 1, "passed"),
+                          ("deliver", 0, "delivered")]
+    kinds = [e.kind for e in ctx.ledger.events(ctx.run_id)]
+    assert kinds[-2:] == ["graph_result", "run_closed"] and kinds.count("stage_started") == 7
+    assert result(ctx) == {"result": "passed", "reason": "", "stopped_at": None}
+
+
+def test_a_round_that_does_not_pass_is_followed_by_another(ctx):
+    assert go(ctx, script(round_("not_passed"), round_())) == ("passed", "")
+    assert [each for each in trail(ctx) if each[0] == "filter"] == [("filter", 1, "not_passed"), ("filter", 2, "passed")]
+    assert trail(ctx)[-1] == ("deliver", 0, "delivered")
+
+
+def test_the_loop_ends_at_its_max_and_the_ticket_fails_undelivered(ctx):
+    steps = script(round_("not_passed"), round_("not_passed"), round_("not_passed"))
+    assert go(ctx, steps) == ("failed", "attempts_exhausted")
+    assert max(iteration for _, iteration, _ in trail(ctx)) == 3 and steps["deliver"] == ["delivered"]
+
+
+def test_a_repeat_on_signal_ends_the_iteration_there(ctx):
+    steps = script({"implement": ["done"], "collect": ["no_commit"]},
+                   {"implement": ["done"], "collect": ["new_commit"], "validate": ["build_failed"]}, round_())
+    assert go(ctx, steps) == ("passed", "")
+    assert [(s, i) for s, i, _ in trail(ctx)][2:9] == [("implement", 1), ("collect", 1), ("implement", 2), ("collect", 2),
+                                                        ("validate", 2), ("implement", 3), ("collect", 3)]
+
+
+def test_a_worker_that_timed_out_still_has_its_work_collected(ctx):
+    steps = script(round_())
+    steps["implement"] = ["timeout"]
+    assert go(ctx, steps) == ("passed", "")
+
+
+def test_a_stop_on_signal_stops_the_run_and_says_where(ctx):
+    steps = script(intake=[("refused", {"reason": "no hidden tests for AC-09"})])
+    assert go(ctx, steps) == ("stopped", "intake gave refused: no hidden tests for AC-09")
+    assert result(ctx)["stopped_at"] == {"stage": "intake", "iteration": 0} and trail(ctx) == [("intake", 0, "refused")]
+
+
+def test_untestable_stops_the_run_for_a_person(ctx):
+    steps = script(round_())
+    steps["filter"] = [("untestable", {"untestable": ["AC-02"]})]
+    assert go(ctx, steps)[0] == "stopped" and result(ctx)["stopped_at"] == {"stage": "filter", "iteration": 1}
+    assert steps["deliver"] == ["delivered"]
+
+
+def test_a_fault_with_retries_is_retried_that_many_times(ctx):
+    lost = Fault("sandbox_failed", "sandbox was not ready")
+    steps = script(round_())
+    steps["validate"] = [lost, lost, "scored"]
+    assert go(ctx, steps) == ("passed", "")
+    assert trail(ctx, "fault") == [("validate", 1, "retry"), ("validate", 1, "retry")]
+    again = make_context(ctx.folder.parents[2], sandboxes=ctx.services.sandboxes)
+    steps = script(round_())
+    steps["validate"] = [lost, lost, lost, "scored"]
+    assert go(again, steps) == ("stopped", "sandbox_failed: sandbox was not ready")
+    assert trail(again, "fault")[-1] == ("validate", 1, "stop") and result(again)["stopped_at"] is None
+
+
+def test_a_lost_worker_restarts_the_iteration_with_a_fresh_one(ctx):
+    steps = script(round_())
+    steps["implement"] = ["done", "done"]
+    steps["collect"] = [Fault("worker_lost", "phase Error"), "new_commit"]
+    ctx.session = type("Session", (), {"close": lambda self: closed.append(1)})()
+    closed: list[int] = []
+    assert go(ctx, steps) == ("passed", "")
+    assert [(s, i) for s, i, _ in trail(ctx)][2:5] == [("implement", 1), ("implement", 1), ("collect", 1)]
+    assert trail(ctx, "fault") == [("collect", 1, "fresh_worker")] and closed == [1]
+
+
+def test_fresh_worker_restarts_share_one_count_of_two(ctx):
+    steps = script(round_())
+    steps["implement"] = [Fault("worker_crashed", "no result"), "done", "done", "done"]
+    steps["collect"] = [Fault("worker_lost", "gone"), Fault("worker_lost", "gone again")]
+    assert go(ctx, steps) == ("stopped", "worker_lost: gone again")
+    assert trail(ctx, "fault") == [("implement", 1, "fresh_worker"), ("collect", 1, "fresh_worker"), ("collect", 1, "stop")]
+
+
+@pytest.mark.parametrize("kind", ["login_rejected", "usage_limit", "holdouts_faulty", "forge_unreachable",
+                                  "secret_in_repo", "misconfigured", "something_new"])
+def test_some_faults_stop_at_once(ctx, kind):
+    steps = script(round_())
+    steps["implement"] = [Fault(kind, "detail"), "done"]
+    assert go(ctx, steps) == ("stopped", f"{kind}: detail")
+    assert trail(ctx, "fault") == [("implement", 1, "stop")] and steps["implement"] == ["done"]
+
+
+def test_the_dollar_budget_is_checked_before_each_worker_stage(ctx):
+    steps = script(round_("not_passed", cost=1.5), round_("not_passed", cost=0.6), round_())
+    assert go(ctx, steps) == ("failed", "budget_spent: ticket_usd")   # 2.10 of 2.00 spent before the third round
+    assert [each for each in trail(ctx) if each[0] == "implement"] == [("implement", 1, "done"), ("implement", 2, "done")]
+    assert trail(ctx, "fault") == [("implement", 3, "fail")]
+    finished = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "stage_finished" and e.body["stage"] == "implement"]
+    assert [each["cost_usd"] for each in finished] == [1.5, 0.6]
+
+
+def test_money_spent_before_a_resume_counts(ctx):
+    assert go(ctx, script(round_()), spent=2.0) == ("failed", "budget_spent: ticket_usd")
+
+
+def test_stages_finished_before_a_resume_are_not_run_again(ctx):
+    recorded = {("intake", 0): ("accepted", {"gate": ["AC-01"]}), ("prepare", 0): ("ready", {"clone": "/x"}),
+                ("implement", 1): ("done", {}), ("collect", 1): ("new_commit", {"after": "abc"})}
+    steps = script(round_())
+    assert go(ctx, steps, recorded=recorded) == ("passed", "")
+    assert trail(ctx) == [("validate", 1, "scored"), ("filter", 1, "passed"), ("deliver", 0, "delivered")]
+    assert steps["intake"] == ["accepted"] and steps["implement"] == [("done", {"cost_usd": 0.0})]
+    assert ctx.outputs[("prepare", 0)] == {"clone": "/x"} and ctx.signals[("collect", 1)] == "new_commit"
+
+
+def test_the_result_is_recorded_before_clean_up_and_survives_a_clean_up_that_fails(ctx, box):
+    ctx.event("sandbox_started", {"name": "airlock-test-0", "role": "test"})
+    ctx.event("sandbox_started", {"name": "airlock-gone-1", "role": "build"})
+    box.alive.add("airlock-test-0")
+    assert go(ctx, script(round_())) == ("passed", "")
+    assert box.deleted == ["airlock-test-0"]
+    assert [e.body for e in ctx.ledger.events(ctx.run_id)][-1] == {"sandboxes_deleted": ["airlock-test-0"]}
+    again = make_context(ctx.folder.parents[2], sandboxes=box)
+    box.names = lambda: (_ for _ in ()).throw(RuntimeError("gateway down"))
+    assert go(again, script(round_())) == ("passed", "")
+    assert [e.kind for e in again.ledger.events(again.run_id)][-2:] == ["graph_result", "run_closed"]
+
+
+def test_an_error_that_is_not_a_fault_leaves_the_run_open_and_the_worker_closed(ctx, box):
+    steps = script(round_())
+    steps["validate"] = [RuntimeError("a bug")]
+    closed: list[int] = []
+    ctx.session = type("Session", (), {"close": lambda self: closed.append(1)})()
+    ctx.event("sandbox_started", {"name": "airlock-test-0", "role": "test"})
+    box.alive.add("airlock-test-0")
+    with pytest.raises(RuntimeError, match="a bug"):
+        go(ctx, steps)
+    kinds = [e.kind for e in ctx.ledger.events(ctx.run_id)]
+    assert "graph_result" not in kinds and "run_closed" not in kinds and closed == [1]
+    assert box.deleted == ["airlock-test-0"]   # swept, though no result or run_closed is recorded
+
+
+def test_the_real_stages_repair_a_wrong_first_attempt(project, box):
+    ctx = make_context(project, sandboxes=box)
+    box.rounds += [commits("thing.py", "wrong", cost=0.10), commits("thing.py", "right", cost=0.16, message="m-2")]
+    box.cards += [{"AC-01": "met", "AC-02": "not_met"}, {"AC-01": "met", "AC-02": "met"}]
+    parsed = graph.parse(lanes.load(project / "lanes.yaml").graphs["default"])
+    assert Runner(ctx, parsed).run() == ("passed", "")
+    origin = project / "origin.git"
+    assert git(origin, "log", "--format=%s", "ticket/T-001-1").splitlines() == ["add thing.py", "add thing.py", "skeleton"]
+    assert git(origin, "show", "ticket/T-001-1:thing.py") == "right"
+    (made,) = json.loads((origin / "airlock-pull-requests.json").read_text())
+    assert made["title"] == "T-001: Write the thing" and "Iterations: 2." in made["body"] and "Cost: $0.16." in made["body"]
+    assert box.alive == set() and len(box.opened) == 1 and "--resume" in box.commands[1]
+    assert "not met" in box.commands[1][2] and "SCN-secret" not in box.commands[1][2]
+
+
+def test_a_fault_from_given_is_recorded_and_answered_like_one_from_run(ctx):
+    steps = script(round_())
+
+    def refuses(ctx, node):
+        raise Fault("misconfigured", "the lane names something that is not there")
+    stages = scripted(steps)
+    stages["implement"] = Stage(stages["implement"].run, refuses)
+    parsed = graph.parse(lanes.load(ctx.folder.parents[2] / "lanes.yaml").graphs["default"])
+    assert Runner(ctx, parsed, stages=stages).run() == ("stopped", "misconfigured: the lane names something that is not there")
+    assert trail(ctx, "fault") == [("implement", 1, "stop")]
+    assert "implement" not in [e.body["stage"] for e in ctx.ledger.events(ctx.run_id) if e.kind == "stage_started"]
