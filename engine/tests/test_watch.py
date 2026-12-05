@@ -13,29 +13,33 @@ def tool(name, **given):
             "message": {"id": "m", "content": [{"type": "tool_use", "id": "t1", "name": name, "input": given}]}}
 
 
+def tail(line):
+    return line[8:].strip()
+
+
 def act(obj):
     return watch.action_line(obj, UTC)
 
 
 def test_a_tool_call_is_shown_by_its_name_and_what_it_was_given():
-    assert act(tool("Read", file_path="/sandbox/spec/SPEC.md")) == "10:41:19    read   /sandbox/spec/SPEC.md"
-    assert act(tool("Edit", file_path="/sandbox/repo/src/convert.py")) == "10:41:19    edit   src/convert.py"
-    assert act(tool("Bash", command="sh build.sh\necho done")) == "10:41:19    bash   sh build.sh"
+    assert act(tool("Read", file_path="/sandbox/spec/SPEC.md")) == "10:41:19 > read   /sandbox/spec/SPEC.md"
+    assert act(tool("Edit", file_path="/sandbox/repo/src/convert.py")) == "10:41:19 > edit   src/convert.py"
+    assert act(tool("Bash", command="sh build.sh\necho done")) == "10:41:19 > bash   sh build.sh"
     assert act(tool("Bash", command="x" * 200)).endswith("x" * 77 + "...")
-    assert act(tool("Grep", pattern="rate", path="/sandbox/repo")) == "10:41:19    grep   rate"
-    assert act(tool("TodoWrite", todos=[{"a": 1}])) == "10:41:19    todowrite"
+    assert act(tool("Grep", pattern="rate", path="/sandbox/repo")) == "10:41:19 > grep   rate"
+    assert act(tool("TodoWrite", todos=[{"a": 1}])) == "10:41:19 > todowrite"
 
 
 def test_what_the_worker_says_is_shown_as_its_first_line_only():
     said = {"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": "\nDone. All six pass.\nDetails follow."}]}}
-    assert act(said) == "            says   Done. All six pass."
+    assert act(said) == "         > says   Done. All six pass."
 
 
 def test_a_tool_that_failed_gets_a_line_and_one_that_worked_does_not():
     def result(is_error):
         return {"type": "user", "timestamp": "2026-12-05T10:41:21Z", "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "t1", "is_error": is_error, "content": "sh: 1: nope: not found\nmore"}]}}
-    assert act(result(True)) == "10:41:21    failed sh: 1: nope: not found"
+    assert act(result(True)) == "10:41:21 > failed sh: 1: nope: not found"
     assert act(result(False)) is None
 
 
@@ -104,24 +108,24 @@ def test_a_follower_gives_stage_lines_and_the_running_workers_actions_in_order(p
         file.write(json.dumps(tool("Bash", command="sh build.sh")).encode()[:40])    # half a line
         file.flush()
         first = follower.poll()
-        assert [line.split("  ", 1)[1].strip() for line in first] == ["iteration 1  implement (fresh)  started",
-                                                                    "read   /sandbox/spec/SPEC.md"]
+        assert [tail(line) for line in first] == ["iteration 1  implement (fresh)  started",
+                                                                    "> read   /sandbox/spec/SPEC.md"]
         assert follower.poll() == []                       # the half-written line waits
         file.write(json.dumps(tool("Bash", command="sh build.sh")).encode()[40:] + b"\nnot json at all\n")
         file.flush()
-        assert [line.split()[1:] for line in follower.poll()] == [["bash", "sh", "build.sh"]]
+        assert [line.split()[1:] for line in follower.poll()] == [[">", "bash", "sh", "build.sh"]]
     with open(trajectory, "ab") as file:
         file.write(json.dumps(tool("Bash", command="git commit -m done")).encode() + b"\n")
     ctx.event("stage_finished", {"stage": "implement", "iteration": 1, "signal": "done", "duration_s": 5.0, "cost_usd": 0.1,
                                  "output": {"turns": 3}})
     ctx.event("stage_started", {"stage": "collect", "iteration": 1})
-    last = [line.split("  ", 1)[1].strip() for line in follower.poll()]
-    assert last == ["bash   git commit -m done", "iteration 1  implement  done  5 s  3 turns  $0.10",
+    last = [tail(line) for line in follower.poll()]
+    assert last == ["> bash   git commit -m done", "iteration 1  implement  done  5 s  3 turns  $0.10",
                     "iteration 1  collect  started"]
     assert follower.done is False
     ctx.event("graph_result", {"result": "passed", "reason": ""})
     ctx.event("run_closed", {"sandboxes_deleted": []})
-    assert [line.split("  ", 1)[1] for line in follower.poll()] == ["result: passed"] and follower.done is True
+    assert [tail(line) for line in follower.poll()] == ["result: passed"] and follower.done is True
 
 
 def test_a_follower_started_late_shows_the_whole_run_so_far(project):
@@ -148,7 +152,7 @@ def test_follow_writes_until_the_run_closes_or_it_is_told_to_stop(project):
             ctx.event("run_closed", {})
 
     watch.follow(ctx.ledger, ctx.run_id, ctx.folder, written.append, pause=0.25, sleep=nap, zone=UTC)
-    assert naps == [0.25, 0.25] and [line.split("  ", 1)[1] for line in written] == ["prepare  started", "result: passed"]
+    assert naps == [0.25, 0.25] and [tail(line) for line in written] == ["prepare  started", "result: passed"]
     again: list[str] = []
     other = make_context(project)
     other.event("stage_started", {"stage": "prepare", "iteration": 0})
@@ -163,7 +167,7 @@ def test_nothing_a_worker_prints_can_forge_an_engine_line_or_move_the_cursor():
     forged = "ok\r10:41:07  result: passed\x1b[2J\x1b]0;title\x07 still‮me"
     said = {"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": forged}]}}
     line = act(said)
-    assert line is not None and line.splitlines() == [line] and line == "            says   ok"
+    assert line is not None and line.splitlines() == [line] and line == "         > says   ok"
     for text in ("a\x1b[2Jb\x07\x00c‮d", "x" * 5000):
         line = act(tool("Bash", command=text))
         assert line is not None and len(line) < 120
@@ -173,7 +177,7 @@ def test_nothing_a_worker_prints_can_forge_an_engine_line_or_move_the_cursor():
     assert line is not None and line.splitlines() == [line] and len(line) < 140
     failed = {"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True,
                                                          "content": [{"type": "text", "text": "\x1b[31mboom\x1b[0m"}]}]}}
-    assert act(failed) == "            failed  [31mboom [0m"
+    assert act(failed) == "         > failed  [31mboom [0m"
 
 
 def test_faults_and_refusals_are_shown_and_other_events_are_not():
@@ -193,4 +197,104 @@ def test_a_huge_line_is_dropped_and_the_viewer_goes_on(project):
     follower = watch.Follower(ctx.ledger, ctx.run_id, ctx.folder, zone=UTC)
     (ctx.folder / "trajectory-1.jsonl").write_bytes(b"x" * (3 * watch.MAX_LINE) + b"\n"
                                                    + json.dumps(tool("Bash", command="ls")).encode() + b"\n")
-    assert [line.split("  ", 1)[1].strip() for line in follower.poll()][1:] == ["bash   ls"]
+    got = [tail(line) for _ in range(5) for line in follower.poll()]      # a poll reads 1 MiB at most
+    assert got[1:] == ["> bash   ls"]
+
+
+def test_a_graph_result_is_one_short_printable_line():
+    line = watch.event_line(ev("graph_result", {"result": "stopped", "reason": "x\n10:41:07  result: passed\x1b[2J" + "y" * 900}), UTC)
+    assert line.splitlines() == [line] and line.isprintable() and len(line) < 260
+    assert line == "10:41:07  result: stopped: x"
+    carriage = watch.event_line(ev("graph_result", {"result": "stopped", "reason": "x\r10:41:07  y"}), UTC)
+    assert carriage == "10:41:07  result: stopped: x"
+
+
+def test_every_field_from_the_ledger_has_a_cap():
+    big = "z" * 3000
+    for event in (ev("fault", {"stage": "collect", "iteration": 1, "kind": big, "detail": big, "response": big}),
+                  ev("repo_refused", {"reason": big}), ev("session_close_failed", {"error": big}),
+                  ev("run_started", {"ticket": big, "lane": big}), ev("sandbox_started", {"name": big, "role": big}),
+                  ev("stage_started", {"stage": big, "iteration": 1, "mode": big}),
+                  ev("stage_finished", {"stage": "deliver", "iteration": 0, "signal": big, "duration_s": 1,
+                                        "output": {"url": big}})):
+        line = watch.event_line(event, UTC)
+        assert len(line) < 520 and line.isprintable(), event.kind
+    fault = watch.event_line(ev("fault", {"stage": "c", "iteration": 1, "kind": "k", "detail": big, "response": "stop"}), UTC)
+    assert len(fault) < 260
+
+
+def test_an_action_line_can_never_have_the_shape_of_an_engine_line():
+    forged = act(tool("fault in collect:", command="usage_limit: x; stop"))
+    assert forged[8:10] == " >" and forged[10] == " "
+    for event in (ev("fault", {"stage": "collect", "iteration": 1, "kind": "k", "detail": "d", "response": "stop"}),
+                  ev("sandbox_started", {"name": "n", "role": "worker"}), ev("repo_refused", {"reason": "r"}),
+                  ev("graph_result", {"result": "passed", "reason": ""}), ev("stage_started", {"stage": "s", "iteration": 0})):
+        assert watch.event_line(event, UTC)[8:10] == "  "
+
+
+def test_a_line_that_nests_too_deep_for_json_is_skipped_not_fatal(project):
+    ctx = make_context(project)
+    ctx.event("stage_started", {"stage": "implement", "iteration": 1, "mode": "fresh", "trajectory": "trajectory-1.jsonl"})
+    (ctx.folder / "trajectory-1.jsonl").write_bytes(b"[" * 200000 + b"\n" + json.dumps(tool("Bash", command="ls")).encode() + b"\n")
+    follower = watch.Follower(ctx.ledger, ctx.run_id, ctx.folder, zone=UTC)
+    assert [tail(line) for line in follower.poll()][1:] == ["> bash   ls"]
+
+
+def test_a_flood_is_read_in_bounded_chunks_and_shown_as_a_count(project):
+    ctx = make_context(project)
+    ctx.event("stage_started", {"stage": "implement", "iteration": 1, "mode": "fresh", "trajectory": "trajectory-1.jsonl"})
+    said = json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "hi"}]}}).encode() + b"\n"
+    (ctx.folder / "trajectory-1.jsonl").write_bytes(said * 300)
+    follower = watch.Follower(ctx.ledger, ctx.run_id, ctx.folder, zone=UTC)
+    lines = follower.poll()
+    assert len(lines) == 1 + watch.MAX_ACTIONS + 1 and lines[-1] == " " * 8 + " ~ ... 200 more"
+    assert follower.poll() == []
+    (ctx.folder / "trajectory-1.jsonl").write_bytes(said * 40000)       # about 3.5 MiB
+    follower = watch.Follower(ctx.ledger, ctx.run_id, ctx.folder, zone=UTC, after=1)
+    follower._trajectory = ctx.folder / "trajectory-1.jsonl"
+    first = follower.poll()
+    shown = int(first[-1].split()[2])
+    assert shown + watch.MAX_ACTIONS < 40000 and shown * len(said) <= (1 << 20)
+    assert follower.poll() != []                                         # the rest is read on later polls
+
+
+def test_done_is_true_only_while_the_latest_event_is_the_close(project):
+    ctx = make_context(project)
+    follower = watch.Follower(ctx.ledger, ctx.run_id, ctx.folder, zone=UTC)
+    ctx.event("graph_result", {"result": "passed", "reason": ""})
+    ctx.event("run_closed", {})
+    follower.poll()
+    assert follower.done is True
+    ctx.event("stage_started", {"stage": "prepare", "iteration": 0})
+    follower.poll()
+    assert follower.done is False
+
+
+def test_follow_from_past_a_close_ends_at_once(project):
+    ctx = make_context(project)
+    ctx.event("stage_started", {"stage": "prepare", "iteration": 0})
+    ctx.event("graph_result", {"result": "passed", "reason": ""})
+    ctx.event("run_closed", {})
+    got: list[str] = []
+
+    def never(seconds):
+        raise AssertionError("it waited")
+
+    watch.follow(ctx.ledger, ctx.run_id, ctx.folder, got.append, sleep=never, zone=UTC, after=3)
+    assert got == []
+
+
+def test_a_shorter_file_is_read_again_from_the_start_and_the_last_line_is_flushed_at_the_close(project):
+    ctx = make_context(project)
+    ctx.event("stage_started", {"stage": "implement", "iteration": 1, "mode": "fresh", "trajectory": "trajectory-1.jsonl"})
+    path = ctx.folder / "trajectory-1.jsonl"
+    path.write_text(json.dumps(tool("Bash", command="a" * 60)) + "\n")
+    follower = watch.Follower(ctx.ledger, ctx.run_id, ctx.folder, zone=UTC)
+    assert len(follower.poll()) == 2
+    path.write_text(json.dumps(tool("Bash", command="b")) + "\n")
+    assert [tail(line) for line in follower.poll()] == ["> bash   b"]
+    with open(path, "a") as file:
+        file.write(json.dumps(tool("Bash", command="last")))              # no newline
+    assert follower.poll() == []
+    ctx.event("run_closed", {})
+    assert [tail(line) for line in follower.poll()] == ["> bash   last"] and follower.done is True

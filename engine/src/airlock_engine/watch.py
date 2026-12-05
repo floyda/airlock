@@ -2,10 +2,17 @@
 
 It never reads a scorecard: of the hidden tests it shows the verdict count and no more. A trajectory is what a worker
 printed, so every piece of text taken from one is cut to a short single line with its control characters removed.
+
+The shape of a line tells where it came from. A line from the ledger has the time, then two spaces (columns 8 and 9
+are blank). A line from a trajectory has the time, a space and ">" (column 9 is ">"); a line the viewer itself adds
+about what it left out has "~" there. No ledger line has anything but a space in column 9, so what a worker prints,
+which always comes after its marker, cannot look like a line of the engine's. Text from the ledger is also cut to one
+printable line: 80 characters, or 200 for a fault's detail, a refusal's reason and a result's reason.
 """
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 import unicodedata
@@ -21,6 +28,9 @@ SHOWN = ("command", "file_path", "pattern", "path", "url", "description")   # th
 BLANK = " " * 8
 MAX_LINE = 1 << 20     # a trajectory line longer than this is not read
 NAME = 24              # the longest tool name shown
+LONG = 200             # the longest reason or detail shown
+MAX_CHUNK = 1 << 20    # the most of a trajectory read in one poll
+MAX_ACTIONS = 100      # the most trajectory lines shown in one poll; the rest are counted
 
 
 def _time(stamp: object, zone: tzinfo | None) -> str:
@@ -43,6 +53,11 @@ def _short(text: str, limit: int = 80) -> str:
     return first if len(first) <= limit else first[:limit - 3] + "..."
 
 
+def _text(value: object, limit: int = 80) -> str:
+    """Text from the ledger, as one plain capped line."""
+    return _short(str(value), limit)
+
+
 def _said(content: object) -> str:
     """The words of a tool's result, which is a string or a list of text blocks."""
     if isinstance(content, list):
@@ -62,31 +77,31 @@ def action_line(obj: dict, zone: tzinfo | None = None) -> str | None:
         shown = next((given[key] for key in SHOWN if isinstance(given.get(key), str)), "")
         if shown.startswith(REPO):
             shown = shown[len(REPO):]
-        return f"{at}    {_short(block['name'], NAME).lower():<6} {_short(shown)}".rstrip()
+        return f"{at} > {_short(block['name'], NAME).lower():<6} {_short(shown)}".rstrip()
     if obj.get("type") == "assistant" and block.get("type") == "text" and isinstance(block.get("text"), str):
-        return f"{at}    says   {_short(block['text'])}"
+        return f"{at} > says   {_short(block['text'])}"
     if obj.get("type") == "user" and block.get("type") == "tool_result" and block.get("is_error") is True:
-        return f"{at}    failed {_short(_said(block.get('content')))}".rstrip()
+        return f"{at} > failed {_short(_said(block.get('content')))}".rstrip()
     return None
 
 
 def _where(body: dict) -> str:
-    stage = body.get("stage")
-    return f"iteration {body['iteration']}  {stage}" if body.get("iteration") else f"{stage}"
+    stage = _text(body.get("stage"))
+    return f"iteration {_text(body['iteration'], 12)}  {stage}" if body.get("iteration") else stage
 
 
 def _finished(body: dict) -> str:
     output = body.get("output") or {}
-    text = f"{_where(body)}  {body.get('signal')}  {clock(body.get('duration_s') or 0)}"
+    text = f"{_where(body)}  {_text(body.get('signal'))}  {clock(body.get('duration_s') or 0)}"
     if output.get("turns") is not None:
-        text += f"  {output['turns']} turns  ${body.get('cost_usd') or 0:.2f}"
+        text += f"  {_text(output['turns'], 12)} turns  ${body.get('cost_usd') or 0:.2f}"
     if body.get("stage") == "collect" and output.get("pushed"):
-        text += f"  {str(output.get('after'))[:7]}"
+        text += f"  {_text(output.get('after'))[:7]}"
     if "verdicts" in output:
         met = sum(1 for each in output["verdicts"] if each.get("verdict") == "met")
         text += f"  {met} of {len(output['verdicts'])} met"
     if output.get("url"):
-        text += f"  {output['url']}"
+        text += f"  {_text(output['url'], LONG)}"
     return text
 
 
@@ -94,22 +109,22 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
     """The line for a ledger event. None for one that is not shown."""
     body, at = event.body, _time(event.at, zone)
     if event.kind == "run_started":
-        return f"{at}  run {'resumed' if body.get('resumed') else 'started'}: ticket {body.get('ticket')}, lane {body.get('lane')}"
+        return f"{at}  run {'resumed' if body.get('resumed') else 'started'}: ticket {_text(body.get('ticket'))}, lane {_text(body.get('lane'))}"
     if event.kind == "stage_started":
-        mode = f" ({body['mode']})" if body.get("mode") else ""
+        mode = f" ({_text(body['mode'])})" if body.get("mode") else ""
         return f"{at}  {_where(body)}{mode}  started"
     if event.kind == "sandbox_started":
-        return f"{at}    sandbox {body.get('name')} ({body.get('role')})"
+        return f"{at}    sandbox {_text(body.get('name'))} ({_text(body.get('role'))})"
     if event.kind == "stage_finished":
         return f"{at}  {_finished(body)}"
     if event.kind == "fault":
-        return f"{at}    fault in {body.get('stage')}: {_plain(str(body.get('kind')))}: {_plain(str(body.get('detail')))}; {body.get('response')}"
+        return f"{at}    fault in {_text(body.get('stage'))}: {_text(body.get('kind'))}: {_text(body.get('detail'), LONG)}; {_text(body.get('response'))}"
     if event.kind == "repo_refused":
-        return f"{at}    repo refused: {_plain(str(body.get('reason')))}"
+        return f"{at}    repo refused: {_text(body.get('reason'), LONG)}"
     if event.kind == "session_close_failed":
-        return f"{at}    worker sandbox did not close cleanly ({_plain(str(body.get('error')))})"
+        return f"{at}    worker sandbox did not close cleanly ({_text(body.get('error'))})"
     if event.kind == "graph_result":
-        return f"{at}  result: {body.get('result')}" + (f": {body['reason']}" if body.get("reason") else "")
+        return f"{at}  result: {_text(body.get('result'))}" + (f": {_text(body['reason'], LONG)}" if body.get("reason") else "")
     return None
 
 
@@ -123,19 +138,36 @@ class Follower:
         self._offset = 0                      # how far into it
         self._partial = b""                   # a last line not yet finished
         self._skipping = False                # in a line too long to read, up to its end
-        self.done = False
+        self._behind = False                  # the trajectory has more than a poll may read
+        self._closed = False                  # the latest event is the run's close
+        self._primed = False                  # the latest event has been looked at, for a viewer started past it
+        self._room = 0                        # bytes this poll may still read
+        self._left = 0                        # trajectory lines this poll may still show
+        self._unshown = 0                     # trajectory lines this poll left out
+
+    @property
+    def done(self) -> bool:
+        """The run has closed, and nothing of its trajectory is left unread."""
+        return self._closed and not self._behind
 
     def _actions(self) -> list[str]:
         if self._trajectory is None:
             return []
         try:
             with open(self._trajectory, "rb") as file:
+                size = os.fstat(file.fileno()).st_size
+                if size < self._offset:       # a different, shorter file: start again
+                    self._offset, self._partial, self._skipping = 0, b"", False
                 file.seek(self._offset)
-                data = file.read()
+                data = file.read(max(self._room, 0))
         except OSError:
             return []
+        self._room -= len(data)
         self._offset += len(data)
+        self._behind = self._offset < size
         *whole, partial = (self._partial + data).split(b"\n")
+        if self.done:                         # nothing more is coming: a last line without its newline is whole
+            whole, partial = [*whole, partial], b""
         found: list[str] = []
         for raw in whole:
             skipped, self._skipping = self._skipping or len(raw) > MAX_LINE, False
@@ -143,35 +175,58 @@ class Follower:
                 continue
             try:
                 obj = json.loads(raw)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             line = action_line(obj, self._zone) if isinstance(obj, dict) else None
-            if line is not None:
+            if line is None:
+                continue
+            if self._left > 0:
+                self._left -= 1
                 found.append(line)
+            else:
+                self._unshown += 1
         if self._skipping or len(partial) > MAX_LINE:
             partial, self._skipping = b"", True
         self._partial = partial
         return found
 
+    def _flush(self) -> list[str]:
+        """The worker's new actions, and a line saying how many were left out."""
+        found = self._actions()
+        if self._unshown:
+            found.append(f"{BLANK} ~ ... {self._unshown} more")
+            self._unshown = 0
+        return found
+
+    def _prime(self) -> None:
+        """A viewer started past the run's close has no new event to tell it the run is over: look at the latest."""
+        last = self._ledger.next_seq(self._run_id) - 1
+        if last > 0:
+            self._closed = self._ledger.events(self._run_id, after=last - 1)[-1].kind == "run_closed"
+        self._primed = True
+
     def poll(self) -> list[str]:
         lines: list[str] = []
+        self._room, self._left, self._unshown = MAX_CHUNK, MAX_ACTIONS, 0
         try:
             events = self._ledger.events(self._run_id, after=self._after)
+            if not events and not self._primed:
+                self._prime()
         except sqlite3.OperationalError:
             events = []                       # the ledger is busy or not there yet: try again next time
+        self._primed = self._primed or bool(events)
         for event in events:
             self._after = event.seq
-            lines += self._actions()          # what the worker did before this event comes first
+            lines += self._flush()            # what the worker did before this event comes first
+            self._closed = event.kind == "run_closed"
             if event.kind == "stage_started":
                 named = event.body.get("trajectory")
-                self._trajectory, self._offset, self._partial, self._skipping = (
-                    self._folder / named if isinstance(named, str) else None), 0, b"", False
-            if event.kind == "run_closed":
-                self.done = True
+                self._trajectory, self._offset, self._partial, self._skipping, self._behind = (
+                    self._folder / named if isinstance(named, str) else None), 0, b"", False, False
             line = event_line(event, self._zone)
             if line is not None:
                 lines.append(line)
-        return lines + self._actions()
+        return lines + self._flush()
 
 
 def follow(ledger: Ledger, run_id: str, folder: Path, write: Callable[[str], None], *,
