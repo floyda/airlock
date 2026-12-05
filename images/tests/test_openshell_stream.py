@@ -6,6 +6,11 @@ import pytest
 from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError, SandboxTimeout
 
+pytestmark = [
+    pytest.mark.filterwarnings("error::ResourceWarning"),
+    pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning"),
+]
+
 
 @pytest.fixture
 def fake_openshell(tmp_path, monkeypatch):

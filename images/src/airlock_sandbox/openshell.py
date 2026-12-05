@@ -198,8 +198,9 @@ def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], time
     expired = threading.Event()
 
     def expire() -> None:
-        expired.set()
-        proc.kill()
+        if proc.poll() is None:
+            expired.set()
+            proc.kill()
 
     errors: list[bytes] = []
     reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)
@@ -216,6 +217,8 @@ def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], time
             proc.kill()
             proc.wait()
         reader.join(5)
+        proc.stdout.close()
+        proc.stderr.close()
     if expired.is_set():
         raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s", b"", b"".join(errors))
     return subprocess.CompletedProcess(args, proc.returncode, b"", b"".join(errors))
