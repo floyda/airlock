@@ -18,7 +18,7 @@ RUN = f'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && echo 
 # A sandbox refuses a signal to a process group, so the command's tree is ended one process at a time.
 STOP = (f'p=$(cat {PID_FILE} 2>/dev/null) || exit 0; '
         'tree() { kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1"); do tree "$c"; done; '
-        'kill -KILL "$1" 2>/dev/null; }; tree "$p"; exit 0')
+        f'kill -KILL "$1" 2>/dev/null; }}; tree "$p"; rm -f {PID_FILE}; exit 0')
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,10 @@ class WorkerSession:
 
     def __exit__(self, *exc_info: object) -> bool | None:
         # An error leaving the block passes through the sandbox, which adds why it was not Ready.
-        return self._stack.__exit__(*exc_info)
+        try:
+            return self._stack.__exit__(*exc_info)
+        except SandboxError as exc:
+            raise guard.without(exc, self._secret) from None
 
     def _holds(self, data: bytes) -> bool:
         return bool(self._secret) and self._secret.encode() in data
@@ -71,16 +74,25 @@ class WorkerSession:
             else:
                 proc = openshell.stream(self.name, argv, on_line=redacted, timeout=timeout)
         except SandboxTimeout as exc:
-            try:
-                openshell.exec(self.name, ["sh", "-c", STOP], timeout=60)
-            except SandboxError:
-                pass  # the sandbox is gone; the caller finds that out from state()
+            self._end_command()
             seen = seen or self._holds(exc.stdout) or self._holds(exc.stderr)
             return Ran(None, guard.redact(exc.stdout, self._secret), guard.redact(exc.stderr, self._secret),
                        timed_out=True, secret_seen=seen)
+        except BaseException as exc:
+            # The sandbox is reused, so a command must not outlive the call that started it.
+            self._end_command()
+            if isinstance(exc, SandboxError):
+                raise guard.without(exc, self._secret) from None
+            raise
         seen = seen or self._holds(proc.stdout) or self._holds(proc.stderr)
         return Ran(proc.returncode, guard.redact(proc.stdout, self._secret), guard.redact(proc.stderr, self._secret),
                    secret_seen=seen)
+
+    def _end_command(self) -> None:
+        try:
+            openshell.exec(self.name, ["sh", "-c", STOP], timeout=60)
+        except SandboxError:
+            pass  # the sandbox is gone; the caller finds that out from state()
 
     def pull_repo(self, dest: Path) -> str | None:
         """Copy /sandbox/repo to dest. Returns why it was withheld, or None when it was delivered."""
@@ -88,7 +100,10 @@ class WorkerSession:
             raise ValueError(f"{dest} already exists")
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "repo"
-            transfer.pull_dir(self.name, "/sandbox/repo", stage)
+            try:
+                transfer.pull_dir(self.name, "/sandbox/repo", stage)
+            except SandboxError as exc:
+                raise guard.without(exc, self._secret) from None
             withheld = guard.scan_repo(stage, self._secret) if self._secret else None
             if withheld is None:
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -100,12 +115,16 @@ class WorkerSession:
         return openshell.state_note(self.name)
 
     def close(self) -> None:
-        self._stack.close()
+        try:
+            self._stack.close()
+        except SandboxError as exc:
+            raise guard.without(exc, self._secret) from None
 
 
 def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None, image: str = paths.IMAGE,
                 on_start: Callable[[str], None] | None = None) -> WorkerSession:
     """Start a worker sandbox holding one repo and its spec. The caller must close it."""
+    secret = credential.secret if credential is not None else ""
     providers: list[str] = []
     if credential is not None:
         # The provider holds the secret; the sandbox gets a placeholder. Without one there is no way out at all.
@@ -120,7 +139,12 @@ def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None,
             on_start(name)
         transfer.push_dir(name, repo, "/sandbox/repo")
         transfer.push_dir(name, spec, "/sandbox/spec")
-    except BaseException:
-        stack.__exit__(*sys.exc_info())
+    except BaseException as exc:
+        try:
+            stack.__exit__(*sys.exc_info())
+        except SandboxError as closing:
+            raise guard.without(closing, secret) from None
+        if isinstance(exc, SandboxError):
+            raise guard.without(exc, secret) from None
         raise
-    return WorkerSession(name, stack, credential.secret if credential is not None else "")
+    return WorkerSession(name, stack, secret)

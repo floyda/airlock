@@ -117,3 +117,62 @@ def test_the_state_is_the_sandboxes_and_closing_twice_is_harmless(fake, tmp_path
     sb.close()
     sb.close()
     assert fake.alive == set()
+
+
+def test_a_sandbox_error_from_the_session_never_carries_the_secret(fake, tmp_path):
+    sb = open_worker(tmp_path, credential=session.Credential("subscription", "tok-12345"))
+    fake.raise_on_pull = SandboxError("packing /sandbox/repo failed: tar: ./tok-12345: Cannot open")
+    with pytest.raises(SandboxError) as caught:
+        sb.pull_repo(tmp_path / "got")
+    assert "tok-12345" not in str(caught.value) and "packing /sandbox/repo failed" in str(caught.value)
+    fake.raise_on_pull = None
+    fake.raise_on_exec = True
+    with pytest.raises(SandboxError):
+        sb.run(["agent"])
+    sb.close()
+
+
+def test_a_failure_while_opening_never_carries_the_secret(fake, tmp_path, monkeypatch):
+    def broken(name, local, dest):
+        raise SandboxError("tar: ./tok-12345: Cannot open")
+
+    monkeypatch.setattr(session.transfer, "push_dir", broken)
+    with pytest.raises(SandboxError) as caught:
+        open_worker(tmp_path, credential=session.Credential("subscription", "tok-12345"))
+    assert "tok-12345" not in str(caught.value) and "Cannot open" in str(caught.value)
+    assert fake.alive == set()
+
+
+def test_an_error_passed_on_at_exit_never_carries_the_secret(fake, tmp_path, monkeypatch):
+    sb = open_worker(tmp_path, credential=session.Credential("subscription", "tok-12345"))
+
+    def broken(*exc_info):
+        raise SandboxError("not Ready: tok-12345")
+
+    monkeypatch.setattr(sb._stack, "__exit__", broken)
+    with pytest.raises(SandboxError) as caught:
+        with sb:
+            pass
+    assert "tok-12345" not in str(caught.value) and "not Ready" in str(caught.value)
+
+
+def test_a_command_is_ended_when_the_line_handler_raises(fake, tmp_path):
+    fake.stdout = b"one\n"
+    sb = open_worker(tmp_path)
+
+    def boom(line):
+        raise RuntimeError("handler failed")
+
+    with pytest.raises(RuntimeError, match="handler failed"):
+        sb.run(["agent"], on_line=boom)
+    assert "kill -KILL" in [e[1] for e in fake.log if e[0] == "exec"][-1]
+    assert sb.name in fake.alive
+    sb.close()
+
+
+def test_ending_a_command_clears_its_pid_file(fake, tmp_path):
+    fake.timeout_on = "agent"
+    sb = open_worker(tmp_path)
+    sb.run(["agent"], timeout=5)
+    assert "rm -f /tmp/airlock-run.pid" in [e[1] for e in fake.log if e[0] == "exec"][-1]
+    sb.close()

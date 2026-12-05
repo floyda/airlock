@@ -97,12 +97,7 @@ def _keep_results(pulled: Path, out: Path, mutants: bool) -> None:
         (out / name).write_bytes(data)
 
 
-def _without(exc: SandboxError, secret: str) -> SandboxError:
-    """The same error with the secret gone from its message and any output it carries."""
-    message = guard.redact(str(exc).encode(), secret).decode()
-    if isinstance(exc, openshell.SandboxTimeout):
-        return openshell.SandboxTimeout(message, guard.redact(exc.stdout, secret), guard.redact(exc.stderr, secret))
-    return type(exc)(message)
+_without = guard.without
 
 
 def _discard(out: Path) -> None:

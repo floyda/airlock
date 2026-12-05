@@ -5,6 +5,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from . import openshell
+
 
 def redact(data: bytes, secret: str) -> bytes:
     """The data with every copy of the secret replaced."""
@@ -39,3 +41,11 @@ def scan_repo(root: Path, secret: str) -> str | None:
         if secret.encode() in listing.stdout:
             return "the token is in a git object"
     return None
+
+
+def without(exc: openshell.SandboxError, secret: str) -> openshell.SandboxError:
+    """The same error with the secret gone from its message and any output it carries."""
+    message = redact(str(exc).encode(), secret).decode()
+    if isinstance(exc, openshell.SandboxTimeout):
+        return openshell.SandboxTimeout(message, redact(exc.stdout, secret), redact(exc.stderr, secret))
+    return type(exc)(message)

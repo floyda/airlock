@@ -165,3 +165,4 @@ Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current di
 - `pull_repo(dest)` copies the repo out and scans it. It returns `None`, or the reason the repo was withheld.
 - `state()` returns why the sandbox is not Ready, or `""`.
 - `on_start` is called with the sandbox's name as soon as it exists, so a caller can record it before anything else can fail.
+- Errors a session raises are redacted for the credential too, as its output is.
