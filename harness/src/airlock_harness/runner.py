@@ -6,14 +6,13 @@ import errno
 import os
 import resource
 import shutil
-import signal
 import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from . import compare, recorder
+from . import compare, procs, recorder
 from .loader import Holdouts
 from .models import Manifest, Scenario, Step, TwinCall
 
@@ -182,11 +181,7 @@ def _step(
             timed_out = True
         finally:
             # Kill the whole group, so children the program left behind go too.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            proc.wait()
+            procs.kill_tree(proc)
         if max(os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size) > OUTPUT_LIMIT:
             return "output too large"
         if timed_out:

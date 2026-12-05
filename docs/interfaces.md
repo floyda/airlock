@@ -115,6 +115,7 @@ The program under test runs as the same user as the harness. Until it runs as a 
 - Find and rewrite the twin call logs and the stand-ins, so `twin_calls` can be made to pass.
 - Change twins or broken builds in the hidden-tests folder while scenarios run. Fixtures are safe: the harness reads them once, before any scenario runs. The hash taken after the run catches any change that is not put back.
 - Leave a process running after its step by starting it in a new session (`setsid`). The harness kills the step's process group, not such a process.
+- Leave a process running after a step that timed out, whenever the harness runs in a sandbox. A sandbox refuses a signal to a process group, so the harness kills only the program it started. Anything that program started lives until the sandbox is deleted.
 
 `twin_calls` and the tamper check are reliable against honest mistakes in a build, not against a hostile build.
 
