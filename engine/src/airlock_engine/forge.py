@@ -1,0 +1,164 @@
+"""Where the repo lives: clone it, push a ticket's branch, open its pull request. The host does this, never a sandbox."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import TypeVar
+
+from . import gitio
+from .faults import Fault
+
+DELAYS = (30, 120, 300)   # seconds before the first, second and third retry of a call that could not reach the forge
+T = TypeVar("T")
+
+
+class Unreachable(Exception):
+    """One call to the forge did not succeed."""
+
+
+class ForgeError(RuntimeError):
+    """The forge answered, but not with what was expected. Not retried."""
+
+
+class Forge:
+    def __init__(self, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> None:
+        self._sleep = sleep
+        self._timeout = timeout  # seconds one git or gh call may run
+
+    # What a kind of forge supplies.
+    def _url(self, name: str) -> str: raise NotImplementedError
+    def _git_options(self) -> list[str]: return []
+    def _login_ok(self) -> bool: return True
+    def _find(self, name: str, branch: str) -> dict | None: raise NotImplementedError
+    def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict: raise NotImplementedError
+
+    def _retry(self, what: str, call: Callable[[], T]) -> T:
+        """Make the call; retry only it, not the stage. git cannot tell a rejected login from no network, so ask."""
+        for delay in (*DELAYS, None):
+            try:
+                return call()
+            except Unreachable as exc:
+                if not self._login_ok():
+                    raise Fault("login_rejected", f"{what}: the forge rejected the login") from None
+                if delay is None:
+                    raise Fault("forge_unreachable", f"{what}: {exc}") from None
+                self._sleep(delay)
+        raise AssertionError("unreachable")
+
+    def _limit(self) -> dict:
+        # Only a limit that differs from git's own default is passed on.
+        return {} if self._timeout == gitio.LIMIT else {"timeout": self._timeout}
+
+    def _git(self, *args: str, cwd: Path | None = None) -> str:
+        try:
+            return gitio.git(*self._git_options(), *args, cwd=cwd, **self._limit())
+        except gitio.GitError as exc:
+            raise Unreachable(str(exc)) from None
+
+    def clone(self, name: str, base: str, dest: Path) -> str:
+        """A bare clone at dest, replacing whatever was there. Returns the base branch's commit."""
+        def call() -> None:
+            shutil.rmtree(dest, ignore_errors=True)
+            self._git("clone", "--quiet", "--bare", self._url(name), str(dest))
+
+        self._retry("clone", call)
+        try:
+            return gitio.rev(dest, base)
+        except gitio.GitError:
+            raise Fault("misconfigured", f"the repo has no branch {base}") from None
+
+    def push(self, clone: Path, name: str, branch: str) -> None:
+        """Push one branch. Never forced: a push that would rewrite the branch is refused by the forge."""
+        ref = f"refs/heads/{branch}"
+        self._retry("push", lambda: self._git("push", "--quiet", self._url(name), f"{ref}:{ref}", cwd=clone))
+
+    def pull_request(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
+        """The open pull request for the branch: found if there is one, opened if not. Never merged."""
+
+        def call() -> dict:
+            # Look again on every attempt: a call that succeeded but whose reply was lost must be found, not repeated.
+            found = self._find(name, branch)
+            if found is not None:
+                return {**found, "opened": False}
+            return {**self._open(name, branch, base, title, body), "opened": True}
+
+        return self._retry("the pull request", call)
+
+
+class GitHub(Forge):
+    """GitHub, through git over HTTPS and the `gh` login already on the host."""
+
+    def _url(self, name: str) -> str:
+        return f"https://github.com/{name}.git"
+
+    def _git_options(self) -> list[str]:
+        return ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+
+    def _gh(self, *args: str) -> str:
+        try:
+            proc = subprocess.run(["gh", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=self._timeout)
+        except subprocess.TimeoutExpired:
+            raise Unreachable(f"gh {' '.join(args[:2])} timed out after {self._timeout:g} seconds") from None
+        except FileNotFoundError:
+            raise Fault("misconfigured", "gh is not installed") from None
+        if proc.returncode != 0:
+            raise Unreachable(f"gh {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
+        return proc.stdout
+
+    def _login_ok(self) -> bool:
+        try:
+            return subprocess.run(["gh", "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL,
+                                  timeout=self._timeout).returncode == 0
+        except subprocess.TimeoutExpired:
+            return True   # no answer is not a rejection; the call is retried
+
+    def _find(self, name: str, branch: str) -> dict | None:
+        listed = json.loads(self._gh("pr", "list", "--repo", name, "--head", branch, "--state", "open",
+                                     "--json", "number,url"))
+        return {"number": listed[0]["number"], "url": listed[0]["url"]} if listed else None
+
+    def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
+        with tempfile.NamedTemporaryFile("w", suffix=".md") as file:
+            file.write(body)
+            file.flush()
+            url = self._gh("pr", "create", "--repo", name, "--head", branch, "--base", base, "--title", title,
+                           "--body-file", file.name).strip().splitlines()[-1]
+        number = url.rstrip("/").rsplit("/", 1)[-1]
+        if not (url.startswith("https://") and "/pull/" in url and number.isdigit()):
+            raise ForgeError(f"gh pr create did not print a pull request URL: {url[:200]}")
+        return {"number": int(number), "url": url}
+
+
+class Local(Forge):
+    """A bare repository on this machine, for tests and trials. Its pull requests are lines in a file inside it."""
+
+    def _url(self, name: str) -> str:
+        return name
+
+    def _requests(self, name: str) -> Path:
+        return Path(name) / "airlock-pull-requests.json"
+
+    def _find(self, name: str, branch: str) -> dict | None:
+        file = self._requests(name)
+        for each in json.loads(file.read_text()) if file.is_file() else []:
+            if each["branch"] == branch:
+                return {"number": each["number"], "url": each["url"]}
+        return None
+
+    def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
+        file = self._requests(name)
+        kept = json.loads(file.read_text()) if file.is_file() else []
+        made = {"number": len(kept) + 1, "url": f"{name}#{len(kept) + 1}"}
+        kept.append({**made, "branch": branch, "base": base, "title": title, "body": body})
+        file.write_text(json.dumps(kept, indent=2))
+        return made
+
+
+def for_repo(forge: str, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> Forge:
+    return {"github": GitHub, "local": Local}[forge](sleep, timeout=timeout)
