@@ -1,0 +1,386 @@
+import json
+import subprocess
+import sys
+
+import pytest
+
+from airlock_engine import control, forge, lanes
+from airlock_engine.context import Services
+from airlock_engine.ledger import Event, Ledger
+from conftest import LANES, git
+from helpers import FakeSandboxes, commits, crashes, says
+
+MET = {"AC-01": "met", "AC-02": "met"}
+HALF = {"AC-01": "met", "AC-02": "not_met"}
+
+
+@pytest.fixture
+def box(tmp_path):
+    return FakeSandboxes(tmp_path / "sandboxes")
+
+
+def services(box, forge_=None) -> Services:
+    return Services(sandboxes=box, forge=forge_ or forge.Local(sleep=lambda seconds: None))
+
+
+def events(project, run_id="T-001-1"):
+    return Ledger(project / ".airlock" / "ledger.db", readonly=True).events(run_id)
+
+
+def finished(project, run_id="T-001-1"):
+    return [(e.body["stage"], e.body["iteration"], e.body["signal"]) for e in events(project, run_id) if e.kind == "stage_finished"]
+
+
+def pull_requests(project):
+    file = project / "origin.git" / "airlock-pull-requests.json"
+    return json.loads(file.read_text()) if file.is_file() else []
+
+
+def test_a_run_takes_the_next_ticket_to_a_pull_request(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    seen: list[str] = []
+    assert control.start(project / "lanes.yaml", "toy", services=services(box), on_run=seen.append) == ("T-001-1", "passed", "")
+    assert seen == ["T-001-1"] and len(pull_requests(project)) == 1
+    started = events(project)[0]
+    assert started.kind == "run_started" and started.body["ticket"] == "T-001" and started.body["resumed"] is False
+    assert started.body["budgets"] == {"iterations": 3, "ticket_usd": 2.0, "stage_minutes": 30}
+    assert started.body["graph_hash"].startswith("sha256:")
+
+
+def test_a_ticket_that_has_run_is_not_picked_up_again_unless_named(project, box):
+    box.rounds += [commits("thing.py"), commits("thing.py")]
+    box.cards += [MET, MET]
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    with pytest.raises(control.CannotStart, match="no ticket is waiting"):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert control.start(project / "lanes.yaml", "toy", "T-001", services=services(box))[0] == "T-001-2"
+    assert git(project / "origin.git", "rev-parse", "--verify", "ticket/T-001-2")
+
+
+def test_a_run_does_not_start_on_a_lane_file_with_problems_or_an_unknown_lane_or_ticket(project, box):
+    with pytest.raises(control.CannotStart, match="there is no lane other"):
+        control.start(project / "lanes.yaml", "other", services=services(box))
+    with pytest.raises(control.CannotStart, match="there is no ticket T-404"):
+        control.start(project / "lanes.yaml", "toy", "T-404", services=services(box))
+    (project / "lanes.yaml").write_text(LANES.replace("- {stage: prepare}", "- {stage: polish}"))
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert any("unknown stage polish" in problem for problem in caught.value.problems)
+    assert not (project / ".airlock").exists()
+
+
+def test_a_run_killed_part_way_finishes_after_resume_without_repeating_what_was_done(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards += [RuntimeError("killed"), MET]
+    with pytest.raises(RuntimeError):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    box.alive.add("airlock-worker-0")   # as if the engine had died without closing it
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert box.deleted == ["airlock-worker-0"] and len(box.commands) == 1 and len(box.validated) == 2
+    assert finished(project) == [("intake", 0, "accepted"), ("prepare", 0, "ready"), ("implement", 1, "done"),
+                                 ("collect", 1, "new_commit"), ("validate", 1, "scored"), ("filter", 1, "passed"),
+                                 ("deliver", 0, "delivered")]
+    starts = [e.body["resumed"] for e in events(project) if e.kind == "run_started"]
+    assert starts == [False, True] and len(pull_requests(project)) == 1
+
+
+class DiesAfter(forge.Local):
+    """A forge whose named call does its work and then dies, once: on the nth time it is made."""
+
+    def __init__(self, call: str, nth: int = 1) -> None:
+        super().__init__(sleep=lambda seconds: None)
+        self.call, self.nth, self.made = call, nth, 0
+
+    def _after(self, call: str) -> None:
+        if call == self.call:
+            self.made += 1
+            if self.made == self.nth:
+                raise RuntimeError(f"killed after {call}")
+
+    def push(self, clone, name, branch):
+        super().push(clone, name, branch)
+        self._after("push")
+
+    def pull_request(self, name, branch, base, title, body):
+        made = super().pull_request(name, branch, base, title, body)
+        self._after("pull_request")
+        return made
+
+
+def test_killed_between_the_push_and_the_ledger_resume_keeps_that_commit(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    with pytest.raises(RuntimeError, match="killed after push"):
+        control.start(project / "lanes.yaml", "toy", services=services(box, DiesAfter("push")))
+    pushed = git(project / "origin.git", "rev-parse", "ticket/T-001-1")
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == pushed
+    assert len(box.opened) == 1 and len(box.commands) == 1          # no second worker, no second round
+    assert box.validated[0]["label"] == pushed[:12] and len(pull_requests(project)) == 1
+
+
+def test_killed_after_opening_the_pull_request_resume_opens_no_second_one(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    with pytest.raises(RuntimeError, match="killed after pull_request"):
+        control.start(project / "lanes.yaml", "toy", services=services(box, DiesAfter("pull_request")))
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert len(pull_requests(project)) == 1
+    delivered = [e.body["output"] for e in events(project) if e.kind == "stage_finished" and e.body["stage"] == "deliver"]
+    assert delivered == [{"number": 1, "url": f"{project.resolve() / 'origin.git'}#1", "opened": False}]
+
+
+def test_a_run_stopped_by_faulty_hidden_tests_validates_again_when_resumed(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards += [{"AC-01": "met", "AC-02": "error"}, MET]
+    assert control.start(project / "lanes.yaml", "toy", services=services(box)) == ("T-001-1", "stopped", "filter gave untestable")
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert len(box.validated) == 2 and len(box.commands) == 1
+    assert [each for each in finished(project) if each[0] == "filter"] == [("filter", 1, "untestable"), ("filter", 1, "passed")]
+
+
+def test_a_run_stopped_by_a_fault_runs_that_stage_again_when_resumed(project, box):
+    limited = [json.dumps({"type": "result", "is_error": True, "api_error_status": 429}).encode() + b"\n"]
+    box.rounds += [lambda repo, command: (limited, commits("x.py")(repo, command)[1]), commits("thing.py", session="s-2")]
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == (
+        "stopped", "usage_limit: reported by the worker's own output")
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert len(box.opened) == 2 and "--resume" not in box.commands[1]
+
+
+def test_money_spent_before_the_kill_still_counts_after_resume(project, box):
+    box.rounds.append(commits("thing.py", cost=2.5))
+    box.cards += [RuntimeError("killed"), HALF]
+    with pytest.raises(RuntimeError):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("failed", "budget_spent: ticket_usd")
+
+
+def test_what_cannot_be_resumed(project, box):
+    with pytest.raises(control.CannotStart, match="there is no run T-001-1"):
+        control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    with pytest.raises(control.CannotStart, match="has ended: passed"):
+        control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+
+
+def test_two_runners_cannot_work_on_one_run(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards += [RuntimeError("killed"), MET]
+    with pytest.raises(RuntimeError):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    folder = project / ".airlock" / "runs" / "T-001-1"
+    assert control.is_locked(folder) is False
+    with control.locked(folder):
+        assert control.is_locked(folder) is True
+        with pytest.raises(control.Busy):
+            control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+
+
+def done(seq, stage, iteration, signal):
+    return Event(seq, "t", "stage_finished", {"stage": stage, "iteration": iteration, "signal": signal, "output": {"n": seq}})
+
+
+def test_what_a_resume_takes_as_done():
+    lost = Event(5, "t", "fault", {"stage": "collect", "iteration": 1, "kind": "worker_lost", "detail": "", "response": "fresh_worker"})
+    retried = Event(9, "t", "fault", {"stage": "validate", "iteration": 1, "kind": "sandbox_failed", "detail": "", "response": "retry"})
+    log = [done(1, "intake", 0, "accepted"), done(2, "prepare", 0, "ready"), done(3, "implement", 1, "done"), lost,
+           done(6, "implement", 1, "done"), done(7, "collect", 1, "new_commit"), retried]
+    assert control.recorded(log) == {("intake", 0): ("accepted", {"n": 1}), ("prepare", 0): ("ready", {"n": 2}),
+                                     ("implement", 1): ("done", {"n": 6}), ("collect", 1): ("new_commit", {"n": 7})}
+    assert control.recorded(log[:4]) == {("intake", 0): ("accepted", {"n": 1}), ("prepare", 0): ("ready", {"n": 2})}
+
+
+def test_a_stage_that_stopped_the_run_is_run_again_and_a_stop_at_filter_validates_again():
+    log = [done(1, "intake", 0, "accepted"), done(2, "validate", 1, "scored"), done(3, "filter", 1, "untestable"),
+           Event(4, "t", "graph_result", {"result": "stopped", "reason": "", "stopped_at": {"stage": "filter", "iteration": 1}})]
+    assert control.recorded(log) == {("intake", 0): ("accepted", {"n": 1})}
+    refused = [done(1, "intake", 0, "refused"),
+               Event(2, "t", "graph_result", {"result": "stopped", "reason": "", "stopped_at": {"stage": "intake", "iteration": 0}})]
+    assert control.recorded(refused) == {}
+    by_fault = log[:3] + [Event(4, "t", "graph_result", {"result": "stopped", "reason": "usage_limit", "stopped_at": None})]
+    assert ("filter", 1) in control.recorded(by_fault)
+
+
+class DiesBeforePush(forge.Local):
+    """A forge that dies on its first push, before anything reaches the origin."""
+
+    def __init__(self) -> None:
+        super().__init__(sleep=lambda seconds: None)
+        self.died = False
+
+    def push(self, clone, name, branch):
+        if not self.died:
+            self.died = True
+            raise RuntimeError("killed before push")
+        super().push(clone, name, branch)
+
+
+def test_killed_after_moving_the_branch_but_before_the_push_resume_pushes_that_commit(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    with pytest.raises(RuntimeError, match="killed before push"):
+        control.start(project / "lanes.yaml", "toy", services=services(box, DiesBeforePush()))
+    clone = project / ".airlock" / "runs" / "T-001-1" / "clone.git"
+    taken = git(clone, "rev-parse", "ticket/T-001-1")
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == taken
+    assert len(box.opened) == 1 and len(box.commands) == 1 and len(pull_requests(project)) == 1
+
+
+def test_killed_after_the_push_in_deliver_resume_keeps_that_commit_and_opens_one_pull_request(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    with pytest.raises(RuntimeError, match="killed after push"):
+        control.start(project / "lanes.yaml", "toy", services=services(box, DiesAfter("push", nth=2)))
+    pushed = git(project / "origin.git", "rev-parse", "ticket/T-001-1")
+    assert pull_requests(project) == []
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == pushed
+    assert len(box.commands) == 1 and len(box.validated) == 1 and len(pull_requests(project)) == 1
+    assert [each[0] for each in finished(project)].count("deliver") == 1
+
+
+def interrupted(repo, command):
+    raise KeyboardInterrupt   # Ctrl-C while the worker is at work
+
+
+def test_resume_does_not_take_the_dead_worker_s_results_from_a_restarted_iteration(project, box):
+    class Revives(FakeSandboxes):
+        def open_worker(self, **kwargs):
+            self.lost = False     # a fresh worker sandbox is not the one that was lost
+            return super().open_worker(**kwargs)
+
+    box = Revives(box.tmp)
+    def lose(repo, command):
+        made = commits("lost.py")(repo, command)
+        box.lost = True           # the sandbox dies after the worker has finished
+        return made
+
+    box.rounds += [lose, interrupted, commits("thing.py")]
+    box.cards.append(MET)
+    with pytest.raises(KeyboardInterrupt):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert control.is_locked(project / ".airlock" / "runs" / "T-001-1") is False
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    log = events(project)
+    second = max(e.seq for e in log if e.kind == "run_started")
+    after = [e for e in log if e.seq > second]
+    # The dead worker's implement is not taken as done: the resumed run starts a worker before anything else.
+    assert [e.kind for e in after if e.kind == "fault"] == []
+    assert [(e.body["stage"], e.body["iteration"]) for e in after if e.kind == "stage_started"][:2] == [
+        ("implement", 1), ("collect", 1)]
+    assert len(box.opened) == 3 and "lost.py" not in git(project / "origin.git", "ls-tree", "--name-only",
+                                                         "ticket/T-001-1")
+
+
+def test_fresh_worker_restarts_used_before_the_kill_still_count_after_resume(project, box):
+    box.rounds += [crashes(), crashes(), commits("thing.py"), crashes()]
+    box.cards += [RuntimeError("killed"), HALF]
+    with pytest.raises(RuntimeError):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    result, reason = control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    assert (result, reason.split(":")[0]) == ("stopped", "worker_crashed")
+    responses = [e.body["response"] for e in events(project) if e.kind == "fault"]
+    assert responses == ["fresh_worker", "fresh_worker", "stop"]
+
+
+def test_a_resume_reads_the_lane_afresh_and_records_its_new_hash(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards += [RuntimeError("killed"), MET]
+    with pytest.raises(RuntimeError):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", "ticket_usd: 5.00"))
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    first, second = [e.body for e in events(project) if e.kind == "run_started"]
+    assert second["resumed"] is True and second["budgets"]["ticket_usd"] == 5.0
+    assert second["graph_hash"] != first["graph_hash"]
+    assert second["graph_hash"] == lanes.load(project / "lanes.yaml").graph_hash("toy")
+
+
+def test_a_resume_refuses_a_run_that_failed(project, box):
+    box.rounds.append(commits("thing.py", cost=2.5))
+    box.cards.append(HALF)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == (
+        "failed", "budget_spent: ticket_usd")
+    count = len(events(project))
+    with pytest.raises(control.CannotStart, match="has ended: failed"):
+        control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    assert len(events(project)) == count
+
+
+def test_the_lock_is_held_for_the_whole_run(project, box):
+    folder = project / ".airlock" / "runs" / "T-001-1"
+    held: list[bool] = []
+
+    def looks(repo, command):
+        held.append(control.is_locked(folder))
+        return commits("thing.py")(repo, command)
+
+    box.rounds.append(looks)
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert held == [True] and control.is_locked(folder) is False
+
+
+def test_a_lock_left_by_a_dead_process_does_not_block_the_next_runner(tmp_path):
+    folder = tmp_path / "runs" / "T-001-1"
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time\nfrom pathlib import Path\nfrom airlock_engine import control\n"
+         "with control.locked(Path(sys.argv[1])):\n    print('held', flush=True)\n    time.sleep(60)\n",
+         str(folder)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == "held"
+        assert control.is_locked(folder) is True
+    finally:
+        child.kill()
+        child.wait()
+        child.stdout.close()
+    assert control.is_locked(folder) is False
+    with control.locked(folder):
+        pass
+
+
+def test_a_restart_mark_alone_drops_what_the_iteration_had_done():
+    marked = Event(5, "t", "iteration_restarted", {"iteration": 1, "reason": "worker_lost"})
+    log = [done(1, "intake", 0, "accepted"), done(2, "prepare", 0, "ready"), done(3, "implement", 1, "done"),
+           done(4, "collect", 1, "new_commit"), marked]
+    assert control.recorded(log) == {("intake", 0): ("accepted", {"n": 1}), ("prepare", 0): ("ready", {"n": 2})}
+
+
+def test_what_was_done_after_a_resumed_stop_is_kept():
+    log = [done(1, "intake", 0, "accepted"), done(2, "validate", 1, "scored"), done(3, "filter", 1, "untestable"),
+           Event(4, "t", "graph_result", {"result": "stopped", "reason": "", "stopped_at": {"stage": "filter", "iteration": 1}}),
+           Event(5, "t", "run_started", {"resumed": True}), done(6, "validate", 1, "scored"), done(7, "filter", 1, "passed")]
+    assert control.recorded(log) == {("intake", 0): ("accepted", {"n": 1}), ("validate", 1): ("scored", {"n": 6}),
+                                     ("filter", 1): ("passed", {"n": 7})}
+
+
+def test_a_fault_at_filter_that_stopped_the_run_validates_again():
+    faulty = Event(4, "t", "fault", {"stage": "filter", "iteration": 1, "kind": "holdouts_faulty", "detail": "",
+                                     "response": "stop"})
+    log = [done(1, "intake", 0, "accepted"), done(2, "collect", 1, "new_commit"), done(3, "validate", 1, "scored"),
+           faulty, Event(5, "t", "graph_result", {"result": "stopped", "reason": "", "stopped_at": None})]
+    assert control.recorded(log) == {("intake", 0): ("accepted", {"n": 1}), ("collect", 1): ("new_commit", {"n": 2})}
+
+
+def test_a_resume_deletes_what_the_killed_run_left_before_it_starts_work(project, box):
+    box.rounds.append(interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    box.alive.add("airlock-worker-0")   # as if the engine had died without closing it
+    seen: list[list[str]] = []
+
+    def looks(repo, command):
+        seen.append(list(box.deleted))
+        return commits("thing.py")(repo, command)
+
+    box.rounds.append(looks)
+    box.cards.append(MET)
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert seen == [["airlock-worker-0"]]
