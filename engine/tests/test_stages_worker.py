@@ -9,8 +9,7 @@ from airlock_sandbox.session import Ran
 
 from airlock_engine import gitio
 from airlock_engine.faults import Fault
-from conftest import git
-from helpers import FakeSandboxes, commits, crashes, drive, hangs, idle, make_context, says
+from engine_helpers import git, FakeSandboxes, commits, crashes, drive, hangs, idle, make_context, says
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}

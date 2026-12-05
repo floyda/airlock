@@ -6,7 +6,7 @@ import pytest
 
 from airlock_engine import forge, gitio
 from airlock_engine.faults import RESPONSES, Fault
-from conftest import git
+from engine_helpers import git
 
 
 @pytest.fixture

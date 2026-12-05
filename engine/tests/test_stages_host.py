@@ -7,8 +7,7 @@ from airlock_engine import gitio
 from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.stages import STAGES
-from conftest import TICKET, git
-from helpers import make_context
+from engine_helpers import TICKET, git, make_context
 
 
 def run(ctx, stage, iteration=0):

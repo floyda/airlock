@@ -13,6 +13,49 @@ from airlock_engine.ledger import Ledger
 from airlock_engine.stages import STAGES
 
 
+LANES = """\
+version: 1
+lanes:
+  toy:
+    repo:       {forge: local, name: origin.git, base: main}
+    commit:     {name: airlock worker, email: worker@example.invalid}
+    spec:       spec
+    holdouts:   holdouts
+    build:      {command: "sh build.sh", built_dir: out}
+    tickets:    tickets
+    budgets:    {iterations: 3, ticket_usd: 2.00, stage_minutes: 30}
+    graph:      default
+graphs:
+  default:
+    - {stage: intake, stop_on: [refused]}
+    - {stage: prepare}
+    - loop: build
+      max: iterations
+      body:
+        - {stage: implement, model: test-model, max_turns: 5, session: continue, fresh_after: 2}
+        - {stage: collect,  repeat_on: [no_commit]}
+        - {stage: validate, repeat_on: [build_failed]}
+        - {stage: filter,   stop_on: [untestable]}
+      until: {filter: passed}
+    - choice: build
+      converged: [{stage: deliver}]
+      exhausted: [{fail: attempts_exhausted}]
+"""
+
+TICKET = """\
+---
+id: T-001
+title: Write the thing
+gate: [AC-01, AC-02]
+---
+Write the thing described in `spec/SPEC.md`.
+"""
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
 def make_context(project: Path, *, sandboxes: object = None) -> Context:
     """A run T-001-1 of the toy lane: a real ledger in project/.airlock, the local forge, and no sleeping."""
     config = lanes.load(project / "lanes.yaml")

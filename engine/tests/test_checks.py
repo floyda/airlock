@@ -1,5 +1,5 @@
 from airlock_engine import checks
-from conftest import LANES, TICKET
+from engine_helpers import LANES, TICKET
 
 
 def test_a_good_project_has_no_problems(project):

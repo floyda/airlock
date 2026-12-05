@@ -7,8 +7,7 @@ import pytest
 
 from airlock_engine import checks, cli, control, forge, report, watch
 from airlock_engine.context import Services
-from conftest import LANES
-from helpers import FakeSandboxes, commits
+from engine_helpers import LANES, FakeSandboxes, commits
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}

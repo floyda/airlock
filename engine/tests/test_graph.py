@@ -6,7 +6,7 @@ import yaml
 from airlock_engine import graph
 from airlock_engine.graph import Choice, Fail, GraphError, Loop, StageNode
 from airlock_engine.specs import SPECS, setting_problems
-from conftest import LANES
+from engine_helpers import LANES
 
 DEFAULT = yaml.safe_load(LANES)["graphs"]["default"]
 

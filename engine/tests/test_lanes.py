@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from airlock_engine import lanes
-from conftest import LANES
+from engine_helpers import LANES
 
 
 def test_a_lane_file_loads_with_its_paths_resolved_beside_it(project):

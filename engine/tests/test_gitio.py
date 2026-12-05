@@ -1,7 +1,7 @@
 import pytest
 
 from airlock_engine import gitio
-from conftest import git
+from engine_helpers import git
 
 
 @pytest.fixture

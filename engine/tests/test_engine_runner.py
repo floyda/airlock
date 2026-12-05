@@ -7,8 +7,7 @@ from airlock_engine.faults import Fault
 from airlock_engine.runner import Runner
 from airlock_engine.specs import SPECS
 from airlock_engine.stages import Stage
-from conftest import git
-from helpers import FakeSandboxes, commits, make_context
+from engine_helpers import git, FakeSandboxes, commits, make_context
 
 
 def scripted(script: dict[str, list]) -> dict[str, Stage]:
