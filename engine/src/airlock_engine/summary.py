@@ -83,7 +83,9 @@ def summarise(events: list[Event]) -> Summary:
             row.cost_usd = body.get("cost_usd") or 0.0
         elif event.kind == "fault":
             said = f"{body['kind']}: {body['detail']}; {body['response']}"
-            (row.faults if row is not None else found.faults).append(said)
+            # A fault raised before its stage started (the budget, a stage's `given`) belongs to no open row.
+            mine = row is not None and (row.stage, row.iteration) == (body.get("stage"), body.get("iteration"))
+            (row.faults if mine else found.faults).append(said)
         elif event.kind == "graph_result":
             found.result, found.reason = body["result"], body.get("reason", "")
         elif event.kind == "run_closed":

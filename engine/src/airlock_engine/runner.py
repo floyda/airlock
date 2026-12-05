@@ -29,19 +29,38 @@ class _Restart(Exception):
     """The worker was lost: run the iteration again from its first stage, with a fresh one."""
 
 
-def sweep(ctx: Context) -> list[str]:
-    """Delete every sandbox this run recorded that still exists. Never raises."""
-    deleted: list[str] = []
+def _clean_up(ctx: Context) -> dict:
+    """Try to delete every sandbox this run recorded that still exists. Never raises; says what it did and did not do."""
+    recorded: list[str] = []
     try:
-        alive = ctx.services.sandboxes.names()
         for event in ctx.ledger.events(ctx.run_id):
             name = event.body.get("name")
-            if event.kind == "sandbox_started" and name in alive and name not in deleted:
-                ctx.services.sandboxes.delete(name)
-                deleted.append(name)
+            if event.kind == "sandbox_started" and isinstance(name, str) and name not in recorded:
+                recorded.append(name)
     except Exception:
-        pass  # clean-up must not change a result that is already recorded; resume sweeps again
-    return deleted
+        pass  # the record cannot be read; a resume sweeps again
+    deleted: list[str] = []
+    left: list[str] = []
+    said: dict = {}
+    try:
+        alive = ctx.services.sandboxes.names()
+    except Exception as exc:
+        alive, left = set(), list(recorded)
+        said["list_failed"] = type(exc).__name__   # the type only: the message could hold anything
+    for name in recorded:
+        if name not in alive:
+            continue
+        try:
+            ctx.services.sandboxes.delete(name)
+            deleted.append(name)
+        except Exception:
+            left.append(name)
+    return {"sandboxes_deleted": deleted, **({"sandboxes_left": left} if left else {}), **said}
+
+
+def sweep(ctx: Context) -> list[str]:
+    """Delete every sandbox this run recorded that still exists; the names of those deleted. Never raises."""
+    return _clean_up(ctx)["sandboxes_deleted"]
 
 
 class Runner:
@@ -73,7 +92,7 @@ class Runner:
             sweep(self.ctx)
             raise
         self.ctx.drop_session()
-        self.ctx.event("run_closed", {"sandboxes_deleted": sweep(self.ctx)})
+        self.ctx.event("run_closed", _clean_up(self.ctx))
         return result, reason
 
     def _walk(self, nodes: tuple[Node, ...]) -> None:
@@ -165,6 +184,8 @@ class Runner:
         if response.action == "fresh_worker" and iteration > 0 and self.fresh_restarts < response.limit:
             self.fresh_restarts += 1
             record("fresh_worker")
+            # Resume drops this iteration's stage_finished events from before this mark.
+            self.ctx.event("iteration_restarted", {"iteration": iteration, "reason": fault.kind})
             self.ctx.drop_session()
             for key in [key for key in self.recorded if key[1] == iteration]:
                 del self.recorded[key]

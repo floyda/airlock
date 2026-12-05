@@ -227,3 +227,40 @@ def test_a_fault_from_given_is_recorded_and_answered_like_one_from_run(ctx):
     assert Runner(ctx, parsed, stages=stages).run() == ("stopped", "misconfigured: the lane names something that is not there")
     assert trail(ctx, "fault") == [("implement", 1, "stop")]
     assert "implement" not in [e.body["stage"] for e in ctx.ledger.events(ctx.run_id) if e.kind == "stage_started"]
+
+
+def test_clean_up_attempts_every_sandbox_and_says_what_it_left(ctx, box):
+    for name in ("airlock-a-0", "airlock-b-1", "airlock-c-2"):
+        ctx.event("sandbox_started", {"name": name, "role": "test"})
+        box.alive.add(name)
+    real = box.delete
+
+    def delete(name):
+        if name == "airlock-a-0":
+            raise RuntimeError("gateway down")
+        real(name)
+    box.delete = delete
+    assert go(ctx, script(round_())) == ("passed", "")
+    assert box.deleted == ["airlock-b-1", "airlock-c-2"]
+    assert [e.body for e in ctx.ledger.events(ctx.run_id)][-1] == {
+        "sandboxes_deleted": ["airlock-b-1", "airlock-c-2"], "sandboxes_left": ["airlock-a-0"]}
+
+
+def test_clean_up_that_cannot_list_says_so_by_type_name_only(ctx, box):
+    ctx.event("sandbox_started", {"name": "airlock-a-0", "role": "test"})
+    box.names = lambda: (_ for _ in ()).throw(RuntimeError("gateway down at secret-host"))
+    assert go(ctx, script(round_())) == ("passed", "")
+    assert [e.body for e in ctx.ledger.events(ctx.run_id)][-1] == {
+        "sandboxes_deleted": [], "sandboxes_left": ["airlock-a-0"], "list_failed": "RuntimeError"}
+
+
+def test_a_restarted_iteration_is_marked_before_its_first_stage(ctx):
+    steps = script(round_())
+    steps["implement"] = ["done", "done"]
+    steps["collect"] = [Fault("worker_lost", "phase Error"), "new_commit"]
+    assert go(ctx, steps) == ("passed", "")
+    events = [e for e in ctx.ledger.events(ctx.run_id)]
+    at_ = next(i for i, e in enumerate(events) if e.kind == "iteration_restarted")
+    assert events[at_].body == {"iteration": 1, "reason": "worker_lost"}
+    assert events[at_ - 1].kind == "fault" and events[at_ - 1].body["response"] == "fresh_worker"
+    assert events[at_ + 1].kind == "stage_started" and events[at_ + 1].body["stage"] == "implement"

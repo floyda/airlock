@@ -88,3 +88,11 @@ def test_a_fault_before_any_stage_is_kept_on_the_summary():
 
 def test_times_read_as_a_person_would_say_them():
     assert [clock(s) for s in (0, 3.4, 59.6, 62, 185, 3600)] == ["0 s", "3 s", "60 s", "1 min 02 s", "3 min 05 s", "60 min 00 s"]
+
+
+def test_a_fault_that_belongs_to_no_started_stage_is_not_put_on_the_previous_row():
+    events = [*EVENTS[:8], Event(9, at(1, 6), "fault", {"stage": "implement", "iteration": 3, "kind": "budget_spent",
+                                                        "detail": "ticket_usd", "response": "fail"})]
+    found = summarise(events)
+    assert found.faults == ["budget_spent: ticket_usd; fail"]
+    assert [row.faults for row in found.rows] == [[], ["forge_unreachable: push: no route; stop"]]
