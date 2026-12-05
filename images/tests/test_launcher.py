@@ -28,6 +28,7 @@ class FakeSandboxes:
         self.raise_on_exec = False
         self.raise_on_pull: BaseException | None = None
         self.repo_tree: Path | None = None   # copied out of the sandbox as /sandbox/repo
+        self.state = ""                      # what state_note reports
 
     def provider(self, name, *, profile, credential):
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
@@ -53,6 +54,15 @@ class FakeSandboxes:
         code = next((c for key, c in self.codes.items() if key in text), 0)
         return subprocess.CompletedProcess(argv, code, self.stdout, self.stderr)
 
+    def stream(self, name, argv, *, on_line, timeout=600):
+        proc = self.exec(name, argv, timeout=timeout)
+        for line in proc.stdout.splitlines(keepends=True):
+            on_line(line)
+        return subprocess.CompletedProcess(argv, proc.returncode, b"", proc.stderr)
+
+    def state_note(self, name):
+        return self.state
+
     def push_dir(self, name, local, dest):
         self.log.append(("push", dest))
 
@@ -71,7 +81,7 @@ class FakeSandboxes:
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeSandboxes()
-    for name in ("sandbox", "exec", "provider"):
+    for name in ("sandbox", "exec", "stream", "state_note", "provider"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
     for name in ("push_dir", "pull_dir"):
         monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))
@@ -379,3 +389,46 @@ def test_a_missing_scorecard_reports_what_the_harness_said(fake, tmp_path):
 def test_a_worker_with_no_token_gets_no_provider(fake, tmp_path):
     worker(tmp_path, token_file=None)
     assert fake.log[0] == ("create", "airlock-worker", "worker.yaml", [], [])
+
+
+def test_validation_reports_each_sandbox_as_it_starts(fake, tmp_path):
+    started: list[tuple[str, str]] = []
+    assert validate(tmp_path, on_start=lambda role, name: started.append((role, name))) == 0
+    assert [role for role, _ in started] == ["build", "test"]
+    assert started[0][1].startswith("airlock-build") and started[1][1].startswith("airlock-test")
+
+
+def test_a_test_stage_past_its_limit_is_a_timeout_not_a_verdict(fake, tmp_path):
+    fake.timeout_on = "airlock-harness run"
+    with pytest.raises(SandboxTimeout):
+        validate(tmp_path, test_limit=7)
+    assert not (tmp_path / "result" / "scorecard.json").exists()
+    assert fake.alive == set()
+
+
+def test_the_test_limit_is_the_harness_runs_time_limit(fake, tmp_path, monkeypatch):
+    limits: dict[str, int] = {}
+    real = fake.exec
+
+    def spy(name, argv, *, timeout=600):
+        limits[" ".join(argv)[:19]] = timeout
+        return real(name, argv, timeout=timeout)
+
+    monkeypatch.setattr(launcher.openshell, "exec", spy)
+    validate(tmp_path, test_limit=7)
+    assert limits["airlock-harness run"] == 7
+
+
+@pytest.mark.parametrize("results", [{}, {"scorecard.json": b"not json"}], ids=["missing", "not-json"])
+def test_a_test_stage_that_ends_without_results_has_its_own_error_type(fake, tmp_path, results):
+    fake.results = results
+    fake.stderr = b"the harness's last words\n"
+    with pytest.raises(launcher.NoResults, match="the harness said"):
+        validate(tmp_path)
+
+
+def test_other_failures_of_validation_are_not_taken_for_missing_results(fake, tmp_path):
+    fake.raise_on_pull = SandboxError("not ready (phase: Error)")
+    with pytest.raises(SandboxError) as caught:
+        validate(tmp_path)
+    assert not isinstance(caught.value, launcher.NoResults)

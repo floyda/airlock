@@ -1,0 +1,26 @@
+{
+  "id": "airlock-model-key",
+  "display_name": "Model API key",
+  "description": "Holds a model API key outside the sandbox. A sandbox given this provider sees a placeholder; the proxy puts the real key on requests to the model API, from Claude Code only.",
+  "category": "other",
+  "credentials": [
+    {
+      "name": "ANTHROPIC_API_KEY",
+      "description": "Console API key",
+      "env_vars": ["ANTHROPIC_API_KEY"],
+      "required": true,
+      "auth_style": "header",
+      "header_name": "x-api-key"
+    }
+  ],
+  "endpoints": [
+    {
+      "host": "api.anthropic.com",
+      "port": 443,
+      "protocol": "rest",
+      "access": "full",
+      "enforcement": "enforce"
+    }
+  ],
+  "binaries": ["/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"]
+}

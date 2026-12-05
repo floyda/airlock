@@ -52,3 +52,23 @@ def test_a_failing_build_command_is_reported_and_cleaned_up(tmp_path):
         validate(tmp_path, build_cmd="exit 5")
     assert not (tmp_path / "result" / "scorecard.json").exists()
     assert no_sandboxes_left()
+
+
+def test_a_program_that_hangs_is_ended_at_its_time_limit(tmp_path):
+    import time
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "build.sh").write_text("mkdir -p out/bin\nprintf '#!/bin/sh\\nsleep 600\\n' > out/bin/hang\nchmod +x out/bin/hang\n")
+    tests = tmp_path / "tests"
+    (tests / "scenarios").mkdir(parents=True)
+    (tests / "airlock.yaml").write_text("project: hang\ncriteria: [AC-01]\nentry_points:\n  hang: bin/hang\n")
+    (tests / "scenarios" / "hang.yaml").write_text(
+        "id: hang\ncriteria: [AC-01]\nsteps:\n  - run: hang\n    timeout: 2\n    expect:\n      exit: 0\n")
+    started = time.monotonic()
+    status = launcher.validate(source=src, build_cmd="sh build.sh", built_dir="out", holdouts=tests,
+                               out=tmp_path / "result", label="hang")
+    assert status == 1
+    assert time.monotonic() - started < 240
+    card = json.loads((tmp_path / "result" / "scorecard.json").read_text())
+    assert card["criteria"] == {"AC-01": "not_met"} and card["scenarios"][0]["reason"] == "timed out"

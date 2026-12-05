@@ -1,0 +1,177 @@
+"""A worker sandbox that is held open: run several commands in it, copy its repo out, then close it."""
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import guard, openshell, paths, transfer
+from .openshell import SandboxError, SandboxTimeout
+
+PID_FILE = "/tmp/airlock-run.pid"
+GIT = "/sandbox/repo/.git"
+# Says whether the repo's .git is a real folder, which is all a plain repository's can be.
+IS_FOLDER = '[ -d "$1" ] && [ ! -L "$1" ] && echo folder || echo other'
+# Claude Code needs a home folder it can write; the image's own is read-only.
+RUN = f'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && echo $$ > {PID_FILE} && exec "$@"'
+# A sandbox refuses a signal to a process group, so the command's tree is ended one process at a time.
+STOP = (f'p=$(cat {PID_FILE} 2>/dev/null) || exit 0; '
+        'tree() { kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1"); do tree "$c"; done; '
+        f'kill -KILL "$1" 2>/dev/null; }}; tree "$p"; rm -f {PID_FILE}; exit 0')
+
+
+@dataclass(frozen=True)
+class Credential:
+    kind: str    # "subscription" or "api_key"
+    secret: str
+
+
+@dataclass(frozen=True)
+class Ran:
+    exit_code: int | None        # None when the command was ended at its time limit
+    stdout: bytes                # redacted; empty when the lines went to on_line
+    stderr: bytes                # redacted
+    timed_out: bool = False
+    secret_seen: bool = False    # the secret was in the output before it was redacted
+
+
+class WorkerSession:
+    """One worker sandbox. The secret never enters it; output and the repo are checked for it all the same."""
+
+    def __init__(self, name: str, stack: ExitStack, secret: str) -> None:
+        self.name = name
+        self._stack = stack
+        self._secret = secret
+
+    def __enter__(self) -> WorkerSession:
+        return self
+
+    def __exit__(self, *exc_info: object) -> bool | None:
+        # An error leaving the block passes through the sandbox, which adds why it was not Ready.
+        try:
+            return self._stack.__exit__(*exc_info)
+        except SandboxError as exc:
+            raise guard.without(exc, self._secret) from None
+
+    def _holds(self, data: bytes) -> bool:
+        return bool(self._secret) and self._secret.encode() in data
+
+    def run(self, command: list[str], *, timeout: int = 3600,
+            on_line: Callable[[bytes], None] | None = None) -> Ran:
+        """Run a command in the repo. With on_line, each line of its output is handed over as it arrives."""
+        argv = ["sh", "-c", RUN, "sh", *command]
+        seen = False
+
+        def redacted(line: bytes) -> None:
+            nonlocal seen
+            seen = seen or self._holds(line)
+            on_line(guard.redact(line, self._secret))
+
+        try:
+            if on_line is None:
+                proc = openshell.exec(self.name, argv, timeout=timeout)
+            else:
+                proc = openshell.stream(self.name, argv, on_line=redacted, timeout=timeout)
+        except SandboxTimeout as exc:
+            self._end_command()
+            seen = seen or self._holds(exc.stdout) or self._holds(exc.stderr)
+            return Ran(None, guard.redact(exc.stdout, self._secret), guard.redact(exc.stderr, self._secret),
+                       timed_out=True, secret_seen=seen)
+        except BaseException as exc:
+            # The sandbox is reused, so a command must not outlive the call that started it.
+            self._end_command()
+            if isinstance(exc, SandboxError):
+                raise guard.without(exc, self._secret) from None
+            raise
+        seen = seen or self._holds(proc.stdout) or self._holds(proc.stderr)
+        return Ran(proc.returncode, guard.redact(proc.stdout, self._secret), guard.redact(proc.stderr, self._secret),
+                   secret_seen=seen)
+
+    def redact(self, data: bytes) -> bytes:
+        """The data with the secret gone. Lines are redacted as they arrive; text decoded from them may need it again."""
+        return guard.redact(data, self._secret)
+
+    def _end_command(self) -> None:
+        try:
+            openshell.exec(self.name, ["sh", "-c", STOP], timeout=60)
+        except SandboxError:
+            pass  # the sandbox is gone; the caller finds that out from state()
+
+    def pull_repo(self, dest: Path) -> str | None:
+        """Copy /sandbox/repo to dest. Returns why it was withheld, or None when it was delivered."""
+        return self._pull(dest, lambda stage: transfer.pull_dir(self.name, "/sandbox/repo", stage))
+
+    def pull_git(self, dest: Path) -> str | None:
+        """Copy only the repo's git data, /sandbox/repo/.git, to dest/.git: all a host needs to take a commit.
+        Returns why it was withheld, or None when it was delivered.
+
+        The working tree stays behind, with whatever links out of it the work made (a virtualenv's python is one).
+        A .git that is not a real folder brings back nothing: dest is left empty, a folder with no repository.
+        """
+        def copy(stage: Path) -> None:
+            said = openshell.exec(self.name, ["sh", "-c", IS_FOLDER, "sh", GIT], timeout=60)
+            if said.returncode != 0 or said.stdout not in (b"folder\n", b"other\n"):
+                raise SandboxError(f"checking {GIT} failed: {said.stderr.decode(errors='replace').strip()[-300:]}")
+            stage.mkdir()
+            if said.stdout == b"folder\n":
+                transfer.pull_dir(self.name, GIT, stage / ".git")
+
+        return self._pull(dest, copy)
+
+    def _pull(self, dest: Path, copy: Callable[[Path], None]) -> str | None:
+        if dest.exists():
+            raise ValueError(f"{dest} already exists")
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp) / "repo"
+            try:
+                copy(stage)
+            except SandboxError as exc:
+                raise guard.without(exc, self._secret) from None
+            withheld = guard.scan_repo(stage, self._secret) if self._secret else None
+            if withheld is None:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(stage, dest)
+        return withheld
+
+    def state(self) -> str:
+        """Why the sandbox is not Ready, or "" when it is Ready or cannot be asked."""
+        return openshell.state_note(self.name)
+
+    def close(self) -> None:
+        try:
+            self._stack.close()
+        except SandboxError as exc:
+            raise guard.without(exc, self._secret) from None
+
+
+def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None, image: str = paths.IMAGE,
+                on_start: Callable[[str], None] | None = None) -> WorkerSession:
+    """Start a worker sandbox holding one repo and its spec. The caller must close it."""
+    secret = credential.secret if credential is not None else ""
+    providers: list[str] = []
+    if credential is not None:
+        # The provider holds the secret; the sandbox gets a placeholder. Without one there is no way out at all.
+        provider, profile, env = paths.CREDENTIALS[credential.kind]
+        openshell.provider(provider, profile=profile, credential={env: credential.secret})
+        providers = [provider]
+    stack = ExitStack()
+    try:
+        name = stack.enter_context(openshell.sandbox("airlock-worker", image=image,
+                                                     policy=paths.POLICIES / "worker.yaml", providers=providers))
+        if on_start is not None:
+            on_start(name)
+        transfer.push_dir(name, repo, "/sandbox/repo")
+        transfer.push_dir(name, spec, "/sandbox/spec")
+    except BaseException as exc:
+        try:
+            stack.__exit__(*sys.exc_info())
+        except SandboxError as closing:
+            raise guard.without(closing, secret) from None
+        if isinstance(exc, SandboxError):
+            raise guard.without(exc, secret) from None
+        raise
+    return WorkerSession(name, stack, secret)

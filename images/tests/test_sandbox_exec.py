@@ -66,4 +66,13 @@ def test_a_worker_killing_sleep_does_not_kill_the_sandbox():
         assert started.returncode == 0 and started.stdout.strip(), "the control found no sleep to kill"
         openshell.exec(sb, ["pkill", "-x", "sleep"])
         assert openshell.exec(sb, ["true"]).returncode == 0
-        assert openshell._state_note(sb) == ""
+        assert openshell.state_note(sb) == ""
+
+
+def test_output_reaches_the_host_while_the_command_is_still_running():
+    with openshell.sandbox("airlock-stream", image=paths.IMAGE, policy=POLICY) as sb:
+        seen: list[float] = []
+        started = time.monotonic()
+        result = openshell.stream(sb, ["sh", "-c", "echo a; sleep 3; echo b"],
+                                  on_line=lambda line: seen.append(time.monotonic() - started))
+    assert result.returncode == 0 and len(seen) == 2 and seen[1] - seen[0] > 2

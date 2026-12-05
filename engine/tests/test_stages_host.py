@@ -1,0 +1,188 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from airlock_engine import gitio
+from airlock_engine.faults import Fault
+from airlock_engine.graph import StageNode
+from airlock_engine.stages import STAGES
+from engine_helpers import TICKET, git, make_context
+
+
+def run(ctx, stage, iteration=0):
+    ctx.iteration = iteration
+    ctx.seq = ctx.ledger.next_seq(ctx.run_id)
+    signal, output = STAGES[stage].run(ctx, StageNode(stage))
+    ctx.signals[(stage, iteration)], ctx.outputs[(stage, iteration)] = signal, output
+    return signal, output
+
+
+def scored(ctx, tmp_path, criteria, iteration=1):
+    card = tmp_path / f"scorecard-{iteration}.json"
+    card.write_text(json.dumps({"criteria": criteria, "holdouts_hash": "sha256:abc", "scenarios": [
+        {"id": "SCN-secret", "criteria": ["AC-01"], "result": "fail", "step": 2, "reason": "expected 11.70"}]}))
+    ctx.outputs[("validate", iteration)] = {"scorecard": str(card)}
+
+
+def test_intake_accepts_a_ticket_whose_gate_has_hidden_tests(project):
+    signal, output = run(make_context(project), "intake")
+    assert signal == "accepted"
+    assert (output["id"], output["title"], output["gate"]) == ("T-001", "Write the thing", ["AC-01", "AC-02"])
+    assert output["body_hash"].startswith("sha256:")
+
+
+def test_intake_refuses_a_gate_with_no_hidden_tests_and_a_ticket_it_cannot_read(project):
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("AC-02", "AC-09"))
+    assert run(make_context(project), "intake") == ("refused", {"reason": "no hidden tests for AC-09"})
+    (project / "tickets" / "T-001.md").write_text("no header\n")
+    signal, output = run(make_context(project), "intake")
+    assert signal == "refused" and "header" in output["reason"]
+
+
+def test_prepare_makes_a_clean_clone_with_the_tickets_branch_at_the_base(project):
+    ctx = make_context(project)
+    signal, output = run(ctx, "prepare")
+    clone = Path(output["clone"])
+    assert signal == "ready" and clone == ctx.folder / "clone.git" and output["branch"] == "ticket/T-001-1"
+    assert output["base_commit"] == git(project / "origin.git", "rev-parse", "main")
+    assert gitio.rev(clone, "ticket/T-001-1") == output["base_commit"]
+    (clone / "stale").write_text("x")
+    run(ctx, "prepare")
+    assert not (clone / "stale").exists()
+
+
+def test_prepare_pushes_nothing(project):
+    run(make_context(project), "prepare")
+    assert git(project / "origin.git", "branch", "--format=%(refname:short)") == "main"
+
+
+@pytest.mark.parametrize("criteria, signal, untestable", [
+    ({"AC-01": "met", "AC-02": "met", "AC-03": "not_met"}, "passed", []),
+    ({"AC-01": "met", "AC-02": "not_met"}, "not_passed", []),
+    ({"AC-01": "met", "AC-02": "error"}, "untestable", ["AC-02"]),
+    ({"AC-01": "not_tested", "AC-02": "met"}, "untestable", ["AC-01"]),
+    ({"AC-01": "met"}, "untestable", ["AC-02"]),
+])
+def test_filter_reduces_a_scorecard_to_the_gate(project, tmp_path, criteria, signal, untestable):
+    ctx = make_context(project)
+    run(ctx, "intake")
+    scored(ctx, tmp_path, criteria)
+    got, output = run(ctx, "filter", iteration=1)
+    assert got == signal and output["untestable"] == untestable and output["holdouts_hash"] == "sha256:abc"
+    assert [each["id"] for each in output["verdicts"]] == ["AC-01", "AC-02"]
+    assert set(json.dumps(output).split('"')) & {"SCN-secret", "expected 11.70", "AC-03"} == set()
+
+
+def test_filter_never_reads_a_missing_or_broken_scorecard_as_a_verdict(project, tmp_path):
+    ctx = make_context(project)
+    run(ctx, "intake")
+    for text in (None, "not json", "[1]"):
+        card = tmp_path / "card.json"
+        card.unlink(missing_ok=True)
+        if text is not None:
+            card.write_text(text)
+        ctx.outputs[("validate", 1)] = {"scorecard": str(card)}
+        with pytest.raises(Fault) as caught:
+            run(ctx, "filter", iteration=1)
+        assert caught.value.kind == "holdouts_faulty"
+
+
+def deliverable(project, tmp_path):
+    ctx = make_context(project)
+    run(ctx, "intake")
+    run(ctx, "prepare")
+    said = tmp_path / "summary.md"
+    said.write_text("Wrote the thing. The spec does not say what happens at zero.\n")
+    ctx.outputs[("implement", 2)] = {"summary": str(said)}
+    scored(ctx, tmp_path, {"AC-01": "met", "AC-02": "met"}, iteration=2)
+    run(ctx, "filter", iteration=2)
+    ctx.event("stage_started", {"stage": "implement", "iteration": 2, "mode": "resumed"})
+    ctx.event("stage_finished", {"stage": "implement", "iteration": 2, "signal": "done", "output": {},
+                                 "duration_s": 20.0, "cost_usd": 0.16})
+    return ctx
+
+
+def test_deliver_opens_a_pull_request_that_says_what_was_done_and_how_it_was_judged(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    signal, output = run(ctx, "deliver")
+    assert signal == "delivered" and output == {"number": 1, "url": f"{project.resolve() / 'origin.git'}#1", "opened": True}
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    assert (made["branch"], made["base"], made["title"]) == ("ticket/T-001-1", "main", "T-001: Write the thing")
+    body = made["body"]
+    assert "Write the thing described in `spec/SPEC.md`." in body
+    assert "| AC-01 | met |" in body and "| AC-02 | met |" in body
+    assert "Iterations: 2." in body and "Cost: $0.16." in body and "run T-001-1" in body
+    assert "## Worker's summary" in body and "does not say what happens at zero" in body
+    assert "SCN-secret" not in body and "11.70" not in body
+
+
+def test_deliver_finds_the_pull_request_it_already_opened(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    assert run(ctx, "deliver")[1]["opened"] is False
+    assert len(json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())) == 1
+
+
+def test_deliver_pushes_the_ticket_branch_and_never_the_base(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    clone = ctx.folder / "clone.git"
+    base = git(project / "origin.git", "rev-parse", "main")
+    work = git(clone, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit-tree", f"{base}^{{tree}}",
+               "-p", base, "-m", "work")
+    gitio.set_branch(clone, "ticket/T-001-1", work)
+    run(ctx, "deliver")
+    assert git(project / "origin.git", "branch", "--format=%(refname:short)").split() == ["main", "ticket/T-001-1"]
+    assert git(project / "origin.git", "rev-parse", "main") == base
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == work != base
+
+
+def test_deliver_reads_a_worker_summary_that_is_long_or_not_text(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    Path(ctx.outputs[("implement", 2)]["summary"]).write_bytes(b"ok \xff\xfe " + b"x" * 40_000)
+    run(ctx, "deliver")
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    assert "ok" in made["body"] and len(made["body"]) < 20_000
+
+
+def test_intake_does_not_let_the_manifest_text_into_the_ledger(project):
+    (project / "holdouts" / "airlock.yaml").write_text("criteria: [AC-01\nSECRET-MARKER: : [\n")
+    ctx = make_context(project)
+    with pytest.raises(Fault) as caught:
+        run(ctx, "intake")
+    assert caught.value.kind == "holdouts_faulty" and "SECRET-MARKER" not in str(caught.value)
+    assert "SECRET-MARKER" not in json.dumps([e.body for e in ctx.ledger.events(ctx.run_id)])
+
+
+def test_filter_passes_on_only_a_hash_shaped_holdouts_hash(project, tmp_path):
+    ctx = make_context(project)
+    run(ctx, "intake")
+    scored(ctx, tmp_path, {"AC-01": "met", "AC-02": "met"})
+    card = Path(ctx.outputs[("validate", 1)]["scorecard"])
+    data = json.loads(card.read_text())
+    data["holdouts_hash"] = "expected 11.70 for SCN-secret"
+    card.write_text(json.dumps(data))
+    assert run(ctx, "filter", iteration=1)[1]["holdouts_hash"] is None
+
+
+def test_a_session_that_will_not_close_is_recorded_by_type_only(project):
+    ctx = make_context(project)
+
+    class Stuck:
+        def close(self):
+            raise RuntimeError("token sk-secret")
+
+    ctx.session = Stuck()
+    ctx.drop_session()
+    assert ctx.session is None
+    (event,) = [e for e in ctx.ledger.events(ctx.run_id) if e.kind == "session_close_failed"]
+    assert event.body == {"error": "RuntimeError"}
+
+
+def test_deliver_refuses_a_branch_that_is_the_base(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    ctx.outputs[("prepare", 0)]["branch"] = "main"
+    with pytest.raises(Fault) as caught:
+        run(ctx, "deliver")
+    assert caught.value.kind == "misconfigured"
+    assert not (project / "origin.git" / "airlock-pull-requests.json").exists()

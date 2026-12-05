@@ -1,0 +1,200 @@
+"""Walks a lane's graph: runs each stage, records what happened, and routes on the stage's signal."""
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping
+
+from .context import Context
+from .faults import RESPONSES, Fault, Response
+from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
+from .specs import SPECS
+from .stages import STAGES, Stage
+
+
+class _Stop(Exception):
+    """A person is needed."""
+
+    def __init__(self, reason: str, stopped_at: dict | None = None) -> None:
+        super().__init__(reason)
+        self.reason, self.stopped_at = reason, stopped_at
+
+
+class _Failed(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _Restart(Exception):
+    """The worker was lost: run the iteration again from its first stage, with a fresh one."""
+
+
+def _clean_up(ctx: Context) -> dict:
+    """Try to delete every sandbox this run recorded that still exists. Never raises; says what it did and did not do.
+
+    When the listing of live sandboxes failed, every recorded sandbox is tried, and sandboxes_deleted then means
+    "delete was attempted and did not fail". Failures are reported by exception type name only."""
+    said: dict = {}
+    recorded: list[str] = []
+    try:
+        for event in ctx.ledger.events(ctx.run_id):
+            name = event.body.get("name")
+            if event.kind == "sandbox_started" and isinstance(name, str) and name not in recorded:
+                recorded.append(name)
+    except Exception as exc:
+        said["record_failed"] = type(exc).__name__   # a resume sweeps again from whatever is recorded
+    try:
+        alive = set(ctx.services.sandboxes.names())
+    except Exception as exc:
+        alive = set(recorded)
+        said["list_failed"] = type(exc).__name__   # the type only: the message could hold anything
+    deleted: list[str] = []
+    left: list[str] = []
+    for name in recorded:
+        if name not in alive:
+            continue
+        try:
+            ctx.services.sandboxes.delete(name)
+            deleted.append(name)
+        except Exception:
+            left.append(name)
+    return {"sandboxes_deleted": deleted, **({"sandboxes_left": left} if left else {}), **said}
+
+
+def sweep(ctx: Context) -> list[str]:
+    """Delete every sandbox this run recorded that still exists; the names of those deleted. Never raises."""
+    return _clean_up(ctx)["sandboxes_deleted"]
+
+
+class Runner:
+    def __init__(self, ctx: Context, graph: tuple[Node, ...], *, stages: Mapping[str, Stage] = STAGES,
+                 specs: Mapping[str, StageSpec] = SPECS,
+                 recorded: Mapping[tuple[str, int], tuple[str, dict]] | None = None, spent: float = 0.0,
+                 fresh_restarts: int = 0, clock: Callable[[], float] = time.monotonic) -> None:
+        self.ctx, self.graph, self.stages, self.specs, self.clock = ctx, graph, stages, specs, clock
+        self.recorded = dict(recorded or {})   # stages that finished before a resume: (stage, iteration) -> result
+        self.spent = spent                     # dollars, over the whole run
+        self.fresh_restarts = fresh_restarts
+        self.endings: dict[str, str] = {}      # loop name -> converged or exhausted
+
+    def run(self) -> tuple[str, str]:
+        """Walk the graph to an ending. The result is recorded before any clean-up."""
+        stopped_at = None
+        try:
+            try:
+                self._walk(self.graph)
+                result, reason = "passed", ""
+            except _Stop as stop:
+                result, reason, stopped_at = "stopped", stop.reason, stop.stopped_at
+            except _Failed as failed:
+                result, reason = "failed", failed.reason
+            self.ctx.event("graph_result", {"result": result, "reason": reason, "stopped_at": stopped_at})
+        except BaseException:
+            # A bug is not a result: the run stays open to be resumed, but nothing it started is left running.
+            self.ctx.drop_session()
+            sweep(self.ctx)
+            raise
+        self.ctx.drop_session()
+        self.ctx.event("run_closed", _clean_up(self.ctx))
+        return result, reason
+
+    def _walk(self, nodes: tuple[Node, ...]) -> None:
+        for node in nodes:
+            if isinstance(node, StageNode):
+                self._routed(node, 0)
+            elif isinstance(node, Loop):
+                self.endings[node.name] = self._loop(node)
+            elif isinstance(node, Choice):
+                self._walk(node.converged if self.endings[node.loop] == "converged" else node.exhausted)
+            elif isinstance(node, Fail):
+                raise _Failed(node.reason)
+
+    def _routed(self, node: StageNode, iteration: int) -> str:
+        """Run the stage; stop the run if its signal is one that needs a person."""
+        signal = self._stage(node, iteration)
+        handled = signal in node.repeat_on or self.specs[node.stage].goes_on(signal) or iteration > 0
+        if signal in node.stop_on or not handled:
+            why = self.ctx.outputs[(node.stage, iteration)].get("reason")
+            raise _Stop(f"{node.stage} gave {signal}" + (f": {why}" if why else ""),
+                        {"stage": node.stage, "iteration": iteration})
+        return signal
+
+    def _loop(self, loop: Loop) -> str:
+        limit = loop.max if isinstance(loop.max, int) else getattr(self.ctx.lane.budgets, loop.max)
+        for iteration in range(1, limit + 1):
+            while True:
+                try:
+                    converged = self._iteration(loop, iteration)
+                    break
+                except _Restart:
+                    continue
+            if converged:
+                return "converged"
+        return "exhausted"
+
+    def _iteration(self, loop: Loop, iteration: int) -> bool:
+        until_stage, until_signal = loop.until
+        for node in loop.body:
+            signal = self._routed(node, iteration)
+            if node.stage == until_stage:
+                return signal == until_signal
+            if signal in node.repeat_on:
+                return False
+        return False
+
+    def _stage(self, node: StageNode, iteration: int) -> str:
+        ctx, key = self.ctx, (node.stage, iteration)
+        if key in self.recorded:
+            ctx.signals[key], ctx.outputs[key] = self.recorded.pop(key)
+            return ctx.signals[key]
+        stage, spec = self.stages[node.stage], self.specs[node.stage]
+        retries = 0
+        while True:
+            ctx.iteration = iteration
+            if spec.worker and self.spent >= ctx.lane.budgets.ticket_usd:
+                # A stage already running is limited by its turns and minutes; the dollars are checked between stages.
+                detail = f"ticket_usd: ${self.spent:.2f} of ${ctx.lane.budgets.ticket_usd:.2f} spent"
+                self._respond(node, iteration, Fault("budget_spent", detail), 0)
+            ctx.seq = ctx.ledger.next_seq(ctx.run_id)
+            try:
+                given = stage.given(ctx, node) if stage.given else {}
+                ctx.event("stage_started", {"stage": node.stage, "iteration": iteration, **given})
+                started = self.clock()
+                signal, output = stage.run(ctx, node)
+            except Fault as fault:
+                self._respond(node, iteration, fault, retries)
+                retries += 1
+                continue
+            cost = output.get("cost_usd") or 0.0
+            self.spent += cost
+            ctx.event("stage_finished", {"stage": node.stage, "iteration": iteration, "signal": signal,
+                                         "output": output, "duration_s": round(self.clock() - started, 1),
+                                         "cost_usd": cost})
+            ctx.signals[key], ctx.outputs[key] = signal, output
+            return signal
+
+    def _respond(self, node: StageNode, iteration: int, fault: Fault, retries: int) -> None:
+        """Record the fault and make its one fixed response. Returns only when the stage is to be tried again."""
+        response = RESPONSES.get(fault.kind, Response("stop"))
+
+        def record(said: str) -> None:
+            self.ctx.event("fault", {"stage": node.stage, "iteration": iteration, "kind": fault.kind,
+                                     "detail": fault.detail, "response": said})
+
+        if response.action == "retry" and retries < response.limit:
+            record("retry")
+            return
+        if response.action == "fresh_worker" and iteration > 0 and self.fresh_restarts < response.limit:
+            self.fresh_restarts += 1
+            record("fresh_worker")
+            # Resume drops this iteration's stage_finished events from before this mark.
+            self.ctx.event("iteration_restarted", {"iteration": iteration, "reason": fault.kind})
+            self.ctx.drop_session()
+            for key in [key for key in self.recorded if key[1] == iteration]:
+                del self.recorded[key]
+            raise _Restart()
+        if response.action == "fail":
+            record("fail")
+            raise _Failed(f"{fault.kind}: {fault.detail.split(':')[0]}")
+        record("stop")
+        raise _Stop(f"{fault.kind}: {fault.detail}")

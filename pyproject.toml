@@ -8,16 +8,20 @@ dependencies = []
 package = false
 
 [tool.uv.workspace]
-members = ["harness", "images"]
+members = ["harness", "images", "engine"]
 
 [tool.uv.sources]
 airlock-harness = { workspace = true }
 airlock-sandbox = { workspace = true }
+airlock-engine = { workspace = true }
 
 [dependency-groups]
-dev = ["pytest>=8", "airlock-harness", "airlock-sandbox"]
+dev = ["pytest>=8", "airlock-harness", "airlock-sandbox", "airlock-engine"]
 
 [tool.pytest.ini_options]
-testpaths = ["harness/tests", "images/tests", "examples/toy/tests", "tools"]
-markers = ["sandbox: needs a running OpenShell gateway (slow)"]
-addopts = "-m 'not sandbox'"
+testpaths = ["harness/tests", "images/tests", "engine/tests", "examples/toy/tests", "tools"]
+markers = [
+    "sandbox: needs a running OpenShell gateway (slow)",
+    "real: spends money or touches GitHub; run only on request",
+]
+addopts = "-m 'not sandbox and not real'"

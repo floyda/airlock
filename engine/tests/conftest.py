@@ -1,0 +1,29 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from engine_helpers import LANES, TICKET, git
+
+
+@pytest.fixture
+def project(tmp_path) -> Path:
+    """A project folder: lanes.yaml, one ticket, a hidden-tests manifest, and a bare origin with a main branch."""
+    root = tmp_path / "project"
+    (root / "tickets").mkdir(parents=True)
+    (root / "holdouts").mkdir()
+    (root / "lanes.yaml").write_text(LANES)
+    (root / "tickets" / "T-001.md").write_text(TICKET)
+    (root / "holdouts" / "airlock.yaml").write_text(
+        "project: thing\ncriteria: [AC-01, AC-02, AC-03]\nentry_points:\n  thing: bin/thing\n")
+    seed = tmp_path / "seed"
+    (seed / "spec").mkdir(parents=True)
+    (seed / "spec" / "SPEC.md").write_text("# The thing\n")
+    (seed / "build.sh").write_text("mkdir -p out/bin\n")
+    git(seed, "init", "-q", "-b", "main")
+    git(seed, "config", "user.email", "seed@example.invalid")
+    git(seed, "config", "user.name", "seed")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "skeleton")
+    subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(root / "origin.git")], check=True)
+    return root

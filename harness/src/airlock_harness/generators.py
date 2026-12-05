@@ -1,15 +1,14 @@
 """Runs a project's generators: commands that print scenarios."""
 from __future__ import annotations
 
-import os
 import resource
-import signal
 import subprocess
 import tempfile
 from pathlib import Path
 
 import yaml
 
+from . import procs
 from .loader import Holdouts, HoldoutsError, RepeatedKey, check_scenarios, parse_scenario, yaml_documents
 from .models import Scenario
 
@@ -38,11 +37,7 @@ def _output(root: Path, rel: str, seed: int) -> bytes:
         except subprocess.TimeoutExpired:
             code = None
         finally:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            proc.wait()
+            procs.kill_tree(proc)
         out.seek(0)
         data = out.read(OUTPUT_LIMIT + 1)
     if len(data) > OUTPUT_LIMIT:
