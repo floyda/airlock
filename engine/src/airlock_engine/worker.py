@@ -45,7 +45,7 @@ class Reader:
         self._file.flush()
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             obj = None
         if not isinstance(obj, dict):
             self.unreadable += 1

@@ -92,3 +92,8 @@ def test_a_rejected_login_and_a_usage_limit_are_told_from_fields_not_text(tmp_pa
     assert read(tmp_path / "f", [limited])[0].fault() == "usage_limit"
     worded = line({"type": "result", "is_error": True, "api_error_status": None, "result": "401 rate_limit"})
     assert read(tmp_path / "g", [worded])[0].fault() is None
+
+
+def test_a_line_nested_too_deep_to_parse_is_only_unreadable(tmp_path):
+    reader, _ = read(tmp_path, [b"[" * 200_000 + b"\n", INIT, RESULT])
+    assert reader.unreadable == 1 and reader.result is not None and reader.session_id == SID

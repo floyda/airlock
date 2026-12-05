@@ -15,6 +15,7 @@ from pathlib import Path
 PROMPTS = Path(__file__).parent / "prompts"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 WORDS = ("met", "not met")
+MAX_TAIL_BYTES = 16_000
 MARKER = re.compile(r"@(TICKET|BUILD|RESULT)@")
 
 
@@ -46,12 +47,29 @@ def verdicts(gate: Sequence[str], criteria: Mapping[str, object]) -> Verdicts:
     return Verdicts(tuple((each, "met" if criteria.get(each) == "met" else "not met") for each in gate))
 
 
+def _end(data: bytes) -> bytes:
+    """The last MAX_TAIL_BYTES of data, without a character cut in half at the front."""
+    if len(data) <= MAX_TAIL_BYTES:
+        return data
+    data = data[-MAX_TAIL_BYTES:]
+    start = 0
+    while start < len(data) and 0x80 <= data[start] < 0xC0:
+        start += 1
+    return data[start:]
+
+
 def tail(path: Path, lines: int = 100) -> str:
+    """The last lines of a log, and never more than MAX_TAIL_BYTES; only the end of the file is read."""
     try:
-        text = path.read_bytes().decode(errors="replace")
+        with open(path, "rb") as file:
+            file.seek(0, 2)
+            file.seek(max(0, file.tell() - MAX_TAIL_BYTES))
+            data = file.read()
     except OSError:
         return "(the build log is missing)\n"
-    return "".join(text.splitlines(keepends=True)[-lines:]) if lines > 0 else ""
+    text = _end(data).decode(errors="replace")
+    text = "".join(text.splitlines(keepends=True)[-lines:]) if lines > 0 else ""
+    return _end(text.encode()).decode(errors="replace")
 
 
 def _said(crossed: Crossed) -> str:
@@ -82,7 +100,8 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
     if ("filter", iteration) in signals:
         listed = outputs.get(("filter", iteration), {}).get("verdicts")
         if listed is None:
-            return None
+            # The filter stage writes its verdicts on every signal; a repair must not be mistaken for a first run.
+            raise ValueError(f"the filter output of iteration {iteration} has no verdicts")
         # Only the id and the verdict are taken from each entry; the constructor refuses anything else.
         return Verdicts(tuple((each["id"], each["verdict"]) for each in listed))
     if signals.get(("validate", iteration)) == "build_failed":

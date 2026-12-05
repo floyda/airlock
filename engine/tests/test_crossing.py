@@ -98,10 +98,24 @@ def test_what_crosses_from_an_iteration_follows_how_it_ended(tmp_path):
     assert crossing.from_run(signals, outputs, 4) is None
 
 
-def test_an_iteration_that_stopped_before_it_had_verdicts_crosses_nothing():
+def test_a_filter_signal_without_verdicts_fails_loudly_naming_the_iteration():
     signals = {("collect", 1): "new_commit", ("validate", 1): "scored", ("filter", 1): "untestable"}
-    assert crossing.from_run(signals, {("filter", 1): {}}, 1) is None
-    assert crossing.from_run(signals, {}, 1) is None
+    with pytest.raises(ValueError, match="iteration 1"):
+        crossing.from_run(signals, {("filter", 1): {}}, 1)
+    with pytest.raises(ValueError, match="iteration 1"):
+        crossing.from_run(signals, {}, 1)
+
+
+def test_a_huge_build_log_shows_only_a_capped_end_and_is_not_read_whole(tmp_path):
+    log = tmp_path / "build.log"
+    log.write_bytes(b"x" * 5_000_000 + "\u00e9\u00e9end\n".encode())
+    shown = crossing.tail(log)
+    assert len(shown.encode()) <= crossing.MAX_TAIL_BYTES and shown.endswith("\u00e9\u00e9end\n")
+    assert "\ufffd" not in shown
+    one_line = tmp_path / "one.log"
+    one_line.write_bytes("\u00e9".encode() * 50_000)
+    shown = crossing.tail(one_line)
+    assert 0 < len(shown.encode()) <= crossing.MAX_TAIL_BYTES and set(shown) == {"\u00e9"}
 
 
 def test_extra_fields_in_the_filter_output_do_not_cross():
