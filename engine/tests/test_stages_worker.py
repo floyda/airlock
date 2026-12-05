@@ -1,0 +1,309 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from airlock_sandbox.launcher import BuildFailed
+from airlock_sandbox.openshell import SandboxError
+
+from airlock_engine import gitio
+from airlock_engine.faults import Fault
+from conftest import git
+from helpers import FakeSandboxes, commits, crashes, drive, hangs, idle, make_context, says
+
+MET = {"AC-01": "met", "AC-02": "met"}
+HALF = {"AC-01": "met", "AC-02": "not_met"}
+IMPLEMENT = dict(model="test-model", max_turns=5, session="continue", fresh_after=2)
+
+
+@pytest.fixture
+def box(tmp_path):
+    return FakeSandboxes(tmp_path / "sandboxes")
+
+
+@pytest.fixture
+def ctx(project, box):
+    ctx = make_context(project, sandboxes=box)
+    drive(ctx, "intake")
+    drive(ctx, "prepare")
+    return ctx
+
+
+def kinds(ctx) -> list[str]:
+    return [event.kind for event in ctx.ledger.events(ctx.run_id)]
+
+
+def one_round(ctx, box, iteration, round_, card):
+    box.rounds.append(round_)
+    box.cards.append(card)
+    drive(ctx, "implement", iteration, **IMPLEMENT)
+    drive(ctx, "collect", iteration)
+    drive(ctx, "validate", iteration)
+    return drive(ctx, "filter", iteration)
+
+
+def test_the_first_round_starts_a_worker_on_the_tickets_branch(ctx, box):
+    box.rounds.append(commits("thing.py"))
+    signal, output = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert signal == "done"
+    (opened,) = box.opened
+    assert opened["spec"] == ["SPEC.md"] and ".git" in opened["files"] and opened["credential"] is None
+    work = ctx.folder / "stage-5" / "work"
+    assert git(work, "branch", "--show-current") == "ticket/T-001-1" and git(work, "remote") == ""
+    assert git(work, "config", "user.email") == "worker@example.invalid"
+    command = box.commands[0]
+    assert command[:2] == ["claude", "-p"] and "Write the thing described" in command[2] and "--resume" not in command
+    assert command[command.index("--model") + 1] == "test-model" and command[command.index("--max-turns") + 1] == "5"
+    assert box.timeouts == [30 * 60]
+
+
+def test_what_a_worker_stage_records(ctx, box):
+    box.rounds.append(commits("thing.py", cost=0.10, turns=9, text="Wrote it.", tools=3))
+    _, output = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert output == {
+        "session": "s-1", "mode": "fresh", "exit": 0, "turns": 9, "tool_calls": 3, "output_tokens": 200,
+        "trajectory": str(ctx.folder / "trajectory-5.jsonl"), "summary": str(ctx.folder / "stage-5" / "summary.md"),
+        "cost_usd": 0.10, "session_cost_usd": 0.10, "start_commit": ctx.outputs[("prepare", 0)]["base_commit"]}
+    assert (ctx.folder / "stage-5" / "summary.md").read_text() == "Wrote it."
+    assert len((ctx.folder / "trajectory-5.jsonl").read_text().splitlines()) == 5
+    events = ctx.ledger.events(ctx.run_id)
+    started = next(e for e in events if e.kind == "stage_started" and e.body["stage"] == "implement")
+    assert started.body["mode"] == "fresh" and started.body["trajectory"] == "trajectory-5.jsonl"
+    assert started.body["prompt_hash"].startswith("sha256:") and started.seq == 5
+    assert kinds(ctx)[4:] == ["stage_started", "sandbox_started", "model_call", "stage_finished"]
+    call = next(e for e in events if e.kind == "model_call")
+    assert (call.body["stage"], call.body["iteration"], call.body["session"], call.body["cache_write"]) == ("implement", 1, "s-1", 5000)
+    assert next(e for e in events if e.kind == "sandbox_started").body == {"name": "airlock-worker-0", "role": "worker"}
+
+
+def test_a_repair_round_resumes_the_conversation_and_is_told_only_the_verdicts(ctx, box):
+    one_round(ctx, box, 1, commits("thing.py", cost=0.10), HALF)
+    box.rounds.append(commits("fix.py", cost=0.16, message="m-2"))
+    _, output = drive(ctx, "implement", 2, **IMPLEMENT)
+    command = box.commands[1]
+    assert command[command.index("--resume") + 1] == "s-1" and len(box.opened) == 1
+    assert "- AC-01: met\n- AC-02: not met" in command[2]
+    assert "SCN-secret" not in command[2] and "11.70" not in command[2]
+    assert (output["mode"], output["cost_usd"], output["session_cost_usd"]) == ("resumed", 0.06, 0.16)
+
+
+def test_after_two_rounds_that_did_not_pass_the_next_worker_is_fresh(ctx, box):
+    one_round(ctx, box, 1, commits("a.py", cost=0.10), HALF)
+    one_round(ctx, box, 2, commits("b.py", cost=0.20, message="m-2"), HALF)
+    box.rounds.append(commits("c.py", session="s-2", cost=0.05, message="m-3"))
+    _, output = drive(ctx, "implement", 3, **IMPLEMENT)
+    assert [each["name"] for each in box.opened] == ["airlock-worker-0", "airlock-worker-1"]
+    assert box.alive == {"airlock-worker-1"}
+    assert {"a.py", "b.py"} <= set(box.opened[1]["files"])        # the repo at the last pushed commit
+    assert "--resume" not in box.commands[2] and "not met" in box.commands[2][2]   # a fresh worker, the repair text
+    assert (output["mode"], output["session"], output["cost_usd"]) == ("fresh", "s-2", 0.05)
+
+
+def test_session_fresh_starts_a_new_worker_every_round(ctx, box):
+    one_round(ctx, box, 1, commits("a.py"), HALF)
+    box.rounds.append(idle(session="s-2"))
+    drive(ctx, "implement", 2, **(IMPLEMENT | {"session": "fresh"}))
+    assert len(box.opened) == 2
+
+
+def test_a_worker_ended_at_its_time_limit_is_a_signal_and_the_sandbox_is_kept(ctx, box):
+    box.rounds.append(hangs())
+    signal, output = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert signal == "timeout" and output["exit"] is None and output["cost_usd"] == 0.0 and output["session"] == "s-1"
+    assert box.alive == {"airlock-worker-0"} and ctx.session is not None
+
+
+def test_another_program_can_stand_in_for_the_worker(ctx, box):
+    box.rounds.append(idle())
+    drive(ctx, "implement", 1, program=["python3", "/sandbox/repo/worker.py"])
+    assert box.commands[0][:3] == ["python3", "/sandbox/repo/worker.py", "-p"]
+
+
+@pytest.mark.parametrize("arrange, kind", [
+    (lambda box: box.rounds.append(crashes()), "worker_crashed"),
+    (lambda box: setattr(box, "lost", True), "worker_lost"),
+    (lambda box: setattr(box, "fail_open", True), "sandbox_failed"),
+    (lambda box: box.rounds.append(lambda repo, command: (
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 401}).encode() + b"\n"], None)), "login_rejected"),
+    (lambda box: box.rounds.append(lambda repo, command: (
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 429}).encode() + b"\n"], None)), "usage_limit"),
+])
+def test_what_goes_wrong_around_a_worker_is_a_fault_of_a_fixed_kind(ctx, box, arrange, kind):
+    from airlock_sandbox.session import Ran
+
+    arrange(box)
+    if box.rounds:
+        act = box.rounds[0]
+        box.rounds[0] = lambda repo, command: (act(repo, command)[0], Ran(1, b"", b""))
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == kind
+    assert (ctx.folder / "trajectory-5.jsonl").exists() or kind == "sandbox_failed"
+
+
+def test_collect_pushes_the_new_commit_from_the_hosts_own_clone(ctx, box, project):
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    base = ctx.outputs[("prepare", 0)]["base_commit"]
+    assert signal == "new_commit" and output["before"] == base and output["after"] != base and output["pushed"] is True
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == output["after"]
+    assert git(project / "origin.git", "rev-parse", "main") == base
+    assert (ctx.folder / "stage-9" / "repo" / "thing.py").is_file()
+
+
+@pytest.mark.parametrize("act", [
+    lambda repo: None,
+    lambda repo: (repo / "loose.py").write_text("not committed"),
+    lambda repo: git(repo, "-c", "user.email=x@example.invalid", "-c", "user.name=x", "commit", "-q", "--amend",
+                     "--allow-empty", "-m", "rewritten"),
+    lambda repo: git(repo, "checkout", "-q", "--orphan", "elsewhere"),
+])
+def test_only_a_commit_that_builds_on_the_branch_counts(ctx, box, project, act):
+    one_round(ctx, box, 1, commits("thing.py"), HALF)
+    pushed = git(project / "origin.git", "rev-parse", "ticket/T-001-1")
+    box.rounds.append(lambda repo, command: (act(repo), (says(message="m-2"), idle()(repo, command)[1]))[1])
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 2)
+    assert signal == "no_commit" and output == {"before": pushed, "after": pushed, "pushed": False}
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == pushed
+    assert gitio.rev(Path(ctx.outputs[("prepare", 0)]["clone"]), "ticket/T-001-1") == pushed
+
+
+def test_a_repo_that_holds_the_credential_or_cannot_be_copied_is_a_fault(ctx, box):
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    box.withheld = "the token is in a file's contents"
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "collect", 1)
+    assert caught.value.kind == "secret_in_repo"
+    box.withheld, box.lost = None, True
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "collect", 1)
+    assert caught.value.kind == "worker_lost"
+
+
+def test_with_no_worker_left_collect_recovers_a_commit_it_had_already_taken(ctx, box, project):
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    first = drive(ctx, "collect", 1)[1]
+    ctx.session = None   # as after a restart of the engine
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "new_commit" and output == first
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == first["after"]
+
+
+def test_with_no_worker_left_and_nothing_taken_the_worker_is_lost(ctx, box):
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    ctx.session = None
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "collect", 1)
+    assert caught.value.kind == "worker_lost"
+
+
+def test_validate_is_given_exactly_the_collected_commit_without_its_git_data(ctx, box, project):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(HALF)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    collected = drive(ctx, "collect", 1)[1]
+    signal, output = drive(ctx, "validate", 1)
+    folder = ctx.folder / "stage-11"
+    assert signal == "scored" and output == {
+        "commit": collected["after"], "build_log": str(folder / "validation" / "build.log"),
+        "scorecard": str(folder / "validation" / "scorecard.json"), "harness_exit": 1}
+    (seen,) = box.validated
+    assert seen == {"files": ["build.sh", "spec", "thing.py"], "label": collected["after"][:12], "build_cmd": "sh build.sh",
+                    "built_dir": "out", "holdouts": project.resolve() / "holdouts", "test_limit": 30 * 60}
+    started = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "sandbox_started"][1:]
+    assert started == [{"name": "airlock-build-0", "role": "build"}, {"name": "airlock-test-0", "role": "test"}]
+
+
+@pytest.mark.parametrize("card, expected", [
+    (BuildFailed("the build command ended with exit status 2"), "build_failed"),
+    (SandboxError("sandbox airlock-test-1 was not ready after 180s"), "sandbox_failed"),
+    (2, "holdouts_faulty"),
+    (3, "holdouts_faulty"),
+])
+def test_validation_that_does_not_score(ctx, box, card, expected):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(card)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    drive(ctx, "collect", 1)
+    if expected == "build_failed":
+        signal, output = drive(ctx, "validate", 1)
+        assert signal == "build_failed" and output["reason"] == "the build command ended with exit status 2"
+        assert Path(output["build_log"]).read_text().endswith("no input files\n") and "scorecard" not in output
+    else:
+        with pytest.raises(Fault) as caught:
+            drive(ctx, "validate", 1)
+        assert caught.value.kind == expected
+
+
+def test_a_failed_build_is_what_the_next_round_is_told(ctx, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(BuildFailed("the build command ended with exit status 2"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    drive(ctx, "collect", 1)
+    drive(ctx, "validate", 1)
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    assert "The build failed" in box.commands[1][2] and "cc: error: no input files" in box.commands[1][2]
+
+
+def test_a_repo_refused_as_unsafe_is_no_commit_and_the_reason_is_recorded(ctx, box, project):
+    def act(repo, command):
+        result = commits("thing.py")(repo, command)
+        git(repo, "config", "core.pager", "sh -c true")
+        return result
+    box.rounds.append(act)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output["pushed"] is False
+    (refused,) = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "repo_refused"]
+    assert refused == {"reason": "setting not in a plain repository: core.pager"}
+
+
+def test_a_filter_output_that_cannot_be_read_is_a_fault_and_never_a_first_prompt(ctx, box):
+    one_round(ctx, box, 1, commits("thing.py"), HALF)
+    ctx.outputs[("filter", 1)] = {"untestable": []}
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 2, **IMPLEMENT)
+    assert caught.value.kind == "misconfigured" and len(box.commands) == 1
+
+
+def test_what_implement_keeps_from_the_worker_is_redacted(ctx, box):
+    box.secret = "sk-test-0123"
+    box.rounds.append(commits("thing.py", session="s-sk-test-0123", text="the token is sk-test-0123."))
+    _, output = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (ctx.folder / "stage-5" / "summary.md").read_text() == "the token is <redacted>."
+    assert output["session"] == "s-<redacted>"
+    assert all("sk-test-0123" not in json.dumps(e.body) for e in ctx.ledger.events(ctx.run_id))
+
+
+def test_validate_keeps_only_the_build_sandboxes_output_as_the_build_log(ctx, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(HALF)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    drive(ctx, "collect", 1)
+    _, output = drive(ctx, "validate", 1)
+    assert Path(output["build_log"]).read_text() == "building\ncc: error: no input files\n"
+    assert Path(output["build_log"]).name == "build.log" and Path(output["scorecard"]).parent == Path(output["build_log"]).parent
+
+
+def test_real_sandboxes_hand_the_credential_only_to_the_session(tmp_path, monkeypatch):
+    from airlock_engine import lanes, sandboxes
+
+    seen = []
+    monkeypatch.setattr(sandboxes.session, "open_worker", lambda **kw: seen.append(kw["credential"]) or "session")
+    (tmp_path / "token").write_text("tok-fake\n")
+    held = lanes.Credential(kind="api_key", file=tmp_path / "token")
+    assert sandboxes.Real().open_worker(repo=tmp_path, spec=tmp_path, credential=held, on_start=print) == "session"
+    assert seen[0].kind == "api_key" and seen[0].secret == "tok-fake"
+    (tmp_path / "empty").write_text("\n")
+    for path in (tmp_path / "missing", tmp_path / "empty"):
+        with pytest.raises(Fault) as caught:
+            sandboxes.Real().open_worker(repo=tmp_path, spec=tmp_path, on_start=print,
+                                         credential=lanes.Credential(kind="subscription", file=path))
+        assert caught.value.kind == "misconfigured" and "tok-fake" not in str(caught.value)
+    assert len(seen) == 1

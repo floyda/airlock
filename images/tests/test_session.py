@@ -69,6 +69,15 @@ def test_lines_are_redacted_before_the_caller_sees_them(fake, tmp_path):
     sb.close()
 
 
+def test_the_session_redacts_what_its_caller_decoded_from_the_output(fake, tmp_path):
+    sb = open_worker(tmp_path, credential=session.Credential("subscription", "tok-12345"))
+    assert sb.redact(b"said tok-12345") == b"said <redacted>"
+    sb.close()
+    plain = open_worker(tmp_path)
+    assert plain.redact(b"said tok-12345") == b"said tok-12345"
+    plain.close()
+
+
 def test_a_command_past_its_limit_is_ended_inside_the_sandbox_which_stays_up(fake, tmp_path):
     fake.timeout_on = "agent"
     sb = open_worker(tmp_path)

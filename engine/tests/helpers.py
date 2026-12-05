@@ -1,8 +1,16 @@
+import json
+import shutil
+import subprocess
 from pathlib import Path
+
+from airlock_sandbox.openshell import SandboxError
+from airlock_sandbox.session import Ran
 
 from airlock_engine import forge, lanes
 from airlock_engine.context import Context, Services
+from airlock_engine.graph import StageNode
 from airlock_engine.ledger import Ledger
+from airlock_engine.stages import STAGES
 
 
 def make_context(project: Path, *, sandboxes: object = None) -> Context:
@@ -15,3 +23,146 @@ def make_context(project: Path, *, sandboxes: object = None) -> Context:
     return Context(run_id=run_id, lane=config.lanes["toy"], ticket_path=project / "tickets" / "T-001.md",
                    folder=folder, ledger=ledger,
                    services=Services(sandboxes=sandboxes, forge=forge.Local(sleep=lambda seconds: None)))
+
+
+def says(*, session="s-1", cost=0.10, turns=3, text="Done.", message="m-1", read=0, write=5000, tools=1) -> list[bytes]:
+    """What a worker prints for one run: an init line, one model call with some tool calls, and a result."""
+    usage = {"input_tokens": 2, "cache_read_input_tokens": read, "cache_creation_input_tokens": write,
+             "cache_creation": {"ephemeral_1h_input_tokens": write}, "output_tokens": 16}
+    block = {"type": "tool_use", "name": "Bash", "input": {"command": "sh build.sh"}}
+    lines = [{"type": "system", "subtype": "init", "session_id": session}]
+    lines += [{"type": "assistant", "session_id": session,
+               "message": {"id": message, "model": "test-model", "content": [block], "usage": usage}}] * tools
+    lines.append({"type": "result", "subtype": "success", "is_error": False, "api_error_status": None,
+                  "session_id": session, "num_turns": turns, "total_cost_usd": cost, "result": text,
+                  "usage": {"output_tokens": 200}})
+    return [json.dumps(each).encode() + b"\n" for each in lines]
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+def commits(name: str, content: str = "x", **said):
+    """A worker round that commits one file."""
+    def act(repo: Path, command: list[str]):
+        (repo / name).write_text(content)
+        _git(repo, "add", name)
+        _git(repo, "commit", "-q", "-m", f"add {name}")
+        return says(**said), Ran(0, b"", b"")
+    return act
+
+
+def idle(**said):
+    """A worker round that changes nothing."""
+    return lambda repo, command: (says(**said), Ran(0, b"", b""))
+
+
+def hangs():
+    """A worker round ended at its time limit."""
+    return lambda repo, command: (says()[:1], Ran(None, b"", b"", timed_out=True))
+
+
+def crashes():
+    """A worker round that ends without a result line."""
+    return lambda repo, command: ([b"not json\n"], Ran(1, b"", b"boom"))
+
+
+class FakeSession:
+    def __init__(self, box: "FakeSandboxes", name: str, repo: Path) -> None:
+        self.box, self.name, self.repo = box, name, repo
+
+    def run(self, command, *, timeout=3600, on_line=None):
+        self.box.commands.append(command)
+        self.box.timeouts.append(timeout)
+        if self.box.lost:
+            raise SandboxError("sandbox is not ready (phase: Error)")
+        lines, ran = self.box.rounds.pop(0)(self.repo, command)
+        for line in lines:
+            on_line(line)
+        return ran
+
+    def redact(self, data: bytes) -> bytes:
+        return data.replace(self.box.secret.encode(), b"<redacted>") if self.box.secret else data
+
+    def pull_repo(self, dest: Path):
+        if self.box.lost:
+            raise SandboxError("sandbox is not ready (phase: Error)")
+        if self.box.withheld:
+            return self.box.withheld
+        shutil.copytree(self.repo, dest, symlinks=True)
+        return None
+
+    def state(self) -> str:
+        return "phase Error, exit code 143" if self.box.lost else ""
+
+    def close(self) -> None:
+        self.box.alive.discard(self.name)
+
+
+class FakeSandboxes:
+    """Stands in for the sandbox package. Worker rounds and validation results are queued by the test."""
+
+    def __init__(self, tmp: Path) -> None:
+        self.tmp = tmp
+        self.rounds: list = []        # one per worker run: a function (repo, command) -> (lines, Ran)
+        self.cards: list = []         # one per validation: a criteria mapping, an exit status, or an exception
+        self.opened: list[dict] = []
+        self.commands: list[list[str]] = []
+        self.timeouts: list[int] = []
+        self.validated: list[dict] = []
+        self.alive: set[str] = set()
+        self.deleted: list[str] = []
+        self.lost = False             # the worker sandbox has died
+        self.withheld: str | None = None
+        self.fail_open = False
+        self.secret = ""              # what the worker session redacts, as the real one does the credential
+
+    def open_worker(self, *, repo, spec, credential, on_start):
+        if self.fail_open:
+            raise SandboxError("openshell sandbox create failed: no capacity")
+        name = f"airlock-worker-{len(self.opened)}"
+        shutil.copytree(repo, self.tmp / name, symlinks=True)
+        self.opened.append({"name": name, "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
+                            "files": sorted(p.name for p in repo.iterdir())})
+        self.alive.add(name)
+        on_start(name)
+        return FakeSession(self, name, self.tmp / name)
+
+    def validate(self, *, source, build_cmd, built_dir, holdouts, out, label, test_limit, on_start):
+        count = len(self.validated)
+        self.validated.append({"files": sorted(p.name for p in source.iterdir()), "label": label,
+                               "build_cmd": build_cmd, "built_dir": built_dir, "holdouts": holdouts,
+                               "test_limit": test_limit})
+        on_start("build", f"airlock-build-{count}")
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "build.log").write_text("building\ncc: error: no input files\n")
+        card = self.cards.pop(0)
+        if isinstance(card, BaseException):
+            raise card
+        on_start("test", f"airlock-test-{count}")
+        if isinstance(card, int):
+            return card
+        (out / "scorecard.json").write_text(json.dumps({"criteria": card, "holdouts_hash": "sha256:abc", "scenarios": [
+            {"id": "SCN-secret", "criteria": ["AC-01"], "result": "fail", "step": 2, "reason": "expected 11.70"}]}))
+        return 0 if all(value == "met" for value in card.values()) else 1
+
+    def delete(self, name: str) -> None:
+        self.deleted.append(name)
+        self.alive.discard(name)
+
+    def names(self) -> set[str]:
+        return set(self.alive)
+
+
+def drive(ctx, stage: str, iteration: int = 0, **settings):
+    """Run one stage the way the runner does: note what it was given, run it, keep its signal and output."""
+    node = StageNode(stage, settings)
+    ctx.iteration, ctx.seq = iteration, ctx.ledger.next_seq(ctx.run_id)
+    given = STAGES[stage].given(ctx, node) if STAGES[stage].given else {}
+    ctx.event("stage_started", {"stage": stage, "iteration": iteration, **given})
+    signal, output = STAGES[stage].run(ctx, node)
+    ctx.event("stage_finished", {"stage": stage, "iteration": iteration, "signal": signal, "output": output,
+                                 "duration_s": 1.0, "cost_usd": output.get("cost_usd")})
+    ctx.signals[(stage, iteration)], ctx.outputs[(stage, iteration)] = signal, output
+    return signal, output

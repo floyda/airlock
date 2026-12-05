@@ -88,6 +88,10 @@ class WorkerSession:
         return Ran(proc.returncode, guard.redact(proc.stdout, self._secret), guard.redact(proc.stderr, self._secret),
                    secret_seen=seen)
 
+    def redact(self, data: bytes) -> bytes:
+        """The data with the secret gone. Lines are redacted as they arrive; text decoded from them may need it again."""
+        return guard.redact(data, self._secret)
+
     def _end_command(self) -> None:
         try:
             openshell.exec(self.name, ["sh", "-c", STOP], timeout=60)
