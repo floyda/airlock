@@ -1,0 +1,70 @@
+import pytest
+
+from airlock_engine import tickets
+
+
+def test_a_ticket_is_a_header_and_a_body(project):
+    ticket = tickets.load(project / "tickets" / "T-001.md")
+    assert (ticket.id, ticket.title, ticket.gate) == ("T-001", "Write the thing", ("AC-01", "AC-02"))
+    assert ticket.body == "Write the thing described in `spec/SPEC.md`.\n"
+    assert ticket.path == project / "tickets" / "T-001.md"
+
+
+@pytest.mark.parametrize("text, says", [
+    ("no header here\n", "header"),
+    ("---\nid: T-1\ntitle: x\ngate: [AC-01]\n", "header"),
+    ("---\ntitle: x\ngate: [AC-01]\n---\nbody\n", "id"),
+    ("---\nid: T-1\ngate: [AC-01]\n---\nbody\n", "title"),
+    ("---\nid: T-1\ntitle: x\n---\nbody\n", "gate"),
+    ("---\nid: T-1\ntitle: x\ngate: []\n---\nbody\n", "gate"),
+    ("---\nid: T-1\ntitle: x\ngate: AC-01\n---\nbody\n", "gate"),
+    ("---\nid: T 1\ntitle: x\ngate: [AC-01]\n---\nbody\n", "id"),
+    ("---\nid: T-1\ntitle: x\ngate: [AC-01]\nowner: me\n---\nbody\n", "owner"),
+    ("---\n- a\n---\nbody\n", "header"),
+    ("---\nid: [\n---\nbody\n", "header"),
+])
+def test_a_malformed_ticket_is_refused(tmp_path, text, says):
+    (tmp_path / "t.md").write_text(text)
+    with pytest.raises(tickets.TicketError, match=says):
+        tickets.load(tmp_path / "t.md")
+
+
+def test_tickets_are_listed_in_name_order(project):
+    (project / "tickets" / "T-010.md").write_text("x")
+    (project / "tickets" / "T-002.md").write_text("x")
+    (project / "tickets" / "notes.txt").write_text("x")
+    assert [p.name for p in tickets.load_all(project / "tickets")] == ["T-001.md", "T-002.md", "T-010.md"]
+
+
+def test_the_criteria_come_from_the_hidden_tests_manifest(project):
+    assert tickets.criteria(project / "holdouts") == {"AC-01", "AC-02", "AC-03"}
+
+
+def test_a_repeated_gate_entry_is_refused(tmp_path):
+    (tmp_path / "t.md").write_text("---\nid: T-1\ntitle: x\ngate: [AC-01, AC-01]\n---\nbody\n")
+    with pytest.raises(tickets.TicketError, match="gate"):
+        tickets.load(tmp_path / "t.md")
+
+
+def test_a_ticket_that_is_not_utf8_is_refused(tmp_path):
+    (tmp_path / "t.md").write_bytes(b"---\nid: \xff\n---\n")
+    with pytest.raises(tickets.TicketError):
+        tickets.load(tmp_path / "t.md")
+
+
+@pytest.mark.parametrize("text", [
+    "criteria: [{a: 1}]\n", "project: x\n", "", "- AC-01\n", "criteria: AC-01\n", "criteria: {AC-01: x}\n",
+    "criteria: ['']\n", "criteria: [\n",
+])
+def test_a_bad_manifest_is_refused_naming_the_file(tmp_path, text):
+    (tmp_path / "airlock.yaml").write_text(text)
+    with pytest.raises(tickets.TicketError, match="airlock.yaml"):
+        tickets.criteria(tmp_path)
+
+
+def test_a_manifest_that_is_not_utf8_or_is_missing_is_refused(tmp_path):
+    with pytest.raises(tickets.TicketError, match="airlock.yaml"):
+        tickets.criteria(tmp_path)
+    (tmp_path / "airlock.yaml").write_bytes(b"criteria: \xff\n")
+    with pytest.raises(tickets.TicketError, match="airlock.yaml"):
+        tickets.criteria(tmp_path)
