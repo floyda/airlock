@@ -68,3 +68,15 @@ def test_a_manifest_that_is_not_utf8_or_is_missing_is_refused(tmp_path):
     (tmp_path / "airlock.yaml").write_bytes(b"criteria: \xff\n")
     with pytest.raises(tickets.TicketError, match="airlock.yaml"):
         tickets.criteria(tmp_path)
+
+
+def test_a_manifest_that_cannot_be_parsed_is_refused_with_its_place_and_none_of_its_text(tmp_path):
+    (tmp_path / "airlock.yaml").write_text('criteria: [AC-01]\nentry_points: {thing: "bin/hidden-words\n')
+    with pytest.raises(tickets.TicketError) as caught:
+        tickets.criteria(tmp_path)
+    assert "airlock.yaml" in str(caught.value) and "at line 3, column 1" in str(caught.value)
+    assert "hidden" not in str(caught.value) and "entry_points" not in str(caught.value)
+    (tmp_path / "airlock.yaml").write_bytes(b"criteria: [hidden\xff]\n")
+    with pytest.raises(tickets.TicketError) as caught:
+        tickets.criteria(tmp_path)
+    assert "hidden" not in str(caught.value) and "xff" not in str(caught.value)

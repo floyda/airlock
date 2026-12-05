@@ -2,20 +2,24 @@
 from __future__ import annotations
 
 import fcntl
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, forge, graph, lanes, tickets
+from . import checks, forge, gitio, graph, lanes, tickets
 from .context import Context, Services
 from .ledger import Event, Ledger
-from .runner import Runner, sweep
+from .runner import Runner, _clean_up
 from .sandboxes import Real
 from .summary import summarise
 
 # A stop at this stage means the stage before it must run again too: a stop at filter is a fault
 # in the hidden tests, so the build is validated again once they are fixed.
 RERUN_FROM = {"filter": "validate"}
+
+# A viewer asking whether a run is locked holds the lock for a moment; a runner waits that long before Busy.
+VIEWER_GRACE_S = 0.2
 
 
 class CannotStart(Exception):
@@ -41,7 +45,12 @@ def locked(folder: Path) -> Iterator[None]:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise Busy(f"another runner is working on {folder.name}") from None
+            # Perhaps only is_locked looking. flock is not visible to fcntl's F_GETLK, so it cannot look without taking.
+            time.sleep(VIEWER_GRACE_S)
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Busy(f"another runner is working on {folder.name}") from None
         yield
 
 
@@ -84,6 +93,24 @@ def recorded(events: list[Event]) -> dict[tuple[str, int], tuple[str, dict]]:
     return found
 
 
+def _untaken(done: dict[tuple[str, int], tuple[str, dict]]) -> None:
+    """Drop each implement whose collect did not finish and whose commit never reached the host's clone.
+
+    That commit went with the worker's sandbox, so the worker's work is done again by a fresh one, rather than
+    collect finding no sandbox and spending a restart that no worker lost. A commit that reached the clone is
+    pushed by collect's recovery path, and implement stays done."""
+    prepared = done.get(("prepare", 0))
+    if prepared is None:
+        return
+    try:
+        tip = gitio.rev(Path(prepared[1]["clone"]), prepared[1]["branch"])
+    except gitio.GitError:
+        return   # collect meets the same and says so
+    for stage, iteration in [key for key in done if key[0] == "implement" and ("collect", key[1]) not in done]:
+        if done[(stage, iteration)][1].get("start_commit") == tip:
+            del done[(stage, iteration)]
+
+
 def _ticket_file(lane: lanes.Lane, lane_name: str, wanted: str | None, ledger: Ledger | None) -> Path:
     loaded = [(file, tickets.load(file).id) for file in tickets.load_all(lane.tickets)]
     if wanted is not None:
@@ -110,22 +137,30 @@ def _lane(config: lanes.Config, name: str) -> lanes.Lane:
     return config.lanes[name]
 
 
+def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: Ledger,
+             services: Services | None) -> Context:
+    lane = config.lanes[lane_name]
+    return Context(run_id=run_id, lane=lane, ticket_path=file, folder=home(config) / "runs" / run_id, ledger=ledger,
+                   services=services or Services(sandboxes=Real(), forge=forge.for_repo(lane.repo.forge)))
+
+
 def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: Ledger, services: Services | None,
         before: list[Event] | None) -> tuple[str, str]:
     """Run the graph from where the events say the run got to. The caller holds the run's lock."""
     lane = config.lanes[lane_name]
-    ctx = Context(run_id=run_id, lane=lane, ticket_path=file, folder=home(config) / "runs" / run_id, ledger=ledger,
-                  services=services or Services(sandboxes=Real(), forge=forge.for_repo(lane.repo.forge)))
-    if before is not None:
-        sweep(ctx)   # sandboxes the run left behind when it was interrupted
+    ctx = _context(config, lane_name, run_id, file, ledger, services)
+    # Sandboxes the run left behind when it was interrupted, and what became of them.
+    swept = {"swept": _clean_up(ctx)} if before is not None else {}
     ctx.event("run_started", {"ticket": tickets.load(file).id, "lane": lane_name,
                               "graph_hash": config.graph_hash(lane_name), "budgets": lane.budgets.model_dump(),
-                              "resumed": before is not None})
+                              "resumed": before is not None, **swept})
     before = before or []
+    done = recorded(before)
+    _untaken(done)
     # Counted from the runner's own events, the way the runner counts them while it runs.
     spent = sum(event.body.get("cost_usd") or 0.0 for event in before if event.kind == "stage_finished")
     restarts = sum(1 for event in before if event.kind == "fault" and event.body["response"] == "fresh_worker")
-    runner = Runner(ctx, graph.parse(config.graphs[lane.graph]), recorded=recorded(before), spent=spent,
+    runner = Runner(ctx, graph.parse(config.graphs[lane.graph]), recorded=done, spent=spent,
                     fresh_restarts=restarts)
     return runner.run()
 
@@ -167,8 +202,15 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
         with locked(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)
-            if (result := summarise(events).result) in ("passed", "failed"):
-                raise CannotStart([f"run {run_id} has ended: {result}; name its ticket to run it again"])
+            ended = summarise(events)
+            if ended.result in ("passed", "failed"):
+                if not ended.closed:
+                    # Killed after its result and before its clean-up: nothing else will delete what it left.
+                    # No stage runs, so the ticket is never read and need not still be there.
+                    _lane(config, run.lane)
+                    ctx = _context(config, run.lane, run_id, Path(run.ticket), ledger, services)
+                    ctx.event("run_closed", _clean_up(ctx))
+                raise CannotStart([f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
             config = _checked(config_path)
             file = _ticket_file(_lane(config, run.lane), run.lane, run.ticket, None)
             return _go(config, run.lane, run_id, file, ledger, services, events)

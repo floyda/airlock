@@ -1,14 +1,16 @@
 import json
 import subprocess
 import sys
+import threading
+import fcntl
 
 import pytest
 
 from airlock_engine import control, forge, lanes
-from airlock_engine.context import Services
+from airlock_engine.context import Context, Services
 from airlock_engine.ledger import Event, Ledger
 from conftest import LANES, git
-from helpers import FakeSandboxes, commits, crashes, says
+from helpers import FakeSandboxes, FakeSession, commits, crashes
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -24,7 +26,11 @@ def services(box, forge_=None) -> Services:
 
 
 def events(project, run_id="T-001-1"):
-    return Ledger(project / ".airlock" / "ledger.db", readonly=True).events(run_id)
+    ledger = Ledger(project / ".airlock" / "ledger.db", readonly=True)
+    try:
+        return ledger.events(run_id)
+    finally:
+        ledger.close()
 
 
 def finished(project, run_id="T-001-1"):
@@ -250,19 +256,26 @@ def interrupted(repo, command):
     raise KeyboardInterrupt   # Ctrl-C while the worker is at work
 
 
-def test_resume_does_not_take_the_dead_worker_s_results_from_a_restarted_iteration(project, box):
-    class Revives(FakeSandboxes):
-        def open_worker(self, **kwargs):
-            self.lost = False     # a fresh worker sandbox is not the one that was lost
-            return super().open_worker(**kwargs)
+class Revives(FakeSandboxes):
+    """Sandboxes where a lost worker sandbox is lost alone: the next one opened works."""
 
-    box = Revives(box.tmp)
-    def lose(repo, command):
-        made = commits("lost.py")(repo, command)
-        box.lost = True           # the sandbox dies after the worker has finished
+    def open_worker(self, **kwargs):
+        self.lost = False
+        return super().open_worker(**kwargs)
+
+
+def loses(box, name):
+    """A worker round that commits, after which its sandbox dies."""
+    def act(repo, command):
+        made = commits(name)(repo, command)
+        box.lost = True
         return made
+    return act
 
-    box.rounds += [lose, interrupted, commits("thing.py")]
+
+def test_resume_does_not_take_the_dead_worker_s_results_from_a_restarted_iteration(project, box):
+    box = Revives(box.tmp)
+    box.rounds += [loses(box, "lost.py"), interrupted, commits("thing.py")]
     box.cards.append(MET)
     with pytest.raises(KeyboardInterrupt):
         control.start(project / "lanes.yaml", "toy", services=services(box))
@@ -384,3 +397,77 @@ def test_a_resume_deletes_what_the_killed_run_left_before_it_starts_work(project
     box.cards.append(MET)
     assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
     assert seen == [["airlock-worker-0"]]
+    resumed = [e.body for e in events(project) if e.kind == "run_started"][1]
+    assert resumed["swept"] == {"sandboxes_deleted": ["airlock-worker-0"]}
+
+
+def test_a_run_stopped_at_collect_with_its_restarts_used_up_resumes_by_running_implement_again(project, box):
+    box = Revives(box.tmp)
+    box.rounds += [crashes(), crashes(), loses(box, "lost.py"), commits("thing.py")]
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == (
+        "stopped", "worker_lost: sandbox is not ready (phase: Error)")
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert len(box.opened) == 4 and len(pull_requests(project)) == 1
+    assert "lost.py" not in git(project / "origin.git", "ls-tree", "--name-only", "ticket/T-001-1")
+
+
+class KilledAtCollect(FakeSandboxes):
+    """Sandboxes whose first worker is interrupted as collect starts to copy its repo out."""
+
+    def open_worker(self, **kwargs):
+        made = super().open_worker(**kwargs)
+        if len(self.opened) == 1:
+            made.__class__ = type("Killed", (FakeSession,), {"pull_repo": interrupted_pull})
+        return made
+
+
+def interrupted_pull(session, dest):
+    raise KeyboardInterrupt
+
+
+def test_killed_between_implement_and_collect_resume_runs_implement_again_and_spends_no_restart(project, box):
+    box = KilledAtCollect(box.tmp)
+    box.rounds += [commits("lost.py"), commits("thing.py")]
+    box.cards.append(MET)
+    with pytest.raises(KeyboardInterrupt):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert [e for e in events(project) if e.kind == "fault"] == [] and len(box.opened) == 2
+    assert "lost.py" not in git(project / "origin.git", "ls-tree", "--name-only", "ticket/T-001-1")
+
+
+def test_a_run_killed_after_its_result_is_swept_when_resume_refuses_it(project, box, monkeypatch):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    close = Context.drop_session
+
+    def dies_after_the_result(ctx):
+        if ctx.ledger.events(ctx.run_id)[-1].kind == "graph_result":
+            raise KeyboardInterrupt
+        close(ctx)
+
+    monkeypatch.setattr(Context, "drop_session", dies_after_the_result)
+    with pytest.raises(KeyboardInterrupt):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    monkeypatch.setattr(Context, "drop_session", close)
+    assert box.alive == {"airlock-worker-0"}
+    with pytest.raises(control.CannotStart, match="has ended: passed"):
+        control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    assert box.alive == set() and box.deleted == ["airlock-worker-0"]
+    closed = events(project)[-1]
+    assert closed.kind == "run_closed" and closed.body["sandboxes_deleted"] == ["airlock-worker-0"]
+    count = len(events(project))
+    with pytest.raises(control.CannotStart, match="has ended: passed"):
+        control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    assert len(events(project)) == count
+
+
+def test_a_runner_waits_out_a_viewer_that_is_looking_at_the_lock(tmp_path):
+    folder = tmp_path / "runs" / "T-001-1"
+    folder.mkdir(parents=True)
+    viewer = open(folder / "lock", "a")
+    fcntl.flock(viewer, fcntl.LOCK_EX | fcntl.LOCK_NB)   # what is_locked does, for a moment
+    threading.Timer(0.01, viewer.close).start()
+    with control.locked(folder):
+        pass
