@@ -96,3 +96,7 @@ The redaction of worker output and the scan of the returned repo are kept as a b
 ## The sandbox's main process
 
 Every sandbox is created with `tail -f /dev/null` as its main process. It used to be `sleep infinity`, and a worker that ran `pkill -x sleep` killed it. OpenShell then reported the sandbox with phase `Error`, `exit_code` 143 and a condition `Ready`, status `False`, reason `MainProcessFailed` ("Canonical main process exited with status 143"), and refused every later `sandbox exec` with "is not ready (phase: Error)". `openshell sandbox get NAME -o json` shows this; the launcher reads it into the error before it deletes the sandbox. `exec -a` does not hide a process from `pkill`, which matches the executable's name. A worker that kills `tail` would still do the same.
+
+## A second provider, for an API key
+
+`images/providers/airlock-model-key.json` holds a Console API key in the same way the first holds the subscription token. The key travels in the `x-api-key` header, so the profile's credential has `auth_style: header` and `header_name: x-api-key`; Claude Code reads the placeholder from `ANTHROPIC_API_KEY`. The profile passes `openshell profile lint`. A real request through it is checked in piece 3's last task, when a key file exists.

@@ -143,7 +143,7 @@ airlock-sandbox validate --source <dir> --build-cmd <shell command> --built-dir 
 airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE] -- <command...>
 ```
 
-`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker.
+`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes `on_start(role, name)`, called as the build and the test sandbox start, and `test_limit`, the harness run's time limit in seconds.
 
 `worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. Five things a caller must know:
 

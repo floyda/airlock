@@ -176,3 +176,10 @@ def test_ending_a_command_clears_its_pid_file(fake, tmp_path):
     sb.run(["agent"], timeout=5)
     assert "rm -f /tmp/airlock-run.pid" in [e[1] for e in fake.log if e[0] == "exec"][-1]
     sb.close()
+
+
+def test_an_api_key_goes_to_its_own_provider(fake, tmp_path):
+    sb = open_worker(tmp_path, credential=session.Credential("api_key", "key-98765"))
+    assert ("provider", "airlock-model-key", "airlock-model-key.json", {"ANTHROPIC_API_KEY": "key-98765"}) in fake.log
+    assert ("create", "airlock-worker", "worker.yaml", [], ["airlock-model-key"]) in fake.log
+    sb.close()

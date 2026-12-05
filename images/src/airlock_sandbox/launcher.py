@@ -5,6 +5,7 @@ import shutil
 import json
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -33,8 +34,12 @@ class WorkerResult:
 
 
 def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path,
-             image: str = paths.IMAGE, label: str = "unlabelled", seed: int = 0, mutants: bool = False) -> int:
-    """Build in one sandbox, test in another. Returns the harness's exit status."""
+             image: str = paths.IMAGE, label: str = "unlabelled", seed: int = 0, mutants: bool = False,
+             on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600) -> int:
+    """Build in one sandbox, test in another. Returns the harness's exit status.
+
+    on_start(role, name) is called as each sandbox starts; role is "build" or "test".
+    """
     rel = PurePosixPath(built_dir)
     if not built_dir or rel.is_absolute() or ".." in rel.parts:
         raise ValueError(f"built_dir must be a relative path inside the source: {built_dir!r}")
@@ -47,6 +52,8 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
         pulled = Path(tmp) / "results"
         # Stage 1: the hidden tests are not here, so a hostile build has nothing to find.
         with openshell.sandbox("airlock-build", image=image, policy=policy) as sb:
+            if on_start is not None:
+                on_start("build", sb)
             transfer.push_dir(sb, source, "/sandbox/src")
             try:
                 proc = openshell.exec(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], timeout=1800)
@@ -61,10 +68,12 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
             transfer.pull_dir(sb, f"/sandbox/src/{built_dir}", built)
         # Stage 2: a fresh sandbox with the built folder and the hidden tests.
         with openshell.sandbox("airlock-test", image=image, policy=policy) as sb:
+            if on_start is not None:
+                on_start("test", sb)
             transfer.push_dir(sb, built, "/sandbox/built")
             transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
             openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
-            runs = [openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=3600)]
+            runs = [openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=test_limit)]
             if mutants:
                 runs.append(openshell.exec(sb, ["sh", "-c", MUTANTS.format(seed=seed)], timeout=3600))
             openshell.exec(sb, ["sh", "-c", COLLECT, "sh", RESULTS])

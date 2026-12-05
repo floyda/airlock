@@ -389,3 +389,31 @@ def test_a_missing_scorecard_reports_what_the_harness_said(fake, tmp_path):
 def test_a_worker_with_no_token_gets_no_provider(fake, tmp_path):
     worker(tmp_path, token_file=None)
     assert fake.log[0] == ("create", "airlock-worker", "worker.yaml", [], [])
+
+
+def test_validation_reports_each_sandbox_as_it_starts(fake, tmp_path):
+    started: list[tuple[str, str]] = []
+    assert validate(tmp_path, on_start=lambda role, name: started.append((role, name))) == 0
+    assert [role for role, _ in started] == ["build", "test"]
+    assert started[0][1].startswith("airlock-build") and started[1][1].startswith("airlock-test")
+
+
+def test_a_test_stage_past_its_limit_is_a_timeout_not_a_verdict(fake, tmp_path):
+    fake.timeout_on = "airlock-harness run"
+    with pytest.raises(SandboxTimeout):
+        validate(tmp_path, test_limit=7)
+    assert not (tmp_path / "result" / "scorecard.json").exists()
+    assert fake.alive == set()
+
+
+def test_the_test_limit_is_the_harness_runs_time_limit(fake, tmp_path, monkeypatch):
+    limits: dict[str, int] = {}
+    real = fake.exec
+
+    def spy(name, argv, *, timeout=600):
+        limits[" ".join(argv)[:19]] = timeout
+        return real(name, argv, timeout=timeout)
+
+    monkeypatch.setattr(launcher.openshell, "exec", spy)
+    validate(tmp_path, test_limit=7)
+    assert limits["airlock-harness run"] == 7
