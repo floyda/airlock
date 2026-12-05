@@ -25,14 +25,15 @@ def test_the_report_has_a_row_for_every_stage_and_marks_the_cold_one(tmp_path):
                                 "cold", "after", "8", "min", "40", "s"]
     assert lines[8].split() == ["total", "9", "min", "22", "s", "14", "$0.24"]
     assert "Cache written with a one-hour life." in text
-    assert "Worker's closing summary (iteration 2):\nFixed the rounding.\nThe spec does not say what happens at zero." in text
+    assert "Worker's closing summary (iteration 2):\n> Fixed the rounding.\n> The spec does not say what happens at zero." in text
 
 
 def test_a_stage_that_never_finished_and_a_stage_after_the_loop_are_shown(tmp_path):
     log = LOG[:12] + [Event(13, at(9, 30), "stage_started", {"stage": "deliver", "iteration": 0})]
     lines = report.report_text(RUN, log, running=True).splitlines()
     assert lines[0] == "T-001-1  toy  running"
-    assert lines[lines.index("then") + 1].split() == ["deliver", "-", "did", "not", "finish"]
+    assert lines[lines.index("then") + 1].split() == ["deliver", "-", "running"]
+    assert report.report_text(RUN, log).splitlines()[lines.index("then") + 1].split() == ["deliver", "-", "did", "not", "finish"]
     assert report.report_text(RUN, log).splitlines()[0] == "T-001-1  toy  interrupted"
 
 
@@ -125,7 +126,36 @@ def test_text_from_outside_is_one_plain_capped_line(project, tmp_path):
                                                       "output": {"summary": str(said)}})
     for text in (report.report_text(RUN, log), report.status_text(RUN, log, running=False)):
         assert "\x1b" not in text and "\x07" not in text and "‮" not in text and "second line" not in text
-        assert max(len(line) for line in text.splitlines()) <= 220
+        assert max(len(line) for line in text.splitlines()) <= 280
     config = lanes.load(project / "lanes.yaml")
     (project / "tickets" / "T-002.md").write_text("---\nid: T-002\ntitle: \"Hi\\x1b[0m there\"\ngate: [AC-01]\n---\nb\n")
     assert "\x1b" not in report.list_text(config, None)
+
+
+STOPPED = [STARTED, Event(2, at(1), "graph_result", {"result": "stopped", "reason": "forge_unreachable: no route"}),
+           Event(3, at(1), "run_closed", {"sandboxes_left": ["old-box"]})]
+AGAIN = Event(4, at(5), "run_started", {"ticket": "T-001", "lane": "toy", "resumed": True})
+
+
+def test_a_stopped_run_that_was_resumed_is_running_not_stopped():
+    log = STOPPED + [AGAIN, Event(5, at(5), "stage_started", {"stage": "implement", "iteration": 1})]
+    text = report.status_text(RUN, log, running=True)
+    assert text.splitlines()[0] == "T-001-1  toy  running" and "needs a person" not in text and "old-box" not in text
+    assert report.report_text(RUN, log, running=True).splitlines()[0] == "T-001-1  toy  running"
+    assert report.status_text(RUN, log, running=False).splitlines()[0] == "T-001-1  toy  interrupted"
+
+
+def test_a_stopped_run_that_was_resumed_and_passed_is_passed():
+    log = STOPPED + [AGAIN, Event(5, at(6), "graph_result", {"result": "passed", "reason": ""}), Event(6, at(6), "run_closed", {})]
+    assert report.status_text(RUN, log, running=False).splitlines()[0] == "T-001-1  toy  passed"
+
+
+def test_a_long_fault_detail_is_cut_before_its_response_is_joined():
+    log = LOG[:1] + [Event(2, at(0), "fault", {"stage": "x", "iteration": 1, "kind": "k", "detail": "d" * 500 + "\nmore",
+                                               "response": "stop"})]
+    assert any(line.endswith("...; stop") for line in report.report_text(RUN, log).splitlines())
+
+
+def test_a_summary_path_that_cannot_be_opened_is_skipped():
+    log = [e if e.seq != 12 else Event(12, e.at, e.kind, {**e.body, "output": {**e.body["output"], "summary": "a\0b"}}) for e in LOG]
+    assert "closing summary" not in report.report_text(RUN, log)

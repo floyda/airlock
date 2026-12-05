@@ -13,6 +13,7 @@ from .summary import StageRow, Summary, clock, summarise
 from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'cost':>9}"
+FAULT = 260         # the longest fault shown: its kind, a cut detail and its response
 MAX_SUMMARY = 20_000    # the most of a worker's closing summary that is read
 MAX_SUMMARY_LINES = 60  # the most lines of it that are shown
 
@@ -37,9 +38,10 @@ def _names(value: object) -> str:
 
 
 def _left(events: list[Event]) -> list[str]:
-    """What the run's close said was left behind."""
+    """What the run's latest close said was left behind; a resume after it sweeps those first, so it says nothing."""
     lines: list[str] = []
-    for event in events:
+    closes = [event for event in events if event.kind in ("run_closed", "run_started")]
+    for event in closes[-1:]:
         if event.kind != "run_closed":
             continue
         if event.body.get("sandboxes_left"):
@@ -78,9 +80,9 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _row(row: StageRow) -> str:
+def _row(row: StageRow, *, active: bool = False) -> str:
     if row.signal is None:
-        return f"  {_label(row):<26}{'-':>12}  did not finish"
+        return f"  {_label(row):<26}{'-':>12}  {'running' if active else 'did not finish'}"
     text = f"  {_label(row):<26}{clock(row.duration_s or 0):>12}  {one_line(row.signal, 12):<12}"
     if row.calls or row.turns is not None:
         text += (f"{row.turns if row.turns is not None else '-':>6}{row.input:>10,}{row.output:>10,}"
@@ -95,9 +97,9 @@ def _closing(row: StageRow) -> list[str]:
     try:
         with open(row.summary, "rb") as file:
             said = file.read(MAX_SUMMARY).decode("utf-8", errors="replace")
-    except (OSError, TypeError):
+    except (OSError, TypeError, ValueError):
         return []
-    lines = [one_line(line, LONG) for line in said.rstrip().splitlines()]
+    lines = ["> " + one_line(line, LONG) for line in said.rstrip().splitlines()]
     shown = lines[:MAX_SUMMARY_LINES]
     return ["", f"Worker's closing summary (iteration {row.iteration}):", *shown,
             *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
@@ -107,14 +109,15 @@ def report_text(run: Run, events: list[Event], *, running: bool = False) -> str:
     """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold."""
     summary = summarise(events)
     lines = [f"{run.run_id}  {run.lane}  {state(summary, running)}", HEAD]
-    lines += [f"fault (no stage was running): {one_line(fault, LONG)}" for fault in summary.faults]
+    lines += [f"fault (no stage was running): {one_line(fault, FAULT)}" for fault in summary.faults]
     previous = 0
     for row in summary.rows:
+        active = running and row is summary.rows[-1] and summary.result is None
         if row.iteration != previous:
             lines.append(f"iteration {row.iteration}" if row.iteration else "then")
             previous = row.iteration
-        lines.append(_row(row))
-        lines += [f"    fault: {one_line(fault, LONG)}" for fault in row.faults]
+        lines.append(_row(row, active=active))
+        lines += [f"    fault: {one_line(fault, FAULT)}" for fault in row.faults]
     turns = sum(row.turns or 0 for row in summary.rows)
     lines.append(f"{'total':<28}{clock(summary.duration_s):>12}  {'':<12}{turns:>6}{'':>44}{f'${summary.cost_usd:.2f}':>9}")
     resumes = sum(1 for event in events if event.kind == "run_started" and event.body.get("resumed"))

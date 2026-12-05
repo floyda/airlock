@@ -7,6 +7,9 @@ from datetime import datetime
 from .ledger import Event
 
 
+DETAIL = 150   # the longest fault detail kept
+
+
 @dataclass
 class StageRow:
     seq: int                       # the stage_started event's number
@@ -82,10 +85,14 @@ def summarise(events: list[Event]) -> Summary:
             row.output, row.summary = output.get("output_tokens") or 0, output.get("summary")
             row.cost_usd = body.get("cost_usd") or 0.0
         elif event.kind == "fault":
-            said = f"{body['kind']}: {body['detail']}; {body['response']}"
+            detail = (str(body["detail"]).strip().splitlines() or [""])[0]
+            detail = detail if len(detail) <= DETAIL else detail[:DETAIL - 3] + "..."   # cut before the response is joined on
+            said = f"{body['kind']}: {detail}; {body['response']}"
             # A fault raised before its stage started (the budget, a stage's `given`) belongs to no open row.
             mine = row is not None and (row.stage, row.iteration) == (body.get("stage"), body.get("iteration"))
             (row.faults if mine else found.faults).append(said)
+        elif event.kind == "run_started":
+            found.result, found.reason, found.closed = None, "", False   # an earlier ending no longer describes the run
         elif event.kind == "graph_result":
             found.result, found.reason = body["result"], body.get("reason", "")
         elif event.kind == "run_closed":
