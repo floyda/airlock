@@ -161,3 +161,32 @@ def test_github_uses_https_and_the_hosts_gh_login_for_git():
     assert hub._url("o/r") == "https://github.com/o/r.git"
     assert hub._git_options() == ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
     assert isinstance(forge.for_repo("github"), forge.GitHub) and isinstance(forge.for_repo("local"), forge.Local)
+
+
+def test_a_lost_reply_after_opening_ends_with_the_pull_request_found(slept, project, monkeypatch):
+    origin = str(project / "origin.git")
+    real, lost = forge.Local._open, [1]
+
+    def open_then_lose_the_reply(self, *args):
+        made = real(self, *args)
+        if lost:
+            lost.pop()
+            raise forge.Unreachable("reply lost")
+        return made
+
+    monkeypatch.setattr(forge.Local, "_open", open_then_lose_the_reply)
+    found = forge.Local(sleep=slept.append).pull_request(origin, "ticket/T-001-1", "main", "T", "body")
+    assert found == {"number": 1, "url": f"{origin}#1", "opened": False} and slept == [30]
+
+
+def test_github_output_that_is_not_a_pull_request_url_is_a_clear_error(fake_gh, slept):
+    fake_gh("""case "$1 $2" in "pr list") echo '[]';; "pr create") echo 'something odd';; esac\n""")
+    with pytest.raises(forge.ForgeError, match="something odd"):
+        forge.GitHub(sleep=slept.append).pull_request("o/r", "b", "main", "t", "body")
+
+
+def test_a_gh_call_that_runs_past_its_limit_is_an_unreachable_forge(fake_gh, slept):
+    fake_gh("""case "$1 $2" in "auth status") exit 0;; *) sleep 5;; esac\n""")
+    with pytest.raises(Fault) as caught:
+        forge.GitHub(sleep=slept.append, timeout=0.2).pull_request("o/r", "b", "main", "t", "body")
+    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]

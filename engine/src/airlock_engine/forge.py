@@ -21,9 +21,14 @@ class Unreachable(Exception):
     """One call to the forge did not succeed."""
 
 
+class ForgeError(RuntimeError):
+    """The forge answered, but not with what was expected. Not retried."""
+
+
 class Forge:
-    def __init__(self, sleep: Callable[[float], None] = time.sleep) -> None:
+    def __init__(self, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> None:
         self._sleep = sleep
+        self._timeout = timeout  # seconds one git or gh call may run
 
     # What a kind of forge supplies.
     def _url(self, name: str) -> str: raise NotImplementedError
@@ -45,9 +50,13 @@ class Forge:
                 self._sleep(delay)
         raise AssertionError("unreachable")
 
+    def _limit(self) -> dict:
+        # Only a limit that differs from git's own default is passed on.
+        return {} if self._timeout == gitio.LIMIT else {"timeout": self._timeout}
+
     def _git(self, *args: str, cwd: Path | None = None) -> str:
         try:
-            return gitio.git(*self._git_options(), *args, cwd=cwd)
+            return gitio.git(*self._git_options(), *args, cwd=cwd, **self._limit())
         except gitio.GitError as exc:
             raise Unreachable(str(exc)) from None
 
@@ -70,11 +79,15 @@ class Forge:
 
     def pull_request(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
         """The open pull request for the branch: found if there is one, opened if not. Never merged."""
-        found = self._retry("looking for the pull request", lambda: self._find(name, branch))
-        if found is not None:
-            return {**found, "opened": False}
-        made = self._retry("opening the pull request", lambda: self._open(name, branch, base, title, body))
-        return {**made, "opened": True}
+
+        def call() -> dict:
+            # Look again on every attempt: a call that succeeded but whose reply was lost must be found, not repeated.
+            found = self._find(name, branch)
+            if found is not None:
+                return {**found, "opened": False}
+            return {**self._open(name, branch, base, title, body), "opened": True}
+
+        return self._retry("the pull request", call)
 
 
 class GitHub(Forge):
@@ -88,7 +101,10 @@ class GitHub(Forge):
 
     def _gh(self, *args: str) -> str:
         try:
-            proc = subprocess.run(["gh", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            proc = subprocess.run(["gh", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                  timeout=self._timeout)
+        except subprocess.TimeoutExpired:
+            raise Unreachable(f"gh {' '.join(args[:2])} timed out after {self._timeout:g} seconds") from None
         except FileNotFoundError:
             raise Fault("misconfigured", "gh is not installed") from None
         if proc.returncode != 0:
@@ -96,7 +112,11 @@ class GitHub(Forge):
         return proc.stdout
 
     def _login_ok(self) -> bool:
-        return subprocess.run(["gh", "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+        try:
+            return subprocess.run(["gh", "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL,
+                                  timeout=self._timeout).returncode == 0
+        except subprocess.TimeoutExpired:
+            return True   # no answer is not a rejection; the call is retried
 
     def _find(self, name: str, branch: str) -> dict | None:
         listed = json.loads(self._gh("pr", "list", "--repo", name, "--head", branch, "--state", "open",
@@ -109,7 +129,10 @@ class GitHub(Forge):
             file.flush()
             url = self._gh("pr", "create", "--repo", name, "--head", branch, "--base", base, "--title", title,
                            "--body-file", file.name).strip().splitlines()[-1]
-        return {"number": int(url.rstrip("/").rsplit("/", 1)[-1]), "url": url}
+        number = url.rstrip("/").rsplit("/", 1)[-1]
+        if not (url.startswith("https://") and "/pull/" in url and number.isdigit()):
+            raise ForgeError(f"gh pr create did not print a pull request URL: {url[:200]}")
+        return {"number": int(number), "url": url}
 
 
 class Local(Forge):
@@ -137,5 +160,5 @@ class Local(Forge):
         return made
 
 
-def for_repo(forge: str, sleep: Callable[[float], None] = time.sleep) -> Forge:
-    return {"github": GitHub, "local": Local}[forge](sleep)
+def for_repo(forge: str, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> Forge:
+    return {"github": GitHub, "local": Local}[forge](sleep, timeout=timeout)

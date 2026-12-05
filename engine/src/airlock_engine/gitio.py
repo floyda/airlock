@@ -5,11 +5,16 @@ import io
 import os
 import subprocess
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 
-# No hooks, no helper programs named by a repository's own settings.
+# No hooks, no helper programs named by a repository's own settings. These reach git on the host's own
+# repositories only: for a fetch from a local path git clears them before it starts upload-pack in the source,
+# so they do nothing on the worker's side. There the only guard is _plain and the allowlist below.
 SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
         "-c", "gc.auto=0"]
+
+LIMIT = 300  # seconds a git or gh command may run before it is given up on
 
 # The only settings a copied-out repository may carry. Anything else (a program to run, a path to read,
 # a file to include, a URL to rewrite) is not something a plain checkout has, so the repository is refused.
@@ -17,19 +22,28 @@ PLAIN_SETTINGS = {
     "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
     "core.precomposeunicode", "core.symlinks", "user.name", "user.email",
 }
+# What `git clone` writes for a remote and for a branch, under any name.
+PLAIN_SUFFIXES = {"remote": {"url", "fetch"}, "branch": {"remote", "merge"}}
 
 
 class GitError(RuntimeError):
     """A git command did not succeed."""
 
 
-def git(*args: str, cwd: Path | None = None) -> str:
-    proc = subprocess.run(["git", *SAFE, *args], cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT) -> str:
+    try:
+        proc = subprocess.run(["git", *SAFE, *args], cwd=cwd, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=timeout,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except subprocess.TimeoutExpired:
+        raise GitError(f"git {_name(args)} timed out after {timeout:g} seconds") from None
     if proc.returncode != 0:
-        name = next((arg for arg in args if not arg.startswith("-") and "=" not in arg), "command")
-        raise GitError(f"git {name} failed: {proc.stderr.strip()[-300:]}")
+        raise GitError(f"git {_name(args)} failed: {proc.stderr.strip()[-300:]}")
     return proc.stdout.strip()
+
+
+def _name(args: tuple[str, ...]) -> str:
+    return next((arg for arg in args if not arg.startswith("-") and "=" not in arg), "command")
 
 
 def rev(clone: Path, ref: str) -> str:
@@ -45,46 +59,58 @@ def is_ancestor(clone: Path, old: str, new: str) -> bool:
     return proc.returncode == 0
 
 
-def _plain(source: Path) -> bool:
-    """Whether the folder is a repository that keeps all its own objects and carries no settings of note.
+def _refusal(source: Path) -> str | None:
+    """Why a folder is not a plain repository, or None when it is: one that keeps all its own objects
+    and carries no settings of note.
 
-    Refused: a `.git` that is a file or a link, any link inside it, objects borrowed from elsewhere,
-    a shared common directory, and any setting outside PLAIN_SETTINGS.
+    Refused: a `.git` that is a file or a link, any link inside it, objects borrowed from elsewhere, a shared
+    common directory, and any setting outside the allowlist. The repository's own settings are not neutralised
+    by SAFE on a local fetch (see above), so these checks and fetch_head's strict upload-pack are the guard.
     """
     store = source / ".git"
     if store.is_symlink() or not store.is_dir():
-        return False
+        return "no real .git folder"
     for folder, dirs, files in os.walk(store):
-        if any((Path(folder) / name).is_symlink() for name in (*dirs, *files)):
-            return False
+        for name in (*dirs, *files):
+            if (Path(folder) / name).is_symlink():
+                return f"a link inside .git: {(Path(folder) / name).relative_to(store)}"
     for borrowed in ("commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"):
         if (store / borrowed).exists():
-            return False
+            return f"borrows from elsewhere: .git/{borrowed}"
     config = store / "config"
     if config.is_file():
         proc = subprocess.run(["git", "config", "--file", str(config), "--list", "--name-only"],
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=LIMIT)
         if proc.returncode != 0:
-            return False
+            return "unreadable .git/config"
         for key in proc.stdout.split():
-            if key not in PLAIN_SETTINGS and not key.startswith(("branch.", "remote.")):
-                return False
-    return True
+            section, last = key.partition(".")[0], key.rsplit(".", 1)[-1]
+            if key not in PLAIN_SETTINGS and last not in PLAIN_SUFFIXES.get(section, ()):
+                return f"setting not in a plain repository: {key}"
+    return None
 
 
-def fetch_head(clone: Path, source: Path) -> str | None:
+def fetch_head(clone: Path, source: Path, *, on_refused: Callable[[str], None] | None = None) -> str | None:
     """Bring the commit checked out in a copied-out repo into the clone. No branch is moved.
 
     None when the folder has no commit, or is not a plain repository: one that points at, or borrows
-    objects from, somewhere else on the host could be used to carry other files out.
+    objects from, somewhere else on the host could be used to carry other files out. on_refused is called
+    with a one-line reason when the repository is refused rather than merely empty.
+
+    The fetch names the vetted `.git` folder and runs upload-pack with --strict, so git cannot fall back to
+    reading the working tree's root as a repository, nor follow a gitfile inside `.git`.
     """
-    if not _plain(source):
+    reason = _refusal(source)
+    if reason is not None:
+        if on_refused is not None:
+            on_refused(reason)
         return None
     try:
-        git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", str(source), "HEAD", cwd=clone)
+        git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--upload-pack=git upload-pack --strict",
+            str(source / ".git"), "HEAD", cwd=clone)
+        return rev(clone, "FETCH_HEAD")
     except GitError:
         return None
-    return rev(clone, "FETCH_HEAD")
 
 
 def export(clone: Path, commit: str, subdir: str, dest: Path) -> None:
