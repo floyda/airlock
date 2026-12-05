@@ -1,0 +1,94 @@
+"""A run, worked out from its events. Nothing here is stored; it is computed each time it is asked for."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from .ledger import Event
+
+
+@dataclass
+class StageRow:
+    seq: int                       # the stage_started event's number
+    stage: str
+    iteration: int
+    at: str
+    mode: str | None = None        # worker stages: fresh or resumed
+    trajectory: str | None = None
+    signal: str | None = None      # None while the stage is running, or when it never finished
+    duration_s: float | None = None
+    turns: int | None = None
+    tool_calls: int | None = None
+    summary: str | None = None     # the path of the worker's closing summary
+    calls: int = 0
+    input: int = 0
+    output: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    cache_write_1h: int = 0
+    cost_usd: float = 0.0
+    cold: bool = False             # resumed, and the first call read under half its input from the cache
+    gap_s: float | None = None     # resumed: seconds since the conversation's previous model call
+    faults: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Summary:
+    rows: list[StageRow] = field(default_factory=list)
+    result: str | None = None      # passed, failed or stopped; None while running or after a crash
+    reason: str = ""
+    closed: bool = False
+    cost_usd: float = 0.0
+    iterations: int = 0
+    duration_s: float = 0.0
+    faults: list[str] = field(default_factory=list)   # faults raised before any stage had started
+
+
+def _seconds(start: str, end: str) -> float:
+    return (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
+
+
+def clock(seconds: float) -> str:
+    whole = round(seconds)
+    return f"{whole} s" if whole <= 60 else f"{whole // 60} min {whole % 60:02d} s"
+
+
+def summarise(events: list[Event]) -> Summary:
+    found = Summary()
+    row: StageRow | None = None
+    last_call: dict[object, str] = {}   # conversation -> when its latest model call was recorded
+    for event in events:
+        body = event.body
+        if event.kind == "stage_started":
+            row = StageRow(seq=event.seq, stage=body["stage"], iteration=body["iteration"], at=event.at,
+                           mode=body.get("mode"), trajectory=body.get("trajectory"))
+            found.rows.append(row)
+        elif event.kind == "model_call" and row is not None:
+            session = body.get("session")
+            if row.calls == 0 and row.mode == "resumed":
+                total = body["input"] + body["cache_read"] + body["cache_write"]
+                row.cold = total > 0 and body["cache_read"] * 2 < total
+                row.gap_s = _seconds(last_call[session], event.at) if session in last_call else None
+            row.calls += 1
+            row.input += body["input"]
+            row.cache_read += body["cache_read"]
+            row.cache_write += body["cache_write"]
+            row.cache_write_1h += body.get("cache_write_1h", 0)
+            last_call[session] = event.at
+        elif event.kind == "stage_finished" and row is not None:
+            output = body.get("output") or {}
+            row.signal, row.duration_s = body["signal"], body.get("duration_s")
+            row.turns, row.tool_calls = output.get("turns"), output.get("tool_calls")
+            row.output, row.summary = output.get("output_tokens") or 0, output.get("summary")
+            row.cost_usd = body.get("cost_usd") or 0.0
+        elif event.kind == "fault":
+            said = f"{body['kind']}: {body['detail']}; {body['response']}"
+            (row.faults if row is not None else found.faults).append(said)
+        elif event.kind == "graph_result":
+            found.result, found.reason = body["result"], body.get("reason", "")
+        elif event.kind == "run_closed":
+            found.closed = True
+    found.cost_usd = sum(each.cost_usd for each in found.rows)
+    found.iterations = max((each.iteration for each in found.rows), default=0)
+    found.duration_s = _seconds(events[0].at, events[-1].at) if events else 0.0
+    return found

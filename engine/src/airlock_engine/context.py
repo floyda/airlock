@@ -1,0 +1,66 @@
+"""What a stage is given: the run so far, and the outside world it may use."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import tickets
+from .forge import Forge
+from .lanes import Lane
+from .ledger import Ledger
+
+
+@dataclass
+class Services:
+    sandboxes: object   # open_worker(...), validate(...), delete(name), names(); see sandboxes.Real
+    forge: Forge
+
+
+class Context:
+    """One run. Stages read earlier stages' outputs from it and leave their own to the runner to record."""
+
+    def __init__(self, *, run_id: str, lane: Lane, ticket_path: Path, folder: Path, ledger: Ledger,
+                 services: Services) -> None:
+        self.run_id = run_id
+        self.lane = lane
+        self.ticket_path = ticket_path
+        self.folder = folder            # .airlock/runs/<run id>
+        self.ledger = ledger
+        self.services = services
+        self.signals: dict[tuple[str, int], str] = {}    # (stage, iteration) -> its latest signal
+        self.outputs: dict[tuple[str, int], dict] = {}   # (stage, iteration) -> its latest output
+        self.session = None             # the open worker session, if there is one
+        self.session_id: str | None = None   # Claude Code's id for the conversation in it
+        self.session_cost = 0.0         # the running cost that conversation last reported
+        self.session_rounds = 0         # iterations that conversation has worked
+        self.seq = 0                    # the number of the current stage's stage_started event
+        self.iteration = 0              # 0 outside a loop
+        self.plan: dict = {}            # what a stage's `given` decided, for its `run`
+
+    def ticket(self) -> tickets.Ticket:
+        return tickets.load(self.ticket_path)
+
+    def out(self, stage: str) -> dict:
+        """This iteration's output of that stage, else its output from before the loop."""
+        for key in ((stage, self.iteration), (stage, 0)):
+            if key in self.outputs:
+                return self.outputs[key]
+        raise KeyError(f"stage {stage} has no output yet")
+
+    def event(self, kind: str, body: dict) -> int:
+        return self.ledger.add(self.run_id, kind, body)
+
+    def stage_dir(self) -> Path:
+        """Where the current stage keeps its files."""
+        path = self.folder / f"stage-{self.seq}"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def drop_session(self) -> None:
+        """Close the worker sandbox, if there is one, and forget its conversation."""
+        if self.session is not None:
+            try:
+                self.session.close()
+            except Exception:
+                pass  # resume and the sweep of recorded sandbox names catch one that would not close
+        self.session, self.session_id, self.session_cost, self.session_rounds = None, None, 0.0, 0
