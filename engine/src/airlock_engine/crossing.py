@@ -1,0 +1,112 @@
+"""The only place text for a worker is built. Everything a worker may be told is listed here:
+
+- the ticket's body (and the spec folder, which the sandbox holds);
+- the verdict list: each gate criterion's id and "met" or "not met";
+- "no new commit was found";
+- "the build failed", with the end of the build log. The build sandbox never holds the hidden tests.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+PROMPTS = Path(__file__).parent / "prompts"
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+WORDS = ("met", "not met")
+MAX_TAIL_BYTES = 16_000
+MARKER = re.compile(r"@(TICKET|BUILD|RESULT)@")
+
+
+@dataclass(frozen=True)
+class Verdicts:
+    items: tuple[tuple[str, str], ...]
+
+    def __post_init__(self) -> None:
+        for ident, word in self.items:
+            if not isinstance(ident, str) or not NAME.fullmatch(ident) or word not in WORDS:
+                raise ValueError("a verdict is a criterion id and met or not met")
+
+
+@dataclass(frozen=True)
+class NoCommit:
+    pass
+
+
+@dataclass(frozen=True)
+class BuildFailed:
+    log_tail: str
+
+
+Crossed = Verdicts | NoCommit | BuildFailed
+
+
+def verdicts(gate: Sequence[str], criteria: Mapping[str, object]) -> Verdicts:
+    """Each gate criterion, met or not met. Takes a scorecard's criteria map and nothing else from it."""
+    return Verdicts(tuple((each, "met" if criteria.get(each) == "met" else "not met") for each in gate))
+
+
+def _end(data: bytes) -> bytes:
+    """The last MAX_TAIL_BYTES of data, without a character cut in half at the front."""
+    if len(data) <= MAX_TAIL_BYTES:
+        return data
+    data = data[-MAX_TAIL_BYTES:]
+    start = 0
+    while start < len(data) and 0x80 <= data[start] < 0xC0:
+        start += 1
+    return data[start:]
+
+
+def tail(path: Path, lines: int = 100) -> str:
+    """The last lines of a log, and never more than MAX_TAIL_BYTES; only the end of the file is read."""
+    try:
+        with open(path, "rb") as file:
+            file.seek(0, 2)
+            file.seek(max(0, file.tell() - MAX_TAIL_BYTES))
+            data = file.read()
+    except OSError:
+        return "(the build log is missing)\n"
+    text = _end(data).decode(errors="replace")
+    text = "".join(text.splitlines(keepends=True)[-lines:]) if lines > 0 else ""
+    return _end(text.encode()).decode(errors="replace")
+
+
+def _said(crossed: Crossed) -> str:
+    if isinstance(crossed, Verdicts):
+        return "".join(f"- {ident}: {word}\n" for ident, word in crossed.items)
+    if isinstance(crossed, NoCommit):
+        return "No new commit was found on the branch. Only committed work is tested.\n"
+    return f"The build failed. The last lines of the build log:\n\n```\n{crossed.log_tail.rstrip()}\n```\n"
+
+
+def _fill(template: str, ticket_body: str, build_command: str, result: str = "") -> str:
+    values = {"TICKET": ticket_body.rstrip("\n"), "BUILD": build_command, "RESULT": result.rstrip("\n")}
+    # One pass over the template, so text that was put in is never taken for a marker.
+    return MARKER.sub(lambda found: values[found.group(1)], (PROMPTS / template).read_text())
+
+
+def first_prompt(ticket_body: str, build_command: str) -> str:
+    return _fill("implement.md", ticket_body, build_command)
+
+
+def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed) -> str:
+    return _fill("repair.md", ticket_body, build_command, _said(crossed))
+
+
+def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
+             iteration: int) -> Crossed | None:
+    """What crosses to the worker from that iteration, or None when there is nothing."""
+    if ("filter", iteration) in signals:
+        listed = outputs.get(("filter", iteration), {}).get("verdicts")
+        if listed is None:
+            # The filter stage writes its verdicts on every signal; a repair must not be mistaken for a first run.
+            raise ValueError(f"the filter output of iteration {iteration} has no verdicts")
+        # Only the id and the verdict are taken from each entry; the constructor refuses anything else.
+        return Verdicts(tuple((each["id"], each["verdict"]) for each in listed))
+    if signals.get(("validate", iteration)) == "build_failed":
+        log = outputs.get(("validate", iteration), {}).get("build_log")
+        return BuildFailed(tail(Path(log)) if log else "(the build log is missing)\n")
+    if signals.get(("collect", iteration)) == "no_commit":
+        return NoCommit()
+    return None
