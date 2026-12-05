@@ -1,5 +1,7 @@
 """Done-when 2 and 3: the whole loop through real sandboxes, with a scripted worker and no model."""
+import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,9 +13,10 @@ import pytest
 
 from airlock_sandbox import openshell
 
-from airlock_engine import control, report, watch
+from airlock_engine import control, crossing, report, tickets, watch
 from airlock_engine.ledger import Ledger
 from airlock_engine.summary import summarise
+from engine_helpers import git
 
 pytestmark = pytest.mark.sandbox
 
@@ -50,10 +53,6 @@ graphs:
 """
 
 
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
-
-
 def scripted_project(tmp_path: Path, *, slow: int = 0) -> Path:
     """A project whose repo carries the scripted worker, and whose lane runs it in place of Claude Code."""
     root, seed = tmp_path / "project", tmp_path / "seed"
@@ -78,20 +77,25 @@ def scripted_project(tmp_path: Path, *, slow: int = 0) -> Path:
 
 
 def events(project: Path, run_id: str = "T-001-1"):
-    return Ledger(project / ".airlock" / "ledger.db", readonly=True).events(run_id)
+    ledger = Ledger(project / ".airlock" / "ledger.db", readonly=True)
+    try:
+        return ledger.events(run_id)
+    finally:
+        ledger.close()
 
 
 def wait_for(found, seconds: int = 300):
-    """Poll until found() gives something true, and return it."""
+    """Poll until found() gives something true, and return it. A timeout says what last went wrong in found()."""
     deadline = time.monotonic() + seconds
+    last: Exception | None = None
     while time.monotonic() < deadline:
         try:
             if got := found():
                 return got
-        except Exception:
-            pass
+        except Exception as exc:
+            last = exc
         time.sleep(1)
-    raise AssertionError("waited too long")
+    raise AssertionError(f"waited {seconds} s; last error: {last!r}")
 
 
 def worker_at_work(project: Path) -> str:
@@ -105,16 +109,90 @@ def worker_at_work(project: Path) -> str:
     return wait_for(look)
 
 
-def leftovers() -> set[str]:
-    return {name for name in openshell.names() if name.startswith("airlock-")}
+def recorded(project: Path) -> list[str]:
+    """Every sandbox the project's runs recorded starting, in order."""
+    if not (project / ".airlock" / "ledger.db").is_file():
+        return []
+    ledger = Ledger(project / ".airlock" / "ledger.db", readonly=True)
+    try:
+        return [e.body["name"] for run in ledger.runs() for e in ledger.events(run.run_id)
+                if e.kind == "sandbox_started"]
+    finally:
+        ledger.close()
+
+
+def leftovers(project: Path) -> set[str]:
+    """This run's sandboxes that the gateway still lists."""
+    return set(recorded(project)) & openshell.names()
 
 
 def pull_requests(project: Path) -> list[dict]:
     return json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
 
 
-def test_a_wrong_first_attempt_is_repaired_on_the_second_iteration(tmp_path):
+class Started:
+    """What a test set going: the project, engine processes and run threads. Cleared up however the test ends."""
+
+    def __init__(self) -> None:
+        self.projects: list[Path] = []
+        self.processes: list[subprocess.Popen] = []
+        self.threads: list[threading.Thread] = []
+
+    def clear_up(self) -> None:
+        for proc in self.processes:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        # A run in a thread cannot be stopped from outside; deleting its sandboxes makes it fault and end.
+        for _ in range(10):
+            for project in self.projects:
+                for name in leftovers(project):
+                    openshell.delete(name)
+            for thread in self.threads:
+                thread.join(60)
+            if not any(thread.is_alive() for thread in self.threads):
+                break
+        for project in self.projects:
+            for name in leftovers(project):
+                openshell.delete(name)
+
+
+@pytest.fixture
+def started():
+    held = Started()
+    try:
+        yield held
+    finally:
+        held.clear_up()
+
+
+def in_thread(started: Started, project: Path) -> dict:
+    """control.start in a thread. The returned dict gets its result, or the exception it raised."""
+    outcome: dict = {}
+
+    def go() -> None:
+        try:
+            outcome["result"] = control.start(project / "lanes.yaml", "toy")
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=go, daemon=True)
+    started.threads.append(thread)
+    thread.start()
+    outcome["thread"] = thread
+    return outcome
+
+
+def result_block(prompt: str, empty: str) -> str:
+    """The part of a repair prompt that differs from the same prompt with nothing to say about the last attempt."""
+    front = len(os.path.commonprefix([prompt, empty]))
+    back = len(os.path.commonprefix([prompt[front:][::-1], empty[front:][::-1]]))
+    return prompt[front:len(prompt) - back]
+
+
+def test_a_wrong_first_attempt_is_repaired_on_the_second_iteration(tmp_path, started):
     project = scripted_project(tmp_path)
+    started.projects.append(project)
     assert control.start(project / "lanes.yaml", "toy") == ("T-001-1", "passed", "")
     log = events(project)
     summary = summarise(log)
@@ -135,40 +213,79 @@ def test_a_wrong_first_attempt_is_repaired_on_the_second_iteration(tmp_path):
     assert "iteration 2" in text and "implement (resumed)" in text and "Cache written with a one-hour life." in text
     shown = watch.Follower(Ledger(project / ".airlock" / "ledger.db", readonly=True), "T-001-1", folder).poll()
     assert sum("write  src/convert.py" in line for line in shown) == 2 and shown[-1].endswith("result: passed")
-    assert leftovers() == set()
+
+    # What crossed to the worker: the ticket, then only each gate criterion's id with met or not met.
+    ticket = tickets.load(project / "tickets" / "T-001.md")
+    (judged,) = [e.body["output"]["verdicts"] for e in log
+                 if e.kind == "stage_finished" and e.body["stage"] == "filter" and e.body["iteration"] == 1]
+    first = crossing.first_prompt(ticket.body, "sh build.sh")
+    repair = crossing.repair_prompt(ticket.body, "sh build.sh",
+                                    crossing.Verdicts(tuple((each["id"], each["verdict"]) for each in judged)))
+    given = [(folder / f"stage-{row.seq}" / "stderr.txt").read_text() for row in workers]
+    assert given == [first, repair]
+    hashes = [e.body["prompt_hash"] for e in log if e.kind == "stage_started" and e.body["stage"] == "implement"]
+    assert hashes == ["sha256:" + hashlib.sha256(each.encode()).hexdigest() for each in (first, repair)]
+    block = result_block(given[1], crossing.repair_prompt(ticket.body, "sh build.sh", crossing.Verdicts(())))
+    lines = block.strip("\n").split("\n")
+    assert [line.rsplit(": ", 1)[0] for line in lines] == [f"- {each}" for each in ticket.gate]
+    assert all(line.rsplit(": ", 1)[1] in ("met", "not met") for line in lines) and "not met" in block
+    assert leftovers(project) == set()
 
 
-def test_a_worker_sandbox_that_dies_mid_stage_is_replaced_by_a_fresh_one(tmp_path):
+def test_a_worker_sandbox_that_dies_mid_stage_is_replaced_by_a_fresh_one(tmp_path, started):
     project = scripted_project(tmp_path, slow=30)
-    outcome: dict = {}
-    thread = threading.Thread(target=lambda: outcome.update(result=control.start(project / "lanes.yaml", "toy")))
-    thread.start()
+    started.projects.append(project)
+    outcome = in_thread(started, project)
     name = worker_at_work(project)
     openshell.exec(name, ["pkill", "-x", "tail"])      # the sandbox's main process: the sandbox goes to Error
-    thread.join(1500)
+    try:
+        note = wait_for(lambda: openshell.state_note(name), 60)
+    except AssertionError:
+        note = "still Ready after 60 s"
+    assert note.startswith("phase Error"), f"killing the main process left sandbox {name} at: {note}"
+    outcome["thread"].join(1500)
+    if "error" in outcome:
+        raise outcome["error"]
     assert outcome.get("result") == ("T-001-1", "passed", "")
     log = events(project)
-    faults = [e.body for e in log if e.kind == "fault"]
-    assert len(faults) == 1 and faults[0]["response"] == "fresh_worker" and faults[0]["kind"] in ("worker_lost", "worker_crashed")
+    # A command already running in the sandbox goes on to its end; the next exec, collect's, finds it gone.
+    at = [i for i, e in enumerate(log) if e.kind == "fault"]
+    assert len(at) == 1
+    fault, after = log[at[0]].body, log[at[0] + 1]
+    assert (fault["stage"], fault["iteration"], fault["kind"], fault["response"]) == (
+        "collect", 1, "worker_lost", "fresh_worker")
+    assert (after.kind, after.body) == ("iteration_restarted", {"iteration": 1, "reason": "worker_lost"})
     workers = [e.body["name"] for e in log if e.kind == "sandbox_started" and e.body["role"] == "worker"]
     assert len(workers) == 2 and workers[0] == name
-    assert leftovers() == set()
+    assert leftovers(project) == set()
 
 
-def test_an_engine_killed_mid_stage_finishes_after_resume(tmp_path):
+def test_an_engine_killed_mid_stage_finishes_after_resume(tmp_path, started):
     project = scripted_project(tmp_path, slow=30)
+    started.projects.append(project)
     airlock = [sys.executable, "-m", "airlock_engine.cli"]
     proc = subprocess.Popen([*airlock, "run", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "--quiet"])
+    started.processes.append(proc)
     try:
         name = worker_at_work(project)
     finally:
         proc.kill()
         proc.wait()
     assert name in openshell.names()                    # the kill left the sandbox behind
-    done = subprocess.run([*airlock, "resume", "--lanes", str(project / "lanes.yaml"), "T-001-1", "--quiet"],
-                          capture_output=True, text=True, timeout=1500)
-    assert done.returncode == 0 and done.stdout == "T-001-1: passed\n", done.stderr
+    resumed = subprocess.Popen([*airlock, "resume", "--lanes", str(project / "lanes.yaml"), "T-001-1", "--quiet"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    started.processes.append(resumed)
+    out, err = resumed.communicate(timeout=1500)
+    assert resumed.returncode == 0 and out == "T-001-1: passed\n", err
     log = events(project)
-    assert [e.body["resumed"] for e in log if e.kind == "run_started"] == [False, True]
+    runs = [e.body for e in log if e.kind == "run_started"]
+    assert [each["resumed"] for each in runs] == [False, True]
+    assert runs[1]["swept"]["sandboxes_deleted"] == [name]
+    finished = [e.body["stage"] for e in log if e.kind == "stage_finished"]
+    assert finished.count("intake") == 1 and finished.count("prepare") == 1
+    workers = [e.body["name"] for e in log if e.kind == "sandbox_started" and e.body["role"] == "worker"]
+    assert len(workers) == 2 and workers[0] == name
+    assert git(project / "origin.git", "log", "--format=%s", "ticket/T-001-1").splitlines() == [
+        "scripted round 2", "scripted round 1", "skeleton"]
     assert summarise(log).result == "passed" and len(pull_requests(project)) == 1
-    assert leftovers() == set()
+    assert leftovers(project) == set()

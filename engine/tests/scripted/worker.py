@@ -4,6 +4,7 @@
 It takes Claude Code's arguments and prints what Claude Code prints in streaming JSON mode.
 It tells its rounds apart by the repo's own history, so a fresh sandbox carries on where the last left off.
 `--slow N` makes it wait N seconds before it works, so that a test can interrupt it.
+It writes the prompt it was given to standard error, so that a test can see exactly what crossed.
 """
 import json
 import shutil
@@ -24,6 +25,8 @@ def main() -> int:
     args = sys.argv[1:]
     session = args[args.index("--resume") + 1] if "--resume" in args else str(uuid.uuid4())
     resumed = "--resume" in args
+    sys.stderr.write(args[args.index("-p") + 1])
+    sys.stderr.flush()
     say({"type": "system", "subtype": "init", "session_id": session})
     if "--slow" in args:
         time.sleep(int(args[args.index("--slow") + 1]))
