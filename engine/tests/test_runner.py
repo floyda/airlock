@@ -246,12 +246,35 @@ def test_clean_up_attempts_every_sandbox_and_says_what_it_left(ctx, box):
         "sandboxes_deleted": ["airlock-b-1", "airlock-c-2"], "sandboxes_left": ["airlock-a-0"]}
 
 
-def test_clean_up_that_cannot_list_says_so_by_type_name_only(ctx, box):
-    ctx.event("sandbox_started", {"name": "airlock-a-0", "role": "test"})
+def test_clean_up_that_cannot_list_deletes_what_the_run_recorded_anyway(ctx, box):
+    for name in ("airlock-a-0", "airlock-b-1"):
+        ctx.event("sandbox_started", {"name": name, "role": "test"})
+        box.alive.add(name)
     box.names = lambda: (_ for _ in ()).throw(RuntimeError("gateway down at secret-host"))
+    real = box.delete
+
+    def delete(name):
+        if name == "airlock-a-0":
+            raise RuntimeError("no")
+        real(name)
+    box.delete = delete
     assert go(ctx, script(round_())) == ("passed", "")
     assert [e.body for e in ctx.ledger.events(ctx.run_id)][-1] == {
-        "sandboxes_deleted": [], "sandboxes_left": ["airlock-a-0"], "list_failed": "RuntimeError"}
+        "sandboxes_deleted": ["airlock-b-1"], "sandboxes_left": ["airlock-a-0"], "list_failed": "RuntimeError"}
+
+
+def test_clean_up_that_cannot_read_the_record_says_so_by_type_name_only(ctx, monkeypatch):
+    real = ctx.ledger.events
+    calls = []
+
+    def events(run_id, after=0):
+        calls.append(1)
+        raise KeyError("secret detail")
+    monkeypatch.setattr(ctx.ledger, "events", events)
+    assert go(ctx, script(round_())) == ("passed", "")
+    monkeypatch.setattr(ctx.ledger, "events", real)
+    assert calls and [e.body for e in ctx.ledger.events(ctx.run_id)][-1] == {
+        "sandboxes_deleted": [], "record_failed": "KeyError"}
 
 
 def test_a_restarted_iteration_is_marked_before_its_first_stage(ctx):

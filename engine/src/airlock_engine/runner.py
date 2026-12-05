@@ -30,23 +30,26 @@ class _Restart(Exception):
 
 
 def _clean_up(ctx: Context) -> dict:
-    """Try to delete every sandbox this run recorded that still exists. Never raises; says what it did and did not do."""
+    """Try to delete every sandbox this run recorded that still exists. Never raises; says what it did and did not do.
+
+    When the listing of live sandboxes failed, every recorded sandbox is tried, and sandboxes_deleted then means
+    "delete was attempted and did not fail". Failures are reported by exception type name only."""
+    said: dict = {}
     recorded: list[str] = []
     try:
         for event in ctx.ledger.events(ctx.run_id):
             name = event.body.get("name")
             if event.kind == "sandbox_started" and isinstance(name, str) and name not in recorded:
                 recorded.append(name)
-    except Exception:
-        pass  # the record cannot be read; a resume sweeps again
+    except Exception as exc:
+        said["record_failed"] = type(exc).__name__   # a resume sweeps again from whatever is recorded
+    try:
+        alive = set(ctx.services.sandboxes.names())
+    except Exception as exc:
+        alive = set(recorded)
+        said["list_failed"] = type(exc).__name__   # the type only: the message could hold anything
     deleted: list[str] = []
     left: list[str] = []
-    said: dict = {}
-    try:
-        alive = ctx.services.sandboxes.names()
-    except Exception as exc:
-        alive, left = set(), list(recorded)
-        said["list_failed"] = type(exc).__name__   # the type only: the message could hold anything
     for name in recorded:
         if name not in alive:
             continue
