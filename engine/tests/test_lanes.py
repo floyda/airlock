@@ -68,3 +68,34 @@ def test_the_hash_changes_with_the_lane_or_its_graph_and_not_with_layout(project
     assert lanes.load(project / "lanes.yaml").graph_hash("toy") != first
     (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30", "stage_minutes: 31"))
     assert lanes.load(project / "lanes.yaml").graph_hash("toy") != first
+
+
+@pytest.mark.parametrize("old, new, says", [
+    ("    spec:       spec\n", "    spec:       ../../etc\n", "lanes.toy.spec"),
+    ("    spec:       spec\n", "    spec:       /etc\n", "lanes.toy.spec"),
+    ("built_dir: out", "built_dir: ../out", "lanes.toy.build.built_dir"),
+    ("built_dir: out", "built_dir: /out", "lanes.toy.build.built_dir"),
+    ("forge: local, name: origin.git", "forge: local, name: -oProxy", "lanes.toy.repo"),
+    ("forge: local, name: origin.git", "forge: github, name: nothing", "lanes.toy.repo"),
+    ("forge: local, name: origin.git", "forge: github, name: a/b/c", "lanes.toy.repo"),
+])
+def test_paths_inside_the_repo_and_repo_names_are_confined(project, old, new, says):
+    assert old in LANES
+    (project / "lanes.yaml").write_text(LANES.replace(old, new))
+    with pytest.raises(lanes.LaneError) as caught:
+        lanes.load(project / "lanes.yaml")
+    assert any(says in problem for problem in caught.value.problems), caught.value.problems
+
+
+def test_a_file_that_is_not_utf8_is_refused(project):
+    (project / "lanes.yaml").write_bytes(b"version: \xff\n")
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")
+
+
+def test_an_unknown_user_in_a_path_is_a_problem_not_a_crash(project):
+    text = LANES.replace("    budgets:", "    credential: {kind: api_key, file: '~nosuchuser_zz/k'}\n    budgets:")
+    (project / "lanes.yaml").write_text(text)
+    with pytest.raises(lanes.LaneError) as caught:
+        lanes.load(project / "lanes.yaml")
+    assert any("lanes.toy.credential.file" in problem for problem in caught.value.problems)

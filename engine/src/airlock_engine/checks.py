@@ -40,13 +40,21 @@ def problems(path: Path) -> list[str]:
     for lane in config.lanes.values():
         if not lane.tickets.is_dir() or not (lane.holdouts / "airlock.yaml").is_file():
             continue
-        known = tickets.criteria(lane.holdouts)
+        try:
+            known = tickets.criteria(lane.holdouts)
+        except tickets.TicketError as exc:
+            found.append(str(exc))
+            continue
+        seen: dict[str, str] = {}
         for file in tickets.load_all(lane.tickets):
             try:
                 ticket = tickets.load(file)
             except tickets.TicketError as exc:
                 found.append(f"{file.name}: {exc}")
                 continue
+            if ticket.id in seen:
+                found.append(f"{file.name}: id {ticket.id} is also used by {seen[ticket.id]}")
+            seen.setdefault(ticket.id, file.name)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
     return found

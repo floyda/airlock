@@ -26,8 +26,8 @@ class Ticket:
 
 def load(path: Path) -> Ticket:
     try:
-        text = path.read_text()
-    except OSError as exc:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
         raise TicketError(f"cannot be read: {exc}") from None
     parts = text.split("---\n", 2)
     if len(parts) != 3 or parts[0] != "":
@@ -47,6 +47,8 @@ def load(path: Path) -> Ticket:
         raise TicketError("title is missing")
     if not isinstance(gate, list) or not gate or not all(isinstance(c, str) and NAME.fullmatch(c) for c in gate):
         raise TicketError("gate must be a list of at least one criterion id")
+    if len(set(gate)) != len(gate):
+        raise TicketError("gate names a criterion more than once")
     return Ticket(ident, title.strip(), tuple(gate), parts[2].lstrip("\n"), path)
 
 
@@ -57,5 +59,12 @@ def load_all(folder: Path) -> list[Path]:
 
 def criteria(holdouts: Path) -> set[str]:
     """Every criterion the hidden tests cover, from their manifest."""
-    manifest = yaml.safe_load((holdouts / "airlock.yaml").read_text())
-    return set(manifest["criteria"])
+    manifest = holdouts / "airlock.yaml"
+    try:
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise TicketError(f"{manifest}: cannot be read as YAML: {exc}") from None
+    found = data.get("criteria") if isinstance(data, dict) else None
+    if not isinstance(found, list) or not all(isinstance(each, str) and each for each in found):
+        raise TicketError(f"{manifest}: needs a criteria list of criterion ids")
+    return set(found)

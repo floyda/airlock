@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 
 class LaneError(ValueError):
@@ -23,10 +24,29 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+def _inside_repo(value: str) -> str:
+    """A path within the repository: relative, and with no .. part."""
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or value.startswith("~"):
+        raise ValueError("must be a relative path inside the repository, with no .. part")
+    return value
+
+
+GITHUB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
+
+
 class Repo(_Strict):
     forge: Literal["github", "local"]
     name: str = Field(min_length=1)   # github: owner/name; local: the path of a bare repository
     base: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _name_fits_forge(self) -> Repo:
+        if self.forge == "github" and not GITHUB_NAME.fullmatch(self.name):
+            raise ValueError("a github repository is named owner/name")
+        if self.forge == "local" and self.name.startswith("-"):
+            raise ValueError("a local repository path must not start with -")
+        return self
 
 
 class Commit(_Strict):
@@ -37,6 +57,8 @@ class Commit(_Strict):
 class Build(_Strict):
     command: str = Field(min_length=1)
     built_dir: str = Field(min_length=1)
+
+    _checked = field_validator("built_dir")(lambda value: _inside_repo(value))
 
 
 class Credential(_Strict):
@@ -54,6 +76,9 @@ class Lane(_Strict):
     repo: Repo
     commit: Commit
     spec: str = Field(min_length=1)   # a folder in the repo, handed to the worker
+
+    _spec_inside = field_validator("spec")(lambda value: _inside_repo(value))
+
     holdouts: Path                    # on the host only
     build: Build
     tickets: Path
@@ -88,8 +113,8 @@ class Config:
 def load(path: Path) -> Config:
     """Read a lane file. Paths in it are relative to it."""
     try:
-        raw = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as exc:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise LaneError([f"{path}: {exc}"]) from None
     try:
         parsed = _File.model_validate(raw)
@@ -97,18 +122,27 @@ def load(path: Path) -> Config:
         raise LaneError([f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]) from None
     base = path.resolve().parent
 
-    def beside(given: Path) -> Path:
-        given = given.expanduser()
+    unknown: list[str] = []
+
+    def beside(given: Path, setting: str) -> Path:
+        try:
+            given = given.expanduser()
+        except RuntimeError:
+            unknown.append(f"{setting}: cannot find the home folder in {given}")
+            return given
         return given if given.is_absolute() else base / given
 
     found: dict[str, Lane] = {}
     for name, lane in parsed.lanes.items():
-        changes: dict[str, object] = {"holdouts": beside(lane.holdouts), "tickets": beside(lane.tickets)}
+        changes: dict[str, object] = {"holdouts": beside(lane.holdouts, f"lanes.{name}.holdouts"),
+                                   "tickets": beside(lane.tickets, f"lanes.{name}.tickets")}
         if lane.credential is not None:
-            changes["credential"] = lane.credential.model_copy(update={"file": beside(lane.credential.file)})
+            changes["credential"] = lane.credential.model_copy(update={"file": beside(lane.credential.file, f"lanes.{name}.credential.file")})
         if lane.repo.forge == "local":
-            changes["repo"] = lane.repo.model_copy(update={"name": str(beside(Path(lane.repo.name)))})
+            changes["repo"] = lane.repo.model_copy(update={"name": str(beside(Path(lane.repo.name), f"lanes.{name}.repo.name"))})
         found[name] = lane.model_copy(update=changes)
+    if unknown:
+        raise LaneError(unknown)
     return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, raw=raw)
 
 

@@ -35,3 +35,22 @@ def test_a_misshapen_graph_is_reported_with_its_name(project):
     (project / "lanes.yaml").write_text(LANES.replace("      max: iterations\n", "      max: iterations\n      colour: blue\n"))
     found = checks.problems(project / "lanes.yaml")
     assert any(p.startswith("graph default") and "colour" in p for p in found)
+
+
+def test_a_bad_manifest_is_a_problem_and_the_rest_is_still_checked(project):
+    (project / "holdouts" / "airlock.yaml").write_text("project: thing\n")
+    (project / "lanes.yaml").write_text(LANES.replace("- {stage: prepare}", "- {stage: polish}"))
+    found = checks.problems(project / "lanes.yaml")
+    assert any("airlock.yaml" in p for p in found) and any("unknown stage polish" in p for p in found)
+
+
+def test_one_ticket_that_is_not_utf8_does_not_stop_the_others(project):
+    (project / "tickets" / "T-002.md").write_bytes(b"\xff\xfe")
+    (project / "tickets" / "T-003.md").write_text("no header\n")
+    found = checks.problems(project / "lanes.yaml")
+    assert len(found) == 2 and found[0].startswith("T-002.md:") and found[1].startswith("T-003.md:")
+
+
+def test_two_tickets_with_one_id_are_a_problem(project):
+    (project / "tickets" / "T-002.md").write_text(TICKET)
+    assert checks.problems(project / "lanes.yaml") == ["T-002.md: id T-001 is also used by T-001.md"]
