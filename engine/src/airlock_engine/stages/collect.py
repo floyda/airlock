@@ -23,9 +23,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             raise Fault("worker_lost", "there is no worker sandbox to collect from")
         ctx.services.forge.push(clone, ctx.lane.repo.name, branch)
         return "new_commit", {"before": start, "after": before, "pushed": True}
+    # Only the git data comes out: the working tree may hold links out of the repo, a virtualenv's for one.
     dest = ctx.stage_dir() / "repo"
     try:
-        withheld = ctx.session.pull_repo(dest)
+        withheld = ctx.session.pull_git(dest)
     except SandboxError as exc:
         raise Fault("worker_lost", (str(exc).strip().splitlines() or ["the repo could not be copied out"])[0]) from None
     if withheld is not None:

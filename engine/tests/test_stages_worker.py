@@ -9,7 +9,7 @@ from airlock_sandbox.session import Ran
 
 from airlock_engine import gitio
 from airlock_engine.faults import Fault
-from engine_helpers import git, FakeSandboxes, commits, crashes, drive, hangs, idle, make_context, says
+from engine_helpers import git, FakeSandboxes, commits, crashes, drive, hangs, idle, links_out, make_context, says
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -149,7 +149,7 @@ def test_collect_pushes_the_new_commit_from_the_hosts_own_clone(ctx, box, projec
     assert signal == "new_commit" and output["before"] == base and output["after"] != base and output["pushed"] is True
     assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == output["after"]
     assert git(project / "origin.git", "rev-parse", "main") == base
-    assert (ctx.folder / "stage-9" / "repo" / "thing.py").is_file()
+    assert git(ctx.folder / "stage-9" / "repo", "ls-tree", "--name-only", "HEAD", "thing.py") == "thing.py"
 
 
 @pytest.mark.parametrize("act", [
@@ -249,6 +249,27 @@ def test_a_failed_build_is_what_the_next_round_is_told(ctx, box):
     box.rounds.append(idle(message="m-2"))
     drive(ctx, "implement", 2, **IMPLEMENT)
     assert "The build failed" in box.commands[1][2] and "cc: error: no input files" in box.commands[1][2]
+
+
+def test_a_commit_holding_a_link_out_of_the_repo_is_a_failed_build_the_next_round_is_told(ctx, box):
+    box.rounds.append(links_out(commit=True))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert drive(ctx, "collect", 1)[0] == "new_commit"
+    signal, output = drive(ctx, "validate", 1)
+    line = ".venv/bin/python3 is a link to a path outside the repository"
+    assert signal == "build_failed" and output["reason"] == line and box.validated == []
+    assert Path(output["build_log"]).read_text() == line + "\n"
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    assert "The build failed" in box.commands[1][2] and line in box.commands[1][2]
+
+
+def test_links_out_of_the_repo_left_in_the_worker_s_tree_do_not_stop_its_commit_being_taken(ctx, box):
+    box.rounds.append(links_out(commit=False))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "new_commit" and output["pushed"] is True
+    assert [p.name for p in (ctx.folder / f"stage-{ctx.seq}" / "repo").iterdir()] == [".git"]
 
 
 def test_a_repo_refused_as_unsafe_is_no_commit_and_the_reason_is_recorded(ctx, box, project):

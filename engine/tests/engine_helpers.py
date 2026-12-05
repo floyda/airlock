@@ -96,6 +96,20 @@ def commits(name: str, content: str = "x", **said):
     return act
 
 
+def links_out(*, commit: bool, **said):
+    """A worker round that makes a virtualenv in the repo, whose python is a link to an absolute path. It commits
+    that link, or else commits thing.py and leaves the virtualenv untracked."""
+    def act(repo: Path, command: list[str]):
+        (repo / ".venv" / "bin").mkdir(parents=True)
+        (repo / ".venv" / "bin" / "python3").symlink_to("/usr/bin/python3")
+        if not commit:
+            return commits("thing.py", **said)(repo, command)
+        _git(repo, "add", ".venv/bin/python3")
+        _git(repo, "commit", "-q", "-m", "add a virtualenv")
+        return says(**said), Ran(0, b"", b"")
+    return act
+
+
 def idle(**said):
     """A worker round that changes nothing."""
     return lambda repo, command: (says(**said), Ran(0, b"", b""))
@@ -128,12 +142,15 @@ class FakeSession:
     def redact(self, data: bytes) -> bytes:
         return data.replace(self.box.secret.encode(), b"<redacted>") if self.box.secret else data
 
-    def pull_repo(self, dest: Path):
+    def pull_git(self, dest: Path):
         if self.box.lost:
             raise SandboxError("sandbox is not ready (phase: Error)")
         if self.box.withheld:
             return self.box.withheld
-        shutil.copytree(self.repo, dest, symlinks=True)
+        dest.mkdir(parents=True)
+        store = self.repo / ".git"
+        if store.is_dir() and not store.is_symlink():
+            shutil.copytree(store, dest / ".git", symlinks=True)
         return None
 
     def state(self) -> str:

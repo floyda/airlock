@@ -16,7 +16,14 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     commit = ctx.out("collect")["after"]
     folder = ctx.stage_dir()
     out = folder / "validation"
-    gitio.export(Path(ctx.out("prepare")["clone"]), commit, "", folder / "source")
+    try:
+        gitio.export(Path(ctx.out("prepare")["clone"]), commit, "", folder / "source")
+    except gitio.Unexportable as exc:
+        # The work's own fault, so the worker is told as it is of any failed build. The line names a path in the
+        # commit and nothing else.
+        out.mkdir(parents=True)
+        (out / "build.log").write_text(f"{exc}\n")
+        return "build_failed", {"commit": commit, "build_log": str(out / "build.log"), "reason": str(exc)}
     try:
         status = ctx.services.sandboxes.validate(
             source=folder / "source", build_cmd=ctx.lane.build.command, built_dir=ctx.lane.build.built_dir,

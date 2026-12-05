@@ -1,4 +1,6 @@
+import shutil
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -192,3 +194,57 @@ def test_an_api_key_goes_to_its_own_provider(fake, tmp_path):
     assert ("provider", "airlock-model-key", "airlock-model-key.json", {"ANTHROPIC_API_KEY": "key-98765"}) in fake.log
     assert ("create", "airlock-worker", "worker.yaml", [], ["airlock-model-key"]) in fake.log
     sb.close()
+
+
+@pytest.fixture
+def here(tmp_path, monkeypatch):
+    """A sandbox that is a folder on this machine: commands run with /sandbox standing for it, through the real
+    copying code. Its repo is a git repository with one commit."""
+    root = tmp_path / "sandbox"
+
+    def local(text: str) -> str:
+        return text.replace("/sandbox", str(root)) if text.startswith("/sandbox") else text
+
+    def exec(name, argv, *, timeout=600):
+        return subprocess.run([local(arg) for arg in argv], capture_output=True, timeout=timeout)
+
+    monkeypatch.setattr(session.openshell, "exec", exec)
+    monkeypatch.setattr(session.openshell, "download", lambda name, remote, dest: shutil.copy(local(remote), dest))
+    repo = root / "repo"
+    repo.mkdir(parents=True)
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"],
+                 ["config", "user.name", "t"], ["commit", "-q", "--allow-empty", "-m", "start"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    return repo
+
+
+def test_the_git_data_comes_back_when_the_tree_holds_links_out_of_the_repo(here, tmp_path):
+    # A virtualenv's python is a link to an absolute path; a worker may make one, tracked or not.
+    (here / ".venv" / "bin").mkdir(parents=True)
+    (here / ".venv" / "bin" / "python3").symlink_to("/usr/bin/python3")
+    (here / "spec").symlink_to("/sandbox/spec")
+    sb = session.WorkerSession("sb", ExitStack(), "tok-12345")
+    assert sb.pull_git(tmp_path / "got") is None
+    assert [p.name for p in (tmp_path / "got").iterdir()] == [".git"]
+    log = subprocess.run(["git", "-C", str(tmp_path / "got"), "log", "--format=%s"], capture_output=True, text=True)
+    assert log.stdout.split() == ["start"]
+
+
+def test_git_data_holding_the_secret_is_withheld(here, tmp_path):
+    subprocess.run(["git", "-C", str(here), "commit", "-q", "--allow-empty", "-m", "tok-12345"], check=True)
+    sb = session.WorkerSession("sb", ExitStack(), "tok-12345")
+    assert sb.pull_git(tmp_path / "got") is not None
+    assert not (tmp_path / "got").exists()
+
+
+@pytest.mark.parametrize("replace", ["remove", "link", "file"])
+def test_a_repo_whose_git_is_not_a_real_folder_comes_back_with_none(here, tmp_path, replace):
+    moved = here.parent / "elsewhere"
+    (here / ".git").rename(moved)
+    if replace == "link":
+        (here / ".git").symlink_to(moved)
+    elif replace == "file":
+        (here / ".git").write_text(f"gitdir: {moved}\n")
+    sb = session.WorkerSession("sb", ExitStack(), "")
+    assert sb.pull_git(tmp_path / "got") is None
+    assert list((tmp_path / "got").iterdir()) == []

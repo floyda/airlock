@@ -11,8 +11,8 @@ def clone(project, tmp_path):
     return dest
 
 
-def work(clone, tmp_path, name="work"):
-    gitio.checkout(clone, "main", tmp_path / name, "airlock worker", "worker@example.invalid")
+def work(clone, tmp_path, name="work", branch="main"):
+    gitio.checkout(clone, branch, tmp_path / name, "airlock worker", "worker@example.invalid")
     return tmp_path / name
 
 
@@ -28,6 +28,26 @@ def test_a_checkout_has_the_identity_set_and_no_remote(clone, tmp_path):
     assert (copy / "spec" / "SPEC.md").is_file()
 
 
+def objects(repo):
+    """Every object in a repository's store, reachable or not."""
+    return set(git(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split())
+
+
+@pytest.mark.parametrize("branch", ["main", "ticket/T-001-2"])
+def test_a_checkout_holds_only_its_own_branchs_objects(clone, tmp_path, branch):
+    # Another run's branch in the host's clone, with a file of its own: a worker must not find it in .git.
+    other = work(clone, tmp_path, "other")
+    (other / "earlier.txt").write_text("an earlier run's answer\n")
+    git(other, "add", "earlier.txt")
+    git(other, "commit", "-q", "-m", "earlier")
+    gitio.set_branch(clone, "ticket/T-001-1", gitio.fetch_head(clone, other))
+    gitio.set_branch(clone, "ticket/T-001-2", gitio.rev(clone, "main"))
+    earlier = git(other, "rev-parse", "HEAD:earlier.txt")
+    copy = work(clone, tmp_path, "copy", branch)
+    assert earlier not in objects(copy)
+    assert objects(copy) == set(git(copy, "rev-list", "--objects", "--no-object-names", "--all").split())
+
+
 def test_a_tree_or_one_folder_of_it_is_exported_without_git(clone, tmp_path):
     base = gitio.rev(clone, "main")
     gitio.export(clone, base, "", tmp_path / "all")
@@ -36,6 +56,20 @@ def test_a_tree_or_one_folder_of_it_is_exported_without_git(clone, tmp_path):
     assert [p.name for p in (tmp_path / "spec").iterdir()] == ["SPEC.md"]
     with pytest.raises(gitio.GitError):
         gitio.export(clone, base, "nowhere", tmp_path / "none")
+
+
+@pytest.mark.parametrize("link, target", [(".venv/bin/python3", "/usr/bin/python3"), ("up", "../../outside")])
+def test_a_commit_with_a_link_out_of_its_tree_cannot_be_exported_and_the_link_is_named(clone, tmp_path, link, target):
+    copy = work(clone, tmp_path)
+    (copy / link).parent.mkdir(parents=True, exist_ok=True)
+    (copy / link).symlink_to(target)
+    git(copy, "add", link)
+    git(copy, "commit", "-q", "-m", "link")
+    commit = gitio.fetch_head(clone, copy)
+    with pytest.raises(gitio.Unexportable) as caught:
+        gitio.export(clone, commit, "", tmp_path / "out")
+    assert str(caught.value) == f"{link} is a link to a path outside the repository"
+    assert isinstance(caught.value, gitio.GitError)
 
 
 def test_a_new_commit_is_fetched_and_the_branch_moved_only_when_told(clone, tmp_path):

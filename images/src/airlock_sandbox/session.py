@@ -13,6 +13,9 @@ from . import guard, openshell, paths, transfer
 from .openshell import SandboxError, SandboxTimeout
 
 PID_FILE = "/tmp/airlock-run.pid"
+GIT = "/sandbox/repo/.git"
+# Says whether the repo's .git is a real folder, which is all a plain repository's can be.
+IS_FOLDER = '[ -d "$1" ] && [ ! -L "$1" ] && echo folder || echo other'
 # Claude Code needs a home folder it can write; the image's own is read-only.
 RUN = f'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && echo $$ > {PID_FILE} && exec "$@"'
 # A sandbox refuses a signal to a process group, so the command's tree is ended one process at a time.
@@ -100,12 +103,32 @@ class WorkerSession:
 
     def pull_repo(self, dest: Path) -> str | None:
         """Copy /sandbox/repo to dest. Returns why it was withheld, or None when it was delivered."""
+        return self._pull(dest, lambda stage: transfer.pull_dir(self.name, "/sandbox/repo", stage))
+
+    def pull_git(self, dest: Path) -> str | None:
+        """Copy only the repo's git data, /sandbox/repo/.git, to dest/.git: all a host needs to take a commit.
+        Returns why it was withheld, or None when it was delivered.
+
+        The working tree stays behind, with whatever links out of it the work made (a virtualenv's python is one).
+        A .git that is not a real folder brings back nothing: dest is left empty, a folder with no repository.
+        """
+        def copy(stage: Path) -> None:
+            said = openshell.exec(self.name, ["sh", "-c", IS_FOLDER, "sh", GIT], timeout=60)
+            if said.returncode != 0 or said.stdout not in (b"folder\n", b"other\n"):
+                raise SandboxError(f"checking {GIT} failed: {said.stderr.decode(errors='replace').strip()[-300:]}")
+            stage.mkdir()
+            if said.stdout == b"folder\n":
+                transfer.pull_dir(self.name, GIT, stage / ".git")
+
+        return self._pull(dest, copy)
+
+    def _pull(self, dest: Path, copy: Callable[[Path], None]) -> str | None:
         if dest.exists():
             raise ValueError(f"{dest} already exists")
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "repo"
             try:
-                transfer.pull_dir(self.name, "/sandbox/repo", stage)
+                copy(stage)
             except SandboxError as exc:
                 raise guard.without(exc, self._secret) from None
             withheld = guard.scan_repo(stage, self._secret) if self._secret else None

@@ -30,6 +30,10 @@ class GitError(RuntimeError):
     """A git command did not succeed."""
 
 
+class Unexportable(GitError):
+    """A commit whose files cannot be written out as they are: a link in it points outside the repository."""
+
+
 def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT) -> str:
     try:
         proc = subprocess.run(["git", *SAFE, *args], cwd=cwd, capture_output=True, text=True,
@@ -114,19 +118,28 @@ def fetch_head(clone: Path, source: Path, *, on_refused: Callable[[str], None] |
 
 
 def export(clone: Path, commit: str, subdir: str, dest: Path) -> None:
-    """The files of a commit, or of one folder of it, with no git data."""
+    """The files of a commit, or of one folder of it, with no git data. Unexportable when a link in it points
+    outside the repository (a virtualenv's python, say): written out, it would reach into the host."""
     tree = f"{commit}:{subdir}" if subdir else commit
     proc = subprocess.run(["git", "archive", "--format=tar", tree], cwd=clone, capture_output=True)
     if proc.returncode != 0:
         raise GitError(f"git archive failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
     dest.mkdir(parents=True)
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
-        tar.extractall(dest, filter="data")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:
+            tar.extractall(dest, filter="data")
+    except tarfile.FilterError as exc:
+        # git archive writes only files, folders and links under the tree, so what the filter refuses is a link.
+        raise Unexportable(f"{exc.tarinfo.name} is a link to a path outside the repository") from None
 
 
 def checkout(clone: Path, branch: str, dest: Path, name: str, email: str) -> None:
-    """A working copy on the branch, for a worker: the commit identity set, and no remote."""
-    git("clone", "--quiet", "--branch", branch, str(clone), str(dest))
+    """A working copy on the branch, for a worker: the commit identity set, and no remote.
+
+    It holds that branch's history and nothing else. A plain local clone would share the whole object store,
+    other runs' branches included, and removing the remote removes only their names.
+    """
+    git("clone", "--quiet", "--no-local", "--single-branch", "--branch", branch, str(clone), str(dest))
     git("remote", "remove", "origin", cwd=dest)
     git("config", "user.name", name, cwd=dest)
     git("config", "user.email", email, cwd=dest)
