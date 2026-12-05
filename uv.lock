@@ -5,6 +5,7 @@ requires-python = ">=3.14"
 [manifest]
 members = [
     "airlock",
+    "airlock-engine",
     "airlock-harness",
     "airlock-sandbox",
 ]
@@ -16,6 +17,7 @@ source = { virtual = "." }
 
 [package.dev-dependencies]
 dev = [
+    { name = "airlock-engine" },
     { name = "airlock-harness" },
     { name = "airlock-sandbox" },
     { name = "pytest" },
@@ -25,9 +27,27 @@ dev = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "airlock-engine", editable = "engine" },
     { name = "airlock-harness", editable = "harness" },
     { name = "airlock-sandbox", editable = "images" },
     { name = "pytest", specifier = ">=8" },
+]
+
+[[package]]
+name = "airlock-engine"
+version = "0.1.0"
+source = { editable = "engine" }
+dependencies = [
+    { name = "airlock-sandbox" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "airlock-sandbox", editable = "images" },
+    { name = "pydantic", specifier = ">=2.12" },
+    { name = "pyyaml", specifier = ">=6.0.2" },
 ]
 
 [[package]]
