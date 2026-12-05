@@ -68,8 +68,9 @@ def _view(config: lanes.Config, run_id: str, stop: threading.Event, after: int, 
                     return
                 time.sleep(POLL_S)
         watch.follow(ledger, run_id, control.home(config) / "runs" / run_id, _say, stop=stop.is_set, after=after)
-    except sqlite3.Error:
-        pass   # the live view is a convenience: the run goes on, and `airlock status` says where it got to
+    except sqlite3.Error as exc:
+        # The live view is a convenience: the run goes on, and `airlock watch` can show the rest.
+        _say(f"{watch.BLANK} ~ the live view stopped ({type(exc).__name__}); `airlock watch` can show the rest")
     finally:
         ledger.close()
 
@@ -106,19 +107,30 @@ def _terminate(signum: int, frame: object) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
     previous = signal.signal(signal.SIGTERM, _terminate)
     try:
-        return _main(_parser().parse_args(argv))
+        return _main(args)
     except (control.CannotStart, lanes.LaneError) as exc:
         return _fail(*exc.problems)
     except (control.Busy, tickets.TicketError) as exc:
         return _fail(str(exc))
     except sqlite3.Error as exc:
+        if args.command in ("run", "resume"):
+            return _fail(f"the ledger could not be used: {_plain(exc)}")
         return _fail(f"the ledger cannot be read ({type(exc).__name__})")
     except KeyboardInterrupt:
-        return _fail("interrupted; a run that was going can be carried on with `airlock resume`")
+        if args.command == "watch":
+            return 0   # stopping a viewer is not a failure
+        if args.command in ("run", "resume"):
+            return _fail("interrupted; carry on with `airlock resume`")
+        return _fail("interrupted")
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def _plain(exc: BaseException) -> str:
+    return watch.one_line(f"{type(exc).__name__}: {exc}", watch.LONG)
 
 
 def _main(args: argparse.Namespace) -> int:

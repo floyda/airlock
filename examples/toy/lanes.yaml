@@ -21,7 +21,7 @@ lanes:
     holdouts:   holdouts
     build:      {command: "sh build.sh", built_dir: out}
     tickets:    tickets
-    credential: {kind: api_key, file: ~/.config/airlock/anthropic-key}
+    credential: {kind: api_key, file: ~/.config/airlock/api-key}
     budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
     graph:      default
 graphs:

@@ -1,8 +1,11 @@
 from pathlib import Path
 
+import sqlite3
+import time
+
 import pytest
 
-from airlock_engine import checks, cli, control, forge
+from airlock_engine import checks, cli, control, forge, report, watch
 from airlock_engine.context import Services
 from conftest import LANES
 from helpers import FakeSandboxes, commits
@@ -155,5 +158,78 @@ def test_resume_of_an_unknown_run_is_a_message(airlock, box):
 def test_the_toys_own_lane_file_is_sound():
     toy = Path(__file__).resolve().parents[2] / "examples" / "toy"
     found = checks.problems(toy / "lanes.yaml")
-    # The credential files are the user's own and may not exist on this machine.
+    # The credential files (claude-token, api-key) are the user's own and may not exist on this machine.
     assert all("credential file not found" in problem for problem in found), found
+
+
+def _passed_run(airlock, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    airlock("run", "--lane", "toy", "--quiet")
+
+
+def _interrupt(*args, **kwargs):
+    raise KeyboardInterrupt
+
+
+def test_ctrl_c_gives_run_and_resume_the_resume_advice(airlock, box, monkeypatch):
+    monkeypatch.setattr(control, "start", _interrupt)
+    code, out, err = airlock("run", "--lane", "toy")
+    assert code == 2 and "airlock resume" in err
+    monkeypatch.setattr(control, "resume", _interrupt)
+    code, out, err = airlock("resume", "T-001-1")
+    assert code == 2 and "airlock resume" in err
+
+
+def test_ctrl_c_ends_a_watch_quietly_and_the_others_without_advice(airlock, box, monkeypatch):
+    _passed_run(airlock, box)
+    monkeypatch.setattr(watch, "follow", _interrupt)
+    assert airlock("watch")[0] == 0 and airlock("watch")[2] == ""
+    monkeypatch.setattr(report, "status_text", _interrupt)
+    monkeypatch.setattr(report, "report_text", _interrupt)
+    monkeypatch.setattr(report, "list_text", _interrupt)
+    monkeypatch.setattr(checks, "problems", _interrupt)
+    for command, args in (("status", ()), ("report", ("T-001-1",)), ("list", ()), ("check", ())):
+        code, out, err = airlock(command, *args)
+        assert code == 2 and err.strip() and "resume" not in err
+
+
+def _broken(*args, **kwargs):
+    raise sqlite3.OperationalError("disk is full")
+
+
+def test_a_ledger_that_cannot_be_written_is_not_said_to_be_unreadable(airlock, box, monkeypatch):
+    monkeypatch.setattr(control, "start", _broken)
+    code, out, err = airlock("run", "--lane", "toy")
+    assert code == 2 and "the ledger could not be used" in err and "disk is full" in err
+    monkeypatch.setattr(control, "resume", _broken)
+    assert "the ledger could not be used" in airlock("resume", "T-001-1")[2]
+    monkeypatch.setattr(report, "list_text", _broken)
+    code, out, err = airlock("list")
+    assert code == 2 and "the ledger cannot be read" in err
+
+
+def test_a_live_view_that_fails_says_so_and_the_run_goes_on(airlock, box, monkeypatch):
+    monkeypatch.setattr(watch, "follow", _broken)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    code, out, err = airlock("run", "--lane", "toy")
+    lines = out.splitlines()
+    assert code == 0 and lines[-1] == "T-001-1: passed"
+    assert any(line[8:11] == " ~ " and "live view stopped" in line and "airlock watch" in line for line in lines)
+
+
+def test_resume_quiet_prints_only_the_result(airlock, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards += [RuntimeError("killed"), MET]
+    with pytest.raises(RuntimeError):
+        airlock("run", "--lane", "toy", "--quiet")
+    assert airlock("resume", "T-001-1", "--quiet") == (0, "T-001-1: passed\n", "")
+
+
+def test_a_refused_resume_returns_promptly_with_the_live_view_on(airlock, box):
+    _passed_run(airlock, box)
+    started = time.monotonic()
+    code, out, err = airlock("resume", "T-001-1")
+    assert code == 2 and out == "" and "has ended" in err
+    assert time.monotonic() - started < 3
