@@ -1,0 +1,127 @@
+"""lanes.yaml: each project's settings and the graph it runs."""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+
+class LaneError(ValueError):
+    """The lane file cannot be used. problems holds one line for each thing wrong."""
+
+    def __init__(self, problems: list[str]) -> None:
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Repo(_Strict):
+    forge: Literal["github", "local"]
+    name: str = Field(min_length=1)   # github: owner/name; local: the path of a bare repository
+    base: str = Field(min_length=1)
+
+
+class Commit(_Strict):
+    name: str = Field(min_length=1)
+    email: str = Field(min_length=1)
+
+
+class Build(_Strict):
+    command: str = Field(min_length=1)
+    built_dir: str = Field(min_length=1)
+
+
+class Credential(_Strict):
+    kind: Literal["subscription", "api_key"]
+    file: Path   # holds the secret; never read into a log, a ledger or a prompt
+
+
+class Budgets(_Strict):
+    iterations: int = Field(ge=1)
+    ticket_usd: float = Field(gt=0)
+    stage_minutes: int = Field(ge=1)
+
+
+class Lane(_Strict):
+    repo: Repo
+    commit: Commit
+    spec: str = Field(min_length=1)   # a folder in the repo, handed to the worker
+    holdouts: Path                    # on the host only
+    build: Build
+    tickets: Path
+    credential: Credential | None = None   # none: the worker has no route to a model
+    budgets: Budgets
+    graph: str
+
+
+class _File(_Strict):
+    version: Literal[1]
+    lanes: dict[str, Lane]
+    graphs: dict[str, list]
+
+
+@dataclass(frozen=True)
+class Config:
+    path: Path
+    lanes: dict[str, Lane]
+    graphs: dict[str, list]
+    raw: dict
+
+    @property
+    def dir(self) -> Path:
+        return self.path.parent
+
+    def graph_hash(self, lane: str) -> str:
+        """Identifies the lane's settings and the graph it runs, whatever the file's layout."""
+        said = {"lane": self.raw["lanes"][lane], "graph": self.raw["graphs"].get(self.lanes[lane].graph)}
+        return "sha256:" + hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def load(path: Path) -> Config:
+    """Read a lane file. Paths in it are relative to it."""
+    try:
+        raw = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError) as exc:
+        raise LaneError([f"{path}: {exc}"]) from None
+    try:
+        parsed = _File.model_validate(raw)
+    except ValidationError as exc:
+        raise LaneError([f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]) from None
+    base = path.resolve().parent
+
+    def beside(given: Path) -> Path:
+        given = given.expanduser()
+        return given if given.is_absolute() else base / given
+
+    found: dict[str, Lane] = {}
+    for name, lane in parsed.lanes.items():
+        changes: dict[str, object] = {"holdouts": beside(lane.holdouts), "tickets": beside(lane.tickets)}
+        if lane.credential is not None:
+            changes["credential"] = lane.credential.model_copy(update={"file": beside(lane.credential.file)})
+        if lane.repo.forge == "local":
+            changes["repo"] = lane.repo.model_copy(update={"name": str(beside(Path(lane.repo.name)))})
+        found[name] = lane.model_copy(update=changes)
+    return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, raw=raw)
+
+
+def problems(config: Config) -> list[str]:
+    """What is wrong with the lanes' settings beyond their shape: paths and graph names."""
+    found: list[str] = []
+    for name, lane in config.lanes.items():
+        if lane.graph not in config.graphs:
+            found.append(f"lane {name}: there is no graph {lane.graph}")
+        if not (lane.holdouts / "airlock.yaml").is_file():
+            found.append(f"lane {name}: holdouts has no airlock.yaml at {lane.holdouts}")
+        if not lane.tickets.is_dir():
+            found.append(f"lane {name}: tickets is not a folder: {lane.tickets}")
+        if lane.credential is not None and not lane.credential.file.is_file():
+            found.append(f"lane {name}: credential file not found: {lane.credential.file}")
+    return found

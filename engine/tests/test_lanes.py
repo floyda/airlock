@@ -1,0 +1,70 @@
+from pathlib import Path
+
+import pytest
+
+from airlock_engine import lanes
+from conftest import LANES
+
+
+def test_a_lane_file_loads_with_its_paths_resolved_beside_it(project):
+    config = lanes.load(project / "lanes.yaml")
+    lane = config.lanes["toy"]
+    assert config.dir == project.resolve()
+    assert lane.holdouts == project.resolve() / "holdouts" and lane.tickets == project.resolve() / "tickets"
+    assert lane.repo.name == str(project.resolve() / "origin.git")
+    assert lane.budgets.iterations == 3 and lane.budgets.ticket_usd == 2.0 and lane.credential is None
+    assert lane.spec == "spec" and lane.graph == "default" and len(config.graphs["default"]) == 4
+
+
+def test_a_github_repo_name_and_a_home_relative_credential_are_kept_as_meant(project):
+    text = LANES.replace("{forge: local, name: origin.git, base: main}", "{forge: github, name: someone/thing, base: main}")
+    text = text.replace("    budgets:", "    credential: {kind: api_key, file: ~/.config/airlock/key}\n    budgets:")
+    (project / "lanes.yaml").write_text(text)
+    lane = lanes.load(project / "lanes.yaml").lanes["toy"]
+    assert lane.repo.name == "someone/thing"
+    assert lane.credential.kind == "api_key" and lane.credential.file == Path.home() / ".config/airlock/key"
+
+
+@pytest.mark.parametrize("old, new, says", [
+    ("version: 1", "version: 2", "version"),
+    ("iterations: 3", "iterations: 0", "lanes.toy.budgets.iterations"),
+    ("ticket_usd: 2.00", "ticket_usd: lots", "lanes.toy.budgets.ticket_usd"),
+    ("    graph:      default\n", "", "lanes.toy.graph"),
+    ("    spec:       spec\n", "    spec:       spec\n    colour:     blue\n", "lanes.toy.colour"),
+    ("forge: local", "forge: sourcehut", "lanes.toy.repo.forge"),
+])
+def test_a_bad_lane_file_is_refused_naming_the_setting(project, old, new, says):
+    assert old in LANES
+    (project / "lanes.yaml").write_text(LANES.replace(old, new))
+    with pytest.raises(lanes.LaneError) as caught:
+        lanes.load(project / "lanes.yaml")
+    assert any(says in problem for problem in caught.value.problems)
+
+
+def test_a_file_that_is_not_yaml_or_is_missing_is_refused(project):
+    (project / "lanes.yaml").write_text("lanes: [")
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "nowhere.yaml")
+
+
+def test_paths_that_do_not_exist_are_problems(project):
+    text = LANES.replace("holdouts:   holdouts", "holdouts:   nowhere").replace("graph:      default", "graph:      other")
+    text = text.replace("    budgets:", "    credential: {kind: subscription, file: no-token}\n    budgets:")
+    (project / "lanes.yaml").write_text(text)
+    found = lanes.problems(lanes.load(project / "lanes.yaml"))
+    assert len(found) == 3
+    assert any("holdouts" in p for p in found) and any("graph other" in p for p in found) and any("no-token" in p for p in found)
+    (project / "lanes.yaml").write_text(LANES)
+    assert lanes.problems(lanes.load(project / "lanes.yaml")) == []
+
+
+def test_the_hash_changes_with_the_lane_or_its_graph_and_not_with_layout(project):
+    first = lanes.load(project / "lanes.yaml").graph_hash("toy")
+    (project / "lanes.yaml").write_text(LANES.replace("max_turns: 5", "max_turns:   5"))
+    assert lanes.load(project / "lanes.yaml").graph_hash("toy") == first and first.startswith("sha256:")
+    (project / "lanes.yaml").write_text(LANES.replace("max_turns: 5", "max_turns: 6"))
+    assert lanes.load(project / "lanes.yaml").graph_hash("toy") != first
+    (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30", "stage_minutes: 31"))
+    assert lanes.load(project / "lanes.yaml").graph_hash("toy") != first
