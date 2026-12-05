@@ -61,6 +61,7 @@ class Context:
         if self.session is not None:
             try:
                 self.session.close()
-            except Exception:
-                pass  # resume and the sweep of recorded sandbox names catch one that would not close
+            except Exception as exc:
+                # Resume and the sweep of recorded sandbox names catch one that would not close. Only the type is kept.
+                self.event("session_close_failed", {"error": type(exc).__name__})
         self.session, self.session_id, self.session_cost, self.session_rounds = None, None, 0.0, 0

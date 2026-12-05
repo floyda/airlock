@@ -127,10 +127,57 @@ def test_deliver_finds_the_pull_request_it_already_opened(project, tmp_path):
 
 def test_deliver_pushes_the_ticket_branch_and_never_the_base(project, tmp_path):
     ctx = deliverable(project, tmp_path)
-    before = git(project / "origin.git", "rev-parse", "main")
+    clone = ctx.folder / "clone.git"
+    base = git(project / "origin.git", "rev-parse", "main")
+    work = git(clone, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit-tree", f"{base}^{{tree}}",
+               "-p", base, "-m", "work")
+    gitio.set_branch(clone, "ticket/T-001-1", work)
     run(ctx, "deliver")
     assert git(project / "origin.git", "branch", "--format=%(refname:short)").split() == ["main", "ticket/T-001-1"]
-    assert git(project / "origin.git", "rev-parse", "main") == before
+    assert git(project / "origin.git", "rev-parse", "main") == base
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == work != base
+
+
+def test_deliver_reads_a_worker_summary_that_is_long_or_not_text(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    Path(ctx.outputs[("implement", 2)]["summary"]).write_bytes(b"ok \xff\xfe " + b"x" * 40_000)
+    run(ctx, "deliver")
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    assert "ok" in made["body"] and len(made["body"]) < 20_000
+
+
+def test_intake_does_not_let_the_manifest_text_into_the_ledger(project):
+    (project / "holdouts" / "airlock.yaml").write_text("criteria: [AC-01\nSECRET-MARKER: : [\n")
+    ctx = make_context(project)
+    with pytest.raises(Fault) as caught:
+        run(ctx, "intake")
+    assert caught.value.kind == "holdouts_faulty" and "SECRET-MARKER" not in str(caught.value)
+    assert "SECRET-MARKER" not in json.dumps([e.body for e in ctx.ledger.events(ctx.run_id)])
+
+
+def test_filter_passes_on_only_a_hash_shaped_holdouts_hash(project, tmp_path):
+    ctx = make_context(project)
+    run(ctx, "intake")
+    scored(ctx, tmp_path, {"AC-01": "met", "AC-02": "met"})
+    card = Path(ctx.outputs[("validate", 1)]["scorecard"])
+    data = json.loads(card.read_text())
+    data["holdouts_hash"] = "expected 11.70 for SCN-secret"
+    card.write_text(json.dumps(data))
+    assert run(ctx, "filter", iteration=1)[1]["holdouts_hash"] is None
+
+
+def test_a_session_that_will_not_close_is_recorded_by_type_only(project):
+    ctx = make_context(project)
+
+    class Stuck:
+        def close(self):
+            raise RuntimeError("token sk-secret")
+
+    ctx.session = Stuck()
+    ctx.drop_session()
+    assert ctx.session is None
+    (event,) = [e for e in ctx.ledger.events(ctx.run_id) if e.kind == "session_close_failed"]
+    assert event.body == {"error": "RuntimeError"}
 
 
 def test_deliver_refuses_a_branch_that_is_the_base(project, tmp_path):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from .. import crossing
@@ -29,5 +30,6 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     else:
         signal = "passed" if all(each["verdict"] == "met" for each in listed) else "not_passed"
     held = card.get("holdouts_hash")
-    return signal, {"verdicts": listed, "holdouts_hash": held if isinstance(held, str) else None,
+    shaped = isinstance(held, str) and re.fullmatch(r"sha256:[0-9a-f]+", held) is not None
+    return signal, {"verdicts": listed, "holdouts_hash": held if shaped else None,
                     "untestable": untestable}

@@ -9,6 +9,8 @@ from ..graph import StageNode
 from ..summary import Summary, clock, summarise
 from ..tickets import Ticket
 
+MAX_SUMMARY_BYTES = 16_000
+
 
 def body(ticket: Ticket, run_id: str, verdicts: list[dict], summary: Summary, said: str) -> str:
     rows = "".join(f"| {each['id']} | {each['verdict']} |\n" for each in verdicts)
@@ -20,6 +22,15 @@ def body(ticket: Ticket, run_id: str, verdicts: list[dict], summary: Summary, sa
     return "\n\n".join(parts) + "\n"
 
 
+def _read(path: Path) -> str:
+    """The start of the worker's summary, as text, whatever bytes it holds."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(MAX_SUMMARY_BYTES).decode(errors="replace")
+    except OSError:
+        return ""
+
+
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     ticket, prepared = ctx.ticket(), ctx.out("prepare")
     repo, branch = ctx.lane.repo, prepared["branch"]
@@ -27,7 +38,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         raise Fault("misconfigured", "the ticket's branch is the base branch")
     last = max(iteration for stage, iteration in ctx.outputs if stage == "filter")
     kept = ctx.outputs.get(("implement", last), {}).get("summary")
-    said = Path(kept).read_text() if kept and Path(kept).is_file() else ""
+    said = _read(Path(kept)) if kept else ""
     text = body(ticket, ctx.run_id, ctx.outputs[("filter", last)]["verdicts"],
                 summarise(ctx.ledger.events(ctx.run_id)), said)
     ctx.services.forge.push(Path(prepared["clone"]), repo.name, branch)
