@@ -81,3 +81,29 @@ def test_names_is_empty_when_there_are_none(fake_openshell):
 def test_the_state_note_is_public(fake_openshell):
     fake_openshell("""echo '{"phase": "Error", "exit_code": 143, "conditions": []}'\n""")
     assert openshell.state_note("sb") == "phase Error, exit code 143"
+
+
+def test_a_child_holding_stderr_does_not_delay_the_timeout(fake_openshell):
+    fake_openshell("echo started; sleep 25 >/dev/null &\nexec sleep 30\n")
+    seen: list[bytes] = []
+    started = time.monotonic()
+    with pytest.raises(SandboxTimeout):
+        openshell.stream("sb", ["x"], on_line=seen.append, timeout=1)
+    assert seen == [b"started\n"] and time.monotonic() - started < 10
+
+
+def test_a_child_holding_stdout_does_not_delay_the_timeout(fake_openshell):
+    fake_openshell("echo started; sleep 25 2>/dev/null &\nexec sleep 30\n")
+    seen: list[bytes] = []
+    started = time.monotonic()
+    with pytest.raises(SandboxTimeout):
+        openshell.stream("sb", ["x"], on_line=seen.append, timeout=1)
+    assert seen == [b"started\n"] and time.monotonic() - started < 10
+
+
+def test_a_child_holding_stdout_does_not_delay_the_exit_status(fake_openshell):
+    fake_openshell("echo one; echo two; sleep 25 2>/dev/null &\nexit 0\n")
+    seen: list[bytes] = []
+    started = time.monotonic()
+    result = openshell.stream("sb", ["x"], on_line=seen.append)
+    assert result.returncode == 0 and seen == [b"one\n", b"two\n"] and time.monotonic() - started < 10

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,8 @@ import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+
+_PIPE_GRACE = 2  # seconds to wait for a pipe to end after openshell has exited
 
 
 class SandboxError(RuntimeError):
@@ -202,13 +205,41 @@ def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], time
             expired.set()
             proc.kill()
 
+    # A descendant of openshell may hold a pipe open after openshell is gone, so the readers are
+    # daemon threads that close their own pipe at EOF, and nothing here waits for EOF past the grace.
+    lines: queue.Queue[bytes | None] = queue.Queue()
     errors: list[bytes] = []
-    reader = threading.Thread(target=lambda: errors.append(proc.stderr.read()), daemon=True)
+
+    def read_lines() -> None:
+        with proc.stdout:
+            for line in proc.stdout:
+                lines.put(line)
+        lines.put(None)
+
+    def read_errors() -> None:
+        with proc.stderr:
+            while chunk := proc.stderr.read1(65536):
+                errors.append(chunk)
+
+    readers = [threading.Thread(target=read_lines, daemon=True), threading.Thread(target=read_errors, daemon=True)]
     timer = threading.Timer(timeout, expire)
-    reader.start()
+    for each in readers:
+        each.start()
     timer.start()
+    exited_at: float | None = None
     try:
-        for line in proc.stdout:
+        while not expired.is_set():
+            try:
+                line = lines.get(timeout=0.1)
+            except queue.Empty:
+                if proc.poll() is None:
+                    continue
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at > _PIPE_GRACE:
+                    break
+                continue
+            if line is None:
+                break
             on_line(line)
         proc.wait()
     finally:
@@ -216,9 +247,7 @@ def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], time
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-        reader.join(5)
-        proc.stdout.close()
-        proc.stderr.close()
+    readers[1].join(_PIPE_GRACE)
     if expired.is_set():
         raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s", b"", b"".join(errors))
     return subprocess.CompletedProcess(args, proc.returncode, b"", b"".join(errors))
