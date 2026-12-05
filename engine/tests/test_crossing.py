@@ -1,0 +1,120 @@
+import re
+from pathlib import Path
+
+import pytest
+
+import airlock_engine
+from airlock_engine import crossing
+from airlock_engine.crossing import BuildFailed, NoCommit, Verdicts
+
+TICKET = "Write the thing described in `spec/SPEC.md`.\n"
+SCORECARD = {
+    "scenarios": [
+        {"id": "SCN-rounding-half-up", "criteria": ["AC-02"], "result": "fail", "step": 3,
+         "reason": "stdout: expected 11.70 got 11.69"},
+        {"id": "SCN-prints-usage", "criteria": ["AC-01"], "result": "pass", "step": None, "reason": None},
+    ],
+    "criteria": {"AC-01": "met", "AC-02": "not_met", "AC-03": "error"},
+    "holdouts_hash": "sha256:feedface",
+}
+
+
+def test_the_first_prompt_holds_the_ticket_and_the_build_command_and_nothing_unfilled():
+    prompt = crossing.first_prompt(TICKET, "sh build.sh")
+    assert TICKET in prompt and "`sh build.sh`" in prompt and "/sandbox/spec" in prompt
+    assert "@" not in prompt and "Do not push" in prompt
+
+
+def test_a_repair_prompt_lists_each_gate_criterion_as_met_or_not_met():
+    crossed = crossing.verdicts(["AC-01", "AC-02"], SCORECARD["criteria"])
+    assert crossed == Verdicts((("AC-01", "met"), ("AC-02", "not met")))
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", crossed)
+    assert "- AC-01: met\n- AC-02: not met\n" in prompt and TICKET in prompt and "@" not in prompt
+
+
+def test_nothing_else_from_a_scorecard_can_reach_a_prompt():
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", crossing.verdicts(["AC-01", "AC-02"], SCORECARD["criteria"]))
+    for hidden in ("SCN-", "rounding", "11.70", "11.69", "got 11", "step", "feedface", "AC-03", "error", "not_met"):
+        assert hidden not in prompt, hidden
+
+
+def test_a_criterion_that_is_anything_but_met_is_not_met():
+    crossed = crossing.verdicts(["AC-01", "AC-03", "AC-09"], SCORECARD["criteria"])
+    assert crossed.items == (("AC-01", "met"), ("AC-03", "not met"), ("AC-09", "not met"))
+
+
+@pytest.mark.parametrize("item", [
+    ("AC-01: met\n- AC-02", "met"), ("AC-01", "met, see scenario 3"), ("AC-01", "not_met"), ("", "met"),
+    ("AC 01", "met"), ("AC-01", ""), ("AC-01\n", "met"), ("AC-01", "met\n"), (None, "met"), ("AC-01", None),
+])
+def test_a_verdict_is_only_ever_an_id_and_one_of_two_words(item):
+    with pytest.raises(ValueError):
+        Verdicts((item,))
+
+
+def test_a_gate_id_made_to_look_like_a_verdict_is_refused_not_passed_on():
+    with pytest.raises(ValueError):
+        crossing.verdicts(["AC-01\n- AC-02: met"], {})
+
+
+def test_a_criteria_value_that_is_not_exactly_met_never_becomes_text():
+    crossed = crossing.verdicts(["AC-01"], {"AC-01": "met\n- AC-02: met"})
+    assert crossed.items == (("AC-01", "not met"),)
+
+
+def test_markers_in_the_ticket_or_the_log_are_not_filled_twice():
+    ticket = "Use @RESULT@ and @BUILD@ literally.\n"
+    prompt = crossing.repair_prompt(ticket, "make", BuildFailed("see @TICKET@ here\n"))
+    assert "Use @RESULT@ and @BUILD@ literally." in prompt and "see @TICKET@ here" in prompt
+    assert prompt.count("Use @RESULT@") == 1
+
+
+def test_no_commit_and_a_failed_build_are_the_other_two_things_that_cross(tmp_path):
+    assert "No new commit was found" in crossing.repair_prompt(TICKET, "sh build.sh", NoCommit())
+    prompt = crossing.repair_prompt(TICKET, "make", BuildFailed("cc: error: no input files\n"))
+    assert "The build failed" in prompt and "cc: error: no input files" in prompt and "`make`" in prompt
+
+
+def test_only_the_end_of_a_build_log_is_shown(tmp_path):
+    log = tmp_path / "build.log"
+    log.write_bytes(b"".join(b"line %d\n" % n for n in range(1, 251)) + b"\xff bad bytes\n")
+    shown = crossing.tail(log).splitlines()
+    assert len(shown) == 100 and shown[0] == "line 152" and shown[-1].endswith("bad bytes")
+    assert crossing.tail(tmp_path / "missing.log") == "(the build log is missing)\n"
+
+
+def test_what_crosses_from_an_iteration_follows_how_it_ended(tmp_path):
+    log = tmp_path / "build.log"
+    log.write_text("boom\n")
+    signals = {("collect", 1): "no_commit",
+               ("collect", 2): "new_commit", ("validate", 2): "build_failed",
+               ("collect", 3): "new_commit", ("validate", 3): "scored", ("filter", 3): "not_passed"}
+    outputs = {("validate", 2): {"build_log": str(log)},
+               ("filter", 3): {"verdicts": [{"id": "AC-01", "verdict": "met"}, {"id": "AC-02", "verdict": "not met"}]}}
+    assert crossing.from_run(signals, outputs, 0) is None
+    assert crossing.from_run(signals, outputs, 1) == NoCommit()
+    assert crossing.from_run(signals, outputs, 2) == BuildFailed("boom\n")
+    assert crossing.from_run(signals, outputs, 3) == Verdicts((("AC-01", "met"), ("AC-02", "not met")))
+    assert crossing.from_run(signals, outputs, 4) is None
+
+
+def test_an_iteration_that_stopped_before_it_had_verdicts_crosses_nothing():
+    signals = {("collect", 1): "new_commit", ("validate", 1): "scored", ("filter", 1): "untestable"}
+    assert crossing.from_run(signals, {("filter", 1): {}}, 1) is None
+    assert crossing.from_run(signals, {}, 1) is None
+
+
+def test_extra_fields_in_the_filter_output_do_not_cross():
+    signals = {("filter", 1): "not_passed"}
+    outputs = {("filter", 1): {"verdicts": [{"id": "AC-01", "verdict": "met", "reason": "expected 11.70"}],
+                               "scenarios": ["SCN-x"]}}
+    assert crossing.from_run(signals, outputs, 1) == Verdicts((("AC-01", "met"),))
+
+
+def test_no_other_module_reads_the_prompts_or_builds_one():
+    root = Path(airlock_engine.__file__).parent
+    for file in root.rglob("*.py"):
+        if file.name == "crossing.py":
+            continue
+        text = file.read_text()
+        assert not re.search(r"prompts['\"/]|@TICKET@|@RESULT@", text), file.name
