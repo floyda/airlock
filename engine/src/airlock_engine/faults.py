@@ -1,0 +1,34 @@
+"""Faults: something other than the work failing. Each kind has one fixed response."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+class Fault(Exception):
+    """Raised by a stage that could not do its job because something outside the work failed."""
+
+    def __init__(self, kind: str, detail: str = "") -> None:
+        super().__init__(f"{kind}: {detail}" if detail else kind)
+        self.kind = kind
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class Response:
+    action: str      # retry the stage | fresh_worker: restart the iteration with a new worker | stop | fail
+    limit: int = 0   # how many times, for retry and fresh_worker
+
+
+RESPONSES: dict[str, Response] = {
+    # The two share one count: at most two fresh-worker restarts in a run.
+    "worker_lost": Response("fresh_worker", 2),      # the worker sandbox was lost, or was ended from inside
+    "worker_crashed": Response("fresh_worker", 2),   # Claude Code ended without a result, or its output was unreadable
+    "sandbox_failed": Response("retry", 2),          # a sandbox failed to start or was lost, or validation ran past its limit
+    "forge_unreachable": Response("stop"),           # the forge adapter has already retried the failed call
+    "login_rejected": Response("stop"),              # never retried automatically
+    "usage_limit": Response("stop"),
+    "holdouts_faulty": Response("stop"),             # a fault in the hidden tests, not in the work
+    "secret_in_repo": Response("stop"),              # the credential was found in a repo copied out of a worker
+    "misconfigured": Response("stop"),               # the lane names something that is not there
+    "budget_spent": Response("fail"),
+}

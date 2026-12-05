@@ -1,0 +1,163 @@
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from airlock_engine import forge, gitio
+from airlock_engine.faults import RESPONSES, Fault
+from conftest import git
+
+
+@pytest.fixture
+def slept():
+    return []
+
+
+@pytest.fixture
+def local(slept):
+    return forge.Local(sleep=slept.append)
+
+
+def commit_on(clone: Path, tmp_path: Path, branch: str, name: str = "work") -> str:
+    """A new commit on top of main, set as the branch in the clone."""
+    gitio.checkout(clone, "main", tmp_path / name, "w", "w@example.invalid")
+    (tmp_path / name / f"{name}.txt").write_text(name)
+    git(tmp_path / name, "add", ".")
+    git(tmp_path / name, "commit", "-q", "-m", name)
+    commit = gitio.fetch_head(clone, tmp_path / name)
+    gitio.set_branch(clone, branch, commit)
+    return commit
+
+
+def test_every_fault_kind_has_one_fixed_response():
+    assert {kind: (r.action, r.limit) for kind, r in RESPONSES.items()} == {
+        "worker_lost": ("fresh_worker", 2), "worker_crashed": ("fresh_worker", 2), "sandbox_failed": ("retry", 2),
+        "forge_unreachable": ("stop", 0), "login_rejected": ("stop", 0), "usage_limit": ("stop", 0),
+        "holdouts_faulty": ("stop", 0), "secret_in_repo": ("stop", 0), "misconfigured": ("stop", 0),
+        "budget_spent": ("fail", 0),
+    }
+    fault = Fault("usage_limit", "resets at noon")
+    assert (fault.kind, fault.detail, str(fault)) == ("usage_limit", "resets at noon", "usage_limit: resets at noon")
+
+
+def test_a_clone_is_bare_and_reports_the_base_commit(local, project, tmp_path):
+    origin = str(project / "origin.git")
+    base = local.clone(origin, "main", tmp_path / "clone.git")
+    assert base == git(project / "origin.git", "rev-parse", "main")
+    assert git(tmp_path / "clone.git", "rev-parse", "--is-bare-repository") == "true"
+    (tmp_path / "clone.git" / "stale").write_text("x")
+    local.clone(origin, "main", tmp_path / "clone.git")
+    assert not (tmp_path / "clone.git" / "stale").exists()
+
+
+def test_a_base_branch_that_is_not_there_is_a_misconfiguration(local, project, tmp_path):
+    with pytest.raises(Fault) as caught:
+        local.clone(str(project / "origin.git"), "develop", tmp_path / "clone.git")
+    assert caught.value.kind == "misconfigured"
+
+
+def test_a_push_sends_only_the_ticket_branch_and_may_be_repeated(local, project, tmp_path):
+    origin = project / "origin.git"
+    main_before = git(origin, "rev-parse", "main")
+    local.clone(str(origin), "main", tmp_path / "clone.git")
+    commit = commit_on(tmp_path / "clone.git", tmp_path, "ticket/T-001-1")
+    local.push(tmp_path / "clone.git", str(origin), "ticket/T-001-1")
+    local.push(tmp_path / "clone.git", str(origin), "ticket/T-001-1")
+    assert git(origin, "rev-parse", "ticket/T-001-1") == commit and git(origin, "rev-parse", "main") == main_before
+
+
+def test_a_push_never_rewrites_what_is_already_there(local, slept, project, tmp_path):
+    origin = project / "origin.git"
+    local.clone(str(origin), "main", tmp_path / "clone.git")
+    first = commit_on(tmp_path / "clone.git", tmp_path, "ticket/T-001-1", "one")
+    local.push(tmp_path / "clone.git", str(origin), "ticket/T-001-1")
+    commit_on(tmp_path / "clone.git", tmp_path, "ticket/T-001-1", "two")   # a sibling of the first, not a child
+    with pytest.raises(Fault) as caught:
+        local.push(tmp_path / "clone.git", str(origin), "ticket/T-001-1")
+    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
+    assert git(origin, "rev-parse", "ticket/T-001-1") == first
+
+
+def test_an_unreachable_forge_is_retried_three_times_then_stops(local, slept, tmp_path):
+    with pytest.raises(Fault) as caught:
+        local.clone(str(tmp_path / "nowhere.git"), "main", tmp_path / "clone.git")
+    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
+
+
+def test_a_forge_that_comes_back_is_not_a_fault(slept, project, tmp_path, monkeypatch):
+    real, failures = gitio.git, [1, 1]
+
+    def flaky(*args, cwd=None):
+        if "clone" in args and failures:
+            failures.pop()
+            raise gitio.GitError("git clone failed: could not resolve host")
+        return real(*args, cwd=cwd)
+
+    monkeypatch.setattr(forge.gitio, "git", flaky)
+    forge.Local(sleep=slept.append).clone(str(project / "origin.git"), "main", tmp_path / "clone.git")
+    assert slept == [30, 120]
+
+
+def test_a_local_pull_request_is_opened_once_and_then_found(local, project):
+    origin = str(project / "origin.git")
+    first = local.pull_request(origin, "ticket/T-001-1", "main", "T-001: Write the thing", "body")
+    again = local.pull_request(origin, "ticket/T-001-1", "main", "T-001: Write the thing", "body two")
+    assert first == {"number": 1, "url": f"{origin}#1", "opened": True}
+    assert again == {"number": 1, "url": f"{origin}#1", "opened": False}
+    other = local.pull_request(origin, "ticket/T-002-1", "main", "T-002: Other", "body")
+    assert other["number"] == 2
+    kept = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    assert [(pr["branch"], pr["base"], pr["title"], pr["body"]) for pr in kept] == [
+        ("ticket/T-001-1", "main", "T-001: Write the thing", "body"), ("ticket/T-002-1", "main", "T-002: Other", "body")]
+
+
+@pytest.fixture
+def fake_gh(tmp_path, monkeypatch):
+    """Puts a shell script named `gh` first on PATH. It appends its arguments to gh.log."""
+    def install(script: str) -> Path:
+        path = tmp_path / "bin" / "gh"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/sh\necho \"$@\" >> {tmp_path / 'gh.log'}\n" + script)
+        path.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{path.parent}{os.pathsep}{os.environ['PATH']}")
+        return tmp_path / "gh.log"
+    return install
+
+
+def test_github_finds_the_open_pull_request_for_a_branch(fake_gh, slept):
+    log = fake_gh("""case "$1 $2" in "pr list") echo '[{"number": 7, "url": "https://github.com/o/r/pull/7"}]';; esac\n""")
+    found = forge.GitHub(sleep=slept.append).pull_request("o/r", "ticket/T-001-1", "main", "T-001: x", "body")
+    assert found == {"number": 7, "url": "https://github.com/o/r/pull/7", "opened": False}
+    assert log.read_text().splitlines() == ["pr list --repo o/r --head ticket/T-001-1 --state open --json number,url"]
+
+
+def test_github_opens_a_pull_request_when_there_is_none(fake_gh, slept, tmp_path):
+    log = fake_gh("""case "$1 $2" in
+  "pr list") echo '[]';;
+  "pr create") while [ $# -gt 0 ]; do [ "$1" = --body-file ] && cp "$2" """ + str(tmp_path / "body.txt") + """; shift; done
+               echo 'https://github.com/o/r/pull/12';;
+esac\n""")
+    made = forge.GitHub(sleep=slept.append).pull_request("o/r", "ticket/T-001-1", "main", "T-001: x", "the body\n")
+    assert made == {"number": 12, "url": "https://github.com/o/r/pull/12", "opened": True}
+    assert (tmp_path / "body.txt").read_text() == "the body\n"
+    create = log.read_text().splitlines()[1]
+    assert create.startswith("pr create --repo o/r --head ticket/T-001-1 --base main --title T-001: x --body-file ")
+
+
+def test_github_tells_a_rejected_login_from_an_unreachable_forge_by_asking(fake_gh, slept):
+    fake_gh("""case "$1 $2" in "auth status") exit 1;; *) exit 1;; esac\n""")
+    with pytest.raises(Fault) as caught:
+        forge.GitHub(sleep=slept.append).pull_request("o/r", "b", "main", "t", "body")
+    assert caught.value.kind == "login_rejected" and slept == []
+    fake_gh("""case "$1 $2" in "auth status") exit 0;; *) exit 1;; esac\n""")
+    with pytest.raises(Fault) as caught:
+        forge.GitHub(sleep=slept.append).pull_request("o/r", "b", "main", "t", "body")
+    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
+
+
+def test_github_uses_https_and_the_hosts_gh_login_for_git():
+    hub = forge.GitHub()
+    assert hub._url("o/r") == "https://github.com/o/r.git"
+    assert hub._git_options() == ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+    assert isinstance(forge.for_repo("github"), forge.GitHub) and isinstance(forge.for_repo("local"), forge.Local)
