@@ -1,0 +1,94 @@
+import json
+
+from airlock_engine import worker
+
+SID = "aa4d6655-d2b6-47e7-89bf-abb4d2ffe848"
+
+
+def line(obj: dict) -> bytes:
+    return json.dumps(obj).encode() + b"\n"
+
+
+def assistant(message_id: str, block: dict, *, read=11382, write=5682, error=None) -> bytes:
+    obj = {"type": "assistant", "session_id": SID, "message": {
+        "id": message_id, "model": "claude-sonnet-5-5", "content": [block],
+        "usage": {"input_tokens": 2, "cache_creation_input_tokens": write, "cache_read_input_tokens": read,
+                  "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": write},
+                  "output_tokens": 16}}}
+    if error:
+        obj["error"] = error
+    return line(obj)
+
+
+TOOL = {"type": "tool_use", "name": "Bash", "input": {"command": "date"}}
+TEXT = {"type": "text", "text": "Done."}
+INIT = line({"type": "system", "subtype": "init", "session_id": SID, "model": "claude-sonnet-5-5"})
+RESULT = line({"type": "result", "subtype": "success", "is_error": False, "api_error_status": None, "session_id": SID,
+               "num_turns": 6, "total_cost_usd": 0.0369, "result": "Done.", "usage": {"output_tokens": 530}})
+
+
+def read(tmp_path, lines):
+    calls: list[dict] = []
+    reader = worker.Reader(tmp_path / "trajectory.jsonl", calls.append)
+    for each in lines:
+        reader.feed(each)
+    reader.close()
+    return reader, calls
+
+
+def test_the_command_line_for_a_first_run_and_a_resumed_one():
+    assert worker.command("do it", model="m-1", max_turns=7) == [
+        "claude", "-p", "do it", "--output-format", "stream-json", "--verbose",
+        "--dangerously-skip-permissions", "--max-turns", "7", "--model", "m-1"]
+    resumed = worker.command("again", program=["python3", "w.py"], resume=SID)
+    assert resumed[:4] == ["python3", "w.py", "-p", "again"] and resumed[-2:] == ["--resume", SID]
+    assert "--model" not in resumed and resumed[resumed.index("--max-turns") + 1] == "60"
+
+
+def test_a_model_call_printed_as_several_lines_is_counted_once(tmp_path):
+    lines = [INIT, assistant("msg_1", TOOL), assistant("msg_1", TOOL), assistant("msg_1", TOOL),
+             line({"type": "user", "session_id": SID, "message": {"role": "user", "content": []}}),
+             assistant("msg_2", TEXT, read=17064, write=297), RESULT]
+    reader, calls = read(tmp_path, lines)
+    assert reader.calls == 2 and reader.tool_calls == 3 and reader.session_id == SID
+    assert calls == [
+        {"session": SID, "message": "msg_1", "model": "claude-sonnet-5-5", "input": 2, "cache_read": 11382,
+         "cache_write": 5682, "cache_write_1h": 5682},
+        {"session": SID, "message": "msg_2", "model": "claude-sonnet-5-5", "input": 2, "cache_read": 17064,
+         "cache_write": 297, "cache_write_1h": 297},
+    ]
+    assert reader.result["num_turns"] == 6 and reader.result["total_cost_usd"] == 0.0369
+
+
+def test_every_line_is_kept_in_the_trajectory_as_it_arrives(tmp_path):
+    calls: list[dict] = []
+    reader = worker.Reader(tmp_path / "trajectory.jsonl", calls.append)
+    reader.feed(INIT)
+    assert (tmp_path / "trajectory.jsonl").read_bytes() == INIT   # on disk before the next line comes
+    reader.feed(b"warning: not json\n")
+    reader.feed(b'{"type": "result", "cut off')
+    reader.close()
+    assert (tmp_path / "trajectory.jsonl").read_bytes() == INIT + b"warning: not json\n" + b'{"type": "result", "cut off\n'
+    assert reader.unreadable == 2 and reader.result is None and reader.session_id == SID
+
+
+def test_lines_of_the_wrong_shape_do_not_stop_the_reading(tmp_path):
+    lines = [b"[1, 2]\n", b'"text"\n', line({"type": "assistant"}), line({"type": "assistant", "message": {"id": 7}}),
+             line({"type": "assistant", "message": {"id": "m", "content": "x", "usage": None}}), RESULT]
+    reader, calls = read(tmp_path, lines)
+    assert reader.unreadable == 2 and reader.calls == 1 and reader.result is not None
+    assert calls[0]["input"] == 0 and calls[0]["model"] is None
+
+
+def test_a_rejected_login_and_a_usage_limit_are_told_from_fields_not_text(tmp_path):
+    assert read(tmp_path / "a", [INIT, RESULT])[0].fault() is None
+    assert read(tmp_path / "b", [assistant("m", TEXT, error="authentication_failed")])[0].fault() == "login_rejected"
+    assert read(tmp_path / "c", [assistant("m", TEXT, error="billing_error")])[0].fault() == "login_rejected"
+    assert read(tmp_path / "d", [assistant("m", TEXT, error="rate_limit")])[0].fault() == "usage_limit"
+    refused = line({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 401,
+                    "result": "authentication_failed looks like text and is not read"})
+    assert read(tmp_path / "e", [refused])[0].fault() == "login_rejected"
+    limited = line({"type": "result", "is_error": True, "api_error_status": 429})
+    assert read(tmp_path / "f", [limited])[0].fault() == "usage_limit"
+    worded = line({"type": "result", "is_error": True, "api_error_status": None, "result": "401 rate_limit"})
+    assert read(tmp_path / "g", [worded])[0].fault() is None
