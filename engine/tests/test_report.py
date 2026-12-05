@@ -1,0 +1,131 @@
+from airlock_engine import control, lanes, report
+from airlock_engine.ledger import Event, Ledger, Run
+from test_summary import EVENTS, at
+
+RUN = Run("T-001-1", "T-001", "toy", "sha256:abc", at(0))
+STARTED = Event(1, at(0), "run_started", {"ticket": "T-001", "lane": "toy", "graph_hash": "sha256:abc", "resumed": False,
+                                          "budgets": {"iterations": 4, "ticket_usd": 2.0, "stage_minutes": 30}})
+LOG = [STARTED] + EVENTS[1:]
+
+
+def test_the_report_has_a_row_for_every_stage_and_marks_the_cold_one(tmp_path):
+    said = tmp_path / "summary.md"
+    said.write_text("Fixed the rounding.\nThe spec does not say what happens at zero.\n")
+    log = [e if e.seq != 12 else Event(12, e.at, e.kind, {**e.body, "output": {**e.body["output"], "summary": str(said)}}) for e in LOG]
+    text = report.report_text(RUN, log)
+    lines = text.splitlines()
+    assert lines[0] == "T-001-1  toy  passed"
+    assert lines[1].split() == ["time", "signal", "turns", "in", "out", "cache", "r", "cache", "w", "cost"]
+    assert lines[2] == "iteration 1"
+    assert lines[3].split() == ["implement", "(fresh)", "1", "min", "02", "s", "done", "9", "4", "530", "5,000", "5,300", "$0.10"]
+    assert lines[4].split() == ["collect", "3", "s", "new_commit"]
+    assert lines[5] == "    fault: forge_unreachable: push: no route; stop"
+    assert lines[6] == "iteration 2"
+    assert lines[7].split() == ["implement", "(resumed)", "20", "s", "done", "5", "4", "161", "6,200", "6,050", "$0.14",
+                                "cold", "after", "8", "min", "40", "s"]
+    assert lines[8].split() == ["total", "9", "min", "22", "s", "14", "$0.24"]
+    assert "Cache written with a one-hour life." in text
+    assert "Worker's closing summary (iteration 2):\nFixed the rounding.\nThe spec does not say what happens at zero." in text
+
+
+def test_a_stage_that_never_finished_and_a_stage_after_the_loop_are_shown(tmp_path):
+    log = LOG[:12] + [Event(13, at(9, 30), "stage_started", {"stage": "deliver", "iteration": 0})]
+    lines = report.report_text(RUN, log, running=True).splitlines()
+    assert lines[0] == "T-001-1  toy  running"
+    assert lines[lines.index("then") + 1].split() == ["deliver", "-", "did", "not", "finish"]
+    assert report.report_text(RUN, log).splitlines()[0] == "T-001-1  toy  interrupted"
+
+
+def test_status_says_where_a_run_is_and_what_it_has_cost():
+    text = report.status_text(RUN, LOG[:11], running=True)
+    assert text.splitlines() == ["T-001-1  toy  running", "stage: implement (resumed), iteration 2 of 4",
+                                 "time: 9 min 10 s   cost so far: $0.10   model calls: 4   tokens in: 22,558"]
+
+
+def test_status_of_a_stopped_run_says_what_it_needs():
+    log = LOG[:8] + [Event(9, at(2), "graph_result", {"result": "stopped", "reason": "forge_unreachable: push: no route",
+                                                      "stopped_at": None}), Event(10, at(2), "run_closed", {})]
+    lines = report.status_text(RUN, log, running=False).splitlines()
+    assert lines[0] == "T-001-1  toy  stopped"
+    assert lines[-1] == "needs a person: forge_unreachable: push: no route. Then: airlock resume T-001-1"
+
+
+def test_status_of_an_interrupted_run_says_how_to_carry_on():
+    lines = report.status_text(RUN, LOG[:11], running=False).splitlines()
+    assert lines[0] == "T-001-1  toy  interrupted" and lines[-1] == "no runner is working on it. To carry on: airlock resume T-001-1"
+
+
+def test_status_of_a_finished_run():
+    lines = report.status_text(RUN, LOG, running=False).splitlines()
+    assert lines == ["T-001-1  toy  passed", "time: 9 min 22 s   cost: $0.24   iterations: 2"]
+    failed = LOG[:12] + [Event(13, at(9, 21), "graph_result", {"result": "failed", "reason": "attempts_exhausted", "stopped_at": None})]
+    assert report.status_text(RUN, failed, running=False).splitlines()[-1] == "failed: attempts_exhausted"
+
+
+def test_list_shows_each_tickets_latest_run(project):
+    config = lanes.load(project / "lanes.yaml")
+    assert report.list_text(config, None) == "toy\n  T-001  Write the thing  none\n"
+    (project / "tickets" / "T-002.md").write_text("---\nid: T-002\ntitle: Another\ngate: [AC-01]\n---\nbody\n")
+    (project / "tickets" / "T-003.md").write_text("broken\n")
+    ledger = Ledger(control.home(config) / "ledger.db")
+    first, second = ledger.new_run("T-001", "toy", "h"), ledger.new_run("T-001", "toy", "h")
+    ledger.add(first, "graph_result", {"result": "failed", "reason": "attempts_exhausted"})
+    ledger.add(second, "stage_started", {"stage": "implement", "iteration": 1})
+    assert report.list_text(config, ledger) == (
+        "toy\n  T-001  Write the thing  interrupted (T-001-2)\n  T-002  Another  none\n"
+        "  T-003.md  cannot be read: needs a header between two lines of ---\n")
+    with control.locked(control.home(config) / "runs" / second):
+        assert "T-001  Write the thing  running (T-001-2)" in report.list_text(config, ledger)
+
+
+def test_reading_writes_nothing(project):
+    config = lanes.load(project / "lanes.yaml")
+    ledger = Ledger(control.home(config) / "ledger.db")
+    run = ledger.new_run("T-001", "toy", "h")
+    for event in LOG:
+        ledger.add(run, event.kind, event.body)
+    before = (len(ledger.events(run)), len(ledger.runs()))
+    reader = Ledger(control.home(config) / "ledger.db", readonly=True)
+    report.report_text(reader.run(run), reader.events(run))
+    report.status_text(reader.run(run), reader.events(run), running=False)
+    report.list_text(config, reader)
+    assert (len(ledger.events(run)), len(ledger.runs())) == before
+
+
+def test_a_fault_that_belongs_to_no_stage_is_shown():
+    log = LOG[:1] + [Event(2, at(0), "fault", {"stage": "implement", "iteration": 1, "kind": "budget_exhausted",
+                                               "detail": "$2.00 spent", "response": "stop"}),
+                     Event(3, at(1), "graph_result", {"result": "stopped", "reason": "budget_exhausted"})]
+    lines = report.report_text(RUN, log).splitlines()
+    assert "fault (no stage was running): budget_exhausted: $2.00 spent; stop" in lines
+
+
+def test_a_resume_a_restart_and_sandboxes_left_behind_are_told():
+    again = Event(15, at(10), "run_started", {"ticket": "T-001", "lane": "toy", "resumed": True})
+    restarted = Event(16, at(10), "iteration_restarted", {"iteration": 2, "reason": "session_lost"})
+    closed = Event(17, at(11), "run_closed", {"sandboxes_deleted": ["a"], "sandboxes_left": ["box-1", "box-2"],
+                                              "list_failed": "OSError", "record_failed": "ValueError"})
+    log = LOG[:13] + [again, restarted, closed]
+    lines = report.report_text(RUN, log).splitlines()
+    assert "The run was resumed 1 time." in lines
+    assert "Iteration 2 was restarted: session_lost." in lines
+    assert "Sandboxes left behind: box-1, box-2" in lines
+    assert "The sandboxes could not be listed (OSError); others may be left behind." in lines
+    assert "The run's recorded sandboxes could not be read (ValueError)." in lines
+    assert "Sandboxes left behind: box-1, box-2" in report.status_text(RUN, log, running=False).splitlines()
+
+
+def test_text_from_outside_is_one_plain_capped_line(project, tmp_path):
+    evil = "bad\x1b[31m\nsecond line‮" + "x" * 500
+    log = LOG[:12] + [Event(13, at(9, 21), "fault", {"stage": "deliver", "iteration": 0, "kind": "k", "detail": evil, "response": "stop"}),
+                      Event(14, at(9, 22), "graph_result", {"result": "stopped", "reason": evil})]
+    said = tmp_path / "s.md"
+    said.write_text("fine\n\x1b]0;title\x07 gone\n" + "y" * 500 + "\n")
+    log[-3] = Event(12, at(9, 20), "stage_finished", {"stage": "implement", "iteration": 2, "signal": "done", "duration_s": 1.0,
+                                                      "output": {"summary": str(said)}})
+    for text in (report.report_text(RUN, log), report.status_text(RUN, log, running=False)):
+        assert "\x1b" not in text and "\x07" not in text and "‮" not in text and "second line" not in text
+        assert max(len(line) for line in text.splitlines()) <= 220
+    config = lanes.load(project / "lanes.yaml")
+    (project / "tickets" / "T-002.md").write_text("---\nid: T-002\ntitle: \"Hi\\x1b[0m there\"\ngate: [AC-01]\n---\nb\n")
+    assert "\x1b" not in report.list_text(config, None)

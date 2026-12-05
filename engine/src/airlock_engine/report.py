@@ -1,0 +1,162 @@
+"""What a person is shown about a run. Everything here is read from the ledger and the files it points to; nothing is written.
+
+Text that did not come from the engine (a fault's detail, a refusal's reason, a ticket's title, what a worker wrote) is
+printed as plain lines cut to a length, as `watch` does it.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import control, lanes, tickets
+from .ledger import Event, Ledger, Run
+from .summary import StageRow, Summary, clock, summarise
+from .watch import LONG, one_line
+
+HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'cost':>9}"
+MAX_SUMMARY = 20_000    # the most of a worker's closing summary that is read
+MAX_SUMMARY_LINES = 60  # the most lines of it that are shown
+
+
+def state(summary: Summary, running: bool) -> str:
+    return summary.result or ("running" if running else "interrupted")
+
+
+def _budgets(events: list[Event]) -> dict:
+    starts = [event.body.get("budgets") or {} for event in events if event.kind == "run_started"]
+    return starts[-1] if starts else {}
+
+
+def _label(row: StageRow) -> str:
+    stage = one_line(row.stage, 24)
+    return f"{stage} ({one_line(row.mode, 12)})" if row.mode else stage
+
+
+def _names(value: object) -> str:
+    items = value if isinstance(value, list) else [value]
+    return ", ".join(one_line(item, 80) for item in items[:20]) + (f" and {len(items) - 20} more" if len(items) > 20 else "")
+
+
+def _left(events: list[Event]) -> list[str]:
+    """What the run's close said was left behind."""
+    lines: list[str] = []
+    for event in events:
+        if event.kind != "run_closed":
+            continue
+        if event.body.get("sandboxes_left"):
+            lines.append(f"Sandboxes left behind: {_names(event.body['sandboxes_left'])}")
+        if event.body.get("list_failed"):
+            lines.append(f"The sandboxes could not be listed ({one_line(event.body['list_failed'], 40)}); others may be left behind.")
+        if event.body.get("record_failed"):
+            lines.append(f"The run's recorded sandboxes could not be read ({one_line(event.body['record_failed'], 40)}).")
+    return lines
+
+
+def status_text(run: Run, events: list[Event], *, running: bool) -> str:
+    summary = summarise(events)
+    now = state(summary, running)
+    lines = [f"{run.run_id}  {run.lane}  {now}"]
+    if now in ("passed", "failed"):
+        lines.append(f"time: {clock(summary.duration_s)}   cost: ${summary.cost_usd:.2f}   iterations: {summary.iterations}")
+        if now == "failed":
+            lines.append(f"failed: {one_line(summary.reason, LONG)}")
+        return "\n".join(lines + _left(events)) + "\n"
+    if summary.rows:
+        row = summary.rows[-1]
+        where = f"stage: {_label(row)}"
+        if row.iteration:
+            where += f", iteration {row.iteration} of {one_line(_budgets(events).get('iterations', '?'), 12)}"
+        lines.append(where)
+    calls = sum(row.calls for row in summary.rows)
+    tokens = sum(row.input + row.cache_read + row.cache_write for row in summary.rows)
+    lines.append(f"time: {clock(summary.duration_s)}   cost so far: ${summary.cost_usd:.2f}   model calls: {calls}"
+                 f"   tokens in: {tokens:,}")
+    lines += _left(events)
+    if now == "stopped":
+        lines.append(f"needs a person: {one_line(summary.reason, LONG)}. Then: airlock resume {run.run_id}")
+    elif now == "interrupted":
+        lines.append(f"no runner is working on it. To carry on: airlock resume {run.run_id}")
+    return "\n".join(lines) + "\n"
+
+
+def _row(row: StageRow) -> str:
+    if row.signal is None:
+        return f"  {_label(row):<26}{'-':>12}  did not finish"
+    text = f"  {_label(row):<26}{clock(row.duration_s or 0):>12}  {one_line(row.signal, 12):<12}"
+    if row.calls or row.turns is not None:
+        text += (f"{row.turns if row.turns is not None else '-':>6}{row.input:>10,}{row.output:>10,}"
+                 f"{row.cache_read:>12,}{row.cache_write:>12,}{f'${row.cost_usd:.2f}':>9}")
+        if row.cold:
+            text += "   cold" + (f" after {clock(row.gap_s)}" if row.gap_s is not None else "")
+    return text.rstrip()
+
+
+def _closing(row: StageRow) -> list[str]:
+    """What the worker wrote at the end of an iteration, line by line and each line plain and capped."""
+    try:
+        with open(row.summary, "rb") as file:
+            said = file.read(MAX_SUMMARY).decode("utf-8", errors="replace")
+    except (OSError, TypeError):
+        return []
+    lines = [one_line(line, LONG) for line in said.rstrip().splitlines()]
+    shown = lines[:MAX_SUMMARY_LINES]
+    return ["", f"Worker's closing summary (iteration {row.iteration}):", *shown,
+            *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
+
+
+def report_text(run: Run, events: list[Event], *, running: bool = False) -> str:
+    """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold."""
+    summary = summarise(events)
+    lines = [f"{run.run_id}  {run.lane}  {state(summary, running)}", HEAD]
+    lines += [f"fault (no stage was running): {one_line(fault, LONG)}" for fault in summary.faults]
+    previous = 0
+    for row in summary.rows:
+        if row.iteration != previous:
+            lines.append(f"iteration {row.iteration}" if row.iteration else "then")
+            previous = row.iteration
+        lines.append(_row(row))
+        lines += [f"    fault: {one_line(fault, LONG)}" for fault in row.faults]
+    turns = sum(row.turns or 0 for row in summary.rows)
+    lines.append(f"{'total':<28}{clock(summary.duration_s):>12}  {'':<12}{turns:>6}{'':>44}{f'${summary.cost_usd:.2f}':>9}")
+    resumes = sum(1 for event in events if event.kind == "run_started" and event.body.get("resumed"))
+    notes = [f"The run was resumed {resumes} time{'s' if resumes != 1 else ''}."] if resumes else []
+    notes += [f"Iteration {one_line(event.body.get('iteration'), 12)} was restarted: {one_line(event.body.get('reason'), LONG)}."
+              for event in events if event.kind == "iteration_restarted"]
+    notes += _left(events)
+    if notes:
+        lines += ["", *notes]
+    written = sum(row.cache_write for row in summary.rows)
+    long_lived = sum(row.cache_write_1h for row in summary.rows)
+    if written:
+        life = "a one-hour" if long_lived == written else "a five-minute" if long_lived == 0 else "a mixed"
+        lines += ["", f"Cache written with {life} life."]
+    lines += ["", "Costs are Claude Code's own figures at API prices. A subscription is not billed per run."]
+    kept = [row for row in summary.rows if row.summary]
+    for row in reversed(kept):
+        if closing := _closing(row):
+            lines += closing
+            break
+    return "\n".join(lines) + "\n"
+
+
+def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
+    """One line for each ticket in each lane: its id, title, and the state of its latest run."""
+    runs = ledger.runs() if ledger is not None else []
+    lines: list[str] = []
+    for name, lane in config.lanes.items():
+        lines.append(name)
+        for file in tickets.load_all(lane.tickets):
+            try:
+                ticket = tickets.load(file)
+            except tickets.TicketError as exc:
+                lines.append(f"  {one_line(file.name, 64)}  cannot be read: {one_line(exc, LONG)}")
+                continue
+            mine = [run for run in runs if run.ticket == ticket.id and run.lane == name]
+            title = one_line(ticket.title, 80)
+            if not mine:
+                lines.append(f"  {ticket.id}  {title}  none")
+                continue
+            latest = mine[-1]
+            running = control.is_locked(control.home(config) / "runs" / latest.run_id)
+            now = state(summarise(ledger.events(latest.run_id)), running)
+            lines.append(f"  {ticket.id}  {title}  {now} ({latest.run_id})")
+    return "\n".join(lines) + "\n"

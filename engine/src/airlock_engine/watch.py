@@ -53,7 +53,7 @@ def _short(text: str, limit: int = 80) -> str:
     return first if len(first) <= limit else first[:limit - 3] + "..."
 
 
-def _text(value: object, limit: int = 80) -> str:
+def one_line(value: object, limit: int = 80) -> str:
     """Text from the ledger, as one plain capped line."""
     return _short(str(value), limit)
 
@@ -86,22 +86,22 @@ def action_line(obj: dict, zone: tzinfo | None = None) -> str | None:
 
 
 def _where(body: dict) -> str:
-    stage = _text(body.get("stage"))
-    return f"iteration {_text(body['iteration'], 12)}  {stage}" if body.get("iteration") else stage
+    stage = one_line(body.get("stage"))
+    return f"iteration {one_line(body['iteration'], 12)}  {stage}" if body.get("iteration") else stage
 
 
 def _finished(body: dict) -> str:
     output = body.get("output") or {}
-    text = f"{_where(body)}  {_text(body.get('signal'))}  {clock(body.get('duration_s') or 0)}"
+    text = f"{_where(body)}  {one_line(body.get('signal'))}  {clock(body.get('duration_s') or 0)}"
     if output.get("turns") is not None:
-        text += f"  {_text(output['turns'], 12)} turns  ${body.get('cost_usd') or 0:.2f}"
+        text += f"  {one_line(output['turns'], 12)} turns  ${body.get('cost_usd') or 0:.2f}"
     if body.get("stage") == "collect" and output.get("pushed"):
-        text += f"  {_text(output.get('after'))[:7]}"
+        text += f"  {one_line(output.get('after'))[:7]}"
     if "verdicts" in output:
         met = sum(1 for each in output["verdicts"] if each.get("verdict") == "met")
         text += f"  {met} of {len(output['verdicts'])} met"
     if output.get("url"):
-        text += f"  {_text(output['url'], LONG)}"
+        text += f"  {one_line(output['url'], LONG)}"
     return text
 
 
@@ -109,22 +109,22 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
     """The line for a ledger event. None for one that is not shown."""
     body, at = event.body, _time(event.at, zone)
     if event.kind == "run_started":
-        return f"{at}  run {'resumed' if body.get('resumed') else 'started'}: ticket {_text(body.get('ticket'))}, lane {_text(body.get('lane'))}"
+        return f"{at}  run {'resumed' if body.get('resumed') else 'started'}: ticket {one_line(body.get('ticket'))}, lane {one_line(body.get('lane'))}"
     if event.kind == "stage_started":
-        mode = f" ({_text(body['mode'])})" if body.get("mode") else ""
+        mode = f" ({one_line(body['mode'])})" if body.get("mode") else ""
         return f"{at}  {_where(body)}{mode}  started"
     if event.kind == "sandbox_started":
-        return f"{at}    sandbox {_text(body.get('name'))} ({_text(body.get('role'))})"
+        return f"{at}    sandbox {one_line(body.get('name'))} ({one_line(body.get('role'))})"
     if event.kind == "stage_finished":
         return f"{at}  {_finished(body)}"
     if event.kind == "fault":
-        return f"{at}    fault in {_text(body.get('stage'))}: {_text(body.get('kind'))}: {_text(body.get('detail'), LONG)}; {_text(body.get('response'))}"
+        return f"{at}    fault in {one_line(body.get('stage'))}: {one_line(body.get('kind'))}: {one_line(body.get('detail'), LONG)}; {one_line(body.get('response'))}"
     if event.kind == "repo_refused":
-        return f"{at}    repo refused: {_text(body.get('reason'), LONG)}"
+        return f"{at}    repo refused: {one_line(body.get('reason'), LONG)}"
     if event.kind == "session_close_failed":
-        return f"{at}    worker sandbox did not close cleanly ({_text(body.get('error'))})"
+        return f"{at}    worker sandbox did not close cleanly ({one_line(body.get('error'))})"
     if event.kind == "graph_result":
-        return f"{at}  result: {_text(body.get('result'))}" + (f": {_text(body['reason'], LONG)}" if body.get("reason") else "")
+        return f"{at}  result: {one_line(body.get('result'))}" + (f": {one_line(body['reason'], LONG)}" if body.get("reason") else "")
     return None
 
 
@@ -209,7 +209,7 @@ class Follower:
         unread = max(size - self._offset, 0) + len(self._partial)
         if not unread:
             return []
-        return [f"{BLANK} ~ {_text(self._trajectory.name)}: {unread} bytes not read, its remaining actions are not shown"]
+        return [f"{BLANK} ~ {one_line(self._trajectory.name)}: {unread} bytes not read, its remaining actions are not shown"]
 
     def _prime(self) -> None:
         """A viewer started past the run's close has no new event to tell it the run is over: look at the latest."""
