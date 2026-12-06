@@ -29,6 +29,8 @@ Under `images/policies/validator.yaml`:
 
 The policy has to name three paths beyond the obvious folders. Without `/dev/null` (read-write), git stops with "could not open '/dev/null' for reading and writing" and Python cannot open it. Without `/proc` (read-only), Python cannot read `/proc/self/status`. `/dev/urandom` is listed read-only for the same reason.
 
+Under `images/policies/worker.yaml` the read-only list names `/opt/python` and not `/opt`. In a worker sandbox `/opt/airlock` (the harness source and its virtualenv) can then be neither listed nor read, and `airlock-harness` does not run; `python3`, which lives under `/opt/python`, does. With `/opt` taken off the list altogether Python stops working.
+
 ## Exit statuses
 
 `openshell sandbox exec -n NAME --no-tty -- sh -c 'exit 7'` exits with status 7 on the host. The launcher relies on this.

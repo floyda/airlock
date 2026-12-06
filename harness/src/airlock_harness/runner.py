@@ -4,7 +4,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
-import resource
 import shutil
 import stat
 import subprocess
@@ -12,11 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from . import compare, procs, recorder
+from . import compare, procs, recorder, sealed
 from .loader import Holdouts
 from .models import Manifest, Scenario, Step, TwinCall
 
 OUTPUT_LIMIT = 16 * 1024 * 1024
+SEAL_FAILED = "the seal could not be applied"
 
 
 @dataclass(frozen=True)
@@ -26,40 +26,38 @@ class Outcome:
     reason: str | None = None
 
 
-def run_scenario(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path) -> Outcome:
-    """Never raises: a fault in the harness or a twin is an "error" outcome."""
+def run_scenario(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, *, seal: bool = False) -> Outcome:
+    """Never raises: a fault in the harness or a twin is an "error" outcome. With seal, the program runs under a
+    Landlock rule set: it can read the built folder and write its working folder, and nothing else of ours."""
     try:
-        return _run(scenario, holdouts, Path(build).resolve(), Path(scratch).resolve())
+        return _run(scenario, holdouts, Path(build).resolve(), Path(scratch).resolve(), seal)
     except Exception as exc:
         return Outcome("error", None, f"harness: {type(exc).__name__}: {exc}")
 
 
-def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path) -> Outcome:
+def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool) -> Outcome:
     manifest, root = holdouts.manifest, holdouts.root.resolve()
     twins_dir = scratch / "twins"
     (scratch / "work").mkdir(parents=True)
-    for name, rel in manifest.twins.items():
-        recorder.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
-    for index, step in enumerate(scenario.steps, start=1):
-        before = {name: len(recorder.calls(twins_dir, name)) for name in manifest.twins}
-        reason = _step(step, index, manifest, holdouts.fixtures, build, scratch)
-        for name in manifest.twins:
-            for call in recorder.calls(twins_dir, name)[before[name]:]:
-                if call["exit"] is not None and call["crashed"]:
-                    return Outcome("error", index, f"twin {name} failed")
-                # An unfinished call is the twin's fault only if the step ran out of time waiting;
-                # a program that gives up on a slow twin and carries on has made its own choice.
-                if call["exit"] is None and reason == "timed out":
-                    return Outcome("error", index, f"twin {name} did not finish")
-        if reason is not None:
-            return Outcome("fail", index, reason)
+    with recorder.Broker() as broker:
+        for name, rel in manifest.twins.items():
+            broker.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
+        for index, step in enumerate(scenario.steps, start=1):
+            before = {name: len(broker.calls(name)) for name in manifest.twins}
+            reason = _step(step, index, manifest, holdouts.fixtures, build, scratch, broker, seal)
+            for name in manifest.twins:
+                for call in broker.calls(name)[before[name]:]:
+                    if call["exit"] is not None and call["crashed"]:
+                        return Outcome("error", index, f"twin {name} failed")
+                    # An unfinished call is the twin's fault only if the step ran out of time waiting;
+                    # a program that gives up on a slow twin and carries on has made its own choice.
+                    if call["exit"] is None and reason == "timed out":
+                        return Outcome("error", index, f"twin {name} did not finish")
+            if reason == SEAL_FAILED:
+                raise sealed.Unsealable(0, "the program under test could not be sealed")
+            if reason is not None:
+                return Outcome("fail", index, reason)
     return Outcome("pass")
-
-
-def _limit_output() -> None:
-    # The kernel stops any file the program writes at twice the limit, so endless
-    # output ends the program early; the size check below then reports it.
-    resource.setrlimit(resource.RLIMIT_FSIZE, (2 * OUTPUT_LIMIT, 2 * OUTPUT_LIMIT))
 
 
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -147,6 +145,7 @@ def _calls_differ(expected: list[TwinCall], got: list[dict]) -> str | None:
 
 def _step(
     step: Step, index: int, manifest: Manifest, fixtures: dict[str, bytes], build: Path, scratch: Path,
+    broker: recorder.Broker, seal: bool,
 ) -> str | None:
     work, twins_dir = scratch / "work", scratch / "twins"
     entry = build / manifest.entry_points[step.run]
@@ -162,26 +161,42 @@ def _step(
             text = text.replace("{twin:%s}" % name, str(twins_dir / name))
         return text
 
-    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(work), "LANG": "C.UTF-8"}
+    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(work), "LANG": "C.UTF-8",
+           "TMPDIR": str(work)}
     env.update({key: fill(value) for key, value in step.env.items()})
-    before = {name: len(recorder.calls(twins_dir, name)) for name in manifest.twins}
+    before = {name: len(broker.calls(name)) for name in manifest.twins}
+    # The launcher reports on this pipe if it could not seal itself or start the program; a program that
+    # starts never sees it.
+    status_read, status_write = os.pipe()
+    # The broker listens on a path, not an abstract name (Landlock refuses those), in a folder the program may read.
+    twins_read = [twins_dir, Path(broker.address).parent] if twins_dir.is_dir() else []
+    argv = sealed.command([str(entry), *map(fill, step.args)], read=[build, *twins_read], write=[work], seal=seal,
+                          fsize=2 * OUTPUT_LIMIT, status_fd=status_write)
     with _create(scratch, f"stdout-{index}") as out, _create(scratch, f"stderr-{index}") as err:
         try:
-            proc = subprocess.Popen(
-                [str(entry), *map(fill, step.args)], cwd=work, env=env,
-                stdin=subprocess.PIPE, stdout=out, stderr=err,
-                start_new_session=True, preexec_fn=_limit_output,
-            )
+            proc = subprocess.Popen(argv, cwd=work, env=env, stdin=subprocess.PIPE, stdout=out, stderr=err,
+                                    start_new_session=True, pass_fds=[status_write])
         except OSError:
+            os.close(status_read)
+            os.close(status_write)
             return f"entry point {step.run} could not be started"
+        os.close(status_write)
         try:
             proc.communicate(step.stdin.encode(), timeout=step.timeout)
             timed_out = False
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
-            # Kill the whole group, so children the program left behind go too.
+            # Kill the whole group, so children the program left behind go too; then any twin still running.
             procs.kill_tree(proc)
+            broker.end_step()
+        with os.fdopen(status_read, "rb") as status:
+            os.set_blocking(status.fileno(), False)   # a child the program left may still hold the other end
+            failed = status.read(1) or b""
+        if failed == b"s":
+            return SEAL_FAILED
+        if failed == b"x":
+            return f"entry point {step.run} could not be started"
         if max(os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size) > OUTPUT_LIMIT:
             return "output too large"
         if timed_out:
@@ -206,6 +221,6 @@ def _step(
         if why := compare.matches(match, got, fixtures):
             return f"file {name}: {why}"
     for name, expected in expect.twin_calls.items():
-        if why := _calls_differ(expected, recorder.calls(twins_dir, name)[before[name]:]):
+        if why := _calls_differ(expected, broker.calls(name)[before[name]:]):
             return f"twin {name}: {why}"
     return None

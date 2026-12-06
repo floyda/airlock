@@ -108,3 +108,18 @@ def test_a_worker_idle_past_the_limit_is_neither_stale_nor_killed_by_its_next_co
         ran = sb.run(["sh", "-c", "sleep 12; echo finished"], timeout=120)
         assert sb.stale() is False
     assert ran.exit_code == 0 and ran.stdout == b"finished\n"
+
+
+def test_a_worker_cannot_see_the_harness_and_python_still_runs(project):
+    repo, spec = project
+    with session.open_worker(repo=repo, spec=spec) as sb:
+        ran = sb.run(["sh", "-c",
+                      "ls /opt/airlock >/dev/null 2>&1; echo list=$?; "
+                      "cat /opt/airlock/src/harness/pyproject.toml >/dev/null 2>&1; echo read=$?; "
+                      "cat /opt/airlock/venv/bin/airlock-harness >/dev/null 2>&1; echo venv=$?; "
+                      "airlock-harness --version >/dev/null 2>&1; echo run=$?; "
+                      "python3 -c 'import json, sqlite3, ssl; print(\"python ok\")'; git --version | cut -c1-11"])
+    lines = ran.stdout.decode().split("\n")
+    assert lines[:4] != ["list=0", "read=0", "venv=0", "run=0"]
+    assert all(not line.endswith("=0") for line in lines[:4]), lines
+    assert lines[4:6] == ["python ok", "git version"]

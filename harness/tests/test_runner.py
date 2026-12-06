@@ -127,7 +127,7 @@ def test_an_entry_point_that_cannot_be_started_fails(run, project):
 
 
 def test_a_harness_fault_is_an_error(run, monkeypatch):
-    monkeypatch.setattr(runner.recorder, "install", lambda *a: 1 / 0)
+    monkeypatch.setattr(runner.recorder.Broker, "install", lambda *a: 1 / 0)
     outcome, _ = run()
     assert outcome.result == "error" and outcome.reason.startswith("harness: ZeroDivisionError")
 
@@ -193,20 +193,70 @@ def test_a_fifo_where_the_next_step_output_goes_does_not_block(run, shell):
 
 
 def test_a_twin_that_hangs_past_the_step_time_limit_is_an_error(run):
-    outcome, _ = run(steps=[step(args=["hang"], timeout=1)])
+    outcome, _ = run(steps=[step(args=["hang"], timeout=3)])
     assert outcome == runner.Outcome("error", 1, "twin names did not finish")
 
 
 def test_a_twin_call_the_program_gave_up_on_is_not_an_error(run, shell):
     # A program may stop waiting for a slow twin and kill it; that is the program's choice, and the call still counts.
-    give_up = sh('"$NAMES_CMD" hang </dev/null & sleep 1; kill -9 $!; echo ok', env={"NAMES_CMD": "{twin:names}"},
+    give_up = sh('"$NAMES_CMD" hang </dev/null & sleep 3; kill -9 $!; echo ok', env={"NAMES_CMD": "{twin:names}"},
                  expect={"stdout": {"exact": "ok\n"}, "twin_calls": {"names": [{"args": ["hang"]}]}})
     outcome, _ = run(steps=[give_up])
     assert outcome == runner.Outcome("pass")
 
 
 def test_a_call_given_up_on_earlier_is_not_blamed_for_a_later_time_limit(run, shell):
-    give_up = sh('"$NAMES_CMD" hang </dev/null & sleep 1; kill -9 $!; echo ok', env={"NAMES_CMD": "{twin:names}"},
+    give_up = sh('"$NAMES_CMD" hang </dev/null & sleep 3; kill -9 $!; echo ok', env={"NAMES_CMD": "{twin:names}"},
                  expect={"stdout": {"exact": "ok\n"}})
     outcome, _ = run(steps=[give_up, sh("sleep 5", timeout=1, expect={"exit": 0})])
     assert outcome == runner.Outcome("fail", 2, "timed out")
+
+
+def test_a_step_gets_a_temporary_folder_it_can_write(run, project, write_exec):
+    write_exec(project.build / "bin" / "greet", '#!/bin/sh\ntouch "$TMPDIR/x" && printf \'{"hello": "World"}\\n\'\n')
+    outcome, scratch = run()
+    assert outcome == runner.Outcome("pass") and (scratch / "work" / "x").exists()
+
+
+def test_asking_for_a_seal_this_kernel_cannot_give_is_an_error_and_never_an_unsealed_run(run, project):
+    from airlock_harness import sealed
+    if sealed.available():
+        pytest.skip("this machine has Landlock")
+    hold = project.load()
+    outcome = runner.run_scenario(project.scenario(), hold, project.build, project.build.parent / "scratch-sealed", seal=True)
+    assert outcome.result == "error" and "seal" in outcome.reason
+
+
+def test_a_program_that_kills_its_twin_is_an_error_never_a_pass(run, shell):
+    # Landlock does not stop a sealed program signalling (check 1). The twin is the harness's child, as `greet` is;
+    # the pattern's [s] keeps pgrep off this shell.
+    kill = sh('"$NAMES_CMD" hang </dev/null & sleep 3; harness=$(ps -o ppid= -p $PPID); '
+              'kill -9 -- -$(pgrep -P $harness -f "twins/name[s] hang"); wait; echo ok',
+              env={"NAMES_CMD": "{twin:names}"}, expect={"stdout": {"exact": "ok\n"}})
+    outcome, _ = run(steps=[kill])
+    assert outcome == runner.Outcome("error", 1, "twin names failed")
+
+
+def test_the_brokers_socket_is_a_path_in_a_folder_the_sealed_program_may_read(run, monkeypatch):
+    # Landlock refuses a sealed program its parent's abstract sockets (check 1), so the broker listens on a path.
+    import ast
+    from pathlib import Path
+    seen = []
+    command = runner.sealed.command
+    monkeypatch.setattr(runner.sealed, "command", lambda program, **kw: seen.append(kw) or command(program, **kw))
+    outcome, scratch = run()
+    config = ast.literal_eval((scratch / "twins" / ".names.py").read_text().splitlines()[0].removeprefix("CONFIG = "))
+    assert outcome == runner.Outcome("pass") and seen
+    assert any(Path(config["address"]).is_relative_to(folder) for folder in seen[0]["read"])
+
+
+def test_a_twin_does_not_write_through_a_link_the_program_planted(run, project, write_exec, tmp_path):
+    """Twins run unsealed. A twin that writes a relative path must not follow a link the program left for it."""
+    target = tmp_path / "outside"
+    target.write_text("untouched\n")
+    write_exec(project.holdouts / "twins" / "names", "#!/bin/sh\necho called >> log\necho World\n")
+    write_exec(project.build / "bin" / "greet", '#!/bin/sh\nln -s "$TARGET" log\nname=$("$NAMES_CMD" "$1")\n'
+                                                'printf \'{"hello": "%s"}\\n\' "$name"\n')
+    outcome, _ = run(steps=[step(env={"NAMES_CMD": "{twin:names}", "TARGET": str(target)},
+                                 expect={"exit": 0, "stdout": {"json": {"hello": "World"}}})])
+    assert outcome == runner.Outcome("pass") and target.read_text() == "untouched\n"

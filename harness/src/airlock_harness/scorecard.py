@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, generators, runner
+from . import __version__, generators, runner, sealed
 from .loader import Holdouts
 from .models import ScenarioResult, Scorecard
 
@@ -36,7 +36,11 @@ def roll_up(criteria: list[str], results: list[ScenarioResult]) -> dict[str, str
     return status
 
 
-def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int) -> Scorecard:
+def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, seal: bool | None = None) -> Scorecard:
+    """seal: None seals the program under test when the kernel can; True insists, and raises Unsealable when it cannot."""
+    if seal and not sealed.available():
+        raise sealed.Unsealable(0, "cannot seal the program under test: Landlock is not available")
+    seal = sealed.available() if seal is None else seal
     started = datetime.now(timezone.utc)
     clock = time.monotonic()
     before = holdouts_hash(holdouts.root)
@@ -46,7 +50,7 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int) -
     with tempfile.TemporaryDirectory(prefix="airlock-") as tmp:
         for number, scenario in enumerate(scenarios):
             began = time.monotonic()
-            outcome = runner.run_scenario(scenario, holdouts, build, Path(tmp) / f"{number:05d}")
+            outcome = runner.run_scenario(scenario, holdouts, build, Path(tmp) / f"{number:05d}", seal=seal)
             results.append(ScenarioResult(
                 id=scenario.id, criteria=scenario.criteria, result=outcome.result,
                 step=outcome.step, reason=outcome.reason, duration_s=round(time.monotonic() - began, 3),
