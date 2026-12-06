@@ -49,6 +49,7 @@ def state_dir() -> Path:
 class Store:
     def __init__(self, folder: Path, *, clock: Callable[[], float] = time.time) -> None:
         folder.mkdir(parents=True, exist_ok=True)
+        self.folder = folder
         self._config = folder / "meter.json"
         self._clock = clock
         self._lock = threading.Lock()   # the service answers from many threads

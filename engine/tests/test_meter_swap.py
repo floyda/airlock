@@ -1,0 +1,253 @@
+"""The order and the decisions of swapping the installed meter for a test's own and back, with fakes for
+launchctl, the meter, the ports and the gateway. Nothing here touches the machine."""
+import plistlib
+from pathlib import Path
+
+import pytest
+
+from airlock_engine.meter import install
+import meter_swap
+
+
+class Box:
+    """The machine as the fakes see it: who serves the meter's ports, whether the login service is loaded."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.real = tmp_path / "real-books"
+        self.temp = tmp_path / "temp"
+        self.temp.mkdir()
+        self.serving: str | None = "installed"     # installed, a test meter's folder, or nobody
+        self.loaded = True
+        self.gateway_up = True
+        self.bootout_frees = True
+        self.comes_back = True                     # the installed meter answers once started
+        self.log: list[str] = []
+        self.said: list[str] = []
+        self.leftovers: dict[int, str] = {}        # pid -> folder, of test meters left by an earlier session
+        self.pid_files: list[Path] = []
+        (tmp_path / "agents").mkdir()
+        config = tmp_path / "gateway.toml"
+        config.write_text("[openshell]\n\n" + install.BLOCK)
+        self.machine = install.Machine(gateway_config=config, agents=tmp_path / "agents", run=self.run)
+        self.machine.job.write_bytes(plistlib.dumps({"ProgramArguments": ["python", "-m", "airlock_engine.cli", "meter",
+                                                                          "serve", "--state", str(self.real)]}))
+
+    def run(self, argv: list[str]) -> int:
+        verb = argv[1]
+        self.log.append(f"launchctl {verb}")
+        if verb == "bootout":
+            self.loaded = False
+            if self.bootout_frees and self.serving == "installed":
+                self.serving = None
+        elif verb == "bootstrap":
+            if self.loaded:
+                return 5
+            self.loaded = True
+            self._start()
+        elif verb == "kickstart":
+            self._start()
+        elif verb == "print":
+            return 0 if self.loaded else 113
+        return 0
+
+    def _start(self) -> None:
+        if self.serving is None and self.comes_back:
+            self.serving = "installed"
+
+    def status(self) -> dict | None:
+        if self.serving is None:
+            return None
+        return {"state": str(self.real) if self.serving == "installed" else self.serving}
+
+    def stop_pid(self, pid: int) -> bool:
+        self.log.append(f"stop {pid}")
+        folder = self.leftovers.pop(pid, None)
+        if folder is not None and self.serving == folder:
+            self.serving = None
+        return folder is not None
+
+    def launch(self, state: Path) -> "Own":
+        self.log.append("test meter started")
+        return Own(self, state)
+
+    def world(self) -> meter_swap.World:
+        return meter_swap.World(
+            machine=self.machine, real=self.real, pid_files=lambda: self.pid_files, status=self.status,
+            ports_free=lambda: self.serving is None, gateway=lambda: self.gateway_up, stop_pid=self.stop_pid,
+            launch=self.launch, set_clock=lambda offset: self.log.append(f"clock {offset}"),
+            hook=lambda restore: self.log.append("hooked"), say=self.said.append, temp=self.temp, wait_s=3,
+            sleep=lambda seconds: None)
+
+
+class Own:
+    def __init__(self, box: Box, state: Path, *, starts: bool = True) -> None:
+        self.box, self.state, self.pid = box, state, 4242
+        self.ended = False
+        if starts and box.serving is None:
+            box.serving = str(state)
+
+    def running(self) -> bool:
+        return not self.ended
+
+    def stop(self) -> None:
+        self.box.log.append("test meter stopped")
+        self.ended = True
+        if self.box.serving == str(self.state):
+            self.box.serving = None
+
+
+@pytest.fixture
+def box(tmp_path):
+    return Box(tmp_path)
+
+
+def test_the_meter_counts_as_installed_only_when_registered_and_with_its_login_service(box):
+    assert meter_swap.installed(box.machine) and meter_swap.real_state(box.machine) == box.real
+    box.machine.job.unlink()
+    assert not meter_swap.installed(box.machine) and meter_swap.real_state(box.machine) is None
+    box.machine.job.write_bytes(b"")
+    box.machine.gateway_config.write_text("[openshell]\n")
+    assert not meter_swap.installed(box.machine)
+
+
+def test_the_way_back_is_registered_and_said_before_the_installed_meter_is_stopped(box):
+    swap = meter_swap.Swap(box.world())
+    swap.begin()
+    assert box.log == ["hooked", "launchctl bootout"] and box.serving is None
+    (said,) = box.said
+    assert said.index("pkill -f airlock-test-meter") < said.index("launchctl bootstrap") < said.index(
+        "launchctl kickstart -k") < said.index("openshell status") < said.index("docs/meter.md")
+
+
+def test_a_start_that_fails_after_the_stop_is_still_put_back_by_the_restore_registered_first(box):
+    box.bootout_frees = False
+    swap = meter_swap.Swap(box.world())
+    with pytest.raises(meter_swap.SwapError, match="still holds its ports"):
+        swap.begin()
+    box.serving = None                              # it lets go late
+    swap.restore()
+    assert box.log[:2] == ["hooked", "launchctl bootout"] and box.log[-2:] == ["launchctl print", "launchctl bootstrap"]
+    assert box.serving == "installed" and swap.problem is None
+
+
+@pytest.mark.parametrize("loaded, command", [(False, "launchctl bootstrap"), (True, "launchctl kickstart")])
+def test_teardown_stops_the_test_meter_then_starts_the_installed_one_the_way_launchctl_says_it_needs(box, loaded, command):
+    swap = meter_swap.Swap(box.world())
+    swap.begin()
+    swap.start(box.temp / "meter0")
+    box.loaded = loaded
+    box.log.clear()
+    swap.restore()
+    assert box.log == ["test meter stopped", "launchctl print", command]
+    assert box.serving == "installed" and swap.problem is None and box.said[1:] == []
+
+
+def test_the_restore_runs_once_however_many_ways_it_is_reached(box):
+    swap = meter_swap.Swap(box.world())
+    swap.begin()
+    swap.restore()
+    box.log.clear()
+    swap.restore()
+    assert box.log == []
+
+
+@pytest.mark.parametrize("trouble, named", [
+    ("installed_silent", "did not answer from its own books"),
+    ("other_books", "did not answer from its own books"),
+    ("gateway_down", "openshell status"),
+    ("ports_held", "still held")])
+def test_a_machine_not_put_back_fails_loudly_with_what_to_do_in_order(box, trouble, named):
+    swap = meter_swap.Swap(box.world())
+    swap.begin()
+    own = swap.start(box.temp / "meter0")
+    if trouble == "installed_silent":
+        box.comes_back = False
+    elif trouble == "other_books":
+        box.real = box.temp / "elsewhere"          # what answers is not the installed meter's books
+        swap.w.real = box.real.with_name("real-books")
+    elif trouble == "gateway_down":
+        box.gateway_up = False
+    else:
+        own.stop = lambda: None                     # the test meter will not go
+    swap.restore()
+    assert swap.problem is not None and box.said[-1] == swap.problem
+    assert "THE MACHINE WAS NOT PUT BACK" in swap.problem and named in swap.problem
+    steps = [line.split(".", 1)[0].strip() for line in swap.problem.splitlines() if line[:4].strip()[:1].isdigit()]
+    assert steps == ["1", "2", "3", "4", "5"] and str(box.temp / "meter0") in swap.problem
+
+
+def test_a_test_meter_left_by_an_earlier_session_is_stopped_and_the_installed_one_put_back_first(box):
+    left = box.temp / "pytest-3" / "meter1"
+    left.mkdir(parents=True)
+    (left / meter_swap.PID_FILE).write_text("777")
+    box.serving, box.loaded, box.leftovers[777] = str(left), False, str(left)
+    swap = meter_swap.Swap(box.world())
+    swap.begin()
+    assert box.log == ["hooked", "stop 777", "launchctl print", "launchctl bootstrap", "launchctl bootout"]
+    assert any("left by an earlier session" in each and "777" in each for each in box.said)
+
+
+def test_a_leftover_found_only_by_its_pid_file_is_stopped_too(box):
+    left = box.temp / "pytest-2" / "meter0"
+    left.mkdir(parents=True)
+    (left / meter_swap.PID_FILE).write_text("778")
+    box.pid_files = [left / meter_swap.PID_FILE]
+    box.serving, box.leftovers[778] = str(left), str(left)
+    box.loaded = False
+    meter_swap.Swap(box.world()).begin()
+    assert box.log[:2] == ["hooked", "stop 778"] and box.log[-1] == "launchctl bootout"
+
+
+def test_a_stranger_on_the_meters_ports_with_no_pid_file_stops_the_session_before_anything_is_changed(box):
+    box.serving = str(box.temp / "nobody-knows")
+    with pytest.raises(meter_swap.SwapError, match="no pid file"):
+        meter_swap.Swap(box.world()).begin()
+    assert "launchctl bootout" not in box.log
+
+
+def test_a_test_meters_books_are_only_ever_in_a_temporary_folder(box, tmp_path):
+    swap = meter_swap.Swap(box.world())
+    swap.begin()
+    for wrong in (tmp_path / "not-temp", box.real):
+        with pytest.raises(meter_swap.SwapError, match="temporary folder"):
+            swap.start(wrong)
+    assert "test meter started" not in box.log
+
+
+def test_a_test_meter_is_known_by_its_own_books_and_its_clock(box):
+    swap = meter_swap.Swap(box.world())
+    swap.begin()
+    swap.stop(swap.start(box.temp / "meter0"))
+    assert box.log[-3:] == ["test meter started", "clock 0", "test meter stopped"]
+    box.serving = "installed"                       # something else holds the ports
+    with pytest.raises(meter_swap.SwapError, match="in place of the test meter"):
+        swap.start(box.temp / "meter1")
+
+
+def test_a_test_meter_that_ends_at_once_is_reported_at_once(box):
+    swap = meter_swap.Swap(box.world())
+    swap.begin()
+    swap.w.launch = lambda state: _ended(box, state)
+    with pytest.raises(meter_swap.SwapError, match="ended at once"):
+        swap.start(box.temp / "meter0")
+
+
+def _ended(box: Box, state: Path) -> Own:
+    own = Own(box, state, starts=False)
+    own.ended = True
+    return own
+
+
+def test_a_test_meter_ends_by_itself_when_whoever_started_it_has_gone(tmp_path):
+    """On ports of its own, never the registered ones. Closing its stdin is what pytest's end does to it."""
+    import time
+    own = meter_swap.OwnMeter(tmp_path, "--grpc", "127.0.0.1:0", "--control", "127.0.0.1:0")
+    try:
+        assert (tmp_path / meter_swap.PID_FILE).read_text() == str(own.pid)
+        time.sleep(1)
+        assert own.running(), (tmp_path / "meter.err.log").read_text()
+        own.proc.stdin.close()
+        own.proc.wait(15)
+    finally:
+        own.stop()
+    assert not own.running() and not (tmp_path / meter_swap.PID_FILE).exists()

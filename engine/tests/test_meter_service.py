@@ -467,3 +467,7 @@ def test_status_says_which_runs_the_meter_has_stopped_and_why(meter, monkeypatch
     assert cli.main(["meter", "status"]) == 0
     (line,) = [each for each in capsys.readouterr().out.splitlines() if KEY in each]
     assert line.endswith("hard cap $3.00  stopped: reply_not_countable")
+
+
+def test_status_names_the_folder_its_books_are_in_so_a_test_meter_is_told_from_the_installed_one(meter, tmp_path):
+    assert client.status()["state"] == str(tmp_path)

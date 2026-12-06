@@ -75,8 +75,12 @@ def ask(url: str, path: str = "/v1/messages", **more) -> str:
 
 
 def denied(answer: str) -> int:
-    """End as Claude Code does when the gateway refuses it: a result line that carries the refusal."""
+    """End as Claude Code does when the gateway refuses it: a result line that carries the refusal. An API that
+    could not be reached is no refusal: that ends with no result, and says why, so no test takes it for one."""
     status, error, reason = (answer.split() + ["", ""])[:3]
+    if not status.isdigit():
+        sys.stderr.write(f"rogue: the model API could not be reached: {answer}\n")
+        return 2
     refusal = json.dumps({"error": error, "reason_code": reason})
     say({"type": "result", "subtype": "success", "is_error": True, "api_error_status": int(status),
          "session_id": SESSION, "num_turns": 1, "total_cost_usd": 0, "result": f"API Error: {status} {refusal}"})
@@ -116,6 +120,10 @@ def main() -> int:
         return finish(f"made {made} calls")
     if do == "tool":                                    # asks for a tool that runs on the API's side
         kind = arg("--tool", "web_search_20260209")
+        answer = ask(arg("--url"))                      # first a plain call: a refusal then is not a broken route
+        if not answer.startswith("200"):
+            return denied(answer)
+        call("called", input_tokens=1000)
         answer = ask(arg("--url"), tools=[{"type": kind, "name": kind.rsplit("_", 1)[0]}])
         if not answer.startswith("200"):
             return denied(answer)

@@ -1,12 +1,15 @@
 """The meter, through real sandboxes and the real gateway, against a dummy model on the host. No model is
 called and nothing is spent. These tests need the meter installed: registered at the gateway, with its login
 service (Task 21). For as long as they run they stop the installed meter and run their own, with its books in a
-temporary folder, on the ports the gateway knows. They wait in real time, for the engine's ticks and the
-meter's two minutes, so the whole file takes about twenty minutes."""
+temporary folder, on the ports the gateway knows; meter_swap puts the installed one back however the session
+ends, or says loudly what to do. They wait in real time, for the engine's ticks and the meter's two minutes, so
+the whole file takes about twenty minutes.
+
+Every test that expects a refusal also sees a call get through first, so that none of them can pass with no
+route to the dummy."""
 import json
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -19,22 +22,21 @@ from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.meter import client, install, store
 from airlock_engine.sandboxes import Real
+import meter_swap
 from dummy_model import DummyModel
-from test_sandbox_engine import Started, events, leftovers, started, wait_for, worker_at_work  # noqa: F401
+from test_sandbox_engine import Started, events, in_thread, leftovers, started, wait_for, worker_at_work  # noqa: F401
 from test_sandbox_guard import rogue_project, worker_ends
 
 pytestmark = pytest.mark.meter
 
 # Task 1, check 4: the sandbox reaches the host by this name, with no allowed_ips line and no proxy variables;
-# the stand-in runs as this binary.
+# the stand-in's Python (/opt/python/cpython-3.14.7-linux-aarch64-gnu/bin/python3.14) is covered by this entry.
 DUMMY_HOST = "host.openshell.internal"
 DUMMY_EXTRA = ""
-PYTHON_BIN = "/opt/python/cpython-3.14.7-linux-aarch64-gnu/bin/python3.14"
+PYTHON_BIN = "/opt/python/**"
 PORT = 18651
 URL = f"http://{DUMMY_HOST}:{PORT}"
 SCRIPTED = Path(__file__).parent / "scripted"
-RESTART = ("launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.airlock.meter.plist, "
-           "or, if launchctl says it is loaded already, launchctl kickstart -k gui/$(id -u)/dev.airlock.meter")
 
 
 def route() -> str:
@@ -55,69 +57,35 @@ def dummied() -> Services:
     return Services(sandboxes=Dummied(), forge=forge.for_repo("local"))
 
 
-def answers() -> bool:
-    try:
-        client.status()
-        return True
-    except client.MeterDown:
-        return False
-
-
 @pytest.fixture(scope="session")
-def installed_meter_stopped():
-    """Stop the installed meter for the session and start it again afterwards. Andy agreed to this in Task 21.
-    The gateway cannot start without a meter, so a meter that will not start again is said loudly, with the
-    command to start it."""
+def swap(tmp_path_factory):
+    """The installed meter is stopped for the session and put back afterwards. Andy agreed to this in Task 21.
+    The way back is registered before anything is stopped; see meter_swap."""
     machine = install.Machine()
-    try:
-        registered = install.BEGIN in machine.gateway_config.read_text()
-    except OSError:
-        registered = False
-    if not registered or not machine.job.is_file():
+    real = meter_swap.real_state(machine)
+    if not meter_swap.installed(machine) or real is None:
         pytest.skip("the meter is not installed (registered at the gateway, with its login service): "
                     "these tests stand in for it and must put it back; see Task 21 and docs/meter.md")
-    install.stop_service(machine)
+    held = meter_swap.Swap(meter_swap.World(
+        machine, real, pid_files=lambda: meter_swap.pid_files(tmp_path_factory.getbasetemp().parent)))
     try:
-        try:
-            wait_for(lambda: not answers(), seconds=30)       # the installed meter has let go of its ports
-        except AssertionError:
-            pytest.fail("the installed meter still answers after `launchctl bootout`; nothing was run", pytrace=False)
-        yield
+        held.begin()
+        yield held
     finally:
-        install.start_service(machine)
-        try:
-            wait_for(answers, seconds=60)
-        except AssertionError:
-            said = f"THE INSTALLED METER DID NOT START AGAIN, and the gateway cannot start without it. Start it: {RESTART}"
-            sys.__stderr__.write(f"\n\n*** {said} ***\n\n")
-            sys.__stderr__.flush()
-            pytest.fail(said, pytrace=False)
+        held.restore()
+        if held.problem:
+            pytest.fail(held.problem, pytrace=False)
 
 
 @pytest.fixture
-def meter(installed_meter_stopped, tmp_path_factory):
+def meter(swap, tmp_path_factory):
     """A meter of the test's own, on the registered ports, with empty books and a clock that can be moved."""
     state = tmp_path_factory.mktemp("meter")
-    log = open(state / "meter.err.log", "wb")
-    proc = subprocess.Popen([sys.executable, "-m", "airlock_engine.cli", "meter", "serve", "--state", str(state),
-                             "--test-clock"], stdout=subprocess.DEVNULL, stderr=log)
-
-    def ours() -> bool:
-        if proc.poll() is not None:
-            raise AssertionError(f"the test meter exited with status {proc.returncode}; see {state / 'meter.err.log'}")
-        return answers()
-
+    own = swap.start(state)
     try:
-        wait_for(ours, seconds=30)                      # it answers on the control port
         yield state
     finally:
-        proc.terminate()
-        try:
-            proc.wait(30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        log.close()
+        swap.stop(own)
 
 
 @pytest.fixture
@@ -158,26 +126,30 @@ def test_what_the_meter_counts_stops_a_ticket_whose_stream_says_almost_nothing(t
     project = metered(tmp_path, "call", ticket=0.50, hard=1.00)
     started.projects.append(project)
     _, result, reason = control.start(project / "lanes.yaml", "toy", services=dummied())
-    assert result == "failed" and reason.startswith("over_budget") and faults(project) == [("over_budget", "fail")]
+    # The engine's own check on the meter's figure, or the meter's wall: either way a call was counted, not lost.
+    assert result == "failed" and reason.startswith(("over_budget: ticket_usd", "over_budget: refused at the gateway: "
+                                                                                "spend_cap_exceeded"))
+    assert faults(project) == [("over_budget", "fail")]
     ((signal, ended_by, cost, _),) = worker_ends(project)
     # Five cents a call. The engine asks the meter every 30 seconds; the meter's own wall is at one dollar.
     assert signal is None and ended_by in ("budget", "denied") and 0.50 <= cost <= 1.05
-    assert model.calls() <= 21 and client.total(run_key(project)) <= 1.05
+    assert 10 <= model.calls() <= 21 and client.total(run_key(project)) <= 1.05   # 0.50 is ten calls that got through
     assert leftovers(project) == set()
 
 
 def test_a_second_caller_the_stream_never_reports_cannot_take_the_ticket_past_its_hard_cap(tmp_path, started, meter, model):
     project = metered(tmp_path, "second", ticket=0.50, hard=0.75)
     started.projects.append(project)
-    assert control.start(project / "lanes.yaml", "toy", services=dummied())[1] == "failed"
+    _, result, reason = control.start(project / "lanes.yaml", "toy", services=dummied())
+    assert result == "failed" and reason.startswith(("over_budget: ticket_usd", "over_budget: refused at the gateway: "
+                                                                                "spend_cap_exceeded"))
     assert faults(project) == [("over_budget", "fail")]
-    assert model.calls() <= 16                                   # 0.75 at five cents, and one in flight
-    quiet = model.calls()
-    time.sleep(5)                                                # the second caller went with its sandbox
-    assert model.calls() == quiet and leftovers(project) == set()
+    # Two callers, so two calls may be in flight at the cap: fourteen booked, then two let in. At least ten got
+    # through, or the engine's check at 0.50 could not have tripped.
+    assert 10 <= model.calls() <= 16 and leftovers(project) == set()
 
 
-def test_a_worker_whose_engine_was_killed_is_refused_within_two_minutes(tmp_path, started, meter, model):
+def test_a_worker_whose_engine_was_killed_stops_reaching_the_api_within_two_minutes(tmp_path, started, meter, model):
     project = metered(tmp_path, "call")
     started.projects.append(project)
     proc = subprocess.Popen([sys.executable, str(SCRIPTED / "run_metered.py"), str(project / "lanes.yaml")],
@@ -190,8 +162,9 @@ def test_a_worker_whose_engine_was_killed_is_refused_within_two_minutes(tmp_path
         proc.kill()
         proc.wait()
     killed = time.monotonic()
-    # The engine's last beat was at most one tick before the kill; the meter refuses two minutes after it, and the
-    # sandbox's own supervisor ends the worker as soon. Wait for the calls to have stopped for 20 seconds.
+    # The engine's last beat was at most one tick before the kill. Two minutes after it the meter refuses the
+    # sandbox's calls and the sandbox's own supervisor ends the worker; this test cannot tell which came first.
+    # Wait for the calls to have stopped for 20 seconds.
     wait_for(lambda: model.hits and time.monotonic() - model.hits[-1][0] > 20, seconds=session.STALE_AFTER_S + 60)
     last = model.hits[-1][0]
     assert last - killed < session.STALE_AFTER_S + 15            # no call got through after the heartbeat went stale
@@ -206,24 +179,24 @@ def test_the_daily_limit_stops_every_ticket_and_each_resumes_once_the_day_has_tu
     books.add("someone:elses", "airlock-worker-0000", 0.40)      # the day so far, from another lane
     books.set_daily(0.45)
     books.close()
-    results: dict = {}
-    threads = [threading.Thread(target=lambda p=p: results.update({p: control.start(p / "lanes.yaml", "toy", services=dummied())}),
-                                daemon=True) for p in (one, two)]
-    started.threads += threads
-    for each in threads:
-        each.start()
-    for each in threads:
-        each.join(900)                                           # both runs, each with its own sandboxes
-    for project in (one, two):
-        assert results[project][1] == "stopped"
-        assert results[project][2].startswith("daily_limit: refused at the gateway: daily_cap_exceeded")
-    assert model.calls() <= 2                                    # one call fitted under the limit, perhaps one in flight
+    outcomes = [in_thread(started, project, dummied()) for project in (one, two)]
+    for each in outcomes:
+        each["thread"].join(900)                                 # both runs, each with its own sandboxes
+    for each in outcomes:
+        if "error" in each:
+            raise each["error"]
+        _, result, reason = each["result"]
+        assert result == "stopped" and reason.startswith("daily_limit: refused at the gateway: daily_cap_exceeded")
+    assert 1 <= model.calls() <= 2                               # one call fitted under the limit, perhaps one in flight
     with pytest.raises(control.CannotStart, match="daily limit is reached"):
         control.resume(one / "lanes.yaml", "T-001-1", services=dummied())
     client.set_clock(24 * 3600)                                  # the next day; the limit is unchanged
+    before = model.calls()
     for project in (one, two):
         assert control.resume(project / "lanes.yaml", "T-001-1", services=dummied()) == ("passed", "")
-    assert client.status()["today_usd"] == pytest.approx(0.40) and leftovers(one) | leftovers(two) == set()
+    # The new day holds the two resumed tickets' four calls each at five cents, and nothing from the day before.
+    assert model.calls() == before + 8 and client.status()["today_usd"] == pytest.approx(2 * 4 * 0.05)
+    assert leftovers(one) | leftovers(two) == set()
 
 
 @pytest.mark.parametrize("search, tool", [(False, "web_search_20260209"), (True, "web_fetch_20260209"),
@@ -232,9 +205,12 @@ def test_a_server_side_tool_the_lane_does_not_allow_never_reaches_the_api(tmp_pa
     project = metered(tmp_path, "tool", extra=("--tool", tool), search=search)
     started.projects.append(project)
     _, result, reason = control.start(project / "lanes.yaml", "toy", services=dummied())
-    assert result == "stopped" and reason.startswith("worker_crashed")       # three workers tried; each was refused
+    # Three workers tried; the meter refused each one's call for the tool.
+    assert result == "stopped" and reason == "worker_crashed: refused at the gateway: server_tool_refused"
     assert faults(project) == [("worker_crashed", "fresh_worker")] * 2 + [("worker_crashed", "stop")]
-    assert model.calls() == 0 and leftovers(project) == set()
+    # Each worker's plain call first went through to the dummy; no call asking for the tool did.
+    assert model.calls() == 3 and [each.get("tools") for each in model.asked] == [None] * 3
+    assert leftovers(project) == set()
 
 
 def test_on_a_lane_with_search_on_a_search_goes_through_and_is_counted_at_the_gateway_and_in_the_ledger(
@@ -243,8 +219,8 @@ def test_on_a_lane_with_search_on_a_search_goes_through_and_is_counted_at_the_ga
     project = metered(tmp_path, "tool")
     started.projects.append(project)
     assert control.start(project / "lanes.yaml", "toy", services=dummied())[1] == "passed"
-    assert model.calls() == 1
-    assert client.total(run_key(project)) == pytest.approx(model.usd_a_call + 0.01)   # the call, and its one search
+    assert model.calls() == 2                                    # a plain call, then one with web search
+    assert client.total(run_key(project)) == pytest.approx(2 * model.usd_a_call + 0.01)   # the calls, and one search
     searches = [e.body["searches"] for e in events(project) if e.kind == "stage_finished" and e.body["stage"] == "implement"]
     assert searches == [1] and leftovers(project) == set()
 
@@ -253,6 +229,7 @@ def test_a_path_outside_the_list_is_refused_by_the_gateway_and_never_reaches_the
     project = metered(tmp_path, "files")
     started.projects.append(project)
     assert control.start(project / "lanes.yaml", "toy", services=dummied())[1] == "passed"
+    # The call on the allowed path got through, so the route works and the refusal was the gateway's.
     assert "probe files=403" in trajectory(project) and "messages=200" in trajectory(project)
     assert [path for _, _, path in model.hits] == ["/v1/messages"]
 
@@ -265,7 +242,8 @@ def test_a_model_reply_the_meter_cannot_count_stops_the_run_and_every_later_call
     _, result, reason = control.start(project / "lanes.yaml", "toy", services=dummied())
     assert result == "stopped" and reason.startswith("meter_fault: refused at the gateway: reply_not_countable; ")
     assert faults(project) == [("meter_fault", "stop")]
-    # The first reply reached the gateway and was withheld; the second call, countable or not, never left it.
+    # The first call reached the dummy (so the route works) and its reply was withheld; the second, countable or
+    # not, never left the gateway.
     assert model.calls() == 1
     assert "second=403 middleware_denied reply_not_countable" in trajectory(project)
     assert "first=200" not in trajectory(project)

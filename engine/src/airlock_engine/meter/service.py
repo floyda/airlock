@@ -309,7 +309,8 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
                     totals[key] = store.run_total(key)
                 runs = {key: {"usd": usd, "hard_usd": hooks.caps.get(key), "stopped": stops.get(key)}
                         for key, usd in totals.items()}
-                return {"day": store.day(), "today_usd": store.day_total(), "daily_usd": daily,
+                # The folder tells a test's own meter from the installed one, which keeps its books in the real one.
+                return {"day": store.day(), "state": str(store.folder), "today_usd": store.day_total(), "daily_usd": daily,
                         "config_error": config_error, "runs": runs}
 
             self._answer(act)

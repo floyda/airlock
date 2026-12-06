@@ -166,13 +166,13 @@ def started():
         held.clear_up()
 
 
-def in_thread(started: Started, project: Path) -> dict:
+def in_thread(started: Started, project: Path, services=None) -> dict:
     """control.start in a thread. The returned dict gets its result, or the exception it raised."""
     outcome: dict = {}
 
     def go() -> None:
         try:
-            outcome["result"] = control.start(project / "lanes.yaml", "toy")
+            outcome["result"] = control.start(project / "lanes.yaml", "toy", services=services)
         except BaseException as exc:
             outcome["error"] = exc
 
