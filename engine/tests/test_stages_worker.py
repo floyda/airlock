@@ -774,3 +774,30 @@ def test_a_closing_line_with_no_cost_charges_the_engines_own_count_not_nothing(c
     box.rounds.append(no_figure)
     signal, output = drive(ctx, "implement", 1, **IMPLEMENT)
     assert signal == "done" and output["cost_usd"] > 0 and output["cost_usd"] == pytest.approx(ctx.stage_cost(), abs=1e-6)
+
+
+@pytest.mark.parametrize("said", [None, True])
+def test_a_beat_that_says_nothing_or_true_carries_on_as_before(ctx, box, tick, monkeypatch, said):
+    from engine_helpers import FakeSession
+    monkeypatch.setattr(FakeSession, "beat", lambda self: said)
+
+    def ticking(repo, command):
+        tick()
+        return commits("thing.py")(repo, command)
+
+    box.rounds.append(ticking)
+    assert drive(ctx, "implement", 1, **IMPLEMENT)[0] == "done" and box.killed == []
+
+
+def test_a_worker_whose_sandbox_supervisor_is_dead_is_stopped_on_the_tick_as_a_crashed_worker(ctx, box, tick):
+    def kills_the_supervisor(repo, command):
+        box.no_supervisor = True                        # the worker ended it: no dead-man's switch any more
+        tick()
+        assert box.killed == ["airlock-worker-0"]       # on that tick
+        return spends(0.25, lines=2)(repo, command)
+
+    box.rounds.append(kills_the_supervisor)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("worker_crashed", "supervisor")
+    assert "supervisor" in caught.value.detail and ctx.stage_cost() is not None

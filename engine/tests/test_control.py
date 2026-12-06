@@ -786,6 +786,24 @@ def test_a_laptop_that_sleeps_six_times_stops_the_run_and_it_resumes(project, bo
     assert control.resume(project / "lanes.yaml", run_id, services=services(box)) == ("passed", "")
 
 
+def test_a_worker_that_kills_its_sandboxs_supervisor_is_replaced_and_the_spend_is_on_record(project, box, monkeypatch):
+    from engine_helpers import ticks_by_hand
+    tick = ticks_by_hand(monkeypatch)
+
+    def kills_the_supervisor(repo, command):
+        box.no_supervisor = True
+        tick()
+        box.no_supervisor = False                       # the next sandbox's supervisor runs
+        return spends(0.25, lines=2)(repo, command)
+
+    box.rounds += [kills_the_supervisor, commits("thing.py", session="s-2", message="m-2")]
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == ("passed", "")
+    (fault,) = [(e.body["kind"], e.body["response"]) for e in events(project) if e.kind == "fault"]
+    assert fault == ("worker_crashed", "fresh_worker")
+    assert stage_ends(project)[0][:2] == (None, "supervisor") and len(box.opened) == 2
+
+
 def meter_key(project, run_id="T-001-1"):
     (key,) = {event.body["meter_key"] for event in events(project, run_id)
               if event.kind == "run_started" and "meter_key" in event.body}

@@ -166,8 +166,9 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         return max(spend.usd, counted["now"])
 
     def beat() -> None:
+        alive = None
         try:
-            session.beat()
+            alive = session.beat()   # False: the sandbox's supervisor is not running, so no dead-man's switch
         finally:
             if meter is not None:
                 try:
@@ -178,6 +179,8 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
                     counted["unanswered"] += 1
                     if counted["unanswered"] >= 2:
                         dog.trip("meter")
+        if alive is False:
+            dog.trip("supervisor")
 
     ctx.stage_cost = running
     dog = watchdog.Watchdog(limit_usd=budget - ctx.spent, spent=running, healthy=lambda: not session.state(),
@@ -215,6 +218,9 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     if dog.tripped == "meter":
         raise Fault("meter_unreachable", "the meter did not answer two ticks in a row while the worker ran",
                     ended_by="meter")
+    if dog.tripped == "supervisor":
+        raise Fault("worker_crashed", "the worker sandbox's supervisor was not running, so nothing would end the "
+                                      "worker if the engine died; the worker was stopped", ended_by="supervisor")
     if dog.tripped == "output":
         raise Fault("worker_crashed", f"the worker printed {reader.overflow}; it was stopped", ended_by="output")
     if lost is not None:

@@ -168,10 +168,11 @@ class FakeSession:
             shutil.copytree(store, dest / ".git", symlinks=True)
         return None
 
-    def beat(self) -> None:
+    def beat(self) -> bool | None:
         self.box.beats += 1
         if self.box.lost:
             raise SandboxError("sandbox is not ready (phase: Error)")
+        return False if self.box.no_supervisor else None
 
     def stale(self) -> bool:
         return self.box.stale
@@ -212,6 +213,7 @@ class FakeSandboxes:
         self.fail_open = False
         self.secret = ""              # what the worker session redacts, as the real one does the credential
         self.undeletable = 0          # deletes still to fail, as on a gateway that does not answer for a while
+        self.no_supervisor = False    # the supervisor in the worker sandbox is not running: beat() says False
         self.ended_local: list[str] = []      # sandboxes whose local exec the engine ended
         self.ended_commands: list[str] = []   # sandboxes the engine ran the end-command in
 
