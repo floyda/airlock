@@ -238,6 +238,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     argv = worker.command(plan["text"], program=settings.get("program", ["claude"]), model=settings.get("model"),
                           max_turns=settings.get("max_turns", 60), resume=None if plan["fresh"] else ctx.session_id,
                           web_search=ctx.lane.web_search)
+    if any("\0" in arg for arg in argv):
+        # Nothing that crosses can hold one; this is the belt to those braces. No command line can carry it.
+        raise Fault("misconfigured", "the worker's command line would hold a NUL byte, which no command line "
+                                     "can carry; nothing was started")
     # _work sets ctx.stage_cost before the worker starts, and the searches are set here: whatever ends the
     # stage, the runner records both.
     ctx.stage_searches = lambda: spend.searches

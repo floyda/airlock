@@ -156,3 +156,19 @@ def test_the_list_of_what_may_cross_to_a_worker_is_exactly_four_things():
 def test_the_refusal_sentence_names_workflows_and_actions_and_nothing_else():
     said = crossing._said(crossing.Refused())
     assert ".github/workflows/" in said and ".github/actions/" in said and "{" not in said
+
+
+def test_the_logs_tail_keeps_newlines_and_tabs_and_drops_other_control_characters_and_bytes_that_are_not_text(tmp_path):
+    log = tmp_path / "build.log"
+    log.write_bytes(b"ok\tfine\r\n\x00dump\x00\x1b[31mred\x1b[0m\x07\x7f\xc2\x85\xff end\n")
+    assert crossing.tail(log) == "ok\tfine\ndump[31mred[0m end\n"
+
+
+def test_a_build_log_holding_nul_never_puts_one_on_the_workers_command_line(tmp_path):
+    """The reviewer's probe: the repair prompt built from such a log, and the command made of it."""
+    from airlock_engine import worker
+    log = tmp_path / "build.log"
+    log.write_bytes(b"test output: \x00\x00\x01binary\x00\n")
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", BuildFailed(crossing.tail(log)))
+    argv = worker.command(prompt)
+    assert not any("\0" in arg for arg in argv) and "binary" in prompt

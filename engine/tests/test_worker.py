@@ -218,3 +218,15 @@ def test_the_reason_a_gateway_refusal_gives_is_kept_only_when_it_is_a_code(tmp_p
     reader.close()
     reader.fault()
     assert reader.reason == reason
+
+
+@pytest.mark.parametrize("ident, kept", [
+    ("0b6f1d6e-3c1a-4a5e-9a8b-2f4c1d0e9b7a", True),     # the form Claude Code gives (a UUID), as rogue.py prints
+    ("s-1", True),
+    ("s-\u00001", False), ("", False), ("../x", False), ("a b", False), ("x" * 200, False),
+])
+def test_a_session_id_is_kept_only_in_the_form_claude_code_gives(tmp_path, ident, kept):
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None)
+    reader.feed(json.dumps({"type": "system", "subtype": "init", "session_id": ident}).encode())
+    reader.close()
+    assert reader.session_id == (ident if kept else None)

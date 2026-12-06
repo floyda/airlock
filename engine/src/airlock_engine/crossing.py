@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,9 +74,15 @@ def tail(path: Path, lines: int = 100) -> str:
             data = file.read()
     except OSError:
         return "(the build log is missing)\n"
-    text = _end(data).decode(errors="replace")
+    text = _plain(_end(data).decode(errors="ignore"))
     text = "".join(text.splitlines(keepends=True)[-lines:]) if lines > 0 else ""
-    return _end(text.encode()).decode(errors="replace")
+    return _end(text.encode()).decode(errors="ignore")
+
+
+def _plain(text: str) -> str:
+    """Text with every control character gone but newline and tab: a NUL can never reach a command line, and a
+    terminal's escapes never reach a worker. A carriage return ending a line goes with the rest."""
+    return "".join(char for char in text if char in "\n\t" or unicodedata.category(char) != "Cc")
 
 
 def _said(crossed: Crossed) -> str:

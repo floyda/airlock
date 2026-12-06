@@ -19,6 +19,9 @@ DENIALS = {"spend_cap_exceeded": "over_budget", "daily_cap_exceeded": "daily_lim
            "reply_not_countable": "meter_fault", "meter_fault": "meter_fault",
            **dict.fromkeys(ASKED_TOO_MUCH, "worker_crashed")}
 CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")   # what a reason code looks like; anything else is not recorded
+# What a conversation's id looks like: Claude Code gives a UUID. Any other form is taken as no id, so nothing a
+# worker printed in its place ever reaches a command line.
+SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
 # Web fetch connects from inside the sandbox, which can reach only the model's host, so it could never work:
@@ -94,7 +97,7 @@ class Reader:
         if not isinstance(obj, dict):
             self.unreadable += 1
             return
-        if isinstance(obj.get("session_id"), str):
+        if isinstance(obj.get("session_id"), str) and SESSION_ID.fullmatch(obj["session_id"]):
             self.session_id = obj["session_id"]
         if obj.get("type") == "assistant":
             self._assistant(obj, len(line))

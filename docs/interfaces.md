@@ -274,7 +274,7 @@ A list of these parts:
 
 ### What may cross to a worker
 
-The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the commit was not taken because it changes CI workflows or actions"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it). Nothing else. `airlock_engine/crossing.py` is the only module that builds text for a worker.
+The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the commit was not taken because it changes CI workflows or actions"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it), with every control character but newline and tab, and every byte that is not text, taken out. Nothing else. A conversation's id is kept for `--resume` only in the form Claude Code gives (letters, digits, `.`, `_` and `-`); a command line that would still hold a NUL byte is a `misconfigured` fault and nothing is started. `airlock_engine/crossing.py` is the only module that builds text for a worker.
 
 ### The ledger
 

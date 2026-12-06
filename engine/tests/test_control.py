@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from airlock_sandbox.launcher import BuildFailed
 from airlock_sandbox.session import Ran
 
 from airlock_engine import control, forge, lanes
@@ -301,6 +302,24 @@ def test_on_a_metered_lane_a_killed_stage_records_the_larger_of_its_trajectory_a
             if e.kind == "stage_finished" and e.body["stage"] == "implement"]
     assert ends == [("killed", pytest.approx(1.80)), (None, pytest.approx(0.30))]
     assert sum(e.body["cost_usd"] for e in events(project) if e.kind == "stage_finished") == pytest.approx(meter.usd)
+
+
+def test_a_build_log_holding_nul_reaches_the_next_worker_without_it_and_the_run_goes_on(project, box):
+    validating = box.validate
+
+    def dumps_binary(**given):
+        try:
+            return validating(**given)
+        finally:
+            with open(given["out"] / "build.log", "ab") as log:
+                log.write(b"FAIL: buffer \x00\x01\x02 dumped\n")
+
+    box.validate = dumps_binary
+    box.rounds += [commits("thing.py"), commits("more.py", session="s-2", message="m-2")]
+    box.cards += [BuildFailed("the build command ended with exit status 1"), MET]   # a failed build, then a pass
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == ("passed", "")
+    repair = box.commands[1]
+    assert not any("\0" in arg for arg in repair) and any("buffer" in arg and "dumped" in arg for arg in repair)
 
 
 def test_what_cannot_be_resumed(project, box):

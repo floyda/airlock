@@ -742,3 +742,11 @@ def test_ending_the_local_exec_ends_only_this_processs_exec_into_that_sandbox(tm
         for each in (mine, other):
             each.kill()
             each.wait()
+
+
+def test_a_prompt_holding_a_nul_is_a_named_fault_not_a_traceback(ctx, box, monkeypatch):
+    from airlock_engine import crossing
+    monkeypatch.setattr(crossing, "first_prompt", lambda body, build: "do it\0now")
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "misconfigured" and "NUL" in caught.value.detail and box.commands == []
