@@ -35,6 +35,10 @@ WATCH = (f'{TREE}; while :; do sleep 5; now=$(date +%s); beat=$(stat -c %Y "$1" 
          f'[ $((now - beat)) -le "$2" ] && continue; : > {STALE}; '
          f'p=$(cat {PID_FILE} 2>/dev/null) && tree "$p"; rm -f {PID_FILE}; pkill -KILL -x claude; pkill -KILL -x claude.exe; done')
 SUPERVISE = 'touch "$1" && (nohup sh -c "$3" sh "$1" "$2" >/dev/null 2>&1 &)'
+BUNDLE = "/tmp/airlock-repo.bundle"
+# $1 the bundle, $2 its branch, $3 and $4 the name and email the worker commits with. The clone keeps no remote.
+CLONE = ('git clone -q -b "$2" "$1" /sandbox/repo && rm -f "$1" && cd /sandbox/repo && git remote remove origin '
+         '&& git config user.name "$3" && git config user.email "$4"')
 
 
 @dataclass(frozen=True)
@@ -181,10 +185,18 @@ class WorkerSession:
             raise guard.without(exc, self._secret) from None
 
 
-def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None, image: str = paths.IMAGE,
-                on_start: Callable[[str], None] | None = None, stale_after: int = STALE_AFTER_S) -> WorkerSession:
-    """Start a worker sandbox holding one repo and its spec. The caller must close it, and must call beat() at
-    least every stale_after seconds from the opening on, or the supervisor in the sandbox ends the next command."""
+def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = None, branch: str | None = None,
+                identity: tuple[str, str] | None = None, credential: Credential | None = None,
+                image: str = paths.IMAGE, on_start: Callable[[str], None] | None = None,
+                stale_after: int = STALE_AFTER_S) -> WorkerSession:
+    """Start a worker sandbox holding one repo and its spec. The caller must close it, and must call beat()
+    at least every stale_after seconds while a command runs, or the supervisor in the sandbox ends the command.
+
+    The repo is either a folder on the host, uploaded as it is, or a git bundle, cloned inside the sandbox on
+    `branch` with `identity` (a name and an email) to commit as. A bundle is how the engine hands over a branch:
+    nothing a worker committed is then ever written out on the host."""
+    if (repo is None) == (bundle is None) or (bundle is not None and (branch is None or identity is None)):
+        raise ValueError("give a repo folder, or a bundle with its branch and identity")
     secret = credential.secret if credential is not None else ""
     providers: list[str] = []
     if credential is not None:
@@ -201,7 +213,14 @@ def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None,
         started = openshell.exec(name, ["sh", "-c", SUPERVISE, "sh", BEAT, str(stale_after), WATCH], timeout=60)
         if started.returncode != 0:
             raise SandboxError(f"the supervisor could not be started in sandbox {name}")
-        transfer.push_dir(name, repo, "/sandbox/repo")
+        if bundle is not None:
+            transfer.push_file(name, bundle, BUNDLE)
+            cloned = openshell.exec(name, ["sh", "-c", CLONE, "sh", BUNDLE, branch, *identity], timeout=300)
+            if cloned.returncode != 0:
+                raise SandboxError(f"the repo could not be cloned in sandbox {name}: "
+                                   f"{cloned.stderr.decode(errors='replace').strip()[-300:]}")
+        else:
+            transfer.push_dir(name, repo, "/sandbox/repo")
         transfer.push_dir(name, spec, "/sandbox/spec")
     except BaseException as exc:
         try:

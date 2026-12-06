@@ -39,9 +39,9 @@ def read(tmp_path, lines):
 def test_the_command_line_for_a_first_run_and_a_resumed_one():
     assert worker.command("do it", model="m-1", max_turns=7) == [
         "claude", "-p", "do it", "--output-format", "stream-json", "--verbose",
-        "--dangerously-skip-permissions", "--max-turns", "7", "--model", "m-1"]
+        "--dangerously-skip-permissions", "--max-turns", "7", "--model", "m-1", *worker.NO_FETCH]
     resumed = worker.command("again", program=["python3", "w.py"], resume=SID)
-    assert resumed[:4] == ["python3", "w.py", "-p", "again"] and resumed[-2:] == ["--resume", SID]
+    assert resumed[:4] == ["python3", "w.py", "-p", "again"] and resumed[resumed.index("--resume") + 1] == SID
     assert "--model" not in resumed and resumed[resumed.index("--max-turns") + 1] == "60"
 
 
@@ -134,3 +134,13 @@ def test_an_assistant_line_with_no_message_still_counts_towards_the_spend(tmp_pa
     reader.feed(odd)
     reader.close()
     assert printed == [(None, len(odd))]
+
+
+def test_web_fetch_is_off_for_every_worker_and_web_search_only_where_the_lane_switches_it_off():
+    fresh = worker.command("do it", model="claude-sonnet-5-5")
+    resumed = worker.command("do it", resume="s-1", program=["python3", "stand_in.py"], web_search=False)
+    assert tuple(fresh[-len(worker.NO_FETCH):]) == worker.NO_FETCH and "WebSearch" not in fresh
+    assert tuple(resumed[-len(worker.NO_WEB):]) == worker.NO_WEB
+    assert worker.NO_FETCH[1:] == ("WebFetch",) and set(worker.NO_WEB[1:]) == {"WebSearch", "WebFetch"}
+    assert worker.NO_FETCH[0] == worker.NO_WEB[0] and worker.NO_WEB[0].startswith("--")   # Task 1's spelling
+    assert resumed[resumed.index("--resume") + 1] == "s-1"          # the flag's values did not swallow anything

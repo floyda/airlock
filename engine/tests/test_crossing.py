@@ -132,3 +132,27 @@ def test_no_other_module_reads_the_prompts_or_builds_one():
             continue
         text = file.read_text()
         assert not re.search(r"prompts['\"/]|@TICKET@|@RESULT@", text), file.name
+
+
+def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_workers():
+    signals = {("collect", 1): "no_commit"}
+    refused = crossing.from_run(signals, {("collect", 1): {"refused": "workflows", "detail": "src/secret.py"}}, 1)
+    assert refused == crossing.Refused()
+    assert crossing.from_run(signals, {("collect", 1): {}}, 1) == NoCommit()
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", refused)
+    assert ".github/workflows/" in prompt and "secret" not in prompt and "No new commit" not in prompt
+
+
+def test_the_list_of_what_may_cross_to_a_worker_is_exactly_four_things():
+    # A fifth thing a worker may be told must change this test. The two fixed texts carry no fields at all.
+    import dataclasses
+    import typing
+    assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed", "Refused"]
+    assert dataclasses.fields(crossing.NoCommit) == () and dataclasses.fields(crossing.Refused) == ()
+    assert [field.name for field in dataclasses.fields(crossing.BuildFailed)] == ["log_tail"]
+    assert [field.name for field in dataclasses.fields(crossing.Verdicts)] == ["items"]
+
+
+def test_the_refusal_sentence_names_workflows_and_actions_and_nothing_else():
+    said = crossing._said(crossing.Refused())
+    assert ".github/workflows/" in said and ".github/actions/" in said and "{" not in said

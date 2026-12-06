@@ -72,3 +72,49 @@ def test_a_program_that_hangs_is_ended_at_its_time_limit(tmp_path):
     assert time.monotonic() - started < 240
     card = json.loads((tmp_path / "result" / "scorecard.json").read_text())
     assert card["criteria"] == {"AC-01": "not_met"} and card["scenarios"][0]["reason"] == "timed out"
+
+
+def test_a_bundle_is_built_and_tested_without_its_files_touching_the_host(tmp_path):
+    import subprocess
+    seed = tmp_path / "seed"
+    shutil.copytree(TOY / "product", seed, ignore=shutil.ignore_patterns("out"))
+    (seed / "src" / "outside").symlink_to("/etc/hostname")            # a link out of the repo
+    (seed / "src" / "Notes.txt").write_text("upper\n")
+    (seed / ".gitattributes").write_text("src/convert.py export-ignore\nbuild.sh export-ignore\n")
+    # A second name that differs from Notes.txt only in case. A Mac's file system cannot hold both, so it is
+    # put straight into the index: the empty blob, under the other spelling.
+    empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    for args in (["init", "-q", "-b", "airlock-build"], ["add", "-A"], ["hash-object", "-w", "--stdin"],
+                 ["-c", "core.ignorecase=false", "update-index", "--add", "--cacheinfo", f"100644,{empty},src/notes.TXT"],
+                 ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c"],
+                 ["bundle", "create", "-q", str(tmp_path / "c.bundle"), "refs/heads/airlock-build"]):
+        subprocess.run(["git", "-C", str(seed), *args], check=True, capture_output=True, input=b"")
+    shutil.rmtree(seed)
+    seen = "ls -la src | grep -c -e outside -e Notes.txt -e notes.TXT && test ! -e .git && sh build.sh"
+    assert validate(tmp_path, source=None, bundle=tmp_path / "c.bundle", build_cmd=seen, mutants=False) == 0
+    assert (tmp_path / "result" / "build.log").read_text().split()[0] == "3"       # all three, as committed
+    assert sorted(p.name for p in (tmp_path / "result").iterdir()) == ["build.log", "scorecard.json"]
+
+
+def test_a_build_that_writes_too_much_is_a_failed_build(tmp_path):
+    with pytest.raises(launcher.BuildFailed, match="larger than 5 MB"):
+        # Written by yes, not read from /dev/zero: the validator's policy does not let a build open that device.
+        validate(tmp_path, build_cmd="sh build.sh && yes | head -c 20000000 > out/blob", max_mb=5, mutants=False)
+    assert no_sandboxes_left()
+
+
+def test_a_sparse_file_too_large_in_bytes_is_a_failed_build_and_nothing_reaches_the_host(tmp_path):
+    # A sparse file takes no blocks, so counting blocks would pass it; it is 2 GB of archive all the same.
+    roles: list[str] = []
+    with pytest.raises(launcher.BuildFailed, match="larger than 5 MB"):
+        validate(tmp_path, build_cmd="sh build.sh && truncate -s 2G out/blob", max_mb=5, mutants=False,
+                 on_start=lambda role, name: roles.append(role))
+    assert roles == ["build"] and sorted(p.name for p in (tmp_path / "result").iterdir()) == ["build.log"]
+    assert no_sandboxes_left()
+
+
+@pytest.mark.parametrize("planted", ["ln -s /etc/passwd", "mkdir -p"])
+def test_something_planted_where_the_archive_used_to_go_changes_nothing(tmp_path, planted):
+    prepare = f"mkdir -p /sandbox/.airlock-out && {planted} /sandbox/.airlock-out/built.tar"
+    assert validate(tmp_path, build_cmd=f"sh build.sh && {prepare}", mutants=False) == 0
+    assert no_sandboxes_left()

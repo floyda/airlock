@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
+from typing import BinaryIO
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,6 +22,10 @@ _PIPE_GRACE = 2  # seconds to wait for a pipe to end after openshell has exited
 
 class SandboxError(RuntimeError):
     """A sandbox could not be created, reached or copied from."""
+
+
+class OverLimit(SandboxError):
+    """A command wrote more to its standard output than the caller would take."""
 
 
 class SandboxTimeout(SandboxError):
@@ -264,6 +269,81 @@ def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], time
     if expired.is_set():
         raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s", b"", b"".join(errors))
     return subprocess.CompletedProcess(args, proc.returncode, b"", b"".join(errors))
+
+
+def exec_to(name: str, argv: list[str], dest: BinaryIO, *, limit: int,
+            timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
+    """Run a command with its standard output written to dest, byte for byte, and never more than limit bytes.
+
+    When more would come, nothing past the limit is written, the local openshell process is ended and OverLimit
+    is raised; so is a SandboxTimeout after timeout seconds. The result's stdout is empty. Binary output arrives
+    intact: 150 MB were read this way three times, each matching its sha256 taken in the sandbox.
+    """
+    args = ["openshell", "sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell", "--", *argv]
+    errors = tempfile.TemporaryFile()
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+    except FileNotFoundError:
+        errors.close()
+        raise SandboxError("openshell is not installed") from None
+    expired = threading.Event()
+
+    def expire() -> None:
+        if proc.poll() is None:
+            expired.set()
+            proc.kill()
+
+    # As in stream: a descendant of openshell may hold the pipe open after openshell is gone.
+    chunks: queue.Queue[bytes | None] = queue.Queue()
+
+    def read() -> None:
+        with proc.stdout:
+            while chunk := proc.stdout.read1(1 << 20):
+                chunks.put(chunk)
+        chunks.put(None)
+
+    reader = threading.Thread(target=read, daemon=True)
+    timer = threading.Timer(timeout, expire)
+    reader.start()
+    timer.start()
+    written, exited_at = 0, None
+    try:
+        while not expired.is_set():
+            try:
+                chunk = chunks.get(timeout=0.1)
+            except queue.Empty:
+                if proc.poll() is None:
+                    continue
+                exited_at = exited_at or time.monotonic()
+                if time.monotonic() - exited_at > _PIPE_GRACE:
+                    break
+                continue
+            if chunk is None:
+                break
+            written += len(chunk)
+            if written > limit:
+                raise OverLimit(f"the command wrote more than {limit} bytes")
+            dest.write(chunk)
+        proc.wait()
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        errors.seek(0)
+        said = errors.read()
+        errors.close()
+    if expired.is_set():
+        raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s", b"", said)
+    return subprocess.CompletedProcess(args, proc.returncode, b"", said)
+
+
+def ready(name: str) -> bool:
+    """Whether the gateway lists the sandbox as Ready. False when that cannot be read."""
+    try:
+        return _is_ready(name)
+    except SandboxError:
+        return False
 
 
 def names() -> set[str]:

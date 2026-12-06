@@ -209,22 +209,32 @@ class FakeSandboxes:
     def strays(self) -> list[str]:
         return sorted(self.stray)
 
-    def open_worker(self, *, repo, spec, credential, on_start):
+    def open_worker(self, *, bundle, branch, identity, spec, credential, on_start):
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")
         name = f"airlock-worker-{len(self.opened)}"
-        shutil.copytree(repo, self.tmp / name, symlinks=True)
-        self.opened.append({"name": name, "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
-                            "files": sorted(p.name for p in repo.iterdir())})
-        self.alive.add(name)
         on_start(name)
-        return FakeSession(self, name, self.tmp / name)
+        # What the real sandbox does inside itself: clone the bundle, drop the remote, set the identity.
+        repo = self.tmp / name
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "-b", branch, str(bundle), str(repo)], check=True, capture_output=True)
+        for args in (["remote", "remove", "origin"], ["config", "user.name", identity[0]],
+                     ["config", "user.email", identity[1]]):
+            _git(repo, *args)
+        self.opened.append({"name": name, "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
+                            "files": sorted(p.name for p in repo.iterdir()), "branch": branch})
+        self.alive.add(name)
+        return FakeSession(self, name, repo)
 
-    def validate(self, *, source, build_cmd, built_dir, holdouts, out, label, test_limit, on_start):
+    def validate(self, *, bundle, build_cmd, built_dir, holdouts, out, label, test_limit, max_mb, on_start):
         count = len(self.validated)
-        self.validated.append({"files": sorted(p.name for p in source.iterdir()), "label": label,
+        # What the build sandbox does inside itself: clone the bundle, without its git data.
+        tree = self.tmp / f"build-{count}"
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "-b", "airlock-build", str(bundle), str(tree)], check=True, capture_output=True)
+        self.validated.append({"files": sorted(p.name for p in tree.iterdir() if p.name != ".git"), "label": label,
                                "build_cmd": build_cmd, "built_dir": built_dir, "holdouts": holdouts,
-                               "test_limit": test_limit})
+                               "test_limit": test_limit, "max_mb": max_mb})
         on_start("build", f"airlock-build-{count}")
         out.mkdir(parents=True, exist_ok=True)
         (out / "build.log").write_text("building\ncc: error: no input files\n")

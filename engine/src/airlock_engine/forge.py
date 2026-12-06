@@ -111,6 +111,13 @@ class GitHub(Forge):
             raise Unreachable(f"gh {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
         return proc.stdout
 
+    def actions_enabled(self, name: str) -> bool | None:
+        """Whether GitHub Actions is switched on for the repo. None when it cannot be asked."""
+        try:
+            return json.loads(self._gh("api", f"repos/{name}/actions/permissions")).get("enabled") is True
+        except (Unreachable, Fault, ValueError, AttributeError):
+            return None
+
     def _login_ok(self) -> bool:
         try:
             return subprocess.run(["gh", "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL,

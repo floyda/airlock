@@ -21,7 +21,9 @@ def local(slept):
 
 def commit_on(clone: Path, tmp_path: Path, branch: str, name: str = "work") -> str:
     """A new commit on top of main, set as the branch in the clone."""
-    gitio.checkout(clone, "main", tmp_path / name, "w", "w@example.invalid")
+    git(tmp_path, "clone", "-q", "--no-local", "--single-branch", "--branch", "main", str(clone), str(tmp_path / name))
+    git(tmp_path / name, "config", "user.name", "w")
+    git(tmp_path / name, "config", "user.email", "w@example.invalid")
     (tmp_path / name / f"{name}.txt").write_text(name)
     git(tmp_path / name, "add", ".")
     git(tmp_path / name, "commit", "-q", "-m", name)

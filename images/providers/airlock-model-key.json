@@ -18,7 +18,17 @@
       "host": "api.anthropic.com",
       "port": 443,
       "protocol": "rest",
-      "access": "full",
+      "rules": [
+        {"allow": {"method": "POST", "path": "/v1/messages"}},
+        {"allow": {"method": "HEAD", "path": "/api/hello"}},
+        {"allow": {"method": "GET", "path": "/api/hello"}},
+        {"allow": {"method": "GET", "path": "/api/claude_code/settings"}},
+        {"allow": {"method": "GET", "path": "/api/claude_code/policy_limits"}},
+        {"allow": {"method": "GET", "path": "/api/claude_cli/bootstrap"}},
+        {"allow": {"method": "POST", "path": "/api/event_logging/v2/batch"}},
+        {"allow": {"method": "POST", "path": "/api/eval/*"}},
+        {"allow": {"method": "GET", "path": "/mcp-registry/v0/servers"}}
+      ],
       "enforcement": "enforce"
     }
   ],

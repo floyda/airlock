@@ -144,7 +144,7 @@ airlock-sandbox validate --source <dir> --build-cmd <shell command> --built-dir 
 airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE] -- <command...>
 ```
 
-`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes `on_start(role, name)`, called as the build and the test sandbox are named, before each is created, and `test_limit`, the harness run's time limit in seconds.
+`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes a `source` folder or a git `bundle` (cloned inside the build sandbox), `on_start(role, name)`, called before the build and the test sandbox are created, `test_limit`, the harness run's time limit in seconds, and `max_mb`, the largest the packed output folder may be, in megabytes of archive (200 by default; larger is a failed build). The built folder passes from the build sandbox to the test sandbox as one archive that the host stores and never opens. It is packed, after the build, into a folder with a random name made then, through a byte limit, so the archive is never more than the cap and one byte however large or sparse the output; an archive over the cap is refused inside the build sandbox and never taken out. It is then read out through `openshell sandbox exec` with a second limit on the host, which ends the transfer past the cap, so a process the build left running cannot make the host take in more. A step on the output that fails while the build sandbox is still Ready is a failed build; only a sandbox that is no longer Ready is a sandbox fault.
 
 `worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. Five things a caller must know:
 
@@ -159,7 +159,7 @@ Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current di
 
 ## A held-open worker
 
-`airlock_sandbox.session.open_worker(repo=, spec=, credential=, on_start=)` starts a worker sandbox and returns a session. The caller must `close()` it; closing deletes the sandbox.
+`airlock_sandbox.session.open_worker(spec=, repo= or bundle=/branch=/identity=, credential=, on_start=)` starts a worker sandbox and returns a session. The repo is either a folder, uploaded as it is, or a git bundle that the sandbox clones on the named branch, with the given name and email to commit as; the engine always hands over a bundle. The caller must `close()` the session; closing deletes the sandbox.
 
 - `run(command, timeout=, on_line=)` runs a command in `/sandbox/repo`. It may be called any number of times. With `on_line`, each line of standard output is handed over as it arrives. Output is redacted for the credential before the caller sees it, line by line; the credential holds no line break.
 - A command still running at its time limit is ended inside the sandbox, one process at a time, and `run` returns with `timed_out` set. The sandbox stays up.
@@ -188,7 +188,7 @@ airlock list    [--lanes FILE]
 
 | Command | What it does |
 |---|---|
-| `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. |
+| `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. After `nothing wrong` it prints notes, each starting `note:`; a note never changes the exit status. |
 | `run` | Runs the named ticket, or the first one with no run yet, and prints the live view (below) while it goes. `--quiet` prints only the result line, `RUN: passed`, or `RUN: failed: REASON`, or `RUN: stopped: REASON`. |
 | `status` | Where a run is: its state, stage, time and cost so far. |
 | `watch` | The status, then the live view of a run, until it closes. A run with no runner working on it is shown as far as it got, and `watch` returns. |
@@ -198,7 +198,7 @@ airlock list    [--lanes FILE]
 
 Exit statuses: `run` and `resume` exit 0 when the run passed, 1 when it failed, and 2 when it stopped for a person or could not start. `check` exits 0, or 2 with the problems on standard error. The other commands exit 0, or 2 when there is no such run (or no run at all). Whatever stops a command from doing its job (a lane file or ticket that cannot be used, an unknown lane, ticket or run, a run that another runner is working on, a ledger that cannot be read) is one plain message on standard error with status 2, never a traceback. Ctrl-C ends `watch` quietly with status 0, since stopping a viewer is not a failure; it ends `run` and `resume` with status 2 and the advice to carry on with `airlock resume` (the runner closes its sandboxes on the way out), and any other command with status 2. SIGTERM ends a command with status 143 and SIGHUP (a closed terminal) with status 129, both closing the worker sandbox on the way out. A ledger that cannot be written by `run` or `resume`, or read by a viewer, is reported as such. If the live view of a run fails, it prints one `~` note saying so and the run goes on. These messages are shown on the terminal only and are not recorded in the ledger. `status`, `watch`, `report` and `list` open the ledger for reading only; asked about a project where nothing has run, they say so and create nothing.
 
-Run files live beside the lane file in `.airlock/`: `ledger.db`, and `runs/<run id>/` with `lock` (held while a runner works on the run), `clone.git` (the host's clone), a `trajectory-<seq>.jsonl` for each worker stage (what the worker printed), and a `stage-<seq>/` folder for each stage's other files (a worker stage's checkout, spec copy, `stderr.txt` and `summary.md`, the worker's closing summary; the copied-out `repo/`, which holds only the worker's `.git`; the `source/` and `validation/` folders with `build.log` and `scorecard.json`). `<seq>` is the number of the stage's `stage_started` event. Scorecards never leave the host.
+Run files live beside the lane file in `.airlock/`: `ledger.db`, and `runs/<run id>/` with `lock` (held while a runner works on the run), `clone.git` (the host's clone), a `trajectory-<seq>.jsonl` for each worker stage (what the worker printed), and a `stage-<seq>/` folder for each stage's other files (a worker stage's `work.bundle` (the ticket branch as one file), spec copy, `stderr.txt` and `summary.md`, the worker's closing summary; the copied-out `repo/`, which holds only the worker's `.git`; `source.bundle` (the commit as one file) and the `validation/` folder with `build.log` and `scorecard.json`). `<seq>` is the number of the stage's `stage_started` event. Scorecards never leave the host.
 
 ### The live view
 
@@ -216,13 +216,14 @@ A worker cannot make a line look like a ledger line: whatever it prints comes af
 version: 1
 lanes:
   NAME:
-    repo:       {forge: github, name: owner/repo, base: main}   # forge: github, or local (name: path of a bare repo)
+    repo:       {forge: github, name: owner/repo, base: main}   # forge: github, or local (name: path of a bare repo); allow_workflows: true lets a worker change .github/workflows/
     commit:     {name: ..., email: ...}      # the identity the worker commits with
     spec:       spec                         # folder in the repo, handed to the worker
     holdouts:   holdouts                     # the hidden-tests folder, on the host only
-    build:      {command: "sh build.sh", built_dir: out}
+    build:      {command: "sh build.sh", built_dir: out, max_mb: 200}   # max_mb: optional
     tickets:    tickets
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; leave out for no model
+    web_search: true                         # optional; false switches Claude Code's web search off for this lane's workers
     budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
     graph:      default
 graphs:
@@ -230,6 +231,14 @@ graphs:
 ```
 
 `holdouts`, `tickets`, the credential file and a local `repo.name` are relative to the lane file unless absolute or starting with `~/`; `spec` and `build.built_dir` are relative paths inside the repository with no `..`. A github `repo.name` is `owner/name`. The credential file holds the secret and is read only when a worker sandbox is started; its contents go to an OpenShell provider and nowhere else. A lane file names the file, never the secret.
+
+A commit that adds, changes, removes or moves anything under `.github/workflows/` or `.github/actions/` (local actions are workflow code), compared with the base commit, is not taken and not pushed: the forge would run it outside any sandbox. So is a commit whose tip has a link or a submodule at `.github`, `.github/workflows` or `.github/actions`, which would have GitHub read workflows from somewhere else. Workflows and actions the base branch already holds, left alone, are not a reason to refuse. The worker is told and can commit again without the change. `allow_workflows: true` on the lane's `repo` turns all of this off; `airlock check` then notes it when Actions is on for the repo.
+
+What this does not stop: workflows already on the base branch still run when the ticket branch is pushed or its pull request opened, and they run the worker's build and test scripts on GitHub's runners with whatever that repository gives such runs, its secrets included. airlock does not stop that. The owner's protection is to keep Actions off for the repository, or to give pull-request workflows no secrets. Nor are other files that GitHub or a person's tools read checked: `.github/dependabot.yml` and `CODEOWNERS` among them (GitHub reads both from the base branch, so a worker's copy matters little), and editor or agent settings such as `.vscode/` or `.claude/` in the repo.
+
+`web_search` (default `true`) lets a lane's workers use Claude Code's web search. It runs on the model provider's side, inside the call to the model, so it needs no way out of the sandbox, and each search costs a cent on top of the tokens. With it on, a worker can put what it can read, the repo and the spec, into search queries: an accepted risk, which `airlock check` notes for every lane that can reach a model. The hidden tests and the credential are never in a worker's sandbox. Web fetch is off for every worker: it would fetch from inside the sandbox, which can reach only the model's host. Both are flags on the command the engine starts, so they stop an accident, a well-behaved Claude Code, and not a hostile worker that starts a Claude Code of its own: what stands against that is the provider's list of allowed paths and, with the meter, its check of each request's body.
+
+A model id with a bracket suffix, such as `claude-sonnet-5-5[1m]`, must be quoted in a lane file (`model: "claude-sonnet-5-5[1m]"`): left bare, YAML reads `[1m]` as a list.
 
 ### A ticket
 
@@ -258,7 +267,7 @@ A list of these parts:
 
 ### What may cross to a worker
 
-The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it). Nothing else. `airlock_engine/crossing.py` is the only module that builds text for a worker.
+The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the commit was not taken because it changes CI workflows or actions"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it). Nothing else. `airlock_engine/crossing.py` is the only module that builds text for a worker.
 
 ### The ledger
 
@@ -274,7 +283,7 @@ The ticket's body and the spec folder; each gate criterion's id with `met` or `n
 | `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd`; for a worker stage also `searches` (the web searches its worker made: those its stream reports, and one for each call of Claude Code's WebSearch tool), and, when it did not end normally, `ended_by` (`time`, `budget`, `health`, `heartbeat`, `denied`, `crash` or `error`). A worker stage that ended with no signal has `signal: null` and an empty `output`: it records what was spent and is not a finished stage, so a resume runs it again |
 | `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`) |
 | `iteration_restarted` | `iteration`, `reason` (the fault kind); written straight after a `fresh_worker` fault |
-| `repo_refused` | `reason`: the worker's repo was refused as unsafe, and counts as no commit |
+| `repo_refused` | `reason`: the worker's repo was refused as unsafe, or its commit changes CI workflows (and the lane does not allow that); either counts as no commit |
 | `session_close_failed` | `error` (an exception type name): the worker sandbox did not close cleanly |
 | `graph_result` | `result` (`passed`, `failed`, `stopped`), `reason`, `stopped_at` (`{stage, iteration}` or null) |
 | `run_closed` | `sandboxes_deleted`; `sandboxes_left` (names) when any remain; `list_failed` (an exception type name) when the live sandboxes could not be listed, and then `sandboxes_deleted` means "delete was attempted and did not fail"; `record_failed` when the run's recorded sandboxes could not be read |

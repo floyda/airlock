@@ -77,3 +77,43 @@ def test_a_priced_model_and_a_stage_with_nothing_to_price_are_not_reported(proje
         (project / "lanes.yaml").write_text(text)
         # a setting a non-worker stage may not take is reported by the graph check, but not as an unpriced model
         assert not any("has no price" in problem for problem in checks.problems(project / "lanes.yaml"))
+
+
+GITHUB = LANES.replace("{forge: local, name: origin.git, base: main}", "{forge: github, name: o/r, base: main%s}")
+
+
+def test_a_lane_that_allows_workflows_is_noted_unless_actions_is_known_to_be_off(project):
+    asked: list[str] = []
+
+    def actions(answer):
+        return lambda name: asked.append(name) or answer
+
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [] and asked == []     # not even asked
+    (project / "lanes.yaml").write_text(GITHUB % ", allow_workflows: true")
+    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == []
+    (on,) = checks.notes(project / "lanes.yaml", actions=actions(True))
+    (unknown,) = checks.notes(project / "lanes.yaml", actions=actions(None))
+    assert "lane toy" in on and "Actions is on" in on and "o/r" in on
+    assert "could not be asked" in unknown and asked == ["o/r"] * 3
+
+
+SEARCH_NOTE = ("lane toy: web search is on; a worker can put what it can read (the repo and the spec, never the hidden "
+               "tests or the credential) into search queries; set web_search: false to stop it")
+
+
+def test_a_lane_that_can_reach_a_model_with_search_on_is_noted_as_an_accepted_risk(project, tmp_path):
+    secret = tmp_path / "token"
+    secret.write_text("tok")
+    held = LANES.replace("    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:")
+    (project / "lanes.yaml").write_text(held)
+    assert checks.notes(project / "lanes.yaml") == [SEARCH_NOTE]
+    (project / "lanes.yaml").write_text(held.replace("    budgets:", "    web_search: false\n    budgets:"))
+    assert checks.notes(project / "lanes.yaml") == []
+    (project / "lanes.yaml").write_text(LANES)                     # no credential: no route to a model, no note
+    assert checks.notes(project / "lanes.yaml") == []
+
+
+def test_notes_on_a_file_that_does_not_load_are_empty(project):
+    (project / "lanes.yaml").write_text("version: 9\n")
+    assert checks.notes(project / "lanes.yaml") == []

@@ -39,6 +39,7 @@ class Repo(_Strict):
     forge: Literal["github", "local"]
     name: str = Field(min_length=1)   # github: owner/name; local: the path of a bare repository
     base: str = Field(min_length=1)
+    allow_workflows: bool = False     # let a worker's commit change .github/workflows/ (Actions should then be off)
 
     @model_validator(mode="after")
     def _name_fits_forge(self) -> Repo:
@@ -57,6 +58,7 @@ class Commit(_Strict):
 class Build(_Strict):
     command: str = Field(min_length=1)
     built_dir: str = Field(min_length=1)
+    max_mb: int = Field(default=200, ge=1)   # the most a build may write into built_dir, in megabytes
 
     _checked = field_validator("built_dir")(lambda value: _inside_repo(value))
 
@@ -83,6 +85,7 @@ class Lane(_Strict):
     build: Build
     tickets: Path
     credential: Credential | None = None   # none: the worker has no route to a model
+    web_search: bool = True   # Claude Code's web search, which runs at the provider; web fetch is off for every worker
     budgets: Budgets
     graph: str
 

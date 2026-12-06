@@ -7,7 +7,7 @@ from airlock_sandbox.launcher import BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from airlock_engine import gitio
+from airlock_engine import gitio, worker
 from airlock_engine.faults import Fault
 from engine_helpers import git, FakeSandboxes, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
 
@@ -42,19 +42,44 @@ def one_round(ctx, box, iteration, round_, card):
     return drive(ctx, "filter", iteration)
 
 
-def test_the_first_round_starts_a_worker_on_the_tickets_branch(ctx, box):
+def test_the_first_round_starts_a_worker_from_a_bundle_of_the_tickets_branch(ctx, box):
     box.rounds.append(commits("thing.py"))
     signal, output = drive(ctx, "implement", 1, **IMPLEMENT)
     assert signal == "done"
     (opened,) = box.opened
     assert opened["spec"] == ["SPEC.md"] and ".git" in opened["files"] and opened["credential"] is None
-    work = ctx.folder / "stage-5" / "work"
+    assert opened["branch"] == "ticket/T-001-1"
+    work = box.tmp / "airlock-worker-0"
     assert git(work, "branch", "--show-current") == "ticket/T-001-1" and git(work, "remote") == ""
     assert git(work, "config", "user.email") == "worker@example.invalid"
+    stage = ctx.folder / "stage-5"
+    # On the host: one bundle file and the owner's spec. No working copy of the branch.
+    assert sorted(p.name for p in stage.iterdir()) == ["spec", "stderr.txt", "summary.md", "work.bundle"]
+    assert (stage / "work.bundle").is_file()
     command = box.commands[0]
     assert command[:2] == ["claude", "-p"] and "Write the thing described" in command[2] and "--resume" not in command
     assert command[command.index("--model") + 1] == "test-model" and command[command.index("--max-turns") + 1] == "5"
     assert box.timeouts == [30 * 60]
+
+
+def test_a_link_out_of_the_repo_in_the_base_branchs_spec_folder_is_misconfigured_not_a_traceback(ctx, box, project, tmp_path):
+    seed = tmp_path / "again"
+    git(tmp_path, "clone", "-q", str(project / "origin.git"), str(seed))
+    (seed / "spec" / "outside").symlink_to("/etc/hostname")
+    for args in (["config", "user.email", "seed@example.invalid"], ["config", "user.name", "seed"],
+                 ["add", "-A"], ["commit", "-q", "-m", "a link in the spec"], ["push", "-q", "origin", "main"]):
+        git(seed, *args)
+    drive(ctx, "prepare")                       # the clone again, with the new base commit
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "misconfigured" and "spec" in caught.value.detail and box.opened == []
+
+
+def test_a_spec_folder_the_base_branch_does_not_have_is_misconfigured(ctx, box, project):
+    ctx.lane = ctx.lane.model_copy(update={"spec": "no-such-folder"})
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "misconfigured" and box.opened == []
 
 
 def test_what_a_worker_stage_records(ctx, box):
@@ -214,7 +239,9 @@ def test_validate_is_given_exactly_the_collected_commit_without_its_git_data(ctx
         "scorecard": str(folder / "validation" / "scorecard.json"), "harness_exit": 1}
     (seen,) = box.validated
     assert seen == {"files": ["build.sh", "spec", "thing.py"], "label": collected["after"][:12], "build_cmd": "sh build.sh",
-                    "built_dir": "out", "holdouts": project.resolve() / "holdouts", "test_limit": 30 * 60}
+                    "built_dir": "out", "holdouts": project.resolve() / "holdouts", "test_limit": 30 * 60,
+                    "max_mb": 200}
+    assert (folder / "source.bundle").is_file() and not (folder / "source").exists()
     started = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "sandbox_started"][1:]
     assert started == [{"name": "airlock-build-0", "role": "build"}, {"name": "airlock-test-0", "role": "test"}]
 
@@ -251,17 +278,16 @@ def test_a_failed_build_is_what_the_next_round_is_told(ctx, box):
     assert "The build failed" in box.commands[1][2] and "cc: error: no input files" in box.commands[1][2]
 
 
-def test_a_commit_holding_a_link_out_of_the_repo_is_a_failed_build_the_next_round_is_told(ctx, box):
+def test_a_commit_holding_a_link_out_of_the_repo_goes_to_the_build_as_committed_and_never_onto_the_host(ctx, box):
     box.rounds.append(links_out(commit=True))
+    box.cards.append(HALF)
     drive(ctx, "implement", 1, **IMPLEMENT)
     assert drive(ctx, "collect", 1)[0] == "new_commit"
-    signal, output = drive(ctx, "validate", 1)
-    line = ".venv/bin/python3 is a link to a path outside the repository"
-    assert signal == "build_failed" and output["reason"] == line and box.validated == []
-    assert Path(output["build_log"]).read_text() == line + "\n"
-    box.rounds.append(idle(message="m-2"))
-    drive(ctx, "implement", 2, **IMPLEMENT)
-    assert "The build failed" in box.commands[1][2] and line in box.commands[1][2]
+    signal, _ = drive(ctx, "validate", 1)
+    assert signal == "scored" and ".venv" in box.validated[0]["files"]
+    # Under the run's folder: bundles, logs, the owner's spec and the worker's .git as data. No link, no .venv.
+    assert not any(path.is_symlink() for path in ctx.folder.rglob("*"))
+    assert not any(path.name == ".venv" for path in ctx.folder.rglob("*"))
 
 
 def test_links_out_of_the_repo_left_in_the_worker_s_tree_do_not_stop_its_commit_being_taken(ctx, box):
@@ -319,12 +345,13 @@ def test_real_sandboxes_hand_the_credential_only_to_the_session(tmp_path, monkey
     monkeypatch.setattr(sandboxes.session, "open_worker", lambda **kw: seen.append(kw["credential"]) or "session")
     (tmp_path / "token").write_text("tok-fake\n")
     held = lanes.Credential(kind="api_key", file=tmp_path / "token")
-    assert sandboxes.Real().open_worker(repo=tmp_path, spec=tmp_path, credential=held, on_start=print) == "session"
+    assert sandboxes.Real().open_worker(bundle=tmp_path, branch="x", identity=("n", "e"), spec=tmp_path,
+                                     credential=held, on_start=print) == "session"
     assert seen[0].kind == "api_key" and seen[0].secret == "tok-fake"
     (tmp_path / "empty").write_text("\n")
     for path in (tmp_path / "missing", tmp_path / "empty"):
         with pytest.raises(Fault) as caught:
-            sandboxes.Real().open_worker(repo=tmp_path, spec=tmp_path, on_start=print,
+            sandboxes.Real().open_worker(bundle=tmp_path, branch="x", identity=("n", "e"), spec=tmp_path, on_start=print,
                                          credential=lanes.Credential(kind="subscription", file=path))
         assert caught.value.kind == "misconfigured" and "tok-fake" not in str(caught.value)
     assert len(seen) == 1
@@ -424,3 +451,74 @@ def test_a_worker_that_ends_normally_is_not_blamed_on_a_stale_marker(ctx, box):
     box.stale = True
     box.rounds.append(commits("thing.py"))
     assert drive(ctx, "implement", 1, **IMPLEMENT)[0] == "done"
+
+
+def adds_workflow(**said):
+    def act(repo: Path, command: list[str]):
+        (repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        (repo / ".github" / "workflows" / "run.yml").write_text("on: push\n")
+        git(repo, "add", ".github")                 # commits() stages only its own file
+        return commits("thing.py", **said)(repo, command)
+    return act
+
+
+def test_a_commit_that_adds_a_workflow_is_refused_and_the_worker_is_told_why(ctx, box, project):
+    box.rounds.append(adds_workflow())
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    before = git(project / "origin.git", "for-each-ref", "--format=%(refname)")
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output == {"before": output["before"], "after": output["before"],
+                                                "pushed": False, "refused": "workflows"}
+    assert git(project / "origin.git", "for-each-ref", "--format=%(refname)") == before        # nothing was pushed
+    (refused,) = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "repo_refused"]
+    assert refused == {"reason": "the commit changes CI workflows"}
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    told = box.commands[1][2]
+    assert ".github/workflows/" in told and "No new commit was found" not in told
+
+
+def test_the_worker_can_take_the_workflow_out_and_be_collected(ctx, box, project):
+    box.rounds.append(adds_workflow())
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    drive(ctx, "collect", 1)
+
+    def removes(repo, command):
+        git(repo, "rm", "-q", "-r", ".github")
+        git(repo, "commit", "-q", "-m", "leave CI alone")
+        return says(message="m-2"), Ran(0, b"", b"")
+
+    box.rounds.append(removes)
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 2)
+    assert signal == "new_commit" and output["pushed"] is True
+
+
+def test_a_lane_can_allow_workflows(ctx, box):
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"allow_workflows": True})})
+    box.rounds.append(adds_workflow())
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert drive(ctx, "collect", 1)[0] == "new_commit"
+
+
+@pytest.mark.parametrize("search", [True, False])
+def test_the_lanes_search_setting_reaches_the_workers_command_line(ctx, box, search):
+    ctx.lane = ctx.lane.model_copy(update={"web_search": search})
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    (argv,) = box.commands
+    flags = worker.NO_FETCH if search else worker.NO_WEB
+    assert tuple(argv[-len(flags):]) == flags and ("WebSearch" in argv) is not search
+
+
+def test_a_commit_that_changes_a_local_action_is_refused_like_a_workflow(ctx, box):
+    def adds_action(repo, command):
+        (repo / ".github" / "actions" / "x").mkdir(parents=True)
+        (repo / ".github" / "actions" / "x" / "action.yml").write_text("runs: {using: composite, steps: []}\n")
+        git(repo, "add", ".github")
+        return commits("thing.py")(repo, command)
+
+    box.rounds.append(adds_action)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output["refused"] == "workflows" and output["pushed"] is False

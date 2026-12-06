@@ -1,9 +1,10 @@
 """Everything `airlock check` looks at. Nothing is started."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
-from . import graph, lanes, prices, tickets
+from . import forge, graph, lanes, prices, tickets
 from .specs import SPECS, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
@@ -69,4 +70,26 @@ def problems(path: Path) -> list[str]:
             seen.setdefault(ticket.id, file.name)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
+    return found
+
+
+def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) -> list[str]:
+    """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded."""
+    try:
+        config = lanes.load(path)
+    except lanes.LaneError:
+        return []
+    found: list[str] = []
+    for name, lane in config.lanes.items():
+        if lane.repo.forge == "github" and lane.repo.allow_workflows:
+            # Asked only for a lane that allows workflows: check otherwise starts and reaches nothing.
+            enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)
+            if enabled is not False:
+                state = "Actions is on" if enabled else "whether Actions is on could not be asked"
+                found.append(f"lane {name}: workflows are allowed and {state} for {lane.repo.name}; "
+                             "a workflow a worker commits would run outside any sandbox")
+        if lane.credential is not None and lane.web_search:
+            # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
+            found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "
+                         "never the hidden tests or the credential) into search queries; set web_search: false to stop it")
     return found

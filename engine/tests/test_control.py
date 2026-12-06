@@ -11,7 +11,6 @@ from airlock_sandbox.session import Ran
 from airlock_engine import control, forge, lanes
 from airlock_engine.context import Context, Services
 from airlock_engine.ledger import Event, Ledger
-from airlock_engine.stages import validate
 from engine_helpers import LANES, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, links_out, searched, says
 
 MET = {"AC-01": "met", "AC-02": "met"}
@@ -93,26 +92,14 @@ def test_a_run_killed_part_way_finishes_after_resume_without_repeating_what_was_
     assert starts == [False, True] and len(pull_requests(project)) == 1
 
 
-def test_a_commit_holding_a_link_out_of_the_repo_is_a_failed_build_also_when_validate_runs_on_resume(
-        project, box, monkeypatch):
-    def repairs(repo, command):
-        git(repo, "rm", "-q", ".venv/bin/python3")
-        return commits("thing.py", session="s-2")(repo, command)
-
-    box.rounds += [links_out(commit=True), repairs]
-    box.cards.append(MET)
-    killed = iter([RuntimeError("killed")])
-
-    def export(*args):
-        raise next(killed)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(validate.gitio, "export", export)
-        with pytest.raises(RuntimeError, match="killed"):
-            control.start(project / "lanes.yaml", "toy", services=services(box))
+def test_a_commit_holding_a_link_out_of_the_repo_is_validated_as_committed_also_on_resume(project, box):
+    box.rounds.append(links_out(commit=True))
+    box.cards += [RuntimeError("killed"), MET]
+    with pytest.raises(RuntimeError, match="killed"):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
     assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
-    assert ("validate", 1, "build_failed") in finished(project) and len(box.validated) == 1
-    assert ".venv/bin/python3 is a link to a path outside the repository" in box.commands[1][2]
+    assert len(box.validated) == 2 and all(".venv" in seen["files"] for seen in box.validated)
+    assert ("validate", 1, "scored") in finished(project) and len(box.commands) == 1
 
 
 class DiesAfter(forge.Local):
