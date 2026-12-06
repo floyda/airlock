@@ -80,7 +80,8 @@ def test_a_priced_model_and_a_stage_with_nothing_to_price_are_not_reported(proje
 
 
 MODE = ("lane toy: the engine's own count; a second Claude Code in the sandbox is not counted, "
-        "and request bodies are not checked")
+        "and request bodies are not checked; past ticket_usd a ticket can go over by the calls in flight when the "
+        "watchdog trips, up to about $5.60 each for test-model (it has no price: the dearest row's)")
 GITHUB = LANES.replace("{forge: local, name: origin.git, base: main}", "{forge: github, name: o/r, base: main%s}")
 
 
@@ -133,8 +134,7 @@ def test_a_stale_image_is_a_note(project, monkeypatch):
 def test_check_says_each_lanes_cap_mode_in_words_and_a_metered_lane_with_no_meter_is_a_problem(project):
     from engine_helpers import FakeMeter
     (mode,) = checks.notes(project / "lanes.yaml")
-    assert mode == ("lane toy: the engine's own count; a second Claude Code in the sandbox is not counted, "
-                    "and request bodies are not checked")
+    assert mode == MODE
     (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter}"))
     assert checks.notes(project / "lanes.yaml") == ["lane toy: hard cap at the gateway, $3.00 a ticket"]
     meter = FakeMeter()
@@ -142,3 +142,9 @@ def test_check_says_each_lanes_cap_mode_in_words_and_a_metered_lane_with_no_mete
     meter.down = True
     assert checks.problems(project / "lanes.yaml", meter=meter) == [
         "lane toy: cap is meter and the meter is not answering; start it with `airlock meter serve`, or see docs/meter.md"]
+
+
+def test_the_engine_count_note_gives_the_overshoot_for_the_lanes_own_model(project):
+    (project / "lanes.yaml").write_text(LANES.replace("model: test-model", "model: claude-sonnet-5-5"))
+    (mode,) = checks.notes(project / "lanes.yaml")
+    assert mode.endswith("up to about $1.12 each for claude-sonnet-5-5")

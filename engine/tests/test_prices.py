@@ -61,3 +61,11 @@ def test_the_dearest_row_is_at_least_every_row_on_every_field():
 
 def test_the_current_fable_is_priced():
     assert prices.find("claude-fable-5-2") is not None
+
+
+def test_the_overshoot_of_one_call_in_flight_is_a_whole_context_written_for_an_hour_and_one_block_of_output():
+    # 200,000 tokens at the one-hour cache write price, and 32,000 output tokens.
+    assert prices.overshoot("claude-fable-5-1") == pytest.approx(200_000 * 20.00 / 1e6 + 32_000 * 50.00 / 1e6)
+    assert prices.overshoot("claude-fable-5-1") == pytest.approx(5.60)
+    assert prices.overshoot("claude-sonnet-5-5") == pytest.approx(1.12)
+    assert prices.overshoot("a-model-with-no-row") == pytest.approx(5.60)          # the dearest row's

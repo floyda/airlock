@@ -11,6 +11,10 @@ from pathlib import Path
 BYTES_PER_TOKEN = 3   # deliberately low, so output priced from its size runs high
 SEARCH_USD = 0.01     # one web search, whatever the model: $10 per 1,000. Its results come back as input tokens.
 SEARCHES_A_CALL = 8   # the most one call of Claude Code's WebSearch tool may search (it asks the API for max_uses 8)
+# What one call in flight when the watchdog trips can add past ticket_usd: assumed, not pinned anywhere. A context of
+# this size written whole to the one-hour cache (the dearest way to send input), and one block of output this long.
+CONTEXT_TOKENS = 200_000
+BLOCK_TOKENS = 32_000
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,12 @@ def cost(model: object, *, input: int = 0, output: int = 0, cache_read: int = 0,
     short = max(cache_write - cache_write_1h, 0)
     return ((input * row.input + output * row.output + cache_read * row.cache_read + short * row.cache_write
              + cache_write_1h * row.cache_write_1h) / 1_000_000 + searches * SEARCH_USD)
+
+
+def overshoot(model: object) -> float:
+    """The most one call in flight at a trip adds past the limit: the engine's count first sees a call's input on
+    its first finished block, so a call can bring its whole context and one block of output in one line."""
+    return cost(model, output=BLOCK_TOKENS, cache_write=CONTEXT_TOKENS, cache_write_1h=CONTEXT_TOKENS)
 
 
 class Spend:

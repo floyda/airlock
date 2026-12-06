@@ -84,6 +84,22 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True)
     return found
 
 
+def _overshoot(config: lanes.Config, lane: lanes.Lane) -> str:
+    """How far past ticket_usd a ticket can go on the engine's own count, for the dearest model the lane's worker
+    stages name (docs/interfaces.md, "The watchdog", says how it is worked out)."""
+    try:
+        nodes = stage_nodes(graph.parse(config.graphs[lane.graph]))
+    except (KeyError, graph.GraphError):
+        nodes = []
+    models = [node.settings.get("model") for node in nodes if node.stage in SPECS and SPECS[node.stage].worker]
+    named = [model for model in models if isinstance(model, str)]
+    model = max(named, key=prices.overshoot) if named else None
+    said = (f"for {model}" + ("" if prices.find(model) else " (it has no price: the dearest row's)")
+            if model else "for the dearest model in the price table")
+    return (f"past ticket_usd a ticket can go over by the calls in flight when the watchdog trips, up to about "
+            f"${prices.overshoot(model):.2f} each {said}")
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded."""
     try:
@@ -96,7 +112,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
             found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a ticket")
         else:
             found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
-                         "and request bodies are not checked")
+                         f"and request bodies are not checked; {_overshoot(config, lane)}")
         if lane.repo.forge == "github" and lane.repo.allow_workflows:
             # Asked only for a lane that allows workflows: check otherwise starts and reaches nothing.
             enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)
