@@ -1,0 +1,296 @@
+"""The meter as a service. To OpenShell it is supervisor middleware for the model API's host: it is asked
+before every request a sandbox makes there, and shown every reply. To the engine it is a small control port.
+Both listen on loopback only and take no credentials: OpenShell adds those after the meter has been asked.
+
+Nothing a sandbox sends is logged or kept: bodies are held in memory while they are checked or counted. The log
+says only which sandbox and run, and what was booked or could not be."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from concurrent import futures
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import grpc
+from google.protobuf import json_format
+
+from . import rules
+from .pb import extension_pb2 as ext
+from .pb import supervisor_middleware_pb2 as pb
+from .pb import supervisor_middleware_pb2_grpc as rpc
+from .store import ConfigError, Store
+
+MIDDLEWARE = "airlock-meter"            # the name it is registered under at the gateway, and attached by in a policy
+GRPC = "127.0.0.1:50651"
+CONTROL = "127.0.0.1:50652"
+CONTRACT = "openshell.supervisor-middleware.contract"
+HTTP_HOOKS = "openshell.supervisor-middleware.http-hooks"
+PAYLOAD = 4 * 1024 * 1024               # the largest piece of a body the protocol hands over
+CHUNK = 64 * 1024
+MESSAGES = "/v1/messages"
+
+
+def _log(line: str) -> None:
+    print(f"airlock meter: {line}", file=sys.stderr, flush=True)
+
+
+def _diagnostics(code: str) -> pb.MiddlewareDiagnostics:
+    return pb.MiddlewareDiagnostics(reason_code=code)
+
+
+def _deny(code: str) -> pb.HttpRequestHookResult:
+    return pb.HttpRequestHookResult(deny=pb.HttpDenial(diagnostics=_diagnostics(code)))
+
+
+def _block(code: str) -> pb.HttpResponseHookResult:
+    return pb.HttpResponseHookResult(block_delivery=pb.HttpDenial(diagnostics=_diagnostics(code)))
+
+
+def _duplex() -> pb.HttpPreflightResult:
+    return pb.HttpPreflightResult(inspect=pb.HttpInspect(duplex=pb.HttpDuplexMode()))
+
+
+def _unread() -> pb.HttpPreflightResult:
+    return pb.HttpPreflightResult(continue_without_body=pb.HttpContinue())
+
+
+class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self.caps: dict[str, float] = {}    # run key -> the hard cap its policy last carried; for `status` only
+        self._owed: dict[str, list[tuple[str, float]]] = {}   # run key -> spend delivered and not yet booked
+        self._lock = threading.Lock()
+
+    def _book(self, run_key: str, sandbox: str, usage: rules.Usage) -> bool:
+        """Add a reply's cost to its run. False when it could not be written: some of the reply has gone to the
+        worker by then, so the run owes it, and is refused until it is written."""
+        try:
+            usd = usage.usd()
+        except Exception:
+            usd = float("inf")              # a cost that cannot be worked out is one too big to pay
+        if usage.cut:
+            _log(f"{sandbox} (run {run_key}): a reply cut off before its end, priced at ${usd:.4f}")
+        if usd <= 0:
+            return True
+        with self._lock:
+            self._owed.setdefault(run_key, []).append((sandbox, usd))
+        return self._settle(run_key)
+
+    def _settle(self, run_key: str) -> bool:
+        """Write what a run owes. True when it owes nothing now."""
+        with self._lock:
+            owed = self._owed.pop(run_key, [])
+            while owed:
+                sandbox, usd = owed[0]
+                try:
+                    self._store.add(run_key, sandbox, usd)
+                except Exception as exc:
+                    self._owed[run_key] = owed
+                    _log(f"{sandbox} (run {run_key}): ${usd:.4f} could not be booked ({type(exc).__name__}); "
+                         "meter_fault for the run until it is")
+                    return False
+                owed.pop(0)
+        return True
+
+    def Describe(self, request, context):
+        both = ((pb.SUPERVISOR_MIDDLEWARE_OPERATION_HTTP_REQUEST, pb.SUPERVISOR_MIDDLEWARE_PHASE_PRE_CREDENTIALS),
+                (pb.SUPERVISOR_MIDDLEWARE_OPERATION_HTTP_RESPONSE, pb.SUPERVISOR_MIDDLEWARE_PHASE_PRE_RETURN))
+        return pb.MiddlewareManifest(
+            name="airlock/meter", service_version="1",
+            bindings=[pb.MiddlewareBinding(operation=operation, phase=phase, max_payload_bytes=PAYLOAD)
+                      for operation, phase in both],
+            extension=ext.PeerMetadata(protocol_version=ext.ProtocolVersion(major=1, minor=0),
+                                       implementation_name="airlock/meter", implementation_version="1",
+                                       supported_capabilities=[CONTRACT, HTTP_HOOKS],
+                                       required_capabilities=[HTTP_HOOKS]))
+
+    def ValidateConfig(self, request, context):
+        problem = rules.config_problem(json_format.MessageToDict(request.config))
+        return pb.ValidateConfigResponse(valid=problem is None, reason=problem or "")
+
+    def EvaluateHttpRequestHook(self, request_iterator, context) -> Iterator[pb.HttpRequestHookResult]:
+        """Before a request leaves: is this sandbox still tracked and within its budgets, and, for a call to
+        the model, does its body ask only for what a worker may have. The body is held until it has been
+        checked, so nothing reaches the API first."""
+        held: list[bytes] = []
+        size, search = 0, False
+        for event in request_iterator:
+            kind = event.WhichOneof("event")
+            if kind == "preflight":
+                asked = event.preflight
+                config = json_format.MessageToDict(asked.config)
+                search = rules.searching(config)     # the lane's setting, from a policy the sandbox cannot change
+                owing = rules.config_problem(config) is None and not self._settle(config["run_key"])
+                reason = "meter_fault" if owing else rules.decide(self._store, config, asked.context.sandbox)
+                if rules.config_problem(config) is None:
+                    self.caps[config["run_key"]] = float(config["hard_usd"])
+                to_model = asked.request.target.method == "POST" and asked.request.target.path == MESSAGES
+                if reason is None and to_model and pb.HTTP_BODY_MODE_DUPLEX not in asked.permitted_body_modes:
+                    reason = "body_not_inspectable"    # compressed, for one: the caller chose that
+                if reason is not None:
+                    yield _deny(reason)
+                    return
+                if not to_model:
+                    yield pb.HttpRequestHookResult(preflight_result=_unread())
+                    return
+                yield pb.HttpRequestHookResult(preflight_result=_duplex())
+            elif kind == "begin":
+                yield pb.HttpRequestHookResult(output_start=pb.HttpOutputStart())
+            elif kind == "input_chunk":
+                size += len(event.input_chunk.data)
+                if size <= rules.MAX_BODY:
+                    held.append(event.input_chunk.data)
+            elif kind == "input_end":
+                body = b"".join(held)
+                reason = "body_too_large" if size > rules.MAX_BODY else rules.body_refusal(body, search=search)
+                if reason is not None:
+                    yield _deny(reason)
+                    return
+                for start in range(0, len(body), CHUNK):
+                    yield pb.HttpRequestHookResult(output_chunk=pb.HttpOutputChunk(data=body[start:start + CHUNK]))
+                yield pb.HttpRequestHookResult(finish=pb.HttpFinish())
+                return
+            elif kind == "session_end":
+                return
+
+    def EvaluateHttpResponseHook(self, request_iterator, context) -> Iterator[pb.HttpResponseHookResult]:
+        """As a reply passes: read its token counts and web searches and add what they cost to the sandbox's run.
+        The bytes go on unchanged, as they arrive. A reply from the model that cannot be read, or whose search
+        count cannot be, is not delivered, since it could not be counted."""
+        usage: rules.Usage | None = None
+        sandbox = run_key = ""
+        try:
+            for event in request_iterator:
+                kind = event.WhichOneof("event")
+                if kind == "preflight":
+                    shown = event.preflight
+                    config = json_format.MessageToDict(shown.config)
+                    sandbox, run_key = shown.context.sandbox, str(config.get("run_key", ""))
+                    if shown.response.target.path != MESSAGES:
+                        yield pb.HttpResponseHookResult(preflight_result=_unread())
+                        return
+                    if pb.HTTP_BODY_MODE_DUPLEX not in shown.permitted_body_modes:
+                        yield _block("reply_not_countable")
+                        return
+                    kinds = [each.value for each in shown.response.headers if each.name.lower() == "content-type"]
+                    usage = rules.Usage(event_stream=any("text/event-stream" in each for each in kinds))
+                    yield pb.HttpResponseHookResult(preflight_result=_duplex())
+                elif kind == "begin":
+                    yield pb.HttpResponseHookResult(output_start=pb.HttpOutputStart())
+                elif kind == "input_chunk":
+                    usage.feed(event.input_chunk.data)
+                    yield pb.HttpResponseHookResult(output_chunk=pb.HttpOutputChunk(data=event.input_chunk.data))
+                elif kind == "input_end":
+                    usage.end()
+                    reply, usage = usage, None
+                    if not self._book(run_key, sandbox, reply):
+                        yield _block("meter_fault")     # not counted, so not completed
+                        return
+                    if not reply.countable:
+                        yield _block("reply_not_countable")   # what could be read is counted; the rest could not be
+                        return
+                    yield pb.HttpResponseHookResult(finish=pb.HttpFinish())
+                    return
+                elif kind == "session_end":
+                    return
+        finally:
+            # The exchange ended, or was cancelled, before the reply's end: what passed is counted all the same.
+            if usage is not None:
+                usage.end()
+                self._book(run_key, sandbox, usage)
+
+def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPRequestHandler]:
+    class Control(BaseHTTPRequestHandler):
+        def _reply(self, code: int, said: dict) -> None:
+            body = json.dumps(said).encode()
+            self.send_response(code)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _answer(self, act: Callable[[], dict | None]) -> None:
+            try:
+                said = act()
+            except Exception as exc:
+                self._reply(500, {"error": type(exc).__name__})     # the type only
+                return
+            self._reply(404, {"error": "unknown"}) if said is None else self._reply(200, said)
+
+        def do_GET(self) -> None:
+            url = urlsplit(self.path)
+
+            def act() -> dict | None:
+                if url.path == "/total":
+                    return {"usd": store.run_total(parse_qs(url.query).get("run_key", [""])[0])}
+                if url.path != "/status":
+                    return None
+                try:
+                    daily, config_error = store.daily_usd(), False
+                except ConfigError:
+                    daily, config_error = None, True
+                runs = {key: {"usd": usd, "hard_usd": hooks.caps.get(key)} for key, usd in store.today().items()}
+                return {"day": store.day(), "today_usd": store.day_total(), "daily_usd": daily,
+                        "config_error": config_error, "runs": runs}
+
+            self._answer(act)
+
+        def do_POST(self) -> None:
+            def act() -> dict | None:
+                sent = json.loads(self.rfile.read(min(int(self.headers.get("content-length") or 0), 65536)))
+                if self.path == "/beat":
+                    store.beat(str(sent["sandbox"]), str(sent["run_key"]))
+                    return {}
+                if self.path == "/clock" and test_clock:
+                    store.offset_s = float(sent["offset_s"])
+                    return {}
+                return None
+
+            self._answer(act)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    return Control
+
+
+@dataclass
+class Running:
+    grpc_port: int
+    control_port: int
+    stop: Callable[[], None]
+
+
+def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONTROL, test_clock: bool = False) -> Running:
+    hooks = Hooks(store)
+    # A full-size piece of a body and its envelope must fit in one message.
+    room = [("grpc.max_receive_message_length", PAYLOAD + (1 << 20)), ("grpc.max_send_message_length", PAYLOAD + (1 << 20))]
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=64), options=room)
+    rpc.add_SupervisorMiddlewareServicer_to_server(hooks, server)
+    rpc.add_HttpHooksServicer_to_server(hooks, server)
+    grpc_port = server.add_insecure_port(grpc_address)
+    host, _, port = control_address.rpartition(":")
+    control = ThreadingHTTPServer((host, int(port)), _control(store, hooks, test_clock))
+    server.start()
+    threading.Thread(target=control.serve_forever, daemon=True).start()
+
+    def stop() -> None:
+        control.shutdown()
+        control.server_close()
+        server.stop(0)
+
+    return Running(grpc_port, control.server_address[1], stop)
+
+
+def serve(store: Store, *, grpc_address: str = GRPC, control_address: str = CONTROL, test_clock: bool = False) -> None:
+    """Start the meter and stay up until the process is ended."""
+    running = start(store, grpc_address=grpc_address, control_address=control_address, test_clock=test_clock)
+    print(f"airlock meter: gateway side on port {running.grpc_port}, control on port {running.control_port}", flush=True)
+    try:
+        threading.Event().wait()
+    finally:
+        running.stop()

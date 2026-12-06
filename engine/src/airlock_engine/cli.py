@@ -36,6 +36,16 @@ def _parser() -> argparse.ArgumentParser:
     resume.add_argument("run")
     resume.add_argument("--quiet", action="store_true", help="print only the result")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
+    meter = commands.add_parser("meter", help="the optional spend meter at the gateway").add_subparsers(
+        dest="meter_command", required=True)
+    serve = meter.add_parser("serve", help="run the meter; it must be up before the gateway starts")
+    serve.add_argument("--state", type=Path, help="where its books are kept (default: ~/.local/state/airlock)")
+    serve.add_argument("--grpc", default="127.0.0.1:50651", help="where the gateway and sandboxes reach it")
+    serve.add_argument("--control", default="127.0.0.1:50652", help="where the engine reaches it")
+    serve.add_argument("--test-clock", action="store_true", help="let a test move the meter's clock")
+    meter.add_parser("status", help="today's total, the daily limit, and each run's total and hard cap")
+    meter.add_parser("limit", help="set the daily limit, at once").add_argument(
+        "--daily", required=True, help="dollars a day across everything the meter sees, or `none`")
     return parser
 
 
@@ -134,7 +144,46 @@ def _plain(exc: BaseException) -> str:
     return watch.one_line(f"{type(exc).__name__}: {exc}", watch.LONG)
 
 
+def _meter(args: argparse.Namespace) -> int:
+    from .meter import client, store     # light: the control port's client and the books
+
+    if args.meter_command == "serve":
+        from .meter import service       # the one command that needs gRPC
+        service.serve(store.Store(args.state or store.state_dir()), grpc_address=args.grpc,
+                      control_address=args.control, test_clock=args.test_clock)
+        return 0
+    if args.meter_command == "limit":
+        try:
+            usd = None if args.daily == "none" else float(args.daily)
+        except ValueError:
+            usd = -1.0
+        if usd is not None and not usd > 0:
+            return _fail("give a number of dollars above 0, or `none`")
+        held = store.Store(store.state_dir())
+        try:
+            held.set_daily(usd)
+        except ValueError:                   # infinity: no limit at all, which is spelt `none`
+            return _fail("give a number of dollars above 0, or `none`")
+        finally:
+            held.close()
+        _say("daily limit: none" if usd is None else f"daily limit: ${usd:.2f}, from now")
+        return 0
+    try:
+        said = client.status()
+    except client.MeterDown:
+        return _fail(f"the meter is not answering at {client.address()}; start it with `airlock meter serve`")
+    daily = said.get("daily_usd")
+    limit = "unreadable; every call is refused" if said.get("config_error") else "none" if daily is None else f"${daily:.2f}"
+    _say(f"{said.get('day')}  today: ${said.get('today_usd') or 0:.2f}  daily limit: {limit}")
+    for key, each in (said.get("runs") or {}).items():
+        cap = each.get("hard_usd")
+        _say(f"  {watch.one_line(key, 60)}  ${each.get('usd') or 0:.2f}" + (f"  hard cap ${cap:.2f}" if cap else ""))
+    return 0
+
+
 def _main(args: argparse.Namespace) -> int:
+    if args.command == "meter":
+        return _meter(args)
     if args.command == "check":
         if found := checks.problems(args.lanes):
             return _fail(*found)

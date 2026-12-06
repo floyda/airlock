@@ -1,0 +1,320 @@
+"""The meter's service, driven as the gateway and a sandbox's supervisor drive it, in one process."""
+import json
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.request
+
+import grpc
+import pytest
+from google.protobuf import json_format, struct_pb2
+
+from airlock_engine.meter import client, rules, service, store
+from airlock_engine.meter.pb import supervisor_middleware_pb2 as pb
+from airlock_engine.meter.pb import supervisor_middleware_pb2_grpc as rpc
+from test_meter_rules import EXPECTED, FETCH, SEARCH, SEARCHED, SERVER, STREAM, with_searches
+
+SANDBOX, KEY = "airlock-worker-aa11", "p:T-001-1"
+DUPLEX = [pb.HTTP_BODY_MODE_DUPLEX]
+
+
+class Gateway:
+    """Plays the supervisor's side of the protocol."""
+
+    def __init__(self, port: int) -> None:
+        channel = grpc.insecure_channel(f"127.0.0.1:{port}", options=[("grpc.max_send_message_length", 5 << 20),
+                                                                       ("grpc.max_receive_message_length", 5 << 20)])
+        self.base, self.hooks = rpc.SupervisorMiddlewareStub(channel), rpc.HttpHooksStub(channel)
+
+    @staticmethod
+    def _config(hard_usd, search=None):
+        """A worker policy's config for the meter; `search` None leaves `web_search` out, as an older policy would."""
+        config = {"run_key": KEY, "hard_usd": hard_usd} | ({} if search is None else {"web_search": search})
+        return json_format.ParseDict(config, struct_pb2.Struct())
+
+    def request(self, method="POST", path="/v1/messages", body=None, *, sandbox=SANDBOX, hard_usd=3.0, modes=DUPLEX,
+                search=None):
+        """What became of a request: ("deny", reason code), or ("pass", the bytes sent on upstream)."""
+        def events():
+            yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+                context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=sandbox),
+                config=self._config(hard_usd, search),
+                permitted_body_modes=modes,
+                request=pb.HttpRequestPreflightHead(target=pb.HttpRequestTarget(method=method, path=path, host="api.anthropic.com"))))
+            if body is not None:
+                yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
+                for start in range(0, len(body), 65536):
+                    yield pb.HttpRequestHookEvent(input_chunk=pb.HttpInputChunk(data=body[start:start + 65536]))
+                yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
+        return self._outcome(self.hooks.EvaluateHttpRequestHook(events()), "deny")
+
+    def response(self, body, *, path="/v1/messages", content_type="text/event-stream", modes=DUPLEX, hard_usd=3.0):
+        def events():
+            yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+                context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=self._config(hard_usd),
+                permitted_body_modes=modes,
+                response=pb.HttpResponsePreflightHead(status_code=200, target=pb.HttpRequestTarget(method="POST", path=path),
+                                                      headers=[pb.HttpHeader(name="Content-Type", value=content_type)])))
+            yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
+            for start in range(0, len(body), 100):
+                yield pb.HttpResponseHookEvent(input_chunk=pb.HttpInputChunk(data=body[start:start + 100]))
+            yield pb.HttpResponseHookEvent(input_end=pb.HttpInputEnd())
+        return self._outcome(self.hooks.EvaluateHttpResponseHook(events()), "block_delivery")
+
+    @staticmethod
+    def _outcome(results, refusal):
+        sent = b""
+        try:
+            for result in results:
+                kind = result.WhichOneof("result")
+                if kind == refusal:
+                    return "deny", getattr(result, refusal).diagnostics.reason_code
+                if kind == "output_chunk":
+                    assert len(result.output_chunk.data) <= 65536
+                    sent += result.output_chunk.data
+                if kind == "finish" or (kind == "preflight_result" and result.preflight_result.HasField("continue_without_body")):
+                    return "pass", sent
+        except grpc.RpcError as exc:      # the service ended the exchange once it had decided
+            if exc.code() != grpc.StatusCode.CANCELLED:
+                raise
+        return "pass", sent
+
+
+@pytest.fixture
+def meter(tmp_path, monkeypatch):
+    books = store.Store(tmp_path)
+    running = service.start(books, grpc_address="127.0.0.1:0", control_address="127.0.0.1:0", test_clock=True)
+    monkeypatch.setenv("AIRLOCK_METER_CONTROL", f"http://127.0.0.1:{running.control_port}")
+    try:
+        yield Gateway(running.grpc_port)
+    finally:
+        running.stop()
+        books.close()
+
+
+def ask(body=None, **over) -> bytes:
+    return json.dumps({"model": "claude-sonnet-5-5", "max_tokens": 16, "messages": [{"role": "user", "content": body or "x"}]} | over).encode()
+
+
+def test_the_service_describes_itself_as_the_gateway_expects(meter):
+    said = meter.base.Describe(pb.MiddlewareDescribeRequest())
+    pairs = {(each.operation, each.phase): each.max_payload_bytes for each in said.bindings}
+    assert pairs == {(pb.SUPERVISOR_MIDDLEWARE_OPERATION_HTTP_REQUEST, pb.SUPERVISOR_MIDDLEWARE_PHASE_PRE_CREDENTIALS): 4 << 20,
+                     (pb.SUPERVISOR_MIDDLEWARE_OPERATION_HTTP_RESPONSE, pb.SUPERVISOR_MIDDLEWARE_PHASE_PRE_RETURN): 4 << 20}
+    assert said.extension.protocol_version.major == 1
+    assert "openshell.supervisor-middleware.http-hooks" in said.extension.required_capabilities
+    good = meter.base.ValidateConfig(pb.ValidateConfigRequest(config=Gateway._config(3.0)))
+    bad = meter.base.ValidateConfig(pb.ValidateConfigRequest(config=json_format.ParseDict({"run_key": "x"}, struct_pb2.Struct())))
+    assert good.valid is True and bad.valid is False and "hard_usd" in bad.reason
+
+
+def test_a_sandbox_nobody_named_is_refused_and_one_the_engine_named_is_let_through(meter):
+    assert meter.request("GET", "/api/hello") == ("deny", "unknown_sandbox")
+    client.beat(SANDBOX, KEY)
+    assert meter.request("GET", "/api/hello") == ("pass", b"")              # start-up calls pass with no body read
+    assert meter.request(body=ask()) == ("pass", ask())
+    assert meter.request(body=ask(), sandbox="airlock-worker-zz99") == ("deny", "unknown_sandbox")
+
+
+def test_a_large_body_goes_on_upstream_byte_for_byte_only_after_it_was_checked(meter):
+    client.beat(SANDBOX, KEY)
+    big = ask("y" * 3_000_000)
+    assert meter.request(body=big) == ("pass", big)
+
+
+@pytest.mark.parametrize("body, modes, search, reason", [
+    (ask(tools=[SEARCH]), DUPLEX, None, "server_tool_refused"),          # a policy that says nothing: search is off
+    (ask(tools=[SEARCH]), DUPLEX, False, "server_tool_refused"),
+    (ask(tools=[FETCH]), DUPLEX, True, "server_tool_refused"),           # web fetch is never allowed
+    (ask(tools=[SEARCH, FETCH]), DUPLEX, True, "server_tool_refused"),
+    (ask(tools=[SEARCH], mcp_servers=[SERVER]), DUPLEX, True, "mcp_server_refused"),
+    (ask(mcp_servers=[SERVER]), DUPLEX, None, "mcp_server_refused"),
+    (ask(model="mystery"), DUPLEX, None, "model_unpriced"),
+    (b"\x1f\x8b not json", DUPLEX, None, "body_unreadable"),
+    (None, [], None, "body_not_inspectable"),
+])
+def test_a_request_that_asks_for_more_than_a_worker_may_have_is_refused(meter, body, modes, search, reason):
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=body, modes=modes, search=search) == ("deny", reason)
+
+
+def test_a_lane_with_search_on_may_ask_for_web_search_and_each_search_is_counted(meter):
+    client.beat(SANDBOX, KEY)
+    asked = ask(tools=[{"name": "Bash"}, SEARCH])
+    assert meter.request(body=asked, search=True) == ("pass", asked)
+    assert meter.response(SEARCHED) == ("pass", SEARCHED)
+    assert client.total(KEY) == pytest.approx(EXPECTED + 0.03)
+
+
+def test_a_reply_whose_searches_cannot_be_counted_is_not_delivered(meter):
+    client.beat(SANDBOX, KEY)
+    assert meter.response(with_searches(b'{"web_search_requests":"3"}')) == ("deny", "reply_not_countable")
+    assert client.total(KEY) == pytest.approx(EXPECTED)         # what could be read is still counted
+
+
+def test_a_reply_is_counted_as_it_passes_and_the_tickets_cap_then_refuses(meter):
+    client.beat(SANDBOX, KEY)
+    assert meter.response(STREAM) == ("pass", STREAM)
+    assert client.total(KEY) == pytest.approx(EXPECTED)
+    assert meter.request(body=ask(), hard_usd=EXPECTED / 2) == ("deny", "spend_cap_exceeded")
+    assert meter.request(body=ask(), hard_usd=3.0) == ("pass", ask())
+    said = client.status()
+    assert said["today_usd"] == pytest.approx(EXPECTED) and said["daily_usd"] is None
+    assert said["runs"] == {KEY: {"usd": pytest.approx(EXPECTED), "hard_usd": 3.0}}     # the cap its policy last carried
+
+
+def test_a_reply_that_cannot_be_read_is_not_delivered_and_other_paths_pass_uncounted(meter):
+    client.beat(SANDBOX, KEY)
+    assert meter.response(STREAM, modes=[]) == ("deny", "reply_not_countable")
+    assert meter.response(b'{"ok": true}', path="/api/hello", content_type="application/json") == ("pass", b"")
+    assert client.total(KEY) == 0.0
+    assert meter.response(b"not json", content_type="application/json") == ("deny", "reply_not_countable")
+    assert meter.response(b"", content_type="application/json") == ("deny", "reply_not_countable")
+    assert client.total(KEY) == 0.0
+    assert meter.response(STREAM + b"data: {cut\n\n") == ("deny", "reply_not_countable")
+    assert client.total(KEY) == pytest.approx(EXPECTED)          # what could be read is counted all the same
+
+
+def test_the_daily_limit_and_the_clock(meter, tmp_path):
+    client.beat(SANDBOX, KEY)
+    meter.response(STREAM)
+    held = store.Store(tmp_path)
+    held.set_daily(EXPECTED / 2)
+    held.close()
+    assert meter.request(body=ask()) == ("deny", "daily_cap_exceeded")
+    client.set_clock(24 * 3600)                                   # tomorrow
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask()) == ("pass", ask()) and client.status()["today_usd"] == 0.0
+    assert client.total(KEY) == pytest.approx(EXPECTED)           # the ticket's own total does not start again
+
+
+def test_a_stale_heartbeat_refuses_until_the_engine_is_heard_from_again(meter):
+    client.beat(SANDBOX, KEY)
+    client.set_clock(rules.STALE_AFTER_S + 5)
+    assert meter.request(body=ask()) == ("deny", "heartbeat_stale")
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask()) == ("pass", ask())
+
+
+def test_the_clock_cannot_be_moved_on_a_meter_not_started_for_tests(tmp_path, monkeypatch):
+    books = store.Store(tmp_path)
+    running = service.start(books, grpc_address="127.0.0.1:0", control_address="127.0.0.1:0")
+    monkeypatch.setenv("AIRLOCK_METER_CONTROL", f"http://127.0.0.1:{running.control_port}")
+    try:
+        with pytest.raises(client.MeterDown):
+            client.set_clock(3600)
+        assert books.offset_s == 0.0
+    finally:
+        running.stop()
+        books.close()
+
+
+def test_a_meter_that_is_not_there_is_meter_down_and_never_a_traceback(monkeypatch):
+    monkeypatch.setenv("AIRLOCK_METER_CONTROL", "http://127.0.0.1:9")
+    for call in (client.status, lambda: client.total(KEY), lambda: client.beat(SANDBOX, KEY)):
+        with pytest.raises(client.MeterDown):
+            call()
+
+
+def test_the_limit_command_writes_the_meters_config_and_status_says_when_there_is_no_meter(tmp_path, monkeypatch, capsys):
+    from airlock_engine import cli
+    monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path))
+    monkeypatch.setenv("AIRLOCK_METER_CONTROL", "http://127.0.0.1:9")
+    assert cli.main(["meter", "limit", "--daily", "40"]) == 0
+    assert json.loads((tmp_path / "meter.json").read_text()) == {"daily_usd": 40.0}
+    assert cli.main(["meter", "limit", "--daily", "none"]) == 0 and store.Store(tmp_path).daily_usd() is None
+    assert cli.main(["meter", "limit", "--daily", "-3"]) == 2
+    capsys.readouterr()
+    assert cli.main(["meter", "status"]) == 2 and "not answering" in capsys.readouterr().err
+
+
+def test_a_daily_limit_that_is_not_a_finite_number_is_refused_and_nothing_is_written(tmp_path, monkeypatch, capsys):
+    from airlock_engine import cli
+    monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path))
+    for given in ("inf", "nan", "1e999", "0", "forty"):
+        assert cli.main(["meter", "limit", "--daily", given]) == 2
+    assert not (tmp_path / "meter.json").exists()
+    assert "above 0" in capsys.readouterr().err
+
+def test_status_prints_todays_total_and_both_kinds_of_limit(meter, tmp_path, capsys):
+    from airlock_engine import cli
+    client.beat(SANDBOX, KEY)
+    meter.response(STREAM)
+    meter.request(body=ask())
+    store.Store(tmp_path).set_daily(40)
+    assert cli.main(["meter", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "daily limit: $40.00" in out and f"today: ${EXPECTED:.2f}" in out and "hard cap $3.00" in out and KEY in out
+
+
+STOPPED = STREAM + b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+
+
+def test_a_reply_offered_with_no_way_to_read_it_whole_is_not_delivered(meter):
+    """The gateway offers no duplex when it cannot tell a reply's end from a cut connection (HTTP/1.0 with a
+    content-length): such a reply could not be counted, so it is refused, not passed."""
+    client.beat(SANDBOX, KEY)
+    assert meter.response(STOPPED, modes=[pb.HTTP_BODY_MODE_WHOLE_BODY]) == ("deny", "reply_not_countable")
+    assert meter.request(body=ask(), modes=[pb.HTTP_BODY_MODE_WHOLE_BODY]) == ("deny", "body_not_inspectable")
+    assert client.total(KEY) == 0.0
+
+
+def test_a_stream_cut_before_its_end_is_delivered_booked_and_logged_in_one_line_without_its_body(meter, capsys):
+    client.beat(SANDBOX, KEY)
+    capsys.readouterr()
+    assert meter.response(STOPPED) == ("pass", STOPPED)
+    assert capsys.readouterr().err == ""
+    assert meter.response(STREAM) == ("pass", STREAM)           # no message_stop
+    assert client.total(KEY) == pytest.approx(2 * EXPECTED)
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "cut" in said and KEY in said and "claude-sonnet" not in said and "hi" not in said
+
+
+def test_a_reply_whose_exchange_ends_early_is_still_booked(meter):
+    """The gateway may close the exchange with no input_end; what had passed by then is counted all the same."""
+    client.beat(SANDBOX, KEY)
+
+    def events():
+        yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+            context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=Gateway._config(3.0),
+            permitted_body_modes=DUPLEX,
+            response=pb.HttpResponsePreflightHead(status_code=200, target=pb.HttpRequestTarget(method="POST", path="/v1/messages"),
+                                                  headers=[pb.HttpHeader(name="Content-Type", value="text/event-stream")])))
+        yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
+        yield pb.HttpResponseHookEvent(input_chunk=pb.HttpInputChunk(data=STREAM))
+
+    assert Gateway._outcome(meter.hooks.EvaluateHttpResponseHook(events()), "block_delivery") == ("pass", STREAM)
+    deadline = time.monotonic() + 5
+    while client.total(KEY) == 0.0 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert client.total(KEY) == pytest.approx(EXPECTED)
+
+
+def test_a_reply_that_could_not_be_booked_shuts_its_run_out_until_the_books_can_be_written(meter, monkeypatch, capsys):
+    """Some of the reply has reached the worker by the time it is booked, so a failed booking is not let go: the
+    run is refused (meter_fault) until what it owes is written, and that is said once, with no body."""
+    client.beat(SANDBOX, KEY)
+    capsys.readouterr()
+    written = store.Store.add
+
+    def broken(self, run_key, sandbox, usd):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store.Store, "add", broken)
+    assert meter.response(STOPPED) == ("deny", "meter_fault")
+    said = capsys.readouterr().err
+    assert "meter_fault" in said and KEY in said and "claude-sonnet" not in said
+    assert meter.request(body=ask()) == ("deny", "meter_fault")
+    assert meter.request("GET", "/api/hello") == ("deny", "meter_fault")
+    assert client.total(KEY) == 0.0
+    monkeypatch.setattr(store.Store, "add", written)
+    assert meter.request(body=ask()) == ("pass", ask())
+    assert client.total(KEY) == pytest.approx(EXPECTED)          # what it owed was booked first
+    assert meter.request(body=ask(), hard_usd=EXPECTED / 2) == ("deny", "spend_cap_exceeded")
+
+
+def test_running_airlock_without_the_meter_never_loads_grpc():
+    code = ("import sys\nfrom airlock_engine import cli, control, checks\nimport airlock_engine.meter.client\n"
+            "import airlock_engine.meter.store\nassert 'grpc' not in sys.modules, 'grpc was imported'\n")
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stderr == ""
