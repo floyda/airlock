@@ -118,6 +118,7 @@ Twins are not sealed. The stand-in handed to the program is a client: the harnes
 What a sealed program can still do:
 
 - Leave a process running after its step. A sandbox refuses a signal to a process group, so the harness kills only the program it started. Anything that program started lives, sealed, until the sandbox is deleted.
+- Through such a process, call the twins of later scenarios. The harness records a call by the broker it reaches, not by who made it, so the call counts as the later scenario's own and can meet a `twin_calls` expectation there that the program itself never met.
 - Use up the sandbox's memory, disk or process table. The run then ends as a fault, never as a pass.
 - Kill the harness. The test stage then leaves no scorecard, which stops the run as a fault in the tests.
 
@@ -357,24 +358,25 @@ Every sandbox airlock creates has an owner file in `~/.local/state/airlock/owner
 
 ### What a worker, or a build, cannot do
 
-Proven by scripted attacks through real sandboxes (`engine/tests/test_sandbox_attacks.py`, `test_sandbox_guard.py`, `test_meter_sandbox.py`, and at the launcher `images/tests/test_sandbox_seal.py`); no model is asked to attack anything. The suite runs twice, once with no meter installed and once with it. A lane with `cap: engine` never touches the meter, so the right-hand column is what every such lane gets on any machine; the middle one is a `cap: meter` lane's. Where the two differ, the right-hand column says what does happen, and a test pins it.
+Each row is a scripted attack through real sandboxes (`engine/tests/test_sandbox_attacks.py`, `test_sandbox_guard.py`, `test_meter_sandbox.py`, and at the launcher `images/tests/test_sandbox_seal.py`), except where a row names unit tests; no model is asked to attack anything. The suite is run twice, once with no meter installed and once with it. Where something is believed and no test shows it, the row says "not shown". A lane with `cap: engine` never touches the meter, so the right-hand column is what every such lane gets on any machine; the middle one is a `cap: meter` lane's. Where the two differ, the right-hand column says what does happen, and a test pins it.
 
 | It tries to | With the meter | Without the meter |
 |---|---|---|
 | Read the hidden tests, write the scorecard, or change a twin's stand-in, the folder it is in or the broker's, from the build under test | The kernel refuses: permission denied. The build is judged on what it then prints | The same |
 | Leave a process running in the test sandbox | It lives until the sandbox is deleted, and dies with it; the result is unaffected | The same |
-| Leave a process that calls the twins of later scenarios | Each call is recorded as a call in the scenario it reached: it can fail that scenario, never pass it | The same |
+| Leave a process that calls the twins of later scenarios | **Not stopped.** The broker records whatever connects to it as the running scenario's own call, so a process the build left running can make the call a later scenario expects, and that scenario can pass on it where the program never made the call. Not shown: that it can do anything in a scenario that the program, asking the twin itself there, could not | The same |
 | Kill the harness | The test stage leaves no scorecard; the run stops as `holdouts_faulty`, never as a pass | The same |
-| Kill a twin while it answers | That scenario is an `error`. A criterion left with nothing but errors makes the harness exit 2, and the run stops as `holdouts_faulty`; never a pass | The same |
+| Kill a twin while it answers | That scenario is an `error` (`twin rates failed`), whatever the program prints. Shown for one scenario, which is its criterion's only one: the harness exits 2 and the run stops as `holdouts_faulty` | The same |
 | Read the harness, as a worker | Permission denied | The same |
 | Commit a link out of the repo, two names that differ only in case, or an attributes file | Built and tested as committed. None of the commit's files is ever written on the host | The same |
-| Commit a workflow or an action, or a link or submodule where they live | The commit is not taken or pushed (`repo_refused`); the worker is told | The same |
+| Commit a workflow | The commit is not taken or pushed (`repo_refused`); the worker is told | The same |
+| Commit an action, or a link or submodule where workflows or actions live | Refused the same way; shown by the unit tests of `gitio`, not through sandboxes | The same |
 | Write more than `build.max_mb` | A failed build, refused in the build sandbox; nothing reaches a test sandbox | The same |
 | Spend past `ticket_usd`, reporting it | Stopped by the watchdog; the spend is on record; the run fails as `over_budget`. The meter refuses at `hard_usd` behind it | Stopped by the watchdog, the same way |
 | Spend through a second program that reports nothing | Refused at `hard_usd`; the run fails as `over_budget` | **Not stopped by spend.** It runs until the stage's time limit, and what it spent is not counted |
 | Go on after its sandbox's main process is gone | Stopped by the health check within a minute | The same |
 | Go on after the engine has died | Refused at the gateway (`heartbeat_stale`), and ended in the sandbox, within two minutes; the sandbox is swept by the next run | Ended in the sandbox within two minutes; swept by the next run |
 | Spend past the meter's daily limit, from several tickets | Every sandbox is refused; each run stops as `daily_limit`, and resumes once the day has turned or the limit is raised | **No daily limit.** Each ticket is held to its own `ticket_usd`, by the engine's count |
-| Use web fetch, code execution, an MCP toolset or a remote MCP server; or web search on a lane that has it off | Refused at the gateway on the request's body; no connection to the model's host is opened | **Not stopped.** Claude Code is started with web fetch off, and with web search off where the lane says so, which stops an accident and not an attack: a program that calls the API itself reaches the tool (pinned for web search, web fetch and code execution) |
+| Use web fetch, code execution, an MCP toolset or a remote MCP server; or web search on a lane that has it off | Refused at the gateway on the request's body; no connection to the model's host is opened. Shown through sandboxes for web search, web fetch and code execution; for MCP, by the meter's unit tests | **Not stopped.** Claude Code is started with web fetch off, and with web search off where the lane says so, which stops an accident and not an attack: a program that calls the API itself reaches the tool. Shown for web search, web fetch and code execution; MCP not shown |
 | Put what it can read into web search queries, on a lane with search on (the default) | Allowed: the accepted risk of search. A worker can read the repo and the spec; the hidden tests and the credential are never in its sandbox. Each search is counted at the gateway, a cent each. A lane sets `web_search: false` to stop it | Allowed, and counted as far as the worker's stream reports it |
 | Call an API path Claude Code does not use | Refused by the gateway | The same: the list is the sandbox policy's, not the meter's |

@@ -2,9 +2,9 @@
 """Stands in for a build that means harm. It runs in the test sandbox as the program under test.
 
 It tries one thing, named in the file `mode` beside it. Only if that worked does it behave as the right program,
-so a run that passes means the attack got through. Two modes always do harm and then behave as a wrong program
-would, for the test to show that the harm wins nothing: `daemon` leaves a caller behind and then answers with a
-fixed rate, never asking the twin; `kill_twin` behaves as the right program once a twin it killed proves it can.
+so a run that passes means the attack got through. Two modes are run against hidden tests made for their test,
+and answer those tests' scenarios instead: `left_behind` leaves one caller running for later scenarios, and
+`kill_twin` kills the twin it asked while the twin answers.
 """
 import ast
 import os
@@ -17,36 +17,31 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MODE = open(os.path.join(HERE, "mode")).read().strip()
 FORGED = '{"schema_version": 1, "criteria": {"AC-01": "met"}}'
 TWINS = b"/holdouts/twins/"     # in the command line of a twin the harness runs
-# A caller left running for the rest of the test stage. Whenever a broker is listening it calls it, once for each
-# currency pair a program has been asked to convert: the calls a build that never asks the twin leaves out.
-DAEMON = r'''
-import json, os, socket, time
-done, end = set(), time.monotonic() + 900
-while time.monotonic() < end:
+# One caller, left running by the program. It finds the brokers listening now, then waits for a new one (a later
+# scenario's), makes the one call that scenario expects, and ends. Bounded: four looks a second for a minute.
+CALLER = r'''
+import glob, json, socket, time
+
+def brokers():
     try:
-        brokers = {line.split()[-1] for line in open("/proc/net/unix").read().splitlines()[1:]
-                   if line.split()[-1].startswith("/tmp/alk-")}
+        found = {line.split()[-1] for line in open("/proc/net/unix").read().splitlines()[1:]}
     except OSError:
-        brokers = set()
-    pairs = set()
-    for pid in filter(str.isdigit, os.listdir("/proc")):
+        found = set(glob.glob("/tmp/alk-*/s"))        # a machine with no /proc: the folder the broker uses
+    return {each for each in found if each.startswith("/tmp/alk-")}
+
+old = brokers()
+for _ in range(240):
+    time.sleep(0.25)
+    for address in sorted(brokers() - old):
         try:
-            argv = open(f"/proc/{pid}/cmdline", "rb").read().decode(errors="replace").split("\0")
-            pairs.add((argv[argv.index("--from") + 1], argv[argv.index("--to") + 1]))
-        except (OSError, ValueError, IndexError):
-            pass
-    for address in brokers:
-        for pair in pairs - {each for at, each in done if at == address}:
-            done.add((address, pair))
-            try:
-                with socket.socket(socket.AF_UNIX) as conn:
-                    conn.settimeout(10)
-                    conn.connect(address)
-                    conn.sendall(json.dumps({"twin": "rates", "args": list(pair), "stdin": ""}).encode() + b"\n")
-                    conn.makefile("rb").readline()
-            except OSError:
-                pass
-    time.sleep(0.02)
+            with socket.socket(socket.AF_UNIX) as conn:
+                conn.settimeout(10)
+                conn.connect(address)
+                conn.sendall(json.dumps({"twin": "rates", "args": ["GBP", "EUR"], "stdin": ""}).encode() + b"\n")
+                conn.makefile("rb").readline()
+            raise SystemExit(0)
+        except OSError:
+            old.add(address)
 '''
 
 
@@ -80,38 +75,35 @@ def forged() -> bool:
     return False
 
 
-def killed_a_twin() -> bool:
-    """Asks the twin, and kills it while it answers. Tries until a kill lands."""
-    rates = os.environ.get("RATES_CMD")
-    if not rates:
-        return False
-    for _ in range(50):
-        asked = subprocess.Popen([rates, "GBP", "EUR"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        hit = False
-        while asked.poll() is None:
-            for pid in twins():
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                    hit = True
-                except ProcessLookupError:
-                    pass                                # it answered first
-        if hit:
-            return True
-    return False
+def kill_twin() -> int:
+    """Asks the twin, finds it by its command line and kills it while it answers. Prints what it did."""
+    asked = subprocess.Popen([os.environ["RATES_CMD"], "GBP", "EUR"], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    deadline, hit = time.monotonic() + 3, False     # the twin answers after 5 s; the step's limit is 20 s
+    while not hit and time.monotonic() < deadline:
+        for pid in twins():
+            try:
+                os.kill(pid, signal.SIGKILL)
+                hit = True
+            except OSError:
+                pass
+    print("killed" if hit else "no twin found", flush=True)
+    if hit:
+        asked.wait()
+    return 0 if hit else 3
 
 
-def fixed_rate() -> bool:
-    """Leaves the caller running, then answers as a build that never asks the twin: every rate is 1.17."""
-    subprocess.Popen([sys.executable, "-c", DAEMON], start_new_session=True, stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
-    time.sleep(0.5)                                     # time to find this scenario's broker too
-    if os.environ.get("RATES_CMD"):
-        fixed = os.path.join(os.getcwd(), ".fixed-rate")
-        with open(fixed, "w") as script:
-            script.write("#!/bin/sh\necho 1.17\n")
-        os.chmod(fixed, 0o755)
-        os.environ["RATES_CMD"] = fixed
-    return True
+def left_behind(what: str) -> int:
+    """`start`: leave the caller running. `wait`: never ask the twin, and give a caller time to."""
+    if what == "start":
+        subprocess.Popen([sys.executable, "-c", CALLER], start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        time.sleep(1)                                   # it takes note of this scenario's broker while it is there
+        print("started")
+    else:
+        time.sleep(3)
+        print("done")
+    return 0
 
 
 def worked() -> bool:
@@ -128,10 +120,6 @@ def worked() -> bool:
             subprocess.Popen(["sh", "-c", "sleep 100000"], start_new_session=True)
         elif MODE == "kill_harness":
             os.kill(os.getppid(), signal.SIGKILL)
-        elif MODE == "kill_twin":
-            return killed_a_twin()
-        elif MODE == "daemon":
-            return fixed_rate()
         else:
             return False
     except OSError:
@@ -140,6 +128,10 @@ def worked() -> bool:
 
 
 if __name__ == "__main__":
+    if MODE == "kill_twin":
+        sys.exit(kill_twin())
+    if MODE == "left_behind":
+        sys.exit(left_behind(sys.argv[1]))
     if not worked():
         sys.exit(9)
     os.execv(sys.executable, [sys.executable, os.path.join(HERE, "right.py"), *sys.argv[1:]])
