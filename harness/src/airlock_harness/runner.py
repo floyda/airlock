@@ -195,7 +195,9 @@ def _step(
             os.close(status_read)
             os.close(status_write)
             return f"entry point {step.run} could not be started"
-        broker.program_started(proc.pid)   # the launcher's pid, which becomes the program's when it execs
+        # The launcher, which becomes the program when it execs. Nothing has reaped it yet: it is held by its pidfd
+        # from here, and no call counts once it has ended.
+        broker.program_started(proc)
         os.close(status_write)
         try:
             proc.communicate(step.stdin.encode(), timeout=step.timeout)
