@@ -69,7 +69,9 @@ def test_the_daily_limit_is_read_afresh_each_time_and_set_whole(books, tmp_path)
     assert [p.name for p in tmp_path.iterdir() if "meter.json" in p.name] == ["meter.json"]   # no .meter.json.PID left
 
 
-@pytest.mark.parametrize("text", ['{"daily_usd": 4', '{"daily_usd": "lots"}', '{"daily_usd": -1}', "[]", ""])
+@pytest.mark.parametrize("text", ['{"daily_usd": 4', '{"daily_usd": "lots"}', '{"daily_usd": -1}', "[]", "",
+                                  '{"daily_usd": NaN}', '{"daily_usd": Infinity}', '{"daily_usd": -Infinity}',
+                                  '{"daily_usd": true}', '{"daily_usd": 1e999}', "[" * 100_000])
 def test_a_config_file_that_cannot_be_read_is_an_error_and_never_no_limit(books, tmp_path, text):
     (tmp_path / "meter.json").write_text(text)
     with pytest.raises(store.ConfigError):
@@ -80,3 +82,30 @@ def test_a_damaged_database_is_an_error_on_every_question(tmp_path, clock):
     (tmp_path / "meter.db").write_bytes(b"this is not a database" * 100)
     with pytest.raises(sqlite3.Error):
         store.Store(tmp_path, clock=clock).day_total()
+
+
+def test_a_config_file_that_is_not_text_is_an_error_too(books, tmp_path):
+    (tmp_path / "meter.json").write_bytes(b'{"daily_usd": \xff\xfe}')
+    with pytest.raises(store.ConfigError):
+        books.daily_usd()
+
+
+@pytest.mark.parametrize("usd", [float("nan"), float("inf"), -float("inf"), -1, True, "5", [40]])
+def test_a_daily_limit_that_is_not_a_finite_number_is_refused_and_leaves_the_file_alone(books, tmp_path, usd):
+    books.set_daily(40)
+    with pytest.raises(ValueError):
+        books.set_daily(usd)
+    assert books.daily_usd() == 40.0
+
+
+def test_a_daily_limit_of_nothing_is_a_limit_that_stops_everything(books):
+    books.set_daily(0)
+    assert books.daily_usd() == 0.0
+
+
+@pytest.mark.parametrize("usd", [float("nan"), float("inf"), -0.01])
+def test_spend_that_is_negative_or_not_finite_is_not_booked(books, usd):
+    books.add("p:T-001-1", "airlock-worker-aa11", 0.40)
+    with pytest.raises(ValueError):
+        books.add("p:T-001-1", "airlock-worker-aa11", usd)
+    assert books.run_total("p:T-001-1") == pytest.approx(0.40)

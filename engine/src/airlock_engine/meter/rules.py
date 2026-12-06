@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 
 from .. import prices
 from .store import Store
@@ -12,6 +13,13 @@ SEARCH_TYPE = "web_search_"              # web search, the one server-side tool,
 MAX_BODY = 32 * 1024 * 1024              # the most of a request body that is held to be checked
 
 
+def _finite(number: float) -> bool:
+    try:
+        return math.isfinite(number)
+    except OverflowError:   # an integer too big for a float
+        return False
+
+
 def config_problem(config: object) -> str | None:
     """What is wrong with the `config` a worker policy carries for the meter, or None."""
     if not isinstance(config, dict):
@@ -19,8 +27,8 @@ def config_problem(config: object) -> str | None:
     key, cap = config.get("run_key"), config.get("hard_usd")
     if not isinstance(key, str) or not key or len(key) > 200:
         return "run_key must be text"
-    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0:
-        return "hard_usd must be a number above 0"
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not _finite(cap) or cap <= 0:
+        return "hard_usd must be a finite number above 0"
     if "web_search" in config and not isinstance(config["web_search"], bool):
         return "web_search must be true or false"
     return None
@@ -41,7 +49,7 @@ def decide(store: Store, config: object, sandbox: str) -> str | None:
         # The engine names a sandbox, and its run, before it creates it. One nobody named is nobody's.
         if known is None or known[0] != config["run_key"]:
             return "unknown_sandbox"
-        if known[1] > STALE_AFTER_S:
+        if not 0 <= known[1] <= STALE_AFTER_S:   # a beat from the future is no fresher than an old one
             return "heartbeat_stale"
         daily = store.daily_usd()
         if daily is not None and store.day_total() >= daily:
@@ -51,6 +59,18 @@ def decide(store: Store, config: object, sandbox: str) -> str | None:
     except Exception:
         return "meter_fault"
     return None
+
+
+def _no_repeats(pairs: list[tuple[str, object]]) -> dict:
+    """A body with a key twice in one object means whichever the API keeps; the meter will not guess."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("repeated key")
+    return found
+
+
+def _no_constant(token: str) -> None:
+    raise ValueError(f"{token} is not a number")
 
 
 def _allowed(tool: object, search: bool) -> bool:
@@ -67,7 +87,7 @@ def body_refusal(body: bytes, *, search: bool = False) -> str | None:
     if len(body) > MAX_BODY:
         return "body_too_large"
     try:
-        asked = json.loads(body)
+        asked = json.loads(body, object_pairs_hook=_no_repeats, parse_constant=_no_constant)
     except (ValueError, RecursionError):
         return "body_unreadable"
     if not isinstance(asked, dict):
@@ -84,15 +104,21 @@ def body_refusal(body: bytes, *, search: bool = False) -> str | None:
     return None
 
 
-def _count(value: object) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+def _delta_text(event: dict) -> int:
+    """How many bytes of text, thinking or partial JSON a content_block_delta event carries."""
+    delta = event.get("delta")
+    if event.get("type") != "content_block_delta" or not isinstance(delta, dict):
+        return 0
+    return sum(len(delta[key].encode()) for key in ("text", "thinking", "partial_json") if isinstance(delta.get(key), str))
 
 
 class Usage:
     """Reads the token counts and web searches out of one reply as it passes, held in memory only. A streamed
-    reply reports them in its message_start and message_delta events; a later count replaces an earlier one.
-    A reply that cannot be read as what it says it is (one JSON object, or events whose data are JSON objects)
-    is not countable, nor is one whose search count cannot be read."""
+    reply reports them in its message_start and message_delta events; counts only rise, so a later one never
+    lowers an earlier one. A reply that cannot be read as what it says it is (one JSON object, or events whose
+    data are JSON objects, at least one of them), or has a count that is there and unreadable, is not countable.
+    A stream that started and never stopped was cut off: it stays countable, `cut` says so, and its output is
+    taken as at least one token for every BYTES_PER_TOKEN bytes of the text it carried."""
 
     def __init__(self, event_stream: bool) -> None:
         self._stream = event_stream
@@ -100,30 +126,51 @@ class Usage:
         self.model: object = None
         self._tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0}
         self.searches = 0
-        self.countable = True   # False once the reply, or a search count in it, cannot be read: it is then not delivered
-        self._cut = False
+        self.countable = True   # False once the reply, or a count in it, cannot be read: it is then not delivered
+        self.cut = False        # a stream that began and ended without its message_stop
+        self._cut = False       # a whole reply that went over MAX_BODY
+        self._events = 0
+        self._started = self._stopped = False
+        self._text = 0
+
+    def _more(self, name: str, value: object) -> None:
+        """A count that is absent (null) is skipped; one that is not a whole number from 0 up spoils the reply."""
+        if value is None:
+            return
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            self._tokens[name] = max(self._tokens[name], value)
+        else:
+            self.countable = False
 
     def _take(self, usage: object) -> None:
         if not isinstance(usage, dict):
             return
         for name, key in (("input", "input_tokens"), ("output", "output_tokens"),
                           ("cache_read", "cache_read_input_tokens"), ("cache_write", "cache_creation_input_tokens")):
-            if key in usage:
-                self._tokens[name] = _count(usage[key])
-        if isinstance(usage.get("cache_creation"), dict):
-            self._tokens["cache_write_1h"] = _count(usage["cache_creation"].get("ephemeral_1h_input_tokens"))
-        if "server_tool_use" in usage:
-            used = usage["server_tool_use"]
-            count = used.get("web_search_requests", 0) if isinstance(used, dict) else None
-            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
-                self.searches = count
-            else:
-                self.countable = False
-
-    def _event(self, obj: object) -> None:
-        if not isinstance(obj, dict):
+            self._more(name, usage.get(key))
+        made = usage.get("cache_creation")
+        if isinstance(made, dict):
+            self._more("cache_write_1h", made.get("ephemeral_1h_input_tokens"))
+        elif made is not None:
+            self.countable = False
+        used = usage.get("server_tool_use")
+        if used is None:
             return
-        message = obj.get("message") if obj.get("type") == "message_start" else obj
+        count = used.get("web_search_requests", 0) if isinstance(used, dict) else "unreadable"
+        if count is None:
+            return
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            self.searches = max(self.searches, count)
+        else:
+            self.countable = False
+
+    def _event(self, obj: dict) -> None:
+        self._events += 1
+        kind = obj.get("type")
+        self._started = self._started or kind == "message_start"
+        self._stopped = self._stopped or kind == "message_stop"
+        self._text += _delta_text(obj)
+        message = obj.get("message") if kind == "message_start" else obj
         if isinstance(message, dict):
             self.model = message.get("model", self.model)
             self._take(message.get("usage"))
@@ -148,11 +195,16 @@ class Usage:
             line, self._buffer = self._buffer.split(b"\n", 1)
             if line.startswith(b"data:"):
                 self._parsed(line[5:])
+        if len(self._buffer) > MAX_BODY:   # a line that never ends is not held without limit
+            self._buffer, self.countable = b"", False
 
     def end(self) -> None:
         if self._stream:
             if self._buffer.startswith(b"data:"):
                 self._parsed(self._buffer[5:])    # a last event with no line end
+            if not self._events:
+                self.countable = False            # nothing in it could be read as an event
+            self.cut = self._started and not self._stopped
         elif self._cut:
             self.countable = False
         else:
@@ -160,6 +212,12 @@ class Usage:
         self._buffer = b""
 
     def usd(self) -> float:
-        if not any(self._tokens.values()) and not self.searches:
+        tokens = dict(self._tokens)
+        if self.cut:
+            tokens["output"] = max(tokens["output"], -(-self._text // prices.BYTES_PER_TOKEN))
+        if not any(tokens.values()) and not self.searches:
             return 0.0
-        return prices.cost(self.model, **self._tokens, searches=self.searches)
+        try:
+            return prices.cost(self.model, **tokens, searches=self.searches)
+        except OverflowError:   # a count too big for a float is a cost too big to pay
+            return float("inf")

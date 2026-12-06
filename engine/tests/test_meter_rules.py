@@ -25,6 +25,11 @@ def test_a_known_sandbox_with_a_fresh_beat_and_room_in_every_budget_is_let_throu
     assert rules.decide(books, OK, SANDBOX) is None
 
 
+def test_a_beat_from_the_future_is_not_fresh(books):
+    books.tick(-3600)                                          # the clock moved back: the engine may be long dead
+    assert rules.decide(books, OK, SANDBOX) == "heartbeat_stale"
+
+
 def test_each_refusal_has_its_own_reason_code(books):
     assert rules.decide(books, OK, "airlock-worker-zz99") == "unknown_sandbox"
     assert rules.decide(books, OK | {"run_key": "someone:elses"}, SANDBOX) == "unknown_sandbox"
@@ -50,7 +55,9 @@ def test_the_daily_limit_stops_every_sandbox_whatever_its_own_budget(books):
 @pytest.mark.parametrize("config", [{}, {"run_key": "x"}, {"run_key": "", "hard_usd": 1}, {"run_key": "x", "hard_usd": 0},
                                     {"run_key": "x", "hard_usd": "3"}, {"run_key": 7, "hard_usd": 1},
                                     {"run_key": "x", "hard_usd": True}, {"run_key": "x", "hard_usd": 1, "web_search": "yes"},
-                                    {"run_key": "x", "hard_usd": 1, "web_search": 1}])
+                                    {"run_key": "x", "hard_usd": 1, "web_search": 1},
+                                    {"run_key": "x", "hard_usd": float("nan")}, {"run_key": "x", "hard_usd": float("inf")},
+                                    {"run_key": "x", "hard_usd": 10 ** 400}])
 def test_a_policy_config_the_meter_cannot_use_is_refused(books, config):
     assert rules.config_problem(config) is not None and rules.decide(books, config, SANDBOX) == "bad_config"
     assert rules.config_problem(OK) is None
@@ -101,6 +108,13 @@ SERVER = {"type": "url", "url": "https://example.invalid", "name": "x"}
     (b"not json", "body_unreadable"),
     (b"[]", "body_unreadable"),
     (b"", "body_unreadable"),
+    (b'{"model": "claude-sonnet-5-5", "tools": [' + json.dumps(FETCH).encode() + b'], "tools": []}', "body_unreadable"),
+    (b'{"model": "claude-sonnet-5-5", "tools": [{"type": "web_fetch_20260209", "type": "custom"}]}', "body_unreadable"),
+    (b'{"model": "claude-sonnet-5-5", "mcp_servers": [' + json.dumps(SERVER).encode() + b'], "mcp_servers": []}',
+     "body_unreadable"),
+    (b'{"model": "claude-sonnet-5-5", "metadata": {"a": 1, "a": 1}}', "body_unreadable"),
+    (b'{"model": "claude-sonnet-5-5", "max_tokens": NaN}', "body_unreadable"),
+    (b'{"model": "claude-sonnet-5-5", "temperature": Infinity}', "body_unreadable"),
 ])
 def test_a_request_body_is_let_through_only_with_a_priced_model_and_plain_tools(sent, reason):
     # The lane's search setting changes nothing for a body that does not ask for web search.
@@ -179,7 +193,7 @@ def test_usage_is_read_from_a_whole_json_reply_and_a_reply_with_none_costs_nothi
     usage = rules.Usage(event_stream=False)
     usage.feed(json.dumps({"model": "claude-haiku-5-5", "usage": {"input_tokens": 2_000_000, "output_tokens": 0}}).encode())
     usage.end()
-    # from prices.json, not a figure in the brief
+    # priced from the table
     assert usage.usd() == pytest.approx(prices.cost("claude-haiku-5-5", input=2_000_000)) and usage.countable
     error = rules.Usage(event_stream=False)
     error.feed(b'{"error": {"type": "overloaded_error"}}')
@@ -216,3 +230,85 @@ def test_a_reply_from_a_model_with_no_price_is_counted_at_the_dearest_rate():
     usage.feed(json.dumps({"model": "mystery", "usage": {"output_tokens": 1_000_000}}).encode())
     usage.end()
     assert usage.usd() == pytest.approx(prices.DEAREST.output)
+
+
+STOP = b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+
+
+def run(data: bytes, *, stream: bool = True) -> rules.Usage:
+    usage = rules.Usage(event_stream=stream)
+    usage.feed(data)
+    usage.end()
+    return usage
+
+
+def test_a_stream_that_ends_with_its_message_stop_is_not_cut():
+    usage = run(STREAM + STOP)
+    assert usage.cut is False and usage.countable and usage.usd() == pytest.approx(EXPECTED)
+
+
+def test_a_stream_cut_off_after_its_start_is_counted_for_the_text_it_carried_and_stays_countable():
+    text = "x" * 300_000
+    started = STREAM.split(b"event: content_block_delta")[0]
+    delta = json.dumps({"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}).encode()
+    usage = run(started + b"data: " + delta + b"\n\n")
+    assert usage.cut is True and usage.countable
+    assert usage.usd() == pytest.approx(prices.cost("claude-sonnet-5-5", input=1000, output=100_000, cache_read=4000,
+                                                    cache_write=3000, cache_write_1h=1000))
+
+
+def test_the_estimate_for_a_cut_stream_reads_thinking_and_partial_json_and_never_lowers_a_reported_count():
+    started = STREAM.split(b"event: content_block_delta")[0]
+    sent = b""
+    for delta in ({"thinking": "t" * 30}, {"partial_json": "j" * 30}, {"text": "é" * 15}):    # 30 bytes each
+        sent += b"data: " + json.dumps({"type": "content_block_delta", "delta": delta}, ensure_ascii=False).encode() + b"\n\n"
+    usage = run(started + sent)
+    assert usage.usd() == pytest.approx(prices.cost("claude-sonnet-5-5", input=1000, output=30, cache_read=4000,
+                                                    cache_write=3000, cache_write_1h=1000))
+    assert run(STREAM).usd() == pytest.approx(EXPECTED)        # reported 500 beats an estimate of 1
+
+
+@pytest.mark.parametrize("sent", [gzip.compress(STREAM + STOP), STREAM.replace(b"\n", b"\r"), b""])
+def test_a_stream_in_which_no_event_could_be_read_is_uncountable(sent):
+    assert run(sent).countable is False
+
+
+def test_an_error_only_stream_is_countable_and_costs_nothing():
+    usage = run(b'event: error\ndata: {"type":"error","error":{"type":"overloaded_error"}}\n\n')
+    assert usage.countable and usage.cut is False and usage.usd() == 0.0
+
+
+def delta(usage: bytes) -> bytes:
+    return STREAM + b'event: message_delta\ndata: {"type":"message_delta","usage":' + usage + b'}\n\n' + STOP
+
+
+@pytest.mark.parametrize("usage", [b'{"input_tokens":null}', b'{"output_tokens":null,"cache_read_input_tokens":null}',
+                                   b'{"server_tool_use":null}', b'{"cache_creation":null}'])
+def test_a_null_count_is_taken_as_absent_and_drops_nothing_already_read(usage):
+    got = run(delta(usage))
+    assert got.countable and got.usd() == pytest.approx(EXPECTED)
+
+
+@pytest.mark.parametrize("usage", [b'{"input_tokens":"5"}', b'{"output_tokens":"100000"}', b'{"input_tokens":-1}',
+                                   b'{"output_tokens":1.5}', b'{"cache_read_input_tokens":true}',
+                                   b'{"cache_creation":{"ephemeral_1h_input_tokens":"9"}}', b'{"cache_creation":[]}'])
+def test_a_count_that_is_present_and_unreadable_is_uncountable_and_drops_nothing_already_read(usage):
+    got = run(delta(usage))
+    assert got.countable is False and got.usd() == pytest.approx(EXPECTED)
+
+
+def test_a_count_that_falls_in_a_later_event_does_not_lower_what_was_read():
+    assert run(delta(b'{"input_tokens":0,"output_tokens":3}')).usd() == pytest.approx(EXPECTED)
+
+
+def test_a_stream_line_that_never_ends_is_uncountable_instead_of_held_without_limit():
+    usage = rules.Usage(event_stream=True)
+    usage.feed(STREAM)
+    usage.feed(b"data: " + b"x" * (rules.MAX_BODY + 1))
+    usage.end()
+    assert usage.countable is False and usage.usd() == pytest.approx(EXPECTED)
+
+
+def test_an_absurd_count_prices_as_infinite_and_does_not_raise():
+    usage = run(json.dumps({"model": "mystery", "usage": {"output_tokens": 10 ** 400}}).encode(), stream=False)
+    assert usage.usd() == float("inf")

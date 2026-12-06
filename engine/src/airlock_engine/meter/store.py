@@ -4,6 +4,7 @@ beside it that is read afresh on every question, so a change takes effect at onc
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -21,6 +22,23 @@ CREATE TABLE IF NOT EXISTS beats (sandbox TEXT PRIMARY KEY, run_key TEXT NOT NUL
 
 class ConfigError(Exception):
     """meter.json is there and cannot be used. Never read as "no limit"."""
+
+
+def _no_constant(token: str) -> None:
+    raise ValueError(f"{token} is not a number")
+
+
+def _limit(value: object) -> float:
+    """A cap: a finite number, not below 0. NaN and infinity would each switch a cap off."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("a limit must be a number")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite or value < 0:
+        raise ValueError("a limit must be a finite number, not below 0")
+    return float(value)
 
 
 def state_dir() -> Path:
@@ -51,6 +69,7 @@ class Store:
         return datetime.fromtimestamp(self.now()).date().isoformat()
 
     def add(self, run_key: str, sandbox: str, usd: float) -> None:
+        _limit(usd)   # spend that is negative or not finite would lower, or ruin, a total
         self._ask("INSERT INTO spend VALUES (?, ?, ?, ?) ON CONFLICT (day, run_key, sandbox) "
                   "DO UPDATE SET usd = usd + excluded.usd", (self.day(), run_key, sandbox, usd))
 
@@ -80,23 +99,27 @@ class Store:
             text = self._config.read_text()
         except FileNotFoundError:
             return None
-        except OSError as exc:
+        except (OSError, ValueError) as exc:   # ValueError: not text
             raise ConfigError(str(exc)) from None
         try:
-            limit = json.loads(text)["daily_usd"]
-        except (ValueError, KeyError, TypeError):
+            limit = json.loads(text, parse_constant=_no_constant)["daily_usd"]
+        except (ValueError, KeyError, TypeError, RecursionError):
             raise ConfigError("meter.json does not hold a daily_usd") from None
         if limit is None:
             return None
-        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
-            raise ConfigError("daily_usd must be a number above 0, or null")
-        return float(limit)
+        try:
+            return _limit(limit)
+        except ValueError:
+            raise ConfigError("daily_usd must be a finite number, not below 0, or null") from None
 
     def set_daily(self, usd: float | None) -> None:
         """Replace the file in one move, so that a reader never sees half of it."""
+        if usd is not None:
+            usd = _limit(usd)
         temp = self._config.with_name(f".meter.json.{os.getpid()}")
         temp.write_text(json.dumps({"daily_usd": None if usd is None else float(usd)}))
         os.replace(temp, self._config)
 
     def close(self) -> None:
-        self._db.close()
+        with self._lock:
+            self._db.close()
