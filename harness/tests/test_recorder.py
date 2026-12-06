@@ -69,7 +69,11 @@ def test_a_call_whose_twin_is_still_running_at_the_end_of_the_step_never_finishe
         assert held.calls("t") == [{"args": ["a"], "stdin": b"", "exit": None, "crashed": True}]
         assert time.monotonic() - started < 5
         # The twin's own path, which no other test's process has: the twin and its sleep went together.
-        assert subprocess.run(["pgrep", "-f", str(twin)], capture_output=True).stdout == b""
+        # A killed process stays listed for a moment, so the look is repeated for a second.
+        gone = time.monotonic() + 1
+        while (left := subprocess.run(["pgrep", "-f", str(twin)], capture_output=True).stdout) and time.monotonic() < gone:
+            time.sleep(0.05)
+        assert left == b""
 
 
 def test_a_caller_that_goes_away_or_sends_rubbish_does_not_stop_the_broker(tmp_path, write_exec):
