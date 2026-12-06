@@ -1,0 +1,218 @@
+import gzip
+import json
+import sqlite3
+
+import pytest
+
+from airlock_engine import prices
+from airlock_engine.meter import rules, store
+
+OK = {"run_key": "p:T-001-1", "hard_usd": 3.0}
+SANDBOX = "airlock-worker-aa11"
+
+
+@pytest.fixture
+def books(tmp_path):
+    now = [1_800_000_000.0]
+    held = store.Store(tmp_path, clock=lambda: now[0])
+    held.tick = lambda seconds: now.__setitem__(0, now[0] + seconds)
+    held.beat(SANDBOX, OK["run_key"])
+    yield held
+    held.close()
+
+
+def test_a_known_sandbox_with_a_fresh_beat_and_room_in_every_budget_is_let_through(books):
+    assert rules.decide(books, OK, SANDBOX) is None
+
+
+def test_each_refusal_has_its_own_reason_code(books):
+    assert rules.decide(books, OK, "airlock-worker-zz99") == "unknown_sandbox"
+    assert rules.decide(books, OK | {"run_key": "someone:elses"}, SANDBOX) == "unknown_sandbox"
+    books.tick(rules.STALE_AFTER_S + 1)
+    assert rules.decide(books, OK, SANDBOX) == "heartbeat_stale"
+    books.beat(SANDBOX, OK["run_key"])
+    books.add(OK["run_key"], SANDBOX, 2.99)
+    assert rules.decide(books, OK, SANDBOX) is None
+    books.add(OK["run_key"], "airlock-worker-bb22", 0.01)      # the ticket's other sandbox takes it to the cap
+    assert rules.decide(books, OK, SANDBOX) == "spend_cap_exceeded"
+    books.set_daily(2.50)
+    assert rules.decide(books, OK, SANDBOX) == "daily_cap_exceeded"      # the daily limit is said first
+
+
+def test_the_daily_limit_stops_every_sandbox_whatever_its_own_budget(books):
+    books.set_daily(1.00)
+    books.add("q:T-007-1", "airlock-worker-cc33", 1.00)        # another lane, another ticket
+    assert rules.decide(books, OK, SANDBOX) == "daily_cap_exceeded"
+    books.set_daily(5.00)                                      # raised: takes effect at once
+    assert rules.decide(books, OK, SANDBOX) is None
+
+
+@pytest.mark.parametrize("config", [{}, {"run_key": "x"}, {"run_key": "", "hard_usd": 1}, {"run_key": "x", "hard_usd": 0},
+                                    {"run_key": "x", "hard_usd": "3"}, {"run_key": 7, "hard_usd": 1},
+                                    {"run_key": "x", "hard_usd": True}, {"run_key": "x", "hard_usd": 1, "web_search": "yes"},
+                                    {"run_key": "x", "hard_usd": 1, "web_search": 1}])
+def test_a_policy_config_the_meter_cannot_use_is_refused(books, config):
+    assert rules.config_problem(config) is not None and rules.decide(books, config, SANDBOX) == "bad_config"
+    assert rules.config_problem(OK) is None
+
+
+def test_search_is_on_only_when_the_config_says_true():
+    assert rules.config_problem(OK | {"web_search": True}) is None and rules.config_problem(OK | {"web_search": False}) is None
+    assert rules.searching(OK | {"web_search": True}) is True
+    assert rules.searching(OK | {"web_search": False}) is False and rules.searching(OK) is False
+
+
+def test_a_meter_whose_own_files_cannot_be_used_refuses_and_does_not_crash(books, tmp_path):
+    """Review Focus 5."""
+    (tmp_path / "meter.json").write_text('{"daily_usd": 4')    # half-written
+    assert rules.decide(books, OK, SANDBOX) == "meter_fault"
+    (tmp_path / "meter.json").unlink()
+    assert rules.decide(books, OK, SANDBOX) is None
+
+    def broken(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    books.run_total = broken
+    assert rules.decide(books, OK, SANDBOX) == "meter_fault"
+
+
+def body(**over) -> bytes:
+    return json.dumps({"model": "claude-sonnet-5-5", "max_tokens": 10, "messages": []} | over).encode()
+
+
+SEARCH = {"type": "web_search_20260209", "name": "web_search"}
+FETCH = {"type": "web_fetch_20260209", "name": "web_fetch"}
+SERVER = {"type": "url", "url": "https://example.invalid", "name": "x"}
+
+
+@pytest.mark.parametrize("sent, reason", [
+    (body(), None),
+    (body(tools=[{"name": "Bash", "description": "run", "input_schema": {}}, {"type": "custom", "name": "Edit"}]), None),
+    (body(model="claude-sonnet-5-5[1m]"), None),
+    (body(tools=[{"name": "Bash"}, {"type": "code_execution_20260521", "name": "code_execution"}]), "server_tool_refused"),
+    (body(tools=[{"type": "mcp_toolset", "mcp_server_name": "x"}]), "server_tool_refused"),
+    (body(tools=[FETCH]), "server_tool_refused"),
+    (body(tools=["web_search"]), "server_tool_refused"),
+    (body(tools={"type": "custom"}), "body_unreadable"),
+    (body(mcp_servers=[SERVER]), "mcp_server_refused"),
+    (body(mcp_servers=[]), None),
+    (body(model="some-other-model"), "model_unpriced"),
+    (json.dumps({"messages": []}).encode(), "model_unpriced"),
+    (b"not json", "body_unreadable"),
+    (b"[]", "body_unreadable"),
+    (b"", "body_unreadable"),
+])
+def test_a_request_body_is_let_through_only_with_a_priced_model_and_plain_tools(sent, reason):
+    # The lane's search setting changes nothing for a body that does not ask for web search.
+    assert rules.body_refusal(sent) == reason and rules.body_refusal(sent, search=True) == reason
+
+
+@pytest.mark.parametrize("tools, off, on", [
+    ([SEARCH], "server_tool_refused", None),
+    ([{"name": "Bash"}, SEARCH | {"max_uses": 8}], "server_tool_refused", None),
+    ([SEARCH, FETCH], "server_tool_refused", "server_tool_refused"),
+    ([SEARCH, {"type": "code_execution_20260521", "name": "code_execution"}], "server_tool_refused", "server_tool_refused"),
+    ([SEARCH, {"type": "mcp_toolset", "mcp_server_name": "x"}], "server_tool_refused", "server_tool_refused"),
+    ([SEARCH, "web_search_20260209"], "server_tool_refused", "server_tool_refused"),        # not an object
+    ([{"type": "web_search", "name": "web_search"}], "server_tool_refused", "server_tool_refused"),   # no version
+    ([{"type": "Web_search_20260209", "name": "web_search"}], "server_tool_refused", "server_tool_refused"),
+    ([{"type": 7, "name": "web_search"}], "server_tool_refused", "server_tool_refused"),
+])
+def test_web_search_is_the_one_server_tool_and_only_on_a_lane_that_has_it_on(tools, off, on):
+    """Review Focus 6."""
+    assert rules.body_refusal(body(tools=tools)) == off
+    assert rules.body_refusal(body(tools=tools), search=True) == on
+
+
+def test_web_search_does_not_bring_a_remote_mcp_server_with_it():
+    assert rules.body_refusal(body(tools=[SEARCH], mcp_servers=[SERVER]), search=True) == "mcp_server_refused"
+
+
+def test_a_body_over_the_limit_is_refused_unread():
+    assert rules.body_refusal(b" " * (rules.MAX_BODY + 1)) == "body_too_large"
+
+
+STREAM = (b'event: message_start\ndata: {"type":"message_start","message":{"model":"claude-sonnet-5-5","usage":'
+          b'{"input_tokens":1000,"cache_read_input_tokens":4000,"cache_creation_input_tokens":3000,'
+          b'"cache_creation":{"ephemeral_1h_input_tokens":1000},"output_tokens":1}}}\n\n'
+          b'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"text":"hi"}}\n\n'
+          b'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":500}}\n\n')
+EXPECTED = prices.cost("claude-sonnet-5-5", input=1000, output=500, cache_read=4000, cache_write=3000, cache_write_1h=1000)
+
+
+@pytest.mark.parametrize("pieces", [1, 7, len(STREAM)])
+def test_usage_is_read_from_a_stream_however_it_is_cut_up(pieces):
+    usage = rules.Usage(event_stream=True)
+    step = max(1, len(STREAM) // pieces)
+    for start in range(0, len(STREAM), step):
+        usage.feed(STREAM[start:start + step])
+    usage.end()
+    assert usage.model == "claude-sonnet-5-5" and usage.usd() == pytest.approx(EXPECTED)
+    assert usage.searches == 0 and usage.countable
+
+
+def with_searches(used: bytes) -> bytes:
+    """STREAM, with its last usage carrying `server_tool_use` as given."""
+    return STREAM.replace(b'"usage":{"output_tokens":500}', b'"usage":{"output_tokens":500,"server_tool_use":' + used + b'}')
+
+
+SEARCHED = with_searches(b'{"web_search_requests":3}')
+
+
+def test_searches_are_read_from_a_replys_usage_and_cost_a_cent_each():
+    usage = rules.Usage(event_stream=True)
+    usage.feed(SEARCHED)
+    usage.end()
+    assert (usage.searches, usage.countable) == (3, True) and usage.usd() == pytest.approx(EXPECTED + 0.03)
+
+
+@pytest.mark.parametrize("used", [b'{"web_search_requests":"3"}', b'{"web_search_requests":-1}',
+                                  b'{"web_search_requests":true}', b'[]', b'"three"'])
+def test_a_search_count_that_cannot_be_read_makes_the_reply_uncountable(used):
+    usage = rules.Usage(event_stream=True)
+    usage.feed(with_searches(used))
+    usage.end()
+    assert usage.countable is False and usage.usd() == pytest.approx(EXPECTED)   # what could be read still counts
+
+
+def test_usage_is_read_from_a_whole_json_reply_and_a_reply_with_none_costs_nothing():
+    usage = rules.Usage(event_stream=False)
+    usage.feed(json.dumps({"model": "claude-haiku-5-5", "usage": {"input_tokens": 2_000_000, "output_tokens": 0}}).encode())
+    usage.end()
+    # from prices.json, not a figure in the brief
+    assert usage.usd() == pytest.approx(prices.cost("claude-haiku-5-5", input=2_000_000)) and usage.countable
+    error = rules.Usage(event_stream=False)
+    error.feed(b'{"error": {"type": "overloaded_error"}}')
+    error.end()
+    assert error.usd() == 0.0 and error.countable
+
+
+@pytest.mark.parametrize("sent", [b"not json", b"", b"[]", b'"text"', b'{"usage": {"output_tokens": 9}',
+                                  gzip.compress(b'{"usage": {"output_tokens": 9}}')])
+def test_a_whole_reply_that_is_not_one_json_object_is_uncountable(sent):
+    usage = rules.Usage(event_stream=False)
+    usage.feed(sent)
+    usage.end()
+    assert usage.countable is False
+
+
+def test_a_whole_reply_cut_off_at_the_limit_is_uncountable():
+    usage = rules.Usage(event_stream=False)
+    usage.feed(b'{"pad": "' + b"x" * rules.MAX_BODY + b'", "usage": {"output_tokens": 9}}')
+    usage.end()
+    assert usage.countable is False
+
+
+@pytest.mark.parametrize("line", [b"data: {not json\n\n", b"data: [1, 2]\n\n", b"data: {cut off at the end"])
+def test_a_stream_with_an_event_that_cannot_be_read_is_uncountable(line):
+    usage = rules.Usage(event_stream=True)
+    usage.feed(STREAM + line)
+    usage.end()
+    assert usage.countable is False and usage.usd() == pytest.approx(EXPECTED)   # what could be read still counts
+
+
+def test_a_reply_from_a_model_with_no_price_is_counted_at_the_dearest_rate():
+    usage = rules.Usage(event_stream=False)
+    usage.feed(json.dumps({"model": "mystery", "usage": {"output_tokens": 1_000_000}}).encode())
+    usage.end()
+    assert usage.usd() == pytest.approx(prices.DEAREST.output)
