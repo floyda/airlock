@@ -39,7 +39,7 @@ def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, sea
     manifest, root = holdouts.manifest, holdouts.root.resolve()
     twins_dir = scratch / "twins"
     (scratch / "work").mkdir(parents=True)
-    with recorder.Broker(scratch / "work") as broker:
+    with recorder.Broker() as broker:
         for name, rel in manifest.twins.items():
             broker.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
         for index, step in enumerate(scenario.steps, start=1):

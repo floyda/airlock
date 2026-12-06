@@ -75,7 +75,7 @@ steps:
 
 ## Twins
 
-A twin is an executable. The program under test is handed a stand-in that passes each call to the harness, which records it and runs the twin: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin.
+A twin is an executable. The program under test is handed a stand-in that passes each call to the harness, which records it and runs the twin: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin. A twin runs unsealed, with the harness's rights, in a working folder of its own that the program cannot reach; a twin must never read or write a path inside the build's working folder, nor any path the program names.
 
 A twin that exits with status 70, is ended by a signal, cannot be started, or runs longer than 30 seconds has failed, and so has a twin still running when its step hits the time limit: the scenario's result is `error`, not `fail`, and the reason names the twin (`twin rates failed`, `twin rates did not finish`). A program that stops waiting for a twin, or kills its stand-in, and then finishes its step in time has made its own choice: that is not an error, and the call still appears in `twin_calls`.
 

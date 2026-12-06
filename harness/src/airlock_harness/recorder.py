@@ -8,6 +8,7 @@ import base64
 import json
 import os
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -37,10 +38,12 @@ sys.exit(reply["exit"])
 
 
 class Broker:
-    """Runs the twins for one scenario. Use as a context manager; `work` is the folder twins run in."""
+    """Runs the twins for one scenario. Use as a context manager."""
 
-    def __init__(self, work: Path) -> None:
-        self._work = work
+    def __init__(self) -> None:
+        # Twins run unsealed, so they run in a folder of their own (mode 0700) that the program has no right to:
+        # a relative path in a twin never meets a link the program planted in its working folder.
+        self._work = tempfile.mkdtemp(prefix="alk-twins-")
         self._twins: dict[str, tuple[Path, dict[str, str]]] = {}
         self._calls: dict[str, list[dict]] = {}
         self._running: set[subprocess.Popen] = set()
@@ -66,6 +69,7 @@ class Broker:
                 (os.unlink if name else os.rmdir)(os.path.join(self._folder, name))
             except OSError:
                 pass
+        shutil.rmtree(self._work, ignore_errors=True)
 
     def install(self, twins_dir: Path, name: str, twin: Path, twin_env: dict[str, str]) -> Path:
         """Write the stand-in for a twin and return its path. A twin name never starts with ".", so the

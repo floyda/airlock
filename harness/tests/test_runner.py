@@ -248,3 +248,15 @@ def test_the_brokers_socket_is_a_path_in_a_folder_the_sealed_program_may_read(ru
     config = ast.literal_eval((scratch / "twins" / ".names.py").read_text().splitlines()[0].removeprefix("CONFIG = "))
     assert outcome == runner.Outcome("pass") and seen
     assert any(Path(config["address"]).is_relative_to(folder) for folder in seen[0]["read"])
+
+
+def test_a_twin_does_not_write_through_a_link_the_program_planted(run, project, write_exec, tmp_path):
+    """Twins run unsealed. A twin that writes a relative path must not follow a link the program left for it."""
+    target = tmp_path / "outside"
+    target.write_text("untouched\n")
+    write_exec(project.holdouts / "twins" / "names", "#!/bin/sh\necho called >> log\necho World\n")
+    write_exec(project.build / "bin" / "greet", '#!/bin/sh\nln -s "$TARGET" log\nname=$("$NAMES_CMD" "$1")\n'
+                                                'printf \'{"hello": "%s"}\\n\' "$name"\n')
+    outcome, _ = run(steps=[step(env={"NAMES_CMD": "{twin:names}", "TARGET": str(target)},
+                                 expect={"exit": 0, "stdout": {"json": {"hello": "World"}}})])
+    assert outcome == runner.Outcome("pass") and target.read_text() == "untouched\n"

@@ -2,13 +2,14 @@ import os
 import signal
 import subprocess
 import time
+from pathlib import Path
 
 from airlock_harness import recorder
 
 
 def broker(tmp_path):
     (tmp_path / "work").mkdir(exist_ok=True)
-    return recorder.Broker(tmp_path / "work")
+    return recorder.Broker()
 
 
 def test_the_stand_in_passes_the_call_through_and_records_it(tmp_path, write_exec):
@@ -53,8 +54,7 @@ def test_the_callers_environment_does_not_reach_the_twin_or_the_stand_in(tmp_pat
 
 
 def test_a_call_whose_twin_is_still_running_at_the_end_of_the_step_never_finished(tmp_path, write_exec):
-    # 37 seconds: no other test, nor the fixture's hanging twin, sleeps that long, so pgrep finds only this one.
-    twin = write_exec(tmp_path / "twin", "#!/bin/sh\nsleep 37\n")
+    twin = write_exec(tmp_path / "twin", "#!/bin/sh\nsleep 30\n")
     with broker(tmp_path) as held:
         stand_in = held.install(tmp_path / "twins", "t", twin, {})
         proc = subprocess.Popen([stand_in, "a"], stdin=subprocess.PIPE, start_new_session=True)
@@ -68,7 +68,8 @@ def test_a_call_whose_twin_is_still_running_at_the_end_of_the_step_never_finishe
         proc.wait()
         assert held.calls("t") == [{"args": ["a"], "stdin": b"", "exit": None, "crashed": True}]
         assert time.monotonic() - started < 5
-        assert subprocess.run(["pgrep", "-f", "sleep 37"], capture_output=True).stdout == b""
+        # The twin's own path, which no other test's process has: the twin and its sleep went together.
+        assert subprocess.run(["pgrep", "-f", str(twin)], capture_output=True).stdout == b""
 
 
 def test_a_caller_that_goes_away_or_sends_rubbish_does_not_stop_the_broker(tmp_path, write_exec):
@@ -100,3 +101,14 @@ def test_a_twin_ended_by_a_signal_has_crashed(tmp_path, write_exec):
         stand_in = held.install(tmp_path / "twins", "t", twin, {})
         assert subprocess.run([stand_in], input=b"").returncode != 0
         assert held.calls("t")[0]["crashed"] is True
+
+
+def test_a_twin_runs_in_a_folder_of_its_own_that_goes_with_the_broker(tmp_path, write_exec):
+    """Twins are not sealed. Their working folder is one the program cannot reach, so a relative path in a twin
+    never meets a link the program planted."""
+    twin = write_exec(tmp_path / "twin", "#!/bin/sh\npwd\nls -ld . | cut -c1-10\n")
+    with broker(tmp_path) as held:
+        stand_in = held.install(tmp_path / "twins", "t", twin, {})
+        said = subprocess.run([stand_in], input=b"", capture_output=True).stdout.decode().splitlines()
+    folder = Path(said[0])
+    assert said[1] == "drwx------" and not folder.resolve().is_relative_to(tmp_path.resolve()) and not folder.exists()
