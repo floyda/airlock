@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 import sys
+import threading
 import uuid
 import tempfile
 from collections.abc import Callable
@@ -82,6 +84,12 @@ class WorkerSession:
         self.name = name
         self._stack = stack
         self._secret = secret
+        self._lock = threading.Lock()
+        self._running: subprocess.Popen[bytes] | None = None   # the local openshell process of run(), while it runs
+
+    def _started(self, proc: subprocess.Popen[bytes]) -> None:
+        with self._lock:
+            self._running = proc
 
     def __enter__(self) -> WorkerSession:
         return self
@@ -108,10 +116,14 @@ class WorkerSession:
             on_line(guard.redact(line, self._secret))
 
         try:
-            if on_line is None:
-                proc = openshell.exec(self.name, argv, timeout=timeout)
-            else:
-                proc = openshell.stream(self.name, argv, on_line=redacted, timeout=timeout)
+            try:
+                if on_line is None:
+                    proc = openshell.exec(self.name, argv, timeout=timeout, on_start=self._started)
+                else:
+                    proc = openshell.stream(self.name, argv, on_line=redacted, timeout=timeout, on_start=self._started)
+            finally:
+                with self._lock:
+                    self._running = None
         except SandboxTimeout as exc:
             self._end_command()
             seen = seen or self._holds(exc.stdout) or self._holds(exc.stderr)
@@ -130,6 +142,22 @@ class WorkerSession:
     def redact(self, data: bytes) -> bytes:
         """The data with the secret gone. Lines are redacted as they arrive; text decoded from them may need it again."""
         return guard.redact(data, self._secret)
+
+    def end(self, timeout: int = 10) -> None:
+        """End the command this session is running, now, from any thread: its local openshell process is ended, so
+        a run() in progress returns at once, and the command's tree in the sandbox is ended by the STOP script,
+        given timeout seconds. Never raises; harmless with nothing running, twice, or on a sandbox that is gone."""
+        with self._lock:
+            running = self._running
+        if running is not None:
+            try:
+                running.kill()
+            except OSError:
+                pass   # it had ended already
+        try:
+            openshell.exec(self.name, ["sh", "-c", STOP], timeout=timeout)
+        except Exception:
+            pass   # the sandbox is gone, or cannot be reached: nothing more to end here
 
     def _end_command(self) -> None:
         try:

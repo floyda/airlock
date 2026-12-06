@@ -55,7 +55,7 @@ class FakeSandboxes:
         self.log.append(("kill", name))
         self.alive.discard(name)
 
-    def exec(self, name, argv, *, timeout=600):
+    def exec(self, name, argv, *, timeout=600, on_start=None):
         if self.raise_on_exec:
             raise SandboxError("lost contact")
         text = " ".join(argv)
@@ -79,7 +79,7 @@ class FakeSandboxes:
     def is_ready(self, name):
         return self.ready
 
-    def stream(self, name, argv, *, on_line, timeout=600):
+    def stream(self, name, argv, *, on_line, timeout=600, on_start=None):
         proc = self.exec(name, argv, timeout=timeout)
         for line in proc.stdout.splitlines(keepends=True):
             on_line(line)

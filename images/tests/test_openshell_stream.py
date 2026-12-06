@@ -1,4 +1,5 @@
 import os
+import subprocess
 import time
 
 import pytest
@@ -221,3 +222,26 @@ def test_a_line_exactly_at_the_limit_is_whole(fake_openshell, monkeypatch):
     seen: list[bytes] = []
     openshell.stream("sb", ["x"], on_line=seen.append)
     assert seen == [b"y" * 999 + b"\n", b"two\n"]
+
+
+def test_a_delete_whose_list_ask_hangs_is_cut_at_its_timeout_and_still_tries(fake_openshell, tmp_path, capsys):
+    tried = tmp_path / "tried"
+    fake_openshell(f'case "$*" in "sandbox list"*) exec sleep 30;; "sandbox delete"*) echo "$*" > {tried};; esac\n')
+    started = time.monotonic()
+    openshell.delete("airlock-x-1", timeout=1)
+    assert time.monotonic() - started < 5 and tried.read_text() == "sandbox delete airlock-x-1\n"
+
+
+def test_a_delete_that_hangs_is_cut_at_its_timeout_reported_and_never_raises(fake_openshell, capsys):
+    fake_openshell('case "$*" in "sandbox list"*) echo "airlock-x-1  now  Ready";; *) exec sleep 30;; esac\n')
+    started = time.monotonic()
+    openshell.delete("airlock-x-1", timeout=1)
+    assert time.monotonic() - started < 5 and "could not delete sandbox airlock-x-1" in capsys.readouterr().err
+
+
+def test_exec_and_stream_hand_over_their_local_process_as_it_starts(fake_openshell):
+    fake_openshell("echo one\n")
+    seen: list = []
+    openshell.exec("sb", ["x"], on_start=seen.append)
+    openshell.stream("sb", ["x"], on_line=lambda line: None, on_start=seen.append)
+    assert len(seen) == 2 and all(isinstance(each, subprocess.Popen) for each in seen)
