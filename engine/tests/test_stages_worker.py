@@ -750,3 +750,15 @@ def test_a_prompt_holding_a_nul_is_a_named_fault_not_a_traceback(ctx, box, monke
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert caught.value.kind == "misconfigured" and "NUL" in caught.value.detail and box.commands == []
+
+
+def test_a_worker_that_prints_without_end_is_stopped_as_a_crashed_worker_and_its_trajectory_stays_bounded(ctx, box,
+                                                                                                       monkeypatch):
+    monkeypatch.setattr(worker, "MAX_TRAJECTORY_BYTES", 20_000)
+    box.rounds.append(lambda repo, command: ([json.dumps({"type": "system", "pad": "z" * 100}).encode() + b"\n"] * 10_000,
+                                             Ran(0, b"", b"")))
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("worker_crashed", "output")
+    assert "more than 20000 bytes" in caught.value.detail and box.killed == ["airlock-worker-0"]
+    assert all(each.stat().st_size <= 20_000 for each in ctx.folder.glob("trajectory-*.jsonl"))

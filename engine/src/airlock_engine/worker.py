@@ -22,6 +22,11 @@ CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")   # what a reason code looks like; an
 # What a conversation's id looks like: Claude Code gives a UUID. Any other form is taken as no id, so nothing a
 # worker printed in its place ever reaches a command line.
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+# What a worker's output may make the host keep. A line longer than this is not kept or read, only priced as output
+# from its size; a trajectory that would grow past the second stops growing. Either way the worker is stopped
+# as crashed: Claude Code prints nothing near either.
+MAX_LINE_BYTES = 4 * 1024 * 1024
+MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
 
 
 # Web fetch connects from inside the sandbox, which can reach only the model's host, so it could never work:
@@ -86,10 +91,26 @@ class Reader:
         self.result: dict | None = None   # the closing line; None when the worker ended without one
         self.denied = False       # the gateway's middleware refused a call
         self.reason: str | None = None    # the code it gave, when it did; only a code's form is ever kept
+        self.overflow: str | None = None  # what went past a cap on the output, once one has
+        self._written = 0
+
+    def _keep(self, data: bytes) -> None:
+        if self._written + len(data) > MAX_TRAJECTORY_BYTES:
+            self.overflow = self.overflow or f"more than {MAX_TRAJECTORY_BYTES} bytes of output"
+            return
+        self._written += len(data)
+        self._file.write(data)
+        self._file.flush()
 
     def feed(self, line: bytes) -> None:
-        self._file.write(line if line.endswith(b"\n") else line + b"\n")
-        self._file.flush()
+        if len(line) > MAX_LINE_BYTES:
+            self._keep(json.dumps({"type": "airlock_line_cut", "bytes": len(line)}).encode() + b"\n")
+            self.overflow = self.overflow or f"a line of {len(line)} bytes, over the {MAX_LINE_BYTES}-byte cap"
+            self.unreadable += 1
+            if self._on_printed is not None:
+                self._on_printed(None, len(line))   # priced as output at the dearest row: it runs high
+            return
+        self._keep(line if line.endswith(b"\n") else line + b"\n")
         try:
             obj = json.loads(line)
         except (ValueError, RecursionError):

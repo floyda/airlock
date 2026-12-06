@@ -186,6 +186,8 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     def on_line(line: bytes) -> None:
         reader.feed(line)
         dog.spending()
+        if reader.overflow is not None:
+            dog.trip("output")
 
     ran, lost = None, None
     try:
@@ -213,6 +215,8 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     if dog.tripped == "meter":
         raise Fault("meter_unreachable", "the meter did not answer two ticks in a row while the worker ran",
                     ended_by="meter")
+    if dog.tripped == "output":
+        raise Fault("worker_crashed", f"the worker printed {reader.overflow}; it was stopped", ended_by="output")
     if lost is not None:
         raise Fault(_gone(ctx), _line(lost)) from None
     if reader.result is None and not ran.timed_out and session.stale():

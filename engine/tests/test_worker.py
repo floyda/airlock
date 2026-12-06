@@ -230,3 +230,26 @@ def test_a_session_id_is_kept_only_in_the_form_claude_code_gives(tmp_path, ident
     reader.feed(json.dumps({"type": "system", "subtype": "init", "session_id": ident}).encode())
     reader.close()
     assert reader.session_id == (ident if kept else None)
+
+
+def test_a_line_over_the_cap_is_not_kept_whole_and_is_priced_as_output_and_marks_the_reader(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "MAX_LINE_BYTES", 100)
+    printed: list[tuple] = []
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None, lambda model, size: printed.append((model, size)))
+    reader.feed(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1"}).encode())
+    reader.feed(b"x" * 500 + b"\n")
+    reader.close()
+    kept = (tmp_path / "t.jsonl").read_bytes().splitlines()
+    assert len(kept) == 2 and json.loads(kept[1]) == {"type": "airlock_line_cut", "bytes": 501}
+    assert printed == [(None, 501)] and reader.overflow == "a line of 501 bytes, over the 100-byte cap"
+
+
+def test_a_trajectory_over_its_cap_stops_growing_and_marks_the_reader(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "MAX_TRAJECTORY_BYTES", 1000)
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None)
+    line = json.dumps({"type": "system", "pad": "y" * 80}).encode()
+    for _ in range(50):
+        reader.feed(line)
+    reader.close()
+    assert (tmp_path / "t.jsonl").stat().st_size <= 1000
+    assert reader.overflow == "more than 1000 bytes of output"
