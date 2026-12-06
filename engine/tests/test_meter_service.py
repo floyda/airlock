@@ -3,6 +3,7 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -395,6 +396,37 @@ def test_a_reply_hook_that_meets_the_unexpected_on_another_path_refuses_that_rep
     assert said.count("\n") == 1 and "Surprise" in said
     monkeypatch.undo()
     assert meter.request(body=ask()) == ("pass", ask())
+
+
+def test_a_reply_cancelled_partway_is_booked_as_far_as_it_was_read_and_its_run_goes_on(meter, capsys):
+    """An interrupted worker, or a dropped connection, cancels the exchange: that is not a fault of the meter's."""
+    client.beat(SANDBOX, KEY)
+    capsys.readouterr()
+    let_go = threading.Event()
+
+    def events():
+        yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+            context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=Gateway._config(3.0),
+            permitted_body_modes=DUPLEX,
+            response=pb.HttpResponsePreflightHead(status_code=200, target=pb.HttpRequestTarget(method="POST", path="/v1/messages"),
+                                                  headers=[pb.HttpHeader(name="Content-Type", value="text/event-stream")])))
+        yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
+        yield pb.HttpResponseHookEvent(input_chunk=pb.HttpInputChunk(data=STREAM))
+        let_go.wait(10)                                  # the rest of the reply never comes
+
+    call = meter.hooks.EvaluateHttpResponseHook(events())
+    for result in call:
+        if result.WhichOneof("result") == "output_chunk":
+            break
+    call.cancel()
+    let_go.set()
+    deadline = time.monotonic() + 5
+    while client.total(KEY) == 0.0 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert client.total(KEY) == pytest.approx(EXPECTED)
+    time.sleep(0.2)                                      # anything the service would still do about it, done
+    assert meter.request(body=ask()) == ("pass", ask())
+    assert "reply_not_countable" not in capsys.readouterr().err
 
 
 def test_running_airlock_without_the_meter_never_loads_grpc():

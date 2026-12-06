@@ -132,6 +132,8 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
     def EvaluateHttpRequestHook(self, request_iterator, context) -> Iterator[pb.HttpRequestHookResult]:
         try:
             yield from self._request(request_iterator)
+        except grpc.RpcError:       # the exchange was cancelled or closed: nothing went on, nothing to refuse
+            return
         except Exception as exc:
             _log(f"request hook: {type(exc).__name__}; meter_fault")
             yield _deny("meter_fault")
@@ -140,6 +142,8 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         seen: dict = {}     # what the preflight showed: path, run key, sandbox, status
         try:
             yield from self._reply(request_iterator, seen)
+        except grpc.RpcError:       # cancelled or closed (an interrupted worker, a dropped connection): what was
+            return                  # read is booked by `_reply` on its way out, and the run goes on
         except Exception as exc:
             # A model reply that met it was billed, perhaps, and not counted: its run is stopped, in one line.
             if not (seen.get("path") == MESSAGES and self._uncounted(
