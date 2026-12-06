@@ -38,7 +38,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
     if refused is not None:
         on_refused(refused)
-    after = gitio.fetch_bundle(clone, file, on_refused=on_refused) if refused is None and file.exists() else None
+    after = gitio.fetch_bundle(clone, file, base=before, on_refused=on_refused) if refused is None and file.exists() else None
     if after is not None and after != before:
         # Checked for the credential in the host's own clone, as a stream; found, nothing of it goes further.
         withheld = ctx.session.scan(clone, before, after)

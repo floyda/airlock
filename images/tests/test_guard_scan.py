@@ -109,3 +109,12 @@ def test_a_large_file_is_read_a_chunk_at_a_time(tmp_path, monkeypatch):
     (tmp_path / "big").write_bytes(b"z" * (3 * guard.CHUNK) + SECRET.encode())
     monkeypatch.setattr(guard.Path, "read_bytes", lambda self: pytest.fail("a whole file was read"))
     assert guard.scan_repo(tmp_path, SECRET) == "the token is in a file's contents"
+
+
+def test_git_in_the_scan_runs_under_an_allocation_limit_and_meeting_it_is_a_hit(repo, monkeypatch):
+    base = git(repo, "rev-parse", "HEAD")
+    tip = commit(repo, content="z" * 100_000)
+    assert guard.scan_commits(repo, base, tip, SECRET) is None
+    monkeypatch.setattr(guard, "ALLOC_LIMIT", "10k")   # far below the blob: git stops, and that counts as a hit
+    assert guard.scan_commits(repo, base, tip, SECRET) == "the git objects could not be checked"
+
