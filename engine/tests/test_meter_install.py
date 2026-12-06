@@ -1,5 +1,6 @@
 import json
 import plistlib
+import sys
 
 import pytest
 
@@ -9,6 +10,32 @@ from airlock_engine.meter import install, service
 ORIGINAL = '[openshell]\nversion = 2\n\n[openshell.gateway]\ncompute_driver = "vm"\n'
 
 
+class Launchd:
+    """launchctl as a Mac has it: a job is there from its bootstrap to its bootout, and `print` says so. A bootout
+    may return while the job is still going down (`lingers` more prints see it), and a bootstrap then fails."""
+
+    def __init__(self, ran: list, lingers: int = 0, refuse_bootstrap: bool = False) -> None:
+        self.ran, self.lingers, self.refuse_bootstrap = ran, lingers, refuse_bootstrap
+        self.loaded, self.going = False, 0
+
+    def __call__(self, argv: list[str]) -> int:
+        self.ran.append(argv)
+        if argv[:2] == ["launchctl", "bootstrap"]:
+            if self.refuse_bootstrap or self.loaded or self.going:
+                return 5                                    # "Bootstrap failed: 5: Input/output error"
+            self.loaded = True
+        elif argv[:2] == ["launchctl", "bootout"]:
+            if not self.loaded:
+                return 3
+            self.loaded, self.going = False, self.lingers
+        elif argv[:2] == ["launchctl", "print"]:
+            if self.going:
+                self.going -= 1
+                return 0
+            return 0 if self.loaded else 113
+        return 0
+
+
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path / "state"))
@@ -16,8 +43,9 @@ def machine(tmp_path, monkeypatch):
     (tmp_path / "checkout" / ".git").mkdir(parents=True)
     ran: list[list[str]] = []
     held = install.Machine(gateway_config=tmp_path / "gateway.toml", agents=tmp_path / "LaunchAgents",
-                           program=["/venv/bin/airlock", "meter", "serve"], run=lambda argv: ran.append(argv) or 0,
-                           meter_up=lambda: True, gateway_up=lambda: True, wait_s=0.2, checkout=tmp_path / "checkout")
+                           program=["/venv/bin/airlock", "meter", "serve"], run=Launchd(ran),
+                           meter_up=lambda: True, gateway_up=lambda: True, wait_s=0.2, checkout=tmp_path / "checkout",
+                           ports_free=lambda: True)
     held.ran = ran
     return held
 
@@ -83,7 +111,7 @@ def test_a_gateway_that_does_not_come_back_gets_its_old_config_and_another_resta
     assert (tmp_path / "gateway.toml").read_text() == ORIGINAL
     assert [argv[:3] for argv in machine.ran].count(["brew", "services", "restart"]) == 2
     assert not (tmp_path / "LaunchAgents" / "dev.airlock.meter.plist").exists()    # the service this run added is gone
-    assert ["launchctl", "bootout"] == machine.ran[-1][:2]
+    assert ["launchctl", "bootout"] in [argv[:2] for argv in machine.ran[-3:]] and not machine.run.loaded
 
 
 def test_a_config_someone_edited_between_the_markers_is_not_guessed_at(machine, tmp_path):
@@ -202,10 +230,7 @@ def test_a_registration_with_no_service_file_is_not_repaired_by_guessing(machine
 
 
 def test_a_command_that_fails_is_a_failure_and_everything_is_put_back(machine, tmp_path):
-    def run(argv):
-        machine.ran.append(argv)
-        return 1 if argv[:2] == ["launchctl", "bootstrap"] else 0
-    machine.run = run
+    machine.run = Launchd(machine.ran, refuse_bootstrap=True)
     with pytest.raises(install.InstallError, match="would not start"):
         install.install(machine, daily=None)
     assert not (tmp_path / "LaunchAgents" / "dev.airlock.meter.plist").exists()
@@ -213,8 +238,10 @@ def test_a_command_that_fails_is_a_failure_and_everything_is_put_back(machine, t
 
 
 def test_a_failed_brew_restart_rolls_the_config_back(machine, tmp_path):
+    launchd = Launchd([])
     machine.run = lambda argv: machine.ran.append(argv) or (1 if argv[:3] == ["brew", "services", "restart"] and
-                                                              "airlock-meter" in (tmp_path / "gateway.toml").read_text() else 0)
+                                                              "airlock-meter" in (tmp_path / "gateway.toml").read_text()
+                                                              else launchd(argv))
     with pytest.raises(install.InstallError, match="brew services restart"):
         install.install(machine, daily=None)
     assert (tmp_path / "gateway.toml").read_text() == ORIGINAL
@@ -253,7 +280,7 @@ def test_the_gateways_config_is_written_through_a_temporary_file_and_keeps_its_m
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".gateway.toml.")]
 
 
-@pytest.mark.parametrize("bad", ["nan", "inf", "-1", "soon"])
+@pytest.mark.parametrize("bad", ["nan", "inf", "-1", "soon", "nonee"])
 def test_a_daily_limit_that_cannot_be_kept_is_refused_before_anything_is_changed(machine, tmp_path, monkeypatch, capsys, bad):
     monkeypatch.setattr(install, "Machine", lambda: machine)
     assert cli.main(["meter", "install", "--yes", "--daily", bad]) == 2
@@ -302,7 +329,7 @@ def test_a_service_whose_program_is_gone_is_said_so_by_status_and_the_uninstall_
     monkeypatch.setattr("airlock_engine.meter.client.status", lambda: {"day": "2026-12-06", "runs": {}})
     assert cli.main(["meter", "status"]) == 0
     assert "not there any more" in capsys.readouterr().out
-    machine.program = [__file__]
+    machine.program = [sys.executable]
     install.install(machine, daily=None)
     assert install.stale_program(machine) is None
 
@@ -311,3 +338,107 @@ def test_the_service_is_told_which_state_folder_to_use(machine, tmp_path):
     install.install(machine, daily=None)
     job = plistlib.loads((tmp_path / "LaunchAgents" / "dev.airlock.meter.plist").read_bytes())
     assert job["ProgramArguments"][-2:] == ["--state", str(tmp_path / "state")]
+
+
+def _stopped_before_started(ran: list[list[str]]) -> None:
+    """Each bootstrap after a bootout comes only once a print has said the old job is gone."""
+    for at, argv in enumerate(ran):
+        if argv[:2] == ["launchctl", "bootstrap"]:
+            before = ran[:at]
+            if ["launchctl", "bootout"] in [each[:2] for each in before]:
+                last_out = max(i for i, each in enumerate(before) if each[:2] == ["launchctl", "bootout"])
+                prints = [each for each in before[last_out:] if each[:2] == ["launchctl", "print"]]
+                assert prints, "bootstrap with no look at whether the old job had gone"
+
+
+def test_a_reinstall_waits_for_the_old_service_to_go_before_starting_the_new_one(machine, tmp_path):
+    """Review I8: a bootout returns while the job is still going down, and a bootstrap then fails."""
+    install.install(machine, daily=None)
+    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], run=Launchd(machine.ran, lingers=2))
+    machine.run.loaded = True
+    install.install(machine, daily=None)
+    assert machine.run.loaded
+    _stopped_before_started(machine.ran)
+
+
+def test_a_rollback_waits_for_the_new_service_to_go_before_starting_the_old_one_again(machine, tmp_path):
+    install.install(machine, daily=None)
+    plist = tmp_path / "LaunchAgents" / "dev.airlock.meter.plist"
+    old = plist.read_bytes()
+    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], meter_up=lambda: False,
+           run=Launchd(machine.ran, lingers=2))
+    machine.run.loaded = True
+    with pytest.raises(install.InstallError, match="did not start") as caught:
+        install.install(machine, daily=None)
+    assert "NOT put back" not in str(caught.value) and plist.read_bytes() == old and machine.run.loaded
+    _stopped_before_started(machine.ran)
+
+
+def test_a_reinstall_waits_for_the_meters_ports_to_be_free(machine, tmp_path):
+    install.install(machine, daily=None)
+    busy = iter([False, False, True])
+    seen = []
+
+    def ports_free():
+        seen.append(len(machine.ran))
+        return next(busy, True)
+    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], ports_free=ports_free)
+    machine.run.loaded = True
+    install.install(machine, daily=None)
+    started = [i for i, argv in enumerate(machine.ran) if argv[:2] == ["launchctl", "bootstrap"]]
+    assert len(seen) >= 3 and started[0] >= seen[2]
+
+
+def test_an_old_service_that_will_not_go_is_a_failure_before_anything_is_started(machine, tmp_path):
+    install.install(machine, daily=None)
+    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], ports_free=lambda: False)
+    machine.run.loaded = True
+    with pytest.raises(install.InstallError, match="did not stop"):
+        install.install(machine, daily=None)
+
+
+def test_the_ports_waited_on_are_the_ones_the_meter_listens_on():
+    assert install.PORTS == tuple(int(address.rpartition(":")[2]) for address in (service.GRPC, service.CONTROL))
+
+
+@pytest.mark.parametrize("given, expected", [("0", 0.0), ("none", "none"), ("None", "none"), ("NONE", "none"),
+                                             (" none ", "none"), ("12.5", 12.5)])
+def test_install_and_limit_read_a_daily_limit_alike(machine, tmp_path, monkeypatch, given, expected):
+    """Review Minor 4: 0 is a limit, that refuses everything; `none`, in any case, takes the limit off."""
+    assert install.parse_daily(given) == expected
+    assert cli.main(["meter", "limit", "--daily", given]) == 0
+    written = json.loads((tmp_path / "state" / "meter.json").read_text())["daily_usd"]
+    assert written == (None if expected == "none" else expected)
+
+
+def test_the_help_says_what_a_daily_limit_of_0_does(capsys):
+    for command in ("limit", "install"):
+        with pytest.raises(SystemExit):
+            cli.main(["meter", command, "--help"])
+        assert "0 refuses every call" in " ".join(capsys.readouterr().out.split())
+
+
+def test_a_service_whose_interpreter_cannot_load_the_meter_is_said_so(machine, tmp_path):
+    """Review Minor 9: a checkout switched to a commit without the meter, or an environment without grpcio."""
+    broken = tmp_path / "python3"
+    broken.write_text("#!/bin/sh\necho \"ModuleNotFoundError: No module named 'grpc'\" >&2\nexit 1\n")
+    broken.chmod(0o755)
+    machine.program = [str(broken)]
+    install.install(machine, daily=None)
+    said = install.stale_program(machine)
+    assert "cannot load the meter" in said and "No module named 'grpc'" in said
+    assert said in "\n".join(install.unplan(machine))
+    assert "cannot load the meter" in "\n".join(install.plan(machine, None))
+    machine.program = [sys.executable]
+    install.install(machine, daily=None)
+    assert install.stale_program(machine) is None and "cannot load" not in "\n".join(install.plan(machine, None))
+
+
+def test_an_interpreter_that_hangs_is_given_up_on_in_bounded_time(machine, tmp_path, monkeypatch):
+    slow = tmp_path / "python3"
+    slow.write_text("#!/bin/sh\nsleep 30\n")
+    slow.chmod(0o755)
+    monkeypatch.setattr(install, "PROBE_S", 0.5)
+    machine.program = [str(slow)]
+    install.install(machine, daily=None)
+    assert "did not load the meter within" in install.stale_program(machine)

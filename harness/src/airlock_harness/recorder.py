@@ -11,10 +11,10 @@ from __future__ import annotations
 import base64
 import json
 import os
+import select
 import shlex
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -24,18 +24,28 @@ from pathlib import Path
 from . import procs
 
 TWIN_LIMIT_S = 30
-NOT_READ = (OSError, ValueError, IndexError, subprocess.SubprocessError)   # a parent or a peer that could not be read
+LINUX = sys.platform.startswith("linux")
+SO_PEERPIDFD = getattr(socket, "SO_PEERPIDFD", 77)   # Linux 6.5 on; Python names it only where it was built
+# What reading a caller's parent or pidfd can raise: that caller is then refused.
+NOT_READ = (OSError, ValueError, IndexError, StopIteration, subprocess.SubprocessError)
 
 # The body of every stand-in. CONFIG is written above it by install(). It imports only what Python ships.
 CLIENT = r'''
 import base64, json, socket, sys
 
 data = sys.stdin.buffer.read()
-conn = socket.socket(socket.AF_UNIX)
-conn.connect(CONFIG["address"])
-conn.sendall(json.dumps({"twin": CONFIG["name"], "args": sys.argv[1:],
-                         "stdin": base64.b64encode(data).decode()}).encode() + b"\n")
-reply = json.loads(conn.makefile("rb").readline() or b'{"exit": 70, "stdout": "", "stderr": ""}')
+try:
+    conn = socket.socket(socket.AF_UNIX)
+    conn.connect(CONFIG["address"])
+    conn.sendall(json.dumps({"twin": CONFIG["name"], "args": sys.argv[1:],
+                             "stdin": base64.b64encode(data).decode()}).encode() + b"\n")
+    line = conn.makefile("rb").readline()
+except OSError:
+    line = b""
+if not line:
+    sys.stderr.write("twin call refused: the harness answers only the step's program and the processes under it\n")
+    sys.exit(70)
+reply = json.loads(line)
 sys.stdout.buffer.write(base64.b64decode(reply["stdout"]))
 sys.stderr.buffer.write(base64.b64decode(reply["stderr"]))
 sys.stdout.flush()
@@ -56,7 +66,7 @@ class Broker:
         self._lock = threading.Lock()
         self._changed = threading.Condition(self._lock)
         self._step = 0           # calls begun in an earlier step are not finished by a later one
-        self._program: int | None = None   # the step's program; 0 while it is starting, None with no step open
+        self._program: _Program | int | None = None   # 0 while the program is starting, None with no step open
         self.refused_in_step = 0  # connections refused since the step began
         self.refused = 0          # and in every step
         self.unchecked = False    # the harness could not check a caller in this step
@@ -110,9 +120,12 @@ class Broker:
         with self._lock:
             self._program, self.refused_in_step, self.unchecked = 0, 0, False
 
-    def program_started(self, pid: int) -> None:
+    def program_started(self, proc: subprocess.Popen) -> None:
+        """Called as soon as the program has started, before anything can reap it."""
+        program = _Program(proc)
         with self._changed:
-            self._program = pid
+            self._program = program
+            self.unchecked = self.unchecked or (LINUX and program.fd is None)
             self._changed.notify_all()
 
     def end_step(self) -> None:
@@ -120,6 +133,8 @@ class Broker:
         off by the step's limit is."""
         with self._changed:
             self._step += 1
+            if isinstance(self._program, _Program):
+                self._program.close()
             self._program = None
             self._changed.notify_all()
             running, self._running = list(self._running), set()
@@ -132,7 +147,12 @@ class Broker:
                 conn, _ = self._server.accept()
             except OSError:
                 return   # closed
-            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+            try:
+                threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+            except RuntimeError:
+                conn.close()   # no thread to be had: this call cannot be checked, so the step cannot be judged
+                with self._lock:
+                    self.unchecked = True
 
     def _check(self, conn: socket.socket) -> int | None:
         """The step a caller may call in, or None. The caller's pid is the one it had when it connected."""
@@ -141,12 +161,17 @@ class Broker:
             self._changed.wait_for(lambda: self._program != 0)
             program = self._program if self._step == step else None
         allowed = unchecked = False
+        peer = None
         try:
-            allowed = bool(program) and _descends(_peer(conn), program)
+            peer = _peer(conn)
+            allowed = isinstance(program, _Program) and _allowed(peer, program)
         except NOT_READ:
             # The caller went, or its parent cannot be read: refused. That is a fault only when the harness
             # cannot check a caller at all, never something a caller can bring about.
             unchecked = not _can_check()
+        finally:
+            if peer is not None:
+                peer.close()
         with self._lock:
             if allowed and self._step == step:
                 return step
@@ -209,15 +234,77 @@ class Broker:
         return code, out, err
 
 
-def _descends(pid: int, program: int) -> bool:
-    """Whether pid is the program or a process under it. Raises one of NOT_READ when a parent cannot be read."""
-    seen = set()
-    while pid > 1 and pid not in seen:
-        if pid == program:
-            return True
-        seen.add(pid)
-        pid = _parent(pid)
-    return False
+
+class _Program:
+    """The step's program. On Linux it is held by a pidfd taken while it is the harness's unreaped child, so
+    nothing else can have its pid yet; the pidfd then says when it has ended, before it is reaped."""
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.proc, self.pid, self.fd = proc, proc.pid, None
+        if LINUX:
+            try:
+                self.fd = os.pidfd_open(proc.pid)
+            except OSError:
+                pass   # no call can be checked: the step is an error
+
+    def alive(self) -> bool:
+        if self.proc.returncode is not None:
+            return False   # reaped: its pid may be another process's already
+        return not LINUX or (self.fd is not None and not _ended(self.fd))
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+
+
+class _Caller:
+    """The process that connected. On Linux, a pidfd the kernel took at connect(): it names that process and no
+    other, and says when it has ended, whatever has its pid since. On a Mac, only the pid it had: weaker, as a
+    pid can pass to another process once it has gone, but a Mac never runs a sealed program, so only the
+    harness's own tests run there."""
+
+    def __init__(self, pid: int, fd: int | None = None) -> None:
+        self.pid, self.fd = pid, fd
+
+    def alive(self) -> bool:
+        if self.fd is not None:
+            return not _ended(self.fd)
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+
+
+def _ended(pidfd: int) -> bool:
+    poller = select.poll()   # not select(), which fails on a descriptor numbered past 1023
+    poller.register(pidfd, select.POLLIN)
+    return bool(poller.poll(0))   # a pidfd reads ready once its process has ended
+
+
+def _allowed(peer: _Caller, program: _Program) -> bool:
+    """Whether the caller is the program or a process under it. Raises one of NOT_READ when a parent cannot be read.
+
+    Pids are read from /proc, and a pid can pass to a new process once its own has gone, so the chain is read
+    twice: up from the caller, then again down from the program, and only then are both ends asked whether they
+    still live. A caller alive at the end was alive throughout, so its pid was its own at both reads; its parent,
+    the same at both, was then its parent all along (a parent only ever changes to a reaper above), and so alive
+    across both of its own reads, and so on up to the program, which its pidfd shows alive throughout too."""
+    chain = [peer.pid]
+    while chain[-1] != program.pid:
+        if chain[-1] <= 1 or chain[-1] in chain[:-1]:
+            return False
+        chain.append(_parent(chain[-1]))
+    for child, parent in reversed(list(zip(chain, chain[1:]))):
+        if _parent(child) != parent:
+            return False
+    return peer.alive() and program.alive()
 
 
 def _can_check() -> bool:
@@ -225,8 +312,10 @@ def _can_check() -> bool:
     try:
         mine, other = socket.socketpair(socket.AF_UNIX)
         with mine, other:
-            _peer(mine)
+            _peer(mine).close()
         _parent(os.getpid())
+        if LINUX:
+            os.close(os.pidfd_open(os.getpid()))
     except NOT_READ:
         return False
     return True
@@ -239,7 +328,7 @@ def _ppid(stat: bytes) -> int:
 
 
 def _parent(pid: int) -> int:
-    if sys.platform.startswith("linux"):
+    if LINUX:
         with open(f"/proc/{pid}/stat", "rb") as stat:
             return _ppid(stat.read())
     # A Mac, where the harness's own tests run unsealed.
@@ -249,9 +338,15 @@ def _parent(pid: int) -> int:
     return int(found.stdout)
 
 
-def _peer(conn: socket.socket) -> int:
-    """The pid of the process that connected, as the kernel saw it then."""
-    if sys.platform.startswith("linux"):
-        pid, _uid, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        return pid
-    return conn.getsockopt(0, 2)   # SOL_LOCAL, LOCAL_PEERPID: a Mac
+def _peer(conn: socket.socket) -> _Caller:
+    """The process that connected, as the kernel recorded it at connect()."""
+    if LINUX:
+        fd = conn.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD)
+        try:
+            with open(f"/proc/self/fdinfo/{fd}", "rb") as info:
+                pid = int(next(line for line in info if line.startswith(b"Pid:")).split()[1])   # -1 once it ended
+        except BaseException:
+            os.close(fd)
+            raise
+        return _Caller(pid, fd)
+    return _Caller(conn.getsockopt(0, 2))   # SOL_LOCAL, LOCAL_PEERPID

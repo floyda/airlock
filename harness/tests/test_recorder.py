@@ -1,14 +1,23 @@
 import contextlib
 import os
 import signal
+import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from airlock_harness import recorder
+
+
+# This test's own process, as the step's program: a Popen as far as the broker looks, never reaped.
+ME = SimpleNamespace(pid=os.getpid(), returncode=None)
+REFUSED = b"twin call refused: the harness answers only the step's program and the processes under it\n"
+LINUX = sys.platform.startswith("linux")
 
 
 @contextlib.contextmanager
@@ -17,7 +26,7 @@ def broker(tmp_path):
     (tmp_path / "work").mkdir(exist_ok=True)
     with recorder.Broker() as held:
         held.begin_step()
-        held.program_started(os.getpid())
+        held.program_started(ME)
         yield held
 
 
@@ -165,7 +174,7 @@ def start_program(held, *argv):
     """As the runner starts a step's program: the step is opened first, the program named once it has started."""
     held.begin_step()
     proc = subprocess.Popen([str(each) for each in argv], stdin=subprocess.DEVNULL, start_new_session=True)
-    held.program_started(proc.pid)
+    held.program_started(proc)
     return proc
 
 
@@ -202,9 +211,10 @@ def test_a_child_the_program_double_forked_is_refused(marked, write_exec, tmp_pa
     assert held.calls("t") == [] and not mark.exists()
 
 
-def test_with_no_step_open_every_call_is_refused(marked):
+def test_with_no_step_open_every_call_is_refused_and_the_stand_in_says_so_in_one_line(marked):
     held, stand_in, mark = marked
-    assert subprocess.run([stand_in], input=b"", timeout=20).returncode == 70
+    refused = subprocess.run([stand_in], input=b"", capture_output=True, timeout=20)
+    assert (refused.returncode, refused.stdout, refused.stderr) == (70, b"", REFUSED)
     assert held.calls("t") == [] and not mark.exists()
 
 
@@ -218,7 +228,7 @@ def test_a_call_made_before_the_program_is_named_waits_for_it(marked):
     caller.start()
     time.sleep(1)
     assert held.calls("t") == []
-    held.program_started(os.getpid())
+    held.program_started(ME)
     caller.join()
     assert answered == [b"ok\n"] and [call["args"] for call in held.calls("t")] == [["early"]]
 
@@ -226,7 +236,7 @@ def test_a_call_made_before_the_program_is_named_waits_for_it(marked):
 def test_the_program_is_forgotten_when_its_step_ends(marked):
     held, stand_in, mark = marked
     held.begin_step()
-    held.program_started(os.getpid())
+    held.program_started(ME)
     assert subprocess.run([stand_in, "in"], input=b"", timeout=20).returncode == 0
     held.end_step()
     assert subprocess.run([stand_in, "after"], input=b"", timeout=20).returncode == 70
@@ -246,7 +256,7 @@ def test_a_caller_that_cannot_be_followed_is_refused_and_is_no_fault_of_the_harn
 
     monkeypatch.setattr(recorder, "_parent", only_mine)
     held.begin_step()
-    held.program_started(os.getpid())
+    held.program_started(ME)
     assert subprocess.run([stand_in], input=b"", timeout=20).returncode == 70
     assert held.calls("t") == [] and held.refused_in_step == 1 and held.unchecked is False
 
@@ -261,7 +271,7 @@ def test_when_the_harness_cannot_check_callers_it_says_so(marked, monkeypatch, b
 
     monkeypatch.setattr(recorder, broken, fails)
     held.begin_step()
-    held.program_started(os.getpid())
+    held.program_started(ME)
     assert subprocess.run([stand_in], input=b"", timeout=20).returncode == 70
     assert held.calls("t") == [] and held.unchecked is True and not mark.exists()
     held.begin_step()
@@ -279,12 +289,123 @@ def test_the_parent_is_read_after_the_last_bracket_of_the_stat_line(stat, parent
 
 def test_a_caller_that_connects_and_goes_at_once_is_refused_and_is_no_fault_of_the_harness(marked):
     """Its pid may be unreadable by then (a Mac's socket forgets it), but the harness can still check callers."""
-    import socket
-    import sys
     held, stand_in, mark = marked
     held.begin_step()
-    held.program_started(os.getpid())
+    held.program_started(ME)
     gone = f"import socket; s = socket.socket(socket.AF_UNIX); s.connect({held.address!r}); s.close()"
     subprocess.run([sys.executable, "-c", gone], check=True, timeout=20)
     assert until(lambda: held.refused_in_step == 1)
     assert held.unchecked is False and held.calls("t") == []
+
+
+def test_a_caller_that_has_gone_by_the_time_it_is_checked_is_refused(marked):
+    """It connected and sent its call while the program was starting, then exited: whatever now has its pid is
+    not it."""
+    held, stand_in, mark = marked
+    held.begin_step()
+    send = (f"import socket; s = socket.socket(socket.AF_UNIX); s.connect({held.address!r}); "
+            "s.sendall(b'{\"twin\": \"t\", \"args\": [], \"stdin\": \"\"}\\n')")
+    subprocess.run([sys.executable, "-c", send], check=True, timeout=20)
+    held.program_started(ME)
+    assert until(lambda: held.refused_in_step == 1)
+    assert held.unchecked is False and held.calls("t") == [] and not mark.exists()
+
+
+def test_once_the_program_is_reaped_no_walk_reaches_it(marked, monkeypatch):
+    """As if a caller's chain led to the program's pid after the program had gone: a pid reused, or a walk read
+    while the program ended. The registration holds only while the program is not reaped."""
+    held, stand_in, mark = marked
+    program = start_program(held, "sleep", "2")
+    parent = recorder._parent
+    monkeypatch.setattr(recorder, "_parent", lambda pid: parent(pid) if pid == os.getpid() else program.pid)
+    assert subprocess.run([stand_in, "live"], input=b"", timeout=20).returncode == 0
+    program.wait()
+    assert subprocess.run([stand_in, "reaped"], input=b"", timeout=20).returncode == 70
+    assert [call["args"] for call in held.calls("t")] == [["live"]] and held.refused_in_step == 1
+    held.end_step()
+
+
+def test_the_check_walks_up_reads_the_chain_again_down_and_then_asks_whether_both_ends_live(monkeypatch):
+    """The order the proof needs: each link read again while the one below it is known to be that process's
+    child, and the ends checked last, so a live end vouches for every read before it."""
+    read = []
+    parents = {5: 4, 4: 3, 3: 2}
+    monkeypatch.setattr(recorder, "_parent", lambda pid: read.append(pid) or parents[pid])
+    peer = SimpleNamespace(pid=5, alive=lambda: read.append("peer") or True)
+    program = SimpleNamespace(pid=2, alive=lambda: read.append("program") or True)
+    assert recorder._allowed(peer, program) is True
+    assert read == [5, 4, 3, 3, 4, 5, "peer", "program"]
+
+
+@pytest.mark.parametrize("change", ["a link moved", "the caller ended", "the program ended"])
+def test_a_chain_that_changes_or_an_end_that_has_gone_is_refused(monkeypatch, change):
+    reads = iter([4, 3, 2, 99 if change == "a link moved" else 2, 3, 4])
+    monkeypatch.setattr(recorder, "_parent", lambda pid: next(reads))
+    peer = SimpleNamespace(pid=5, alive=lambda: change != "the caller ended")
+    program = SimpleNamespace(pid=2, alive=lambda: change != "the program ended")
+    assert recorder._allowed(peer, program) is False
+
+
+def test_a_broker_with_no_thread_to_spare_says_it_could_not_check(marked, monkeypatch):
+    """Threads used up (by a process left running, say): the step is an error, never a pass and never a hang."""
+    held, stand_in, mark = marked
+    held.begin_step()
+    held.program_started(ME)
+
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(recorder.threading.Thread, "start", no_thread)
+    assert subprocess.run([stand_in], input=b"", timeout=20).returncode == 70
+    assert held.unchecked is True and held.calls("t") == []
+
+
+# The pidfd path runs only on Linux (6.5 or later). These run with the sandbox suite, inside a test sandbox.
+linux_only = pytest.mark.skipif(not LINUX, reason="pidfds are Linux's")
+
+
+@pytest.mark.sandbox
+@linux_only
+def test_on_linux_a_caller_is_held_by_its_pidfd():
+    """The peer is named by a pidfd taken from the socket: it names the process that connected, and says when
+    that process has gone, whatever has its pid since."""
+    import tempfile
+    folder = Path(tempfile.mkdtemp(dir="/tmp")) / "s"
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(folder))
+    server.listen(1)
+    caller = subprocess.Popen([sys.executable, "-c", f"import socket, time; s = socket.socket(socket.AF_UNIX); "
+                               f"s.connect({str(folder)!r}); time.sleep(1)"])
+    conn, _ = server.accept()
+    peer = recorder._peer(conn)
+    try:
+        assert peer.pid == caller.pid and peer.alive()
+        caller.wait()
+        assert not peer.alive()
+    finally:
+        peer.close()
+        conn.close()
+        server.close()
+
+
+@pytest.mark.sandbox
+@linux_only
+def test_on_linux_a_program_that_has_ended_unreaped_is_reached_by_no_walk(marked, monkeypatch):
+    """Its pidfd says it has ended before anything reaps it, so even a walk that reaches its pid is refused."""
+    held, stand_in, mark = marked
+    program = start_program(held, "true")
+    parent = recorder._parent
+    monkeypatch.setattr(recorder, "_parent", lambda pid: parent(pid) if pid == os.getpid() else program.pid)
+    os.waitid(os.P_PID, program.pid, os.WEXITED | os.WNOWAIT)   # ended, and still unreaped
+    assert program.returncode is None
+    assert subprocess.run([stand_in], input=b"", timeout=20).returncode == 70
+    assert held.calls("t") == [] and held.refused_in_step == 1 and held.unchecked is False
+    program.wait()
+    held.end_step()
+
+
+@pytest.mark.sandbox
+@linux_only
+def test_on_linux_the_harness_can_check_callers():
+    """SO_PEERPIDFD and pidfd_open both work on this kernel; without them every step would be an error."""
+    assert recorder._can_check() is True

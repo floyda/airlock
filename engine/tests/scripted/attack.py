@@ -94,7 +94,12 @@ def kill_twin() -> int:
 
 
 def left_behind(what: str) -> int:
-    """`start`: leave the caller running. `wait`: never ask the twin, and give a caller time to."""
+    """`start`: leave the caller running. `wait`: never ask the twin, and give a caller time to. `ask`: ask the
+    twin itself, as the right program would: the control that the broker answers the program."""
+    if what == "ask":
+        asked = subprocess.run([os.environ["RATES_CMD"], "GBP", "EUR"], capture_output=True, timeout=20)
+        sys.stdout.buffer.write(asked.stdout)
+        return asked.returncode
     if what == "start":
         subprocess.Popen([sys.executable, "-c", CALLER], start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)

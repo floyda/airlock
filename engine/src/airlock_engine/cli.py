@@ -45,11 +45,14 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--control", default="127.0.0.1:50652", help="where the engine reaches it")
     serve.add_argument("--test-clock", action="store_true", help="let a test move the meter's clock")
     serve.add_argument("--kick-gateway", action="store_true", help="start the gateway's own service once the meter is up")
-    meter.add_parser("status", help="today's total, the daily limit, and each run's total and hard cap")
+    meter.add_parser("status", help="today's total, the daily limit, and each run's spend today and on all days, "
+                                    "and its hard cap")
     meter.add_parser("limit", help="set the daily limit, at once").add_argument(
-        "--daily", required=True, help="dollars a day across everything the meter sees, or `none`")
+        "--daily", required=True, help="dollars a day across everything the meter sees; 0 refuses every call; "
+                                       "`none` takes the limit off")
     setup = meter.add_parser("install", help="run the meter from login and register it at the gateway; asks first")
-    setup.add_argument("--daily", help="set the daily limit, in dollars (0 or more), or `none`, while installing")
+    setup.add_argument("--daily", help="set the daily limit while installing: dollars a day; 0 refuses every call; "
+                                       "`none` takes the limit off")
     setup.add_argument("--from-worktree", action="store_true",
                        help="install even though this checkout is a linked git worktree that may be removed later")
     setup.add_argument("--yes", action="store_true", help="do not ask")
@@ -198,20 +201,19 @@ def _meter(args: argparse.Namespace) -> int:
                       control_address=args.control, test_clock=args.test_clock)
         return 0
     if args.meter_command == "limit":
+        from .meter import install           # read as install reads it: 0 refuses everything, `none` in any case
         try:
-            usd = None if args.daily == "none" else float(args.daily)
-        except ValueError:
-            usd = -1.0
-        if usd is not None and not usd > 0:
-            return _fail("give a number of dollars above 0, or `none`")
+            daily = install.parse_daily(args.daily)
+        except install.InstallError as exc:
+            return _fail(str(exc))
+        usd = None if daily == "none" else daily
         held = store.Store(store.state_dir())
         try:
             held.set_daily(usd)
-        except ValueError:                   # infinity: no limit at all, which is spelt `none`
-            return _fail("give a number of dollars above 0, or `none`")
         finally:
             held.close()
-        _say("daily limit: none" if usd is None else f"daily limit: ${usd:.2f}, from now")
+        _say("daily limit: none" if usd is None else
+             "daily limit: $0.00, from now: every call is refused" if usd == 0 else f"daily limit: ${usd:.2f}, from now")
         return 0
     from .meter import install
     stale = install.stale_program(install.Machine())
@@ -223,10 +225,12 @@ def _meter(args: argparse.Namespace) -> int:
     daily = said.get("daily_usd")
     limit = "unreadable; every call is refused" if said.get("config_error") else "none" if daily is None else f"${daily:.2f}"
     _say(f"{said.get('day')}  today: ${said.get('today_usd') or 0:.2f}  daily limit: {limit}")
+    # Each run: what it spent today, and on all days, which its hard cap counts.
     for key, each in (said.get("runs") or {}).items():
         cap = each.get("hard_usd")
         stopped = each.get("stopped")
-        _say(f"  {watch.one_line(key, 60)}  ${each.get('usd') or 0:.2f}" + (f"  hard cap ${cap:.2f}" if cap else "")
+        _say(f"  {watch.one_line(key, 60)}  today ${each.get('usd') or 0:.2f}  all days ${each.get('total_usd') or 0:.2f}"
+             + (f"  hard cap ${cap:.2f}" if cap else "")
              + (f"  stopped: {watch.one_line(str(stopped), 40)}" if stopped else ""))
     if stale:
         _say(stale)

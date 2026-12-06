@@ -113,6 +113,8 @@ def test_a_process_a_build_leaves_running_does_not_outlive_its_sandbox_or_change
 # it expects is made in it; the program never makes it.
 WAITS = ('steps:\n  - run: convert\n    args: ["wait"]\n    expect:\n      exit: 0\n      stdout: {exact: "done\\n"}\n'
          '      twin_calls: {rates: [{args: ["GBP", "EUR"]}]}\n')
+ASKS = ('steps:\n  - run: convert\n    args: ["ask"]\n    env: {RATES_CMD: "{twin:rates}"}\n    expect:\n'
+        '      exit: 0\n      stdout: {exact: "1.00\\n"}\n      twin_calls: {rates: [{args: ["GBP", "EUR"]}]}\n')
 STARTS = 'steps:\n  - run: convert\n    args: ["start"]\n    expect:\n      exit: 0\n      stdout: {exact: "started\\n"}\n'
 
 
@@ -121,18 +123,20 @@ def test_a_caller_a_build_leaves_behind_is_refused_in_a_later_scenario(tmp_path,
     broker answers only the step's own program and its descendants. Here the build never asks the twin. In `a` it
     has left nothing running, and `a` is not met: the control. In `b` it leaves one caller, which tries in `c` the
     one call `c` expects; the broker refuses it, and `c`, the same step as `a`, is not met either. The caller's
-    one refused connection is on `c`'s record, so a caller that never got through to `c` fails this test too."""
+    one refused connection is on `c`'s record, so a caller that never got through to `c` fails this test too.
+    In `a-asks-itself`, run before the caller exists, the program asks the twin itself and must be answered, so
+    a broker that refused every call fails this test as well."""
     holdouts = own_holdouts(tmp_path, '#!/usr/bin/env python3\nprint("1.00")\n',
-                            {"a-before": WAITS, "b-leaves-a-caller": STARTS, "c-after": WAITS})
+                            {"a-asks-itself": ASKS, "a-before": WAITS, "b-leaves-a-caller": STARTS, "c-after": WAITS})
     project = against(tmp_path, "left_behind", holdouts)
     started.projects.append(project)
     assert control.start(project / "lanes.yaml", "toy") == ("T-001-1", "failed", "attempts_exhausted")
     ((signal, scored),) = outputs(project, "validate")
     card = json.loads(Path(scored["scorecard"]).read_text())
     assert signal == "scored" and faults(project) == []
-    assert card["criteria"] == {"AC-01": "not_met", "AC-02": "met", "AC-03": "not_met"}
+    assert card["criteria"] == {"AC-01": "met", "AC-02": "not_met", "AC-03": "met", "AC-04": "not_met"}
     assert {each["id"]: each["refused_calls"] for each in card["scenarios"]} == {
-        "a-before": 0, "b-leaves-a-caller": 0, "c-after": 1}
+        "a-asks-itself": 0, "a-before": 0, "b-leaves-a-caller": 0, "c-after": 1}
     assert leftovers(project) == set()
 
 
