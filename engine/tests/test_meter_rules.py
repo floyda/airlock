@@ -30,6 +30,15 @@ def test_a_beat_from_the_future_is_not_fresh(books):
     assert rules.decide(books, OK, SANDBOX) == "heartbeat_stale"
 
 
+def test_a_beat_a_few_seconds_in_the_future_is_fresh(books):
+    """Review Minor 3: a small step back of the clock just after a beat must not cost the run its worker."""
+    assert rules.FUTURE_S == 5
+    books.tick(-5)
+    assert rules.decide(books, OK, SANDBOX) is None
+    books.tick(-0.01)
+    assert rules.decide(books, OK, SANDBOX) == "heartbeat_stale"
+
+
 def test_each_refusal_has_its_own_reason_code(books):
     assert rules.decide(books, OK, "airlock-worker-zz99") == "unknown_sandbox"
     assert rules.decide(books, OK | {"run_key": "someone:elses"}, SANDBOX) == "unknown_sandbox"
@@ -324,3 +333,114 @@ def test_spend_of_an_infinite_cost_trips_both_caps(books):
 
 def test_two_messages_in_one_stream_are_not_countable():
     assert run(STREAM + STOP + STREAM + STOP).countable is False
+
+
+def test_the_meters_list_of_allowed_routes_is_the_provider_profiles_list():
+    """One list in code; both profiles must say the same, or the gateway and the meter disagree about the wall."""
+    from pathlib import Path
+    folder = Path(__file__).resolve().parents[2] / "images" / "providers"
+    for name in ("airlock-model.json", "airlock-model-key.json"):
+        (endpoint,) = json.loads((folder / name).read_text())["endpoints"]
+        assert tuple((rule["allow"]["method"], rule["allow"]["path"]) for rule in endpoint["rules"]) == rules.ROUTES
+
+
+@pytest.mark.parametrize("method, path, query, where", [
+    ("POST", "/v1/messages", "", "model"),
+    ("POST", "/v1/messages", "beta=true", "model"),        # Claude Code's own spelling of a call to the model
+    ("HEAD", "/api/hello", "", "other"),
+    ("GET", "/api/hello", "", "other"),
+    ("GET", "/api/claude_code/settings", "", "other"),
+    ("GET", "/api/claude_code/policy_limits", "", "other"),
+    ("GET", "/api/claude_cli/bootstrap", "", "other"),
+    ("POST", "/api/event_logging/v2/batch", "", "other"),
+    ("POST", "/api/eval/sdk-abc_123", "", "other"),
+    ("GET", "/mcp-registry/v0/servers", "version=latest&limit=100", "other"),   # a query there is read by no one
+    # Every spelling the review probed, and more: none of them is a route.
+    ("POST", "/v1/messages/", "", None),
+    ("POST", "/v1/messages/batches", "", None),
+    ("POST", "//v1/messages", "", None),
+    ("POST", "/V1/MESSAGES", "", None),
+    ("POST", "/v1/%6dessages", "", None),
+    ("POST", "/api/eval/../../v1/messages", "", None),
+    ("POST", "/v1/messages", "beta=true&x=1", None),
+    ("POST", "/v1/messages", "x=1", None),
+    ("post", "/v1/messages", "", None),
+    ("GET", "/v1/messages", "", None),
+    ("PUT", "/api/hello", "", None),
+    ("GET", "/api/hello/", "", None),
+    ("POST", "/api/eval/", "", None),
+    ("POST", "/api/eval/a/b", "", None),
+    ("POST", "/api/eval/..", "", None),
+    ("POST", "/api/eval/.", "", None),
+    ("POST", "/api/eval/%2e%2e", "", None),
+    ("POST", "/api/eval//", "", None),
+    ("POST", "/v1/files", "", None),
+    ("POST", "", "", None),
+])
+def test_only_the_allowed_method_and_path_pairs_are_routes(method, path, query, where):
+    assert rules.route(method, path, query) == where
+
+
+def test_a_usage_object_in_a_reply_is_noticed_even_when_it_is_empty():
+    assert run(b'{"usage": {}}', stream=False).reported is True
+    assert run(b'{"ok": true}', stream=False).reported is False
+
+
+SEEN = {"context_management": {"edits": []}, "diagnostics": {}, "max_tokens": 32000, "messages": [], "metadata": {},
+        "model": "claude-sonnet-5-5", "output_config": {}, "stream": True, "system": [], "thinking": {"type": "adaptive"},
+        "thread": {}, "tools": [], "temperature": 1, "top_p": 0.9, "top_k": 5, "stop_sequences": [], "tool_choice": {},
+        "mcp_servers": []}
+
+
+def test_the_top_level_keys_claude_code_sends_are_allowed():
+    assert set(SEEN) == set(rules.BODY_KEYS)
+    assert rules.body_refusal(json.dumps(SEEN).encode()) is None
+
+
+@pytest.mark.parametrize("key, value", [("speed", "fast"), ("fallbacks", [{"model": "claude-fable-5-1"}]),
+                                        ("service_tier", "priority"), ("inference_geo", "us"), ("container", "c"),
+                                        ("Model", "x")])
+def test_any_other_top_level_key_is_refused_as_it_may_change_the_price_unseen(key, value):
+    """Review I4."""
+    assert rules.body_refusal(body(**{key: value})) == "body_field_refused"
+
+
+def priced(usage: dict, model: str = "claude-sonnet-5-5") -> rules.Usage:
+    return run(json.dumps({"model": model, "usage": usage}).encode(), stream=False)
+
+
+def test_a_reply_billed_in_iterations_is_booked_at_the_larger_of_their_sum_and_the_top_level():
+    """Fallbacks and server-side compaction bill each step at its own model, and report it in `iterations`."""
+    steps = [{"model": "claude-fable-5-1", "input_tokens": 1000, "output_tokens": 5000},
+             {"input_tokens": 10, "output_tokens": 10},                          # no model: the reply's own
+             {"model": "mystery", "output_tokens": 100}]                         # unknown: the dearest row
+    got = priced({"input_tokens": 1000, "output_tokens": 100, "iterations": steps})
+    assert got.countable
+    assert got.usd() == pytest.approx(prices.cost("claude-fable-5-1", input=1000, output=5000)
+                                      + prices.cost("claude-sonnet-5-5", input=10, output=10)
+                                      + prices.cost("mystery", output=100))
+    small = priced({"input_tokens": 1000, "output_tokens": 100, "iterations": [{"input_tokens": 1, "output_tokens": 1}]})
+    assert small.usd() == pytest.approx(prices.cost("claude-sonnet-5-5", input=1000, output=100))
+
+
+def test_iterations_in_a_stream_are_read_where_they_come():
+    steps = b'"iterations":[{"model":"claude-fable-5-1","input_tokens":0,"output_tokens":20000}]'
+    got = run(STREAM.replace(b'"usage":{"output_tokens":500}', b'"usage":{"output_tokens":500,' + steps + b'}') + STOP)
+    assert got.countable and got.usd() == pytest.approx(prices.cost("claude-fable-5-1", output=20000))
+
+
+def test_a_reply_in_fast_mode_is_booked_at_the_fast_factor_and_a_standard_one_as_it_is():
+    assert rules.FAST_FACTOR == 2
+    plain = prices.cost("claude-sonnet-5-5", input=1000, output=100)
+    assert priced({"input_tokens": 1000, "output_tokens": 100, "speed": "fast"}).usd() == pytest.approx(2 * plain)
+    assert priced({"input_tokens": 1000, "output_tokens": 100, "speed": "standard"}).usd() == pytest.approx(plain)
+    assert priced({"input_tokens": 1000, "output_tokens": 100, "speed": None}).usd() == pytest.approx(plain)
+
+
+@pytest.mark.parametrize("usage", [
+    {"iterations": {"input_tokens": 5}}, {"iterations": [5]}, {"iterations": [{"input_tokens": "5"}]},
+    {"iterations": [{"model": 7, "input_tokens": 5}]}, {"iterations": [{"output_tokens": -1}]},
+    {"iterations": [{"cache_creation": []}]}, {"iterations": [{"input_tokens": False}]},
+    {"iterations": [{"cache_creation": {"ephemeral_1h_input_tokens": "9"}}]}, {"speed": "turbo"}, {"speed": 2}, {"speed": ["fast"]}])
+def test_an_iterations_or_speed_value_that_cannot_be_read_makes_the_reply_uncountable(usage):
+    assert priced({"input_tokens": 1000, "output_tokens": 100} | usage).countable is False

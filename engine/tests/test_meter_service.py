@@ -11,6 +11,7 @@ import grpc
 import pytest
 from google.protobuf import json_format, struct_pb2
 
+from airlock_engine import prices
 from airlock_engine.meter import client, rules, service, store
 from airlock_engine.meter.pb import supervisor_middleware_pb2 as pb
 from airlock_engine.meter.pb import supervisor_middleware_pb2_grpc as rpc
@@ -35,14 +36,15 @@ class Gateway:
         return json_format.ParseDict(config, struct_pb2.Struct())
 
     def request(self, method="POST", path="/v1/messages", body=None, *, sandbox=SANDBOX, hard_usd=3.0, modes=DUPLEX,
-                search=None):
+                search=None, query=""):
         """What became of a request: ("deny", reason code), or ("pass", the bytes sent on upstream)."""
         def events():
             yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
                 context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=sandbox),
                 config=self._config(hard_usd, search),
                 permitted_body_modes=modes,
-                request=pb.HttpRequestPreflightHead(target=pb.HttpRequestTarget(method=method, path=path, host="api.anthropic.com"))))
+                request=pb.HttpRequestPreflightHead(target=pb.HttpRequestTarget(method=method, path=path, query=query,
+                                                                                 host="api.anthropic.com"))))
             if body is not None:
                 yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
                 for start in range(0, len(body), 65536):
@@ -84,13 +86,42 @@ class Gateway:
         return "pass", sent
 
 
+@pytest.fixture(autouse=True)
+def installed(tmp_path_factory, monkeypatch):
+    """`airlock meter status` looks at the installed login service. Here it sees a temporary machine with none,
+    never this machine's own; `installed(kind)` gives it a plist whose interpreter loads the meter ("loads"),
+    cannot ("broken"), or is not there ("missing")."""
+    from airlock_engine.meter import install
+    folder = tmp_path_factory.mktemp("machine")
+    real = install.Machine
+    monkeypatch.setattr(install, "Machine", lambda: real(
+        gateway_config=folder / "gateway.toml", agents=folder / "LaunchAgents", run=lambda argv: 1,
+        meter_up=lambda: False, gateway_up=lambda: False, wait_s=0.1, checkout=folder, ports_free=lambda: True))
+
+    def give(kind: str) -> None:
+        import plistlib
+        program = folder / f"python3-{kind}"
+        if kind != "missing":
+            program.write_text("#!/bin/sh\nexit 0\n" if kind == "loads" else
+                               "#!/bin/sh\necho \"ModuleNotFoundError: No module named 'grpc'\" >&2\nexit 1\n")
+            program.chmod(0o755)
+        (folder / "LaunchAgents").mkdir(exist_ok=True)
+        (folder / "LaunchAgents" / f"{install.LABEL}.plist").write_bytes(plistlib.dumps(
+            {"Label": install.LABEL, "ProgramArguments": [str(program), "-m", "airlock_engine.cli", "meter", "serve"]}))
+    return give
+
+
 @pytest.fixture
 def meter(tmp_path, monkeypatch):
     books = store.Store(tmp_path)
-    running = service.start(books, grpc_address="127.0.0.1:0", control_address="127.0.0.1:0", test_clock=True)
+    # Ticks that stand still: a stream cut here is booked for what it showed, not for the time the test took.
+    running = service.start(books, grpc_address="127.0.0.1:0", control_address="127.0.0.1:0", test_clock=True,
+                            ticks=lambda: 0.0)
     monkeypatch.setenv("AIRLOCK_METER_CONTROL", f"http://127.0.0.1:{running.control_port}")
     try:
-        yield Gateway(running.grpc_port)
+        gateway = Gateway(running.grpc_port)
+        gateway.meter = running.hooks
+        yield gateway
     finally:
         running.stop()
         books.close()
@@ -134,6 +165,7 @@ def test_a_large_body_goes_on_upstream_byte_for_byte_only_after_it_was_checked(m
     (ask(tools=[SEARCH], mcp_servers=[SERVER]), DUPLEX, True, "mcp_server_refused"),
     (ask(mcp_servers=[SERVER]), DUPLEX, None, "mcp_server_refused"),
     (ask(model="mystery"), DUPLEX, None, "model_unpriced"),
+    (ask(speed="fast"), DUPLEX, None, "body_field_refused"),
     (b"\x1f\x8b not json", DUPLEX, None, "body_unreadable"),
     (None, [], None, "body_not_inspectable"),
 ])
@@ -164,13 +196,14 @@ def test_a_reply_is_counted_as_it_passes_and_the_tickets_cap_then_refuses(meter)
     assert meter.request(body=ask(), hard_usd=3.0) == ("pass", ask())
     said = client.status()
     assert said["today_usd"] == pytest.approx(EXPECTED) and said["daily_usd"] is None
-    assert said["runs"] == {KEY: {"usd": pytest.approx(EXPECTED), "hard_usd": 3.0, "stopped": None}}   # the cap its policy last carried
+    assert said["runs"] == {KEY: {"usd": pytest.approx(EXPECTED), "total_usd": pytest.approx(EXPECTED), "hard_usd": 3.0,
+                                  "stopped": None}}   # the cap its policy last carried
 
 
 def test_a_reply_that_cannot_be_read_is_not_delivered_and_other_paths_pass_uncounted(meter):
     client.beat(SANDBOX, KEY)
     assert meter.response(STREAM, modes=[]) == ("deny", "reply_not_countable")
-    assert meter.response(b'{"ok": true}', path="/api/hello", content_type="application/json") == ("pass", b"")
+    assert meter.response(b'{"ok": true}', path="/api/hello", content_type="application/json") == ("pass", b'{"ok": true}')
     assert client.total(KEY) == 0.0
     assert meter.response(b"not json", content_type="application/json") == ("deny", "reply_not_countable")
     assert meter.response(b"", content_type="application/json") == ("deny", "reply_not_countable")
@@ -208,16 +241,6 @@ def test_a_stream_found_unreadable_is_cut_off_there_and_its_run_is_stopped(meter
     assert meter.request(body=ask()) == ("deny", "reply_not_countable")
     assert meter.response(STOPPED) == ("pass", STOPPED)  # a reply to a call let through earlier is still counted
     assert client.total(KEY) == pytest.approx(2 * EXPECTED)
-
-
-@pytest.mark.parametrize("status", [429, 529])
-def test_an_error_reply_from_the_api_costs_nothing_and_stops_nothing(meter, status):
-    client.beat(SANDBOX, KEY)
-    error = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}).encode()
-    assert meter.response(error, content_type="application/json", status=status) == ("pass", error)
-    assert meter.response(b"<html>busy</html>", content_type="text/html", status=status) == ("deny", "reply_not_countable")
-    assert meter.response(error, content_type="application/json", status=status, modes=[]) == ("deny", "reply_not_countable")
-    assert meter.request(body=ask()) == ("pass", ask()) and client.total(KEY) == 0.0
 
 
 def test_the_daily_limit_and_the_clock(meter, tmp_path):
@@ -276,10 +299,10 @@ def test_the_limit_command_writes_the_meters_config_and_status_says_when_there_i
 def test_a_daily_limit_that_is_not_a_finite_number_is_refused_and_nothing_is_written(tmp_path, monkeypatch, capsys):
     from airlock_engine import cli
     monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path))
-    for given in ("inf", "nan", "1e999", "0", "forty"):
+    for given in ("inf", "nan", "1e999", "-0.01", "forty"):
         assert cli.main(["meter", "limit", "--daily", given]) == 2
     assert not (tmp_path / "meter.json").exists()
-    assert "above 0" in capsys.readouterr().err
+    assert "0 or more" in capsys.readouterr().err
 
 def test_status_prints_todays_total_and_both_kinds_of_limit(meter, tmp_path, capsys):
     from airlock_engine import cli
@@ -366,7 +389,7 @@ def surprise(*args, **kwargs):
     raise Surprise("unexpected")
 
 
-@pytest.mark.parametrize("where", ["searching", "body_refusal"])
+@pytest.mark.parametrize("where", ["searching", "read_body"])
 def test_a_request_hook_that_meets_the_unexpected_refuses_by_its_own_hand(meter, monkeypatch, capsys, where):
     client.beat(SANDBOX, KEY)
     capsys.readouterr()
@@ -390,7 +413,7 @@ def test_a_reply_hook_that_meets_the_unexpected_stops_a_model_reply_and_its_run(
 def test_a_reply_hook_that_meets_the_unexpected_on_another_path_refuses_that_reply_only(meter, monkeypatch, capsys):
     client.beat(SANDBOX, KEY)
     capsys.readouterr()
-    monkeypatch.setattr(service, "_unread", surprise)
+    monkeypatch.setattr(rules.Usage, "feed", surprise)
     assert meter.response(b'{"ok": true}', path="/api/hello", content_type="application/json") == ("deny", "meter_fault")
     said = capsys.readouterr().err
     assert said.count("\n") == 1 and "Surprise" in said
@@ -401,6 +424,7 @@ def test_a_reply_hook_that_meets_the_unexpected_on_another_path_refuses_that_rep
 def test_a_reply_cancelled_partway_is_booked_as_far_as_it_was_read_and_its_run_goes_on(meter, capsys):
     """An interrupted worker, or a dropped connection, cancels the exchange: that is not a fault of the meter's."""
     client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask()) == ("pass", ask()) and meter.meter.in_flight(KEY) == 1
     capsys.readouterr()
     let_go = threading.Event()
 
@@ -425,6 +449,7 @@ def test_a_reply_cancelled_partway_is_booked_as_far_as_it_was_read_and_its_run_g
         time.sleep(0.02)
     assert client.total(KEY) == pytest.approx(EXPECTED)
     time.sleep(0.2)                                      # anything the service would still do about it, done
+    assert meter.meter.in_flight(KEY) == 0               # and the call is no longer in flight
     assert meter.request(body=ask()) == ("pass", ask())
     assert "reply_not_countable" not in capsys.readouterr().err
 
@@ -456,10 +481,11 @@ def test_status_says_which_runs_the_meter_has_stopped_and_why(meter, monkeypatch
     monkeypatch.setattr(store.Store, "add", broken)
     assert meter.response(STOPPED) == ("deny", "meter_fault")
     # Nothing booked yet, and no request seen to carry a cap.
-    assert client.status()["runs"] == {KEY: {"usd": 0.0, "hard_usd": None, "stopped": "meter_fault"}}
+    assert client.status()["runs"] == {KEY: {"usd": 0.0, "total_usd": 0.0, "hard_usd": None, "stopped": "meter_fault"}}
     monkeypatch.setattr(store.Store, "add", written)
     # Asking is a chance to book what is owed: once the books can be written, the run is no longer stopped.
-    assert client.status()["runs"] == {KEY: {"usd": pytest.approx(EXPECTED), "hard_usd": None, "stopped": None}}
+    assert client.status()["runs"] == {KEY: {"usd": pytest.approx(EXPECTED), "total_usd": pytest.approx(EXPECTED),
+                                             "hard_usd": None, "stopped": None}}
     meter.request(body=ask())
     assert meter.response(STOPPED, modes=[]) == ("deny", "reply_not_countable")
     assert client.status()["runs"][KEY]["stopped"] == "reply_not_countable"
@@ -512,3 +538,360 @@ def test_a_body_at_the_size_limit_still_goes_on_whole_once_output_starts_after_t
     big = ask("y" * (rules.MAX_BODY - 200))
     assert len(big) <= rules.MAX_BODY
     assert meter.request(body=big) == ("pass", big)
+
+
+
+class Direct:
+    """Drives the hooks in this thread, as the gateway would, so that a test can act between any two events: the
+    meter's clock (`now`) and its monotonic ticks (`ticks`) are the test's to move."""
+
+    def __init__(self, folder) -> None:
+        self.now, self.ticks = [1_800_000_000.0], [1000.0]
+        self.books = store.Store(folder, clock=lambda: self.now[0])
+        self.books.beat(SANDBOX, KEY)
+        self.hooks = service.Hooks(self.books, ticks=lambda: self.ticks[0])
+
+    def close(self) -> None:
+        self.books.close()
+
+    @staticmethod
+    def _config(hard_usd, run_key=KEY):
+        return json_format.ParseDict({"run_key": run_key, "hard_usd": hard_usd}, struct_pb2.Struct())
+
+    def requesting(self, body=None, *, request_id="r", method="POST", path="/v1/messages", query="", hard_usd=3.0,
+                   run_key=KEY, between=None):
+        """The request hook's results, as a generator not yet started; `between(self)` runs before input_end."""
+        def events():
+            yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
+                config=self._config(hard_usd, run_key), permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
+                    target=pb.HttpRequestTarget(method=method, path=path, query=query, host="api.anthropic.com"))))
+            if body is None:
+                return
+            yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
+            yield pb.HttpRequestHookEvent(input_chunk=pb.HttpInputChunk(data=body))
+            if between is not None:
+                between(self)
+            yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
+        return self.hooks.EvaluateHttpRequestHook(events(), None)
+
+    def request(self, body=None, **given) -> tuple[str, str]:
+        return self._last(list(self.requesting(body, **given)), "deny")
+
+    def replying(self, data=b"", *, request_id="r", status=200, path="/v1/messages", took=0.0, run_key=KEY,
+                 content_type="text/event-stream", end=True):
+        """The reply hook's results, as a generator not yet started; the ticks move `took` seconds once the reply's
+        head has been seen, and `end` False leaves out its input_end, as a cut connection would."""
+        def events():
+            yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
+                config=self._config(3.0, run_key), permitted_body_modes=DUPLEX,
+                response=pb.HttpResponsePreflightHead(status_code=status, target=pb.HttpRequestTarget(method="POST", path=path),
+                                                      headers=[pb.HttpHeader(name="Content-Type", value=content_type)])))
+            self.ticks[0] += took
+            yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
+            for start in range(0, len(data), 100):
+                yield pb.HttpResponseHookEvent(input_chunk=pb.HttpInputChunk(data=data[start:start + 100]))
+            if end:
+                yield pb.HttpResponseHookEvent(input_end=pb.HttpInputEnd())
+        return self.hooks.EvaluateHttpResponseHook(events(), None)
+
+    def reply(self, data=b"", **given) -> tuple[str, str]:
+        return self._last(list(self.replying(data, **given)), "block_delivery")
+
+    @staticmethod
+    def _last(said, refusal) -> tuple[str, str]:
+        last = said[-1]
+        if last.HasField(refusal):
+            return "deny", getattr(last, refusal).diagnostics.reason_code
+        return "pass", last.WhichOneof("result")
+
+
+@pytest.fixture
+def direct(tmp_path):
+    held = Direct(tmp_path)
+    yield held
+    held.close()
+
+
+def test_a_request_whose_body_trickles_in_is_decided_again_when_the_body_ends(direct):
+    """Review I1: a request let through at its head, and held while its run went stale, capped or over the day,
+    is refused at its end with the code a new request would get."""
+    def later(by):
+        return lambda meter: meter.now.__setitem__(0, meter.now[0] + by)
+
+    def over_the_day(meter):
+        meter.books.set_daily(1.0)
+        meter.books.add("q:T-007-1", "airlock-worker-cc33", 1.0)
+
+    assert direct.request(ask(), between=later(0)) == ("pass", "finish")
+    assert direct.request(ask(), between=later(3600)) == ("deny", "heartbeat_stale")
+    direct.books.beat(SANDBOX, KEY)
+    assert direct.request(ask(), between=over_the_day) == ("deny", "daily_cap_exceeded")
+    direct.books.set_daily(None)
+    assert direct.request(ask(), between=lambda meter: meter.books.add(KEY, SANDBOX, 3.0)) == ("deny", "spend_cap_exceeded")
+
+
+DEAR = "claude-fable-5-1"      # the dearest row in the table
+THOUGHT = (b'event: message_start\ndata: {"type":"message_start","message":{"model":"' + DEAR.encode()
+           + b'","usage":{"input_tokens":100,"output_tokens":1}}}\n\n'
+           b'event: content_block_start\ndata: {"type":"content_block_start","index":0,'
+           b'"content_block":{"type":"thinking","thinking":""}}\n\n')
+
+
+def test_a_stream_cut_while_the_model_thinks_unseen_is_booked_for_the_time_it_ran(direct):
+    """Review C1: thinking is billed and shows no bytes. A stream cut before its message_stop is booked at the
+    larger of what it reported, what its visible deltas come to, and min(max_tokens, seconds x TOKENS_PER_S)."""
+    assert rules.TOKENS_PER_S == 400
+    assert direct.request(ask(model=DEAR, max_tokens=64_000), request_id="a") == ("pass", "finish")
+    assert direct.reply(THOUGHT, request_id="a", took=150.0) == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(prices.cost(DEAR, input=100, output=60_000))    # dollars
+    assert direct.books.run_total(KEY) > 3.0
+
+
+def test_a_cut_stream_is_booked_at_no_more_than_its_max_tokens_and_without_one_at_the_time_alone(direct):
+    assert direct.request(ask(model=DEAR, max_tokens=1_000), request_id="a") == ("pass", "finish")
+    direct.reply(THOUGHT, request_id="a", took=150.0)
+    assert direct.books.run_total(KEY) == pytest.approx(prices.cost(DEAR, input=100, output=1_000))
+    before = direct.books.run_total(KEY)
+    direct.reply(THOUGHT, request_id="never-seen", took=150.0)      # no request known for it: the time alone
+    assert direct.books.run_total(KEY) - before == pytest.approx(prices.cost(DEAR, input=100, output=60_000))
+
+
+def test_a_stream_cancelled_partway_is_booked_for_the_time_it_ran(direct):
+    assert direct.request(ask(model=DEAR, max_tokens=64_000), request_id="a") == ("pass", "finish")
+    call = direct.replying(THOUGHT, request_id="a", took=10.0, end=False)
+    for result in call:
+        if result.WhichOneof("result") == "output_chunk":
+            break
+    call.close()                                                    # as gRPC does when the exchange is cancelled
+    # Cut in its first line, so its message_start, and the input count in it, were never read: the input is taken
+    # from the size of the body that was sent, which is more tokens than it can have been.
+    sent = len(ask(model=DEAR, max_tokens=64_000))
+    assert direct.books.run_total(KEY) == pytest.approx(prices.cost(DEAR, input=-(-sent // prices.BYTES_PER_TOKEN),
+                                                                    output=4_000))
+
+
+def test_a_complete_stream_is_booked_from_what_it_reported_however_long_it_took(direct):
+    assert direct.request(ask(), request_id="a") == ("pass", "finish")
+    assert direct.reply(STOPPED, request_id="a", took=600.0) == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(EXPECTED)
+
+
+def test_a_run_may_have_at_most_eight_calls_to_the_model_in_flight(direct):
+    """Review I2: the margin past a limit is the cost of the calls in flight, so their number is bounded."""
+    assert service.IN_FLIGHT == 8
+    for each in range(8):
+        assert direct.request(ask(), request_id=f"c{each}") == ("pass", "finish")
+    assert direct.request(ask(), request_id="c8") == ("deny", "calls_in_flight")
+    assert direct.hooks.in_flight(KEY) == 8
+    assert direct.request(ask(), request_id="o", run_key="q:T-007-1") != ("deny", "calls_in_flight")  # another run
+    assert direct.reply(STOPPED, request_id="c3") == ("pass", "finish")
+    assert direct.request(ask(), request_id="c17") == ("pass", "finish")       # one ended, one more may start
+
+
+def _filled(direct) -> None:
+    for each in range(service.IN_FLIGHT - 1):
+        assert direct.request(ask(), request_id=f"f{each}") == ("pass", "finish")
+
+
+def _close_after_output(call) -> None:
+    for result in call:
+        if result.WhichOneof("result") in ("output_chunk", "preflight_result"):
+            break
+    call.close()
+
+
+@pytest.mark.parametrize("ending", [
+    "refused_on_body", "refused_at_end", "request_cancelled", "request_fault",
+    "reply_done", "reply_not_countable", "reply_cancelled", "reply_fault", "reply_error_status"])
+def test_every_way_a_call_ends_gives_its_slot_back(direct, monkeypatch, ending):
+    """The count of calls in flight cannot leak upwards: each way a call can end takes it off."""
+    _filled(direct)
+    if ending == "refused_on_body":
+        assert direct.request(ask(tools=[FETCH]), request_id="x") == ("deny", "server_tool_refused")
+    elif ending == "refused_at_end":
+        assert direct.request(ask(), request_id="x", between=lambda meter: meter.now.__setitem__(0, meter.now[0] + 3600)) \
+            == ("deny", "heartbeat_stale")
+        direct.books.beat(SANDBOX, KEY)
+    elif ending == "request_cancelled":
+        _close_after_output(direct.requesting(ask(), request_id="x"))
+    elif ending == "request_fault":
+        monkeypatch.setattr(rules, "read_body", surprise)
+        assert direct.request(ask(), request_id="x") == ("deny", "meter_fault")
+        monkeypatch.undo()
+    else:
+        assert direct.request(ask(), request_id="x") == ("pass", "finish")
+        assert direct.hooks.in_flight(KEY) == service.IN_FLIGHT
+        if ending == "reply_done":
+            assert direct.reply(STOPPED, request_id="x") == ("pass", "finish")
+        elif ending == "reply_not_countable":
+            assert direct.reply(STREAM + b"data: {cut\n\n", request_id="x") == ("deny", "reply_not_countable")
+        elif ending == "reply_cancelled":
+            _close_after_output(direct.replying(STOPPED, request_id="x", end=False))
+        elif ending == "reply_fault":
+            monkeypatch.setattr(rules.Usage, "feed", surprise)
+            assert direct.reply(STOPPED, request_id="x") == ("deny", "meter_fault")
+            monkeypatch.undo()
+        else:
+            assert direct.reply(b"<html>bad gateway</html>", request_id="x", status=502, content_type="text/html") \
+                == ("pass", "preflight_result")
+    assert direct.hooks.in_flight(KEY) == service.IN_FLIGHT - 1
+
+
+def test_a_slot_whose_reply_never_comes_is_given_back_in_time(direct):
+    """A call let through whose reply the meter never sees (the upstream failed, say) cannot shut its run out
+    for ever: a call not yet answered lets go after AWAIT_S, and any call after HELD_S."""
+    for each in range(service.IN_FLIGHT):
+        direct.request(ask(), request_id=f"c{each}")
+    assert direct.request(ask(), request_id="late") == ("deny", "calls_in_flight")
+    direct.ticks[0] += service.AWAIT_S + 1
+    assert direct.request(ask(), request_id="late") == ("pass", "finish")
+    assert direct.hooks.in_flight(KEY) == 1
+
+
+def test_a_reply_that_never_ends_lets_go_of_its_slot_after_the_longest_a_call_may_hold_one(direct):
+    for each in range(service.IN_FLIGHT):
+        direct.request(ask(), request_id=f"c{each}")
+    hung = [direct.replying(STREAM, request_id=f"c{each}", end=False) for each in range(service.IN_FLIGHT)]
+    for call in hung:
+        next(call)                                                  # each reply's head has been seen
+    direct.ticks[0] += service.AWAIT_S + 1
+    assert direct.request(ask(), request_id="late") == ("deny", "calls_in_flight")   # replies in progress hold on
+    direct.ticks[0] += service.HELD_S
+    assert direct.request(ask(), request_id="late") == ("pass", "finish")
+    for call in hung:
+        call.close()
+    assert direct.hooks.in_flight(KEY) == 1
+
+
+def test_only_calls_to_the_model_count_as_in_flight(direct):
+    for each in range(service.IN_FLIGHT):
+        direct.request(ask(), request_id=f"c{each}")
+    assert direct.request(method="GET", path="/api/hello", request_id="h") == ("pass", "preflight_result")
+
+
+SPELLINGS = ["/v1/messages/", "/v1/messages/batches", "//v1/messages", "/V1/MESSAGES", "/v1/%6dessages",
+             "/api/eval/../../v1/messages", "/v1/files", "/api/eval/a/b"]
+MILLION = json.dumps({"model": "claude-sonnet-5-5", "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}).encode()
+
+
+@pytest.mark.parametrize("path", SPELLINGS)
+def test_a_request_to_any_path_but_the_allowed_ones_is_refused_by_the_meter_too(meter, path):
+    """Review I3: the wall does not rest on how the gateway's globs match."""
+    client.beat(SANDBOX, KEY)
+    assert meter.request(path=path, body=ask(tools=[{"type": "code_execution_20260521", "name": "x"}])) == \
+        ("deny", "path_refused")
+    assert meter.request("GET", path) == ("deny", "path_refused")
+
+
+def test_a_call_to_the_model_with_a_query_other_than_claude_codes_own_is_refused(meter):
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask(), query="beta=true") == ("pass", ask())
+    assert meter.request(body=ask(), query="beta=true&stream=1") == ("deny", "path_refused")
+
+
+@pytest.mark.parametrize("path", [*SPELLINGS, "/api/hello", "/api/eval/x"])
+def test_a_2xx_reply_that_reports_usage_is_booked_on_any_path(meter, path):
+    client.beat(SANDBOX, KEY)
+    assert meter.response(MILLION, path=path, content_type="application/json") == ("pass", MILLION)
+    assert client.total(KEY) == pytest.approx(prices.cost("claude-sonnet-5-5", input=1_000_000))
+
+
+def test_a_reply_on_another_path_that_carries_no_usage_is_passed_and_costs_nothing(meter):
+    client.beat(SANDBOX, KEY)
+    for body in (b'{"ok": true}', b"<html>hello</html>", b""):
+        assert meter.response(body, path="/api/hello", content_type="application/json") == ("pass", body)
+    assert meter.response(b"x", path="/api/hello", modes=[]) == ("pass", b"")       # not offered whole: unread
+    assert client.total(KEY) == 0.0 and meter.request(body=ask()) == ("pass", ask())
+
+
+@pytest.mark.parametrize("status, body, content_type", [
+    (502, b"<html>bad gateway</html>", "text/html"), (529, b"overloaded", "text/plain"),
+    (429, b'{"type":"error","error":{"type":"rate_limit_error"}}', "application/json"),
+    (500, b"data: {cut", "text/event-stream")])
+def test_an_error_reply_is_passed_on_unread_on_every_path_and_stops_nothing(meter, status, body, content_type):
+    """Review Minor 1: an error reply is not billed, and one that is not JSON is not cut as uncountable."""
+    client.beat(SANDBOX, KEY)
+    for path in ("/v1/messages", "/api/hello"):
+        assert meter.response(body, path=path, content_type=content_type, status=status) == ("pass", b"")
+        assert meter.response(body, path=path, content_type=content_type, status=status, modes=[]) == ("pass", b"")
+    assert meter.request(body=ask()) == ("pass", ask()) and client.total(KEY) == 0.0
+
+
+def test_a_meter_told_to_stop_books_every_reply_in_flight_before_it_goes(tmp_path):
+    """Review Minor 2: launchctl bootout, kickstart -k and logout send SIGTERM; what had passed is booked."""
+    import os
+    import signal
+    meter = subprocess.Popen([sys.executable, "-m", "airlock_engine.cli", "meter", "serve", "--state", str(tmp_path),
+                              "--grpc", "127.0.0.1:0", "--control", "127.0.0.1:0"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
+    try:
+        line = meter.stdout.readline()
+        grpc_port, control_port = (int(each) for each in
+                                   (line.split("gateway side on port ")[1].split(",")[0], line.rsplit(" ", 1)[1]))
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{control_port}/beat", method="POST",
+                               data=json.dumps({"sandbox": SANDBOX, "run_key": KEY}).encode()), timeout=5).read()
+        gateway = Gateway(grpc_port)
+        let_go = threading.Event()
+
+        def events():
+            yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+                context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=Gateway._config(3.0),
+                permitted_body_modes=DUPLEX,
+                response=pb.HttpResponsePreflightHead(status_code=200, target=pb.HttpRequestTarget(method="POST", path="/v1/messages"),
+                                                      headers=[pb.HttpHeader(name="Content-Type", value="text/event-stream")])))
+            yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
+            yield pb.HttpResponseHookEvent(input_chunk=pb.HttpInputChunk(data=STREAM))
+            let_go.wait(30)                              # the rest of the reply has not come when the meter is told to go
+
+        call = gateway.hooks.EvaluateHttpResponseHook(events())
+        for result in call:
+            if result.WhichOneof("result") == "output_chunk":
+                break
+        meter.send_signal(signal.SIGTERM)
+        assert meter.wait(timeout=20) == 0
+        let_go.set()
+    finally:
+        if meter.poll() is None:
+            meter.kill()
+            meter.wait()
+    books = store.Store(tmp_path)
+    try:
+        assert books.run_total(KEY) >= EXPECTED      # what was read, and more for the time it ran
+    finally:
+        books.close()
+
+
+def test_status_gives_each_run_its_total_over_all_days_and_lists_one_with_a_cap_that_spent_nothing_today(meter, capsys):
+    """Review I6: a resumed run's line must not read as far more room than there is, and yesterday's run, whose
+    cap still counts what it spent, must not drop out of view."""
+    from airlock_engine import cli
+    client.beat(SANDBOX, KEY)
+    meter.response(STREAM)
+    client.set_clock(24 * 3600)                                   # tomorrow
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask(), hard_usd=3.0) == ("pass", ask())
+    assert client.status()["runs"] == {KEY: {"usd": 0.0, "total_usd": pytest.approx(EXPECTED), "hard_usd": 3.0,
+                                             "stopped": None}}
+    meter.response(STOPPED)
+    assert client.status()["runs"][KEY] == {"usd": pytest.approx(EXPECTED), "total_usd": pytest.approx(2 * EXPECTED),
+                                            "hard_usd": 3.0, "stopped": None}
+    assert client.total(KEY) == pytest.approx(2 * EXPECTED)        # /total: all days, as before
+    capsys.readouterr()
+    assert cli.main(["meter", "status"]) == 0
+    (line,) = [each for each in capsys.readouterr().out.splitlines() if KEY in each]
+    assert f"today ${EXPECTED:.2f}" in line and f"all days ${2 * EXPECTED:.2f}" in line and "hard cap $3.00" in line
+
+
+@pytest.mark.parametrize("interpreter, said", [("loads", None), ("broken", "cannot load the meter"),
+                                               ("missing", "not there any more")])
+def test_status_says_when_the_installed_service_cannot_run_the_meter(meter, installed, capsys, interpreter, said):
+    """Status reads the login service of a temporary machine, never this one's: a fake plist naming a throwaway
+    interpreter that loads the meter, one that cannot, and one that is not there."""
+    from airlock_engine import cli
+    installed(interpreter)
+    capsys.readouterr()
+    assert cli.main(["meter", "status"]) == 0
+    out = capsys.readouterr().out
+    assert ("installed login service" not in out) if said is None else (said in out)

@@ -7,8 +7,10 @@ says only which sandbox and run, and what was booked or could not be."""
 from __future__ import annotations
 
 import json
+import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent import futures
 from dataclasses import dataclass
@@ -18,6 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 import grpc
 from google.protobuf import json_format
 
+from .. import prices
 from . import rules
 from .pb import extension_pb2 as ext
 from .pb import supervisor_middleware_pb2 as pb
@@ -31,7 +34,11 @@ CONTRACT = "openshell.supervisor-middleware.contract"
 HTTP_HOOKS = "openshell.supervisor-middleware.http-hooks"
 PAYLOAD = 4 * 1024 * 1024               # the largest piece of a body the protocol hands over
 CHUNK = 64 * 1024
-MESSAGES = "/v1/messages"
+MESSAGES = rules.MESSAGES
+STOP_GRACE_S = 5        # told to stop, the meter lets replies in flight run this long, then cuts and books them
+IN_FLIGHT = 8           # the most calls to the model one run may have in flight; the next is refused calls_in_flight
+AWAIT_S = 15 * 60       # a call let through whose reply has not begun by then is taken to have failed upstream
+HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook never gave back is not held for ever
 
 
 def _log(line: str) -> None:
@@ -58,13 +65,73 @@ def _unread() -> pb.HttpPreflightResult:
     return pb.HttpPreflightResult(continue_without_body=pb.HttpContinue())
 
 
+@dataclass
+class _Call:
+    """A call to the model from its request's head to its reply's end: one of its run's calls in flight."""
+    run_key: str
+    since: float                    # ticks when it was let in
+    max_tokens: int | None = None
+    model: object = None
+    sent: float | None = None       # ticks when its request went on upstream; None while its body is read
+    body_bytes: int = 0
+    replying: bool = False
+
+
 class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
-    def __init__(self, store: Store) -> None:
+    def __init__(self, store: Store, *, ticks: Callable[[], float] = time.monotonic) -> None:
         self._store = store
+        self._ticks = ticks
         self.caps: dict[str, float] = {}    # run key -> the hard cap its policy last carried; for `status` only
         self._owed: dict[str, list[tuple[str, float]]] = {}   # run key -> spend delivered and not yet booked
         self._unknown: set[str] = set()     # runs a billed reply of which could not be counted; in memory only
+        self._calls: dict[tuple[str, str], _Call] = {}     # (sandbox, request id) -> a call to the model in flight
         self._lock = threading.Lock()
+
+    def _admit(self, call_id: tuple[str, str], run_key: str) -> bool:
+        """Count a call in flight for its run, or say False when the run has IN_FLIGHT already. Calls whose hooks
+        never gave them back are let go here, so the table stays small and no run is shut out for good."""
+        now = self._ticks()
+        with self._lock:
+            for key, call in list(self._calls.items()):
+                if now - call.since > HELD_S or (not call.replying and call.sent is not None and now - call.sent > AWAIT_S):
+                    del self._calls[key]
+            if sum(call.run_key == run_key for call in self._calls.values()) >= IN_FLIGHT:
+                return False
+            self._calls[call_id] = _Call(run_key, now)
+            return True
+
+    def _sent(self, call_id: tuple[str, str], asked: dict, size: int) -> None:
+        with self._lock:
+            if call := self._calls.get(call_id):
+                call.max_tokens, call.model, call.sent = rules.max_tokens(asked), asked.get("model"), self._ticks()
+                call.body_bytes = size
+
+    def _claim(self, call_id: tuple[str, str]) -> _Call | None:
+        """The call a reply answers, now replying; None when the meter never let it in (it was restarted since)."""
+        with self._lock:
+            if call := self._calls.get(call_id):
+                call.replying = True
+            return call
+
+    def _let_go(self, call_id: tuple[str, str]) -> None:
+        with self._lock:
+            self._calls.pop(call_id, None)
+
+    def in_flight(self, run_key: str) -> int:
+        with self._lock:
+            return sum(call.run_key == run_key for call in self._calls.values())
+
+    def _finished(self, usage: rules.Usage, call: _Call | None, began: float, model_call: bool) -> None:
+        """A reply has ended. A stream that ended without its message_stop, cut or cancelled, is booked for at least
+        what its model could have written in the time it ran; one cut before its message_start, whose input count
+        was not read, for as much input as the size of the body that was sent could be."""
+        usage.end()
+        if usage.unfinished and (model_call or usage.reported):
+            usage.floor = rules.cut_output(call.max_tokens if call else None, self._ticks() - began)
+            if not usage.started and call is not None:
+                usage.input_floor = -(-call.body_bytes // prices.BYTES_PER_TOKEN)
+            if usage.model is None and call is not None:
+                usage.model = call.model
 
     def _book(self, run_key: str, sandbox: str, usage: rules.Usage) -> bool:
         """Add a reply's cost to its run. False when it could not be written: some of the reply has gone to the
@@ -73,7 +140,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             usd = usage.usd()
         except Exception:
             usd = float("inf")              # a cost that cannot be worked out is one too big to pay
-        if usage.cut and usage.countable:   # one that cannot be counted is logged as that instead
+        if usage.unfinished and usage.countable:   # one that cannot be counted is logged as that instead
             _log(f"{sandbox} (run {run_key}): a reply cut off before its end, priced at ${usd:.4f}")
         if usd <= 0:
             return True
@@ -158,11 +225,20 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             return                  # read is booked by `_reply` on its way out, and the run goes on
         except Exception as exc:
             # A model reply that met it was billed, perhaps, and not counted: its run is stopped, in one line.
-            if not (seen.get("path") == MESSAGES and self._uncounted(
+            if not (seen.get("path") == MESSAGES and 200 <= seen["status"] < 300 and self._uncounted(
                     seen["run_key"], seen["sandbox"], seen["status"], f"met {type(exc).__name__}, meter_fault")):
                 _log(f"reply hook, {seen.get('sandbox', '?')} (run {seen.get('run_key', '?')}): "
                      f"{type(exc).__name__}; meter_fault")
             yield _block("meter_fault")
+
+    def _refusal(self, config: dict, sandbox: str) -> str | None:
+        """Why a request of this run, from this sandbox, is refused now, or None."""
+        if rules.config_problem(config) is None and not self._settle(config["run_key"]):
+            return "meter_fault"
+        if config.get("run_key") in self._unknown:
+            return "reply_not_countable"
+        # The display name, not sandbox_id: the engine names a sandbox before it exists.
+        return rules.decide(self._store, config, sandbox)
 
     def _request(self, request_iterator) -> Iterator[pb.HttpRequestHookResult]:
         """Before a request leaves: is this sandbox still tracked and within its budgets, and, for a call to
@@ -171,56 +247,83 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         for a request refused on its body not even its headers reach the API."""
         held: list[bytes] = []
         size, search = 0, False
-        for event in request_iterator:
-            kind = event.WhichOneof("event")
-            if kind == "preflight":
-                asked = event.preflight
-                config = json_format.MessageToDict(asked.config)
-                search = rules.searching(config)     # the lane's setting, from a policy the sandbox cannot change
-                owing = rules.config_problem(config) is None and not self._settle(config["run_key"])
-                reason = ("meter_fault" if owing else "reply_not_countable" if config.get("run_key") in self._unknown
-                          # The display name, not sandbox_id: the engine names a sandbox before it exists.
-                          else rules.decide(self._store, config, asked.context.sandbox))
-                if rules.config_problem(config) is None:
-                    self.caps[config["run_key"]] = float(config["hard_usd"])
-                to_model = asked.request.target.method == "POST" and asked.request.target.path == MESSAGES
-                if reason is None and to_model and pb.HTTP_BODY_MODE_DUPLEX not in asked.permitted_body_modes:
-                    reason = "body_not_inspectable"    # compressed, for one: the caller chose that
-                if reason is not None:
-                    yield _deny(reason)
+        call_id: tuple[str, str] | None = None     # this call's place among its run's calls in flight
+        sent = False
+        try:
+            for event in request_iterator:
+                kind = event.WhichOneof("event")
+                if kind == "preflight":
+                    head = event.preflight
+                    config = json_format.MessageToDict(head.config)
+                    search = rules.searching(config)     # the lane's setting, from a policy the sandbox cannot change
+                    reason = self._refusal(config, head.context.sandbox)
+                    if rules.config_problem(config) is None:
+                        self.caps[config["run_key"]] = float(config["hard_usd"])
+                    target = head.request.target
+                    where = rules.route(target.method, target.path, target.query)
+                    if reason is None and where is None:
+                        reason = "path_refused"
+                    to_model = where == "model"
+                    if reason is None and to_model and pb.HTTP_BODY_MODE_DUPLEX not in head.permitted_body_modes:
+                        reason = "body_not_inspectable"    # compressed, for one: the caller chose that
+                    if reason is None and to_model:
+                        if self._admit(wanted := (head.context.sandbox, head.context.request_id), config["run_key"]):
+                            call_id = wanted
+                        else:
+                            reason = "calls_in_flight"
+                    if reason is not None:
+                        yield _deny(reason)
+                        return
+                    if not to_model:
+                        yield pb.HttpRequestHookResult(preflight_result=_unread())
+                        return
+                    yield pb.HttpRequestHookResult(preflight_result=_duplex())
+                elif kind == "begin":
+                    pass    # output starts only once the body has passed: the gateway opens the upstream request then
+                elif kind == "input_chunk":
+                    size += len(event.input_chunk.data)
+                    if size <= rules.MAX_BODY:
+                        held.append(event.input_chunk.data)
+                elif kind == "input_end":
+                    body = b"".join(held)
+                    # Decided again: a body may take as long as the sandbox likes to arrive, and the run may have gone
+                    # stale, or reached a limit, meanwhile. A new request would be refused; so is this one.
+                    reason = self._refusal(config, head.context.sandbox)
+                    asked: dict = {}
+                    if reason is None:
+                        reason, asked = (("body_too_large", {}) if size > rules.MAX_BODY
+                                         else rules.read_body(body, search=search))
+                    if reason is not None:
+                        yield _deny(reason)
+                        return
+                    self._sent(call_id, asked, len(body))
+                    yield pb.HttpRequestHookResult(output_start=pb.HttpOutputStart())
+                    for start in range(0, len(body), CHUNK):
+                        yield pb.HttpRequestHookResult(output_chunk=pb.HttpOutputChunk(data=body[start:start + CHUNK]))
+                    sent = True     # the whole body has gone on: the call is the reply's to end now
+                    yield pb.HttpRequestHookResult(finish=pb.HttpFinish())
                     return
-                if not to_model:
-                    yield pb.HttpRequestHookResult(preflight_result=_unread())
+                elif kind == "session_end":
                     return
-                yield pb.HttpRequestHookResult(preflight_result=_duplex())
-            elif kind == "begin":
-                pass    # output starts only once the body has passed: the gateway opens the upstream request then
-            elif kind == "input_chunk":
-                size += len(event.input_chunk.data)
-                if size <= rules.MAX_BODY:
-                    held.append(event.input_chunk.data)
-            elif kind == "input_end":
-                body = b"".join(held)
-                reason = "body_too_large" if size > rules.MAX_BODY else rules.body_refusal(body, search=search)
-                if reason is not None:
-                    yield _deny(reason)
-                    return
-                yield pb.HttpRequestHookResult(output_start=pb.HttpOutputStart())
-                for start in range(0, len(body), CHUNK):
-                    yield pb.HttpRequestHookResult(output_chunk=pb.HttpOutputChunk(data=body[start:start + CHUNK]))
-                yield pb.HttpRequestHookResult(finish=pb.HttpFinish())
-                return
-            elif kind == "session_end":
-                return
+        finally:
+            # Refused, cancelled, or met the unexpected before the whole body went on: the call is not in flight.
+            if call_id is not None and not sent:
+                self._let_go(call_id)
 
     def _reply(self, request_iterator, seen: dict) -> Iterator[pb.HttpResponseHookResult]:
         """As a reply passes: read its token counts and web searches and add what they cost to the sandbox's run.
         The bytes go on unchanged, as they arrive. A reply from the model that cannot be read, or whose search
         count cannot be, is cut off where that shows: what had passed has reached the worker, the rest is
-        withheld, what was read is booked, and its run is stopped."""
+        withheld, what was read is booked, and its run is stopped. Every 2xx reply is read, on any path, and one
+        that reports a usage is booked and held to the same rules: a call to the model on a path that got past
+        the wall is never free. An error reply is not billed, and is passed on unread."""
         usage: rules.Usage | None = None
         sandbox = run_key = ""
         status = 0
+        call_id: tuple[str, str] | None = None
+        call: _Call | None = None
+        began = self._ticks()
+        model_call = False
         try:
             for event in request_iterator:
                 kind = event.WhichOneof("event")
@@ -230,10 +333,16 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     sandbox, run_key = shown.context.sandbox, str(config.get("run_key", ""))
                     status = shown.response.status_code
                     seen.update(path=shown.response.target.path, run_key=run_key, sandbox=sandbox, status=status)
-                    if shown.response.target.path != MESSAGES:
+                    call_id = (sandbox, shown.context.request_id)
+                    call, began = self._claim(call_id), self._ticks()
+                    model_call = shown.response.target.path == MESSAGES
+                    if not 200 <= status < 300:
                         yield pb.HttpResponseHookResult(preflight_result=_unread())
                         return
                     if pb.HTTP_BODY_MODE_DUPLEX not in shown.permitted_body_modes:
+                        if not model_call:     # it cannot be read; nothing on another path was asked of the model
+                            yield pb.HttpResponseHookResult(preflight_result=_unread())
+                            return
                         self._uncounted(run_key, sandbox, status)
                         yield _block("reply_not_countable")
                         return
@@ -244,8 +353,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     yield pb.HttpResponseHookResult(output_start=pb.HttpOutputStart())
                 elif kind == "input_chunk":
                     usage.feed(event.input_chunk.data)
-                    if not usage.countable:     # this piece, and everything after it, is withheld
-                        usage.end()
+                    # On another path a body that is not JSON is not a model's reply: it goes on, uncounted.
+                    if not usage.countable and (model_call or usage.reported):     # withheld from here on
+                        self._finished(usage, call, began, model_call)
                         reply, usage = usage, None
                         booked = self._book(run_key, sandbox, reply)
                         self._uncounted(run_key, sandbox, status)
@@ -253,12 +363,12 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                         return
                     yield pb.HttpResponseHookResult(output_chunk=pb.HttpOutputChunk(data=event.input_chunk.data))
                 elif kind == "input_end":
-                    usage.end()
+                    self._finished(usage, call, began, model_call)
                     reply, usage = usage, None
                     if not self._book(run_key, sandbox, reply):
                         yield _block("meter_fault")     # not counted, so not completed
                         return
-                    if not reply.countable:
+                    if not reply.countable and (model_call or reply.reported):
                         self._uncounted(run_key, sandbox, status)
                         yield _block("reply_not_countable")   # what could be read is counted; the rest could not be
                         return
@@ -269,8 +379,10 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         finally:
             # The exchange ended, or was cancelled, before the reply's end: what passed is counted all the same.
             if usage is not None:
-                usage.end()
+                self._finished(usage, call, began, model_call)
                 self._book(run_key, sandbox, usage)
+            if call_id is not None:
+                self._let_go(call_id)      # however the reply ended: the call is no longer in flight
 
 
 def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPRequestHandler]:
@@ -306,11 +418,12 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
                 except ConfigError:
                     daily, config_error = None, True
                 stops = {key: hooks.stopped(key) for key in hooks.held()}   # first: it books what it can
-                totals = store.today()
-                for key in set(stops) - set(totals):         # a stopped run may have nothing booked today
-                    totals[key] = store.run_total(key)
-                runs = {key: {"usd": usd, "hard_usd": hooks.caps.get(key), "stopped": stops.get(key)}
-                        for key, usd in totals.items()}
+                today, caps = store.today(), hooks.caps.copy()
+                # Each run with spend today, a cap it was seen with, or a stop: today's dollars, and the run's
+                # whole total, on every day, which is what its hard cap counts.
+                runs = {key: {"usd": today.get(key, 0.0), "total_usd": store.run_total(key), "hard_usd": caps.get(key),
+                              "stopped": stops.get(key)}
+                        for key in sorted(set(today) | set(stops) | set(caps))}
                 # The folder tells a test's own meter from the installed one, which keeps its books in the real one.
                 return {"day": store.day(), "state": str(store.folder), "today_usd": store.day_total(), "daily_usd": daily,
                         "config_error": config_error, "runs": runs}
@@ -340,14 +453,17 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
 class Running:
     grpc_port: int
     control_port: int
-    stop: Callable[[], None]
+    stop: Callable[..., None]
+    hooks: Hooks
 
 
-def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONTROL, test_clock: bool = False) -> Running:
-    hooks = Hooks(store)
+def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONTROL, test_clock: bool = False,
+          ticks: Callable[[], float] = time.monotonic) -> Running:
+    hooks = Hooks(store, ticks=ticks)
     # A full-size piece of a body and its envelope must fit in one message.
     room = [("grpc.max_receive_message_length", PAYLOAD + (1 << 20)), ("grpc.max_send_message_length", PAYLOAD + (1 << 20))]
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=64), options=room)
+    workers = futures.ThreadPoolExecutor(max_workers=64)
+    server = grpc.server(workers, options=room)
     rpc.add_SupervisorMiddlewareServicer_to_server(hooks, server)
     rpc.add_HttpHooksServicer_to_server(hooks, server)
     grpc_port = server.add_insecure_port(grpc_address)
@@ -356,21 +472,29 @@ def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
     server.start()
     threading.Thread(target=control.serve_forever, daemon=True).start()
 
-    def stop() -> None:
+    def stop(grace: float = 0) -> None:
+        """New exchanges are refused at once; those in flight have `grace` seconds, then are cancelled, and each
+        hook books what it read on its way out before this returns."""
         control.shutdown()
         control.server_close()
-        server.stop(0).wait()
+        server.stop(grace).wait()
+        workers.shutdown(wait=True)
 
-    return Running(grpc_port, control.server_address[1], stop)
+    return Running(grpc_port, control.server_address[1], stop, hooks)
 
 
 def serve(store: Store, *, grpc_address: str = GRPC, control_address: str = CONTROL, test_clock: bool = False) -> None:
-    """Start the meter and stay up until the process is ended."""
+    """Start the meter and stay up until the process is ended. SIGTERM (launchctl bootout, kickstart -k, logging
+    out) stops it in order, so that every reply in flight is booked before it goes."""
+    told = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: told.set())
     running = start(store, grpc_address=grpc_address, control_address=control_address, test_clock=test_clock)
     print(f"airlock meter: gateway side on port {running.grpc_port}, control on port {running.control_port}", flush=True)
     if test_clock:
         _log("started with --test-clock: anything on this machine can move its day, and so its daily limit")
     try:
-        threading.Event().wait()
+        while not told.wait(1):
+            pass
+        _log("told to stop; replies in flight are booked first")
     finally:
-        running.stop()
+        running.stop(STOP_GRACE_S)
