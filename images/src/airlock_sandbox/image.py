@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import subprocess
 from pathlib import Path
 
 from . import paths
@@ -17,3 +19,40 @@ def harness_hash(package: Path = HARNESS) -> str:
         digest.update(path.relative_to(package).as_posix().encode() + b"\0")
         digest.update(path.read_bytes() + b"\0")
     return "sha256:" + digest.hexdigest()
+
+
+LABEL = "airlock.harness_hash"
+
+
+def build(name: str = paths.IMAGE) -> str:
+    """Build the local Docker image OpenShell starts sandboxes from, labelled with the harness it holds."""
+    subprocess.run(["docker", "build", "-f", str(paths.HERE / "Dockerfile"), "-t", name,
+                    "--build-arg", f"HARNESS_HASH={harness_hash()}", str(paths.HERE.parent)], check=True)
+    return name
+
+
+def inspect(name: str = paths.IMAGE) -> dict:
+    """The image's id and the harness hash it was labelled with. Both are None when Docker has no such image
+    or cannot be asked."""
+    found = {"name": name, "id": None, "harness_hash": None}
+    try:
+        proc = subprocess.run(["docker", "image", "inspect", name], capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=60)
+        (said,) = json.loads(proc.stdout) if proc.returncode == 0 else [None]
+        labels = (said.get("Config") or {}).get("Labels") or {}
+        found.update(id=said["Id"], harness_hash=labels.get(LABEL))
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError, KeyError, TypeError):
+        pass
+    return found
+
+
+def stale(name: str = paths.IMAGE) -> str | None:
+    """Why the image should be rebuilt, in one line, or None when it holds this checkout's harness."""
+    found = inspect(name)
+    if found["id"] is None:
+        return f"the sandbox image {name} is not built; run `airlock-sandbox build-image`"
+    if found["harness_hash"] is None:
+        return f"the sandbox image {name} has no harness label; run `airlock-sandbox build-image`"
+    if found["harness_hash"] != harness_hash():
+        return f"the sandbox image {name} holds an older harness than this checkout; run `airlock-sandbox build-image`"
+    return None

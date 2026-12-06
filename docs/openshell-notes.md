@@ -41,14 +41,19 @@ The policy has to name three paths beyond the obvious folders. Without `/dev/nul
 
 ## Versions in the image
 
-| Tool | Version |
-|---|---|
-| Base | `nvcr.io/nvidia/base/ubuntu:24.04` |
-| Python | 3.14.7 (installed by uv 0.12.13) |
-| Node | 22.11.0 |
-| Claude Code | 2.1.314 |
-| git | 2.43.0 |
-| airlock-harness | 0.1.0 |
+| Tool | Version | Pinned by |
+|---|---|---|
+| Base | `nvcr.io/nvidia/base/ubuntu:24.04` | digest in the `FROM` line |
+| uv | 0.12.13 | digest in the `COPY --from` line |
+| Python | 3.14.7 | `uv python install 3.14.7` |
+| Node | 22.11.0 | the download URL, for the architecture being built (`arm64` or `x64`) |
+| Claude Code | 2.1.314 | `npm install -g @anthropic-ai/claude-code@2.1.314` |
+| git | 2.43.0 | the base image |
+| airlock-harness | the checkout's | label `airlock.harness_hash` |
+
+To move the base or uv: `docker buildx imagetools inspect <image>:<tag> --format '{{json .Manifest.Digest}}'`, put the digest in the Dockerfile, rebuild, and run the sandbox tests. Packages installed with `apt-get` are whatever the pinned base's package lists give on the day of the build; they are not pinned one by one.
+
+The image carries the label `airlock.harness_hash`: a hash of the harness source it was built from. `airlock check` notes when it differs from the checkout's, and every run records the image's id and label in its `prepare` output.
 
 ## Claude Code in a worker sandbox
 

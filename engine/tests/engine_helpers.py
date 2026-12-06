@@ -209,6 +209,9 @@ class FakeSandboxes:
     def strays(self) -> list[str]:
         return sorted(self.stray)
 
+    def image(self) -> dict:
+        return {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
+
     def open_worker(self, *, repo, spec, credential, on_start):
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")

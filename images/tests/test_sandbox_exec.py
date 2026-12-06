@@ -76,3 +76,15 @@ def test_output_reaches_the_host_while_the_command_is_still_running():
         result = openshell.stream(sb, ["sh", "-c", "echo a; sleep 3; echo b"],
                                   on_line=lambda line: seen.append(time.monotonic() - started))
     assert result.returncode == 0 and len(seen) == 2 and seen[1] - seen[0] > 2
+
+
+def test_the_built_image_says_which_harness_it_holds_and_the_harness_in_it_agrees():
+    from airlock_sandbox import image
+    assert image.stale() is None, "rebuild the image first: uv run airlock-sandbox build-image"
+    code = "from airlock_harness import scorecard; print(scorecard.source_hash())"
+    with openshell.sandbox("airlock-img", image=paths.IMAGE, policy=paths.POLICIES / "validator.yaml") as sb:
+        inside = openshell.exec(sb, ["/opt/airlock/venv/bin/python", "-c", code]).stdout.decode().strip()
+        tools = openshell.exec(sb, ["sh", "-c", "python3 --version; node --version; claude --version; uv --version"])
+    assert inside == image.inspect()["harness_hash"] == image.harness_hash()
+    said = tools.stdout.decode()
+    assert "Python 3.14.7" in said and "v22.11.0" in said and "2.1.314" in said and "uv 0.12.13" in said

@@ -7,7 +7,7 @@ from airlock_engine import gitio
 from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.stages import STAGES
-from engine_helpers import TICKET, git, make_context
+from engine_helpers import TICKET, FakeSandboxes, git, make_context
 
 
 def run(ctx, stage, iteration=0):
@@ -40,8 +40,8 @@ def test_intake_refuses_a_gate_with_no_hidden_tests_and_a_ticket_it_cannot_read(
     assert signal == "refused" and "header" in output["reason"]
 
 
-def test_prepare_makes_a_clean_clone_with_the_tickets_branch_at_the_base(project):
-    ctx = make_context(project)
+def test_prepare_makes_a_clean_clone_with_the_tickets_branch_at_the_base(project, tmp_path):
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "sandboxes"))
     signal, output = run(ctx, "prepare")
     clone = Path(output["clone"])
     assert signal == "ready" and clone == ctx.folder / "clone.git" and output["branch"] == "ticket/T-001-1"
@@ -52,8 +52,8 @@ def test_prepare_makes_a_clean_clone_with_the_tickets_branch_at_the_base(project
     assert not (clone / "stale").exists()
 
 
-def test_prepare_pushes_nothing(project):
-    run(make_context(project), "prepare")
+def test_prepare_pushes_nothing(project, tmp_path):
+    run(make_context(project, sandboxes=FakeSandboxes(tmp_path / "sandboxes")), "prepare")
     assert git(project / "origin.git", "branch", "--format=%(refname:short)") == "main"
 
 
@@ -89,7 +89,7 @@ def test_filter_never_reads_a_missing_or_broken_scorecard_as_a_verdict(project, 
 
 
 def deliverable(project, tmp_path):
-    ctx = make_context(project)
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "sandboxes"))
     run(ctx, "intake")
     run(ctx, "prepare")
     said = tmp_path / "summary.md"
@@ -186,3 +186,9 @@ def test_deliver_refuses_a_branch_that_is_the_base(project, tmp_path):
         run(ctx, "deliver")
     assert caught.value.kind == "misconfigured"
     assert not (project / "origin.git" / "airlock-pull-requests.json").exists()
+
+
+def test_prepare_records_the_image_the_run_will_use(project, tmp_path):
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "sandboxes"))
+    _, output = run(ctx, "prepare")
+    assert output["image"] == {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
