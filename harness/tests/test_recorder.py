@@ -20,6 +20,14 @@ REFUSED = b"twin call refused: the harness answers only the step's program and t
 LINUX = sys.platform.startswith("linux")
 
 
+@pytest.fixture(autouse=True)
+def this_process_may_stand_in_for_the_program(monkeypatch):
+    """ME is not the harness's child, so waitid cannot be asked about it: it counts as alive. Every other program
+    is a real child, checked as the runner's is."""
+    alive = recorder._Program.alive
+    monkeypatch.setattr(recorder._Program, "alive", lambda self: self.pid == os.getpid() or alive(self))
+
+
 @contextlib.contextmanager
 def broker(tmp_path):
     """A broker with a step open whose program is this test's own process, so the stand-ins it starts may call."""
@@ -343,6 +351,26 @@ def test_a_broker_with_no_thread_to_spare_says_it_could_not_check(marked, monkey
     assert held.unchecked is True and held.calls("t") == []
 
 
+@pytest.mark.parametrize("linux", [True, False], ids=["linux-shaped", "as-is"])
+def test_the_program_is_held_without_pidfd_open_which_the_sandbox_refuses(monkeypatch, linux):
+    """The sandbox's seccomp filter answers pidfd_open with ENOSYS. The program is the harness's child, and needs
+    no pidfd: it is alive until it ends, and never once it has been reaped."""
+    def enosys(*_):
+        raise OSError(38, "Function not implemented")
+
+    monkeypatch.setattr(os, "pidfd_open", enosys, raising=False)
+    if not linux:
+        assert recorder._can_check() is True
+    monkeypatch.setattr(recorder, "LINUX", linux)
+    proc = subprocess.Popen(["sleep", "0.5"])
+    program = recorder._Program(proc)
+    assert program.alive() is True
+    os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)    # ended, not yet reaped
+    assert program.alive() is False
+    proc.wait()
+    assert program.alive() is False
+
+
 # The pidfd path runs only on Linux (6.5 or later). These run with the sandbox suite, inside a test sandbox.
 linux_only = pytest.mark.skipif(not LINUX, reason="pidfds are Linux's")
 
@@ -374,7 +402,7 @@ def test_on_linux_a_caller_is_held_by_its_pidfd():
 @pytest.mark.sandbox
 @linux_only
 def test_on_linux_a_program_that_has_ended_unreaped_is_reached_by_no_walk(marked, monkeypatch):
-    """Its pidfd says it has ended before anything reaps it, so even a walk that reaches its pid is refused."""
+    """waitid says it has ended before anything reaps it, so even a walk that reaches its pid is refused."""
     held, stand_in, mark = marked
     program = start_program(held, "true")
     parent = recorder._parent
@@ -390,5 +418,6 @@ def test_on_linux_a_program_that_has_ended_unreaped_is_reached_by_no_walk(marked
 @pytest.mark.sandbox
 @linux_only
 def test_on_linux_the_harness_can_check_callers():
-    """SO_PEERPIDFD and pidfd_open both work on this kernel; without them every step would be an error."""
+    """SO_PEERPIDFD and waitid work here (pidfd_open is not needed, and the sandbox refuses it); without them
+    every step would be an error."""
     assert recorder._can_check() is True

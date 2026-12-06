@@ -8,6 +8,8 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
@@ -183,31 +185,35 @@ def _step(
     twins_read = [twins_dir, Path(broker.address).parent] if twins_dir.is_dir() else []
     argv = sealed.command([str(entry), *map(fill, step.args)], read=[build, *twins_read], write=[work], seal=seal,
                           fsize=2 * OUTPUT_LIMIT, status_fd=status_write)
-    with _create(scratch, f"stdout-{index}") as out, _create(scratch, f"stderr-{index}") as err:
+    with (_create(scratch, f"stdout-{index}") as out, _create(scratch, f"stderr-{index}") as err,
+          tempfile.TemporaryFile() as given):
+        # Standard input from a file, not a pipe, so nothing need be fed to the program while it runs.
+        given.write(step.stdin.encode())
+        given.seek(0)
         # The broker answers only this program and what it starts. A call it makes before Popen returns its pid
         # waits for the pid; until the step begins, and once it has ended, every call is refused.
         broker.begin_step()
         try:
-            proc = subprocess.Popen(argv, cwd=work, env=env, stdin=subprocess.PIPE, stdout=out, stderr=err,
+            proc = subprocess.Popen(argv, cwd=work, env=env, stdin=given, stdout=out, stderr=err,
                                     start_new_session=True, pass_fds=[status_write])
         except OSError:
             broker.end_step()
             os.close(status_read)
             os.close(status_write)
             return f"entry point {step.run} could not be started"
-        # The launcher, which becomes the program when it execs. Nothing has reaped it yet: it is held by its pidfd
-        # from here, and no call counts once it has ended.
+        # The launcher, which becomes the program when it execs. The broker checks it by its pid, which stays its
+        # own until it is reaped; so it is waited for without being reaped, and reaped only after end_step.
         broker.program_started(proc)
         os.close(status_write)
         try:
-            proc.communicate(step.stdin.encode(), timeout=step.timeout)
-            timed_out = False
-        except subprocess.TimeoutExpired:
-            timed_out = True
+            deadline = time.monotonic() + step.timeout
+            while not (finished := recorder.ended(proc.pid)) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            timed_out = not finished
         finally:
-            # Kill the whole group, so children the program left behind go too; then any twin still running.
-            procs.kill_tree(proc)
             broker.end_step()
+            # Then kill the whole group, so children the program left behind go too, and reap the program.
+            procs.kill_tree(proc)
         with os.fdopen(status_read, "rb") as status:
             os.set_blocking(status.fileno(), False)   # a child the program left may still hold the other end
             failed = status.read(1) or b""
