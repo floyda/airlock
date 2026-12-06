@@ -324,7 +324,20 @@ A fault is something other than the work failing. Each kind has one fixed respon
 | `daily_limit` | The meter's daily limit is reached | `stop`; resume the next day, or once the limit is raised |
 | `meter_fault` | The meter could not count a reply of the run (`reply_not_countable`), or could not book one (`meter_fault`), and refuses the run's calls until it is restarted | `stop`; restart the meter, then resume |
 
-A refusal by the gateway's middleware reaches the engine in Claude Code's closing line as status 403 with a JSON object whose `error` is `middleware_denied` or `middleware_failed`; the engine reads that object's `error` and `reason_code` (`failure_code` for `middleware_failed`) and nothing else of the line. `middleware_failed` is `meter_unreachable`. Of the meter's reason codes, `spend_cap_exceeded` is `over_budget`, `daily_cap_exceeded` is `daily_limit`, `heartbeat_stale` and `unknown_sandbox` are `worker_lost`, `model_unpriced` and `bad_config` are `misconfigured`, `reply_not_countable` and `meter_fault` are `meter_fault`, and any other is `worker_crashed`: a worker that asked for something it may not have. The stage ends with `ended_by: denied`, and the fault's detail names the code; for `meter_fault` it also says what to do. Only a `cap: meter` lane reads a 403 this way: on an `engine` lane every 403 is `login_rejected`.
+A refusal by the gateway's middleware reaches the engine in Claude Code's closing line as status 403 with a JSON object whose `error` is `middleware_denied` or `middleware_failed`; the engine reads that object's `error` and `reason_code` (`failure_code` for `middleware_failed`) and nothing else of the line. `middleware_failed` is `meter_unreachable`. The meter's reason codes (the table is `DENIALS` in `airlock_engine/worker.py`):
+
+| Reason code | Fault |
+|---|---|
+| `spend_cap_exceeded` | `over_budget` |
+| `daily_cap_exceeded` | `daily_limit` |
+| `heartbeat_stale`, `unknown_sandbox` | `worker_lost` |
+| `model_unpriced`, `bad_config` | `misconfigured` |
+| `reply_not_countable`, `meter_fault` | `meter_fault` |
+| `server_tool_refused`, `mcp_server_refused`, `body_too_large`, `body_unreadable`, `body_not_inspectable`: a body asking for what a worker may not have | `worker_crashed` |
+| `path_refused` (a path to the model's host the meter does not allow), `body_field_refused` (a top-level body key it does not allow), `calls_in_flight` (16 of the run's calls already in flight, which Claude Code never reaches) | `worker_crashed` |
+| any other | `worker_crashed` |
+
+The stage ends with `ended_by: denied`, and the fault's detail names the code; for `meter_fault` it also says what to do. Only a `cap: meter` lane reads a 403 this way: on an `engine` lane every 403 is `login_rejected`.
 
 `fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
 

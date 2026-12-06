@@ -703,6 +703,23 @@ def test_a_run_the_meter_cannot_count_is_stopped_with_the_reason_and_no_fresh_wo
     assert len(box.opened) == 1 and len(box.rounds) == 1        # the second worker was never started
 
 
+@pytest.mark.parametrize("code", ["server_tool_refused", "path_refused", "body_field_refused", "calls_in_flight"])
+def test_a_worker_refused_for_asking_too_much_gets_fresh_workers_then_stops_and_the_code_is_on_record(project, box, code):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    said = "API Error: 403 " + json.dumps({"error": "middleware_denied", "reason_code": code})
+    refused = lambda repo, command: (  # noqa: E731
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 403, "result": said}).encode() + b"\n"],
+        Ran(1, b"", b""))
+    box.rounds += [refused] * 3
+    run_id, result, reason = control.start(project / "lanes.yaml", "toy", services=with_meter(box, FakeMeter()))
+    assert (result, reason) == ("stopped", f"worker_crashed: refused at the gateway: {code}")
+    recorded_ = [(e.body["kind"], e.body["response"], e.body["detail"]) for e in events(project, run_id) if e.kind == "fault"]
+    assert recorded_ == ([("worker_crashed", "fresh_worker", f"refused at the gateway: {code}")] * 2
+                         + [("worker_crashed", "stop", f"refused at the gateway: {code}")])
+    assert [each[:2] for each in stage_ends(project, run_id)] == [(None, "denied")] * 3 and len(box.opened) == 3
+
+
 def test_a_metered_runs_key_is_its_own_even_in_a_project_made_again_with_the_same_run_ids(project, box, tmp_path):
     import shutil
     from engine_helpers import FakeMeter

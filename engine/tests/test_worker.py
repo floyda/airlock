@@ -183,6 +183,21 @@ def test_a_refusal_at_the_gateway_is_told_from_a_rejected_login_by_its_members_n
     assert (reader.fault(), reader.denied) == (kind, denied)
 
 
+# A worker that asked for something it may not have: a path, a body field, a tool, more calls at once than
+# Claude Code ever makes. Each is named in the table, not left to the default for a code nobody knew.
+ASKED_FOR_TOO_MUCH = ["server_tool_refused", "mcp_server_refused", "body_too_large", "body_unreadable",
+                      "body_not_inspectable", "path_refused", "body_field_refused", "calls_in_flight"]
+
+
+@pytest.mark.parametrize("code", ASKED_FOR_TOO_MUCH)
+def test_a_refusal_for_asking_too_much_is_named_in_the_table_as_a_crashed_worker_and_keeps_its_code(tmp_path, code):
+    assert worker.DENIALS[code] == "worker_crashed"
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None, gateway=True)
+    reader.feed(closing(403, refusal(reason_code=code)))
+    reader.close()
+    assert (reader.fault(), reader.denied, reader.reason) == ("worker_crashed", True, code)
+
+
 def test_a_lane_with_no_meter_reads_a_refusal_shaped_403_as_a_rejected_login(tmp_path):
     reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None)
     reader.feed(closing(403, refusal(reason_code="spend_cap_exceeded")))

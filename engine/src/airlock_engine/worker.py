@@ -8,12 +8,16 @@ from pathlib import Path
 
 LOGIN_ERRORS = {"authentication_failed", "billing_error"}
 LIMIT_ERRORS = {"rate_limit"}
-# A gateway middleware's refusal, by its reason code. One with no entry is a worker that asked for something
-# it may not have, and gets the answer a worker gone wrong gets. The meter refuses a run whose spend it could not
-# count or book until it is restarted, so a fresh worker would meet the same refusal: that run stops.
+# A gateway middleware's refusal, by its reason code. A worker that asked for something it may not have (a tool,
+# a path, a body field, more calls at once than Claude Code makes) gets the answer a worker gone wrong gets, and
+# so does a code with no entry. The meter refuses a run whose spend it could not count or book until it is
+# restarted, so a fresh worker would meet the same refusal: that run stops.
+ASKED_TOO_MUCH = ("server_tool_refused", "mcp_server_refused", "body_too_large", "body_unreadable",
+                  "body_not_inspectable", "path_refused", "body_field_refused", "calls_in_flight")
 DENIALS = {"spend_cap_exceeded": "over_budget", "daily_cap_exceeded": "daily_limit", "heartbeat_stale": "worker_lost",
            "unknown_sandbox": "worker_lost", "model_unpriced": "misconfigured", "bad_config": "misconfigured",
-           "reply_not_countable": "meter_fault", "meter_fault": "meter_fault"}
+           "reply_not_countable": "meter_fault", "meter_fault": "meter_fault",
+           **dict.fromkeys(ASKED_TOO_MUCH, "worker_crashed")}
 CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")   # what a reason code looks like; anything else is not recorded
 
 
