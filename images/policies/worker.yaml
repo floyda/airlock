@@ -1,10 +1,11 @@
 # Worker sandbox: no network of its own. The one path out, to the model API, comes with the
 # provider the launcher attaches (images/providers/airlock-model.json), which also keeps the
 # token outside the sandbox. A rule for the same host here would conflict with the provider's.
+# /opt/python and not /opt: Python must run, and the harness under /opt/airlock must not be readable.
 version: 1
 filesystem_policy:
   include_workdir: true
-  read_only: [/usr, /lib, /etc, /bin, /sbin, /opt, /proc, /dev/urandom]
+  read_only: [/usr, /lib, /etc, /bin, /sbin, /opt/python, /proc, /dev/urandom]
   read_write: [/tmp, /dev/null]
 landlock:
   compatibility: hard_requirement
