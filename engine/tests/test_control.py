@@ -739,3 +739,34 @@ def test_a_run_the_meter_has_stopped_is_not_resumed_until_the_meter_lets_it_go(p
     assert "launchctl kickstart -k gui/$(id -u)/dev.airlock.meter" in problem and len(box.opened) == 1
     meter.stopped.pop(f"{meter_key(project)}:{run_id}")                 # the meter was restarted
     assert control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter)) == ("passed", "")
+
+
+def test_a_meter_quiet_only_when_a_worker_finishes_keeps_its_work_and_the_next_worker_stage_waits_for_it(project, box,
+                                                                                                    monkeypatch):
+    import time
+    from airlock_engine import watchdog
+    from engine_helpers import FakeMeter
+    monkeypatch.setattr(watchdog, "TICK_S", 0.05)
+    metered_lane(project)
+    meter = FakeMeter()
+
+    def finishing(repo, command):
+        meter.usd = 0.75
+        time.sleep(0.2)                                 # heard by a tick
+        done = commits("thing.py", cost=0.10)(repo, command)
+        meter.down = True                               # gone when the stage ends, and it stays gone
+        return done
+
+    box.rounds += [finishing, commits("more.py", session="s-2", message="m-2", cost=0.20)]
+    box.cards += [HALF, MET]
+    run_id, result, reason = control.start(project / "lanes.yaml", "toy", services=with_meter(box, meter))
+    assert (result, reason.split(":")[0]) == ("stopped", "meter_unreachable")
+    ended = [(e.body["stage"], e.body["iteration"], e.body["signal"], e.body["cost_usd"], e.body["output"].get("meter_total"))
+             for e in events(project, run_id) if e.kind == "stage_finished" and e.body["stage"] in ("implement", "collect")]
+    assert ended[:2] == [("implement", 1, "done", pytest.approx(0.75), "unknown"), ("collect", 1, "new_commit", 0.0, None)]
+    assert ended[2:] == [] and len(box.commands) == 1          # the second worker stage stopped before its worker ran
+    (fault,) = [e.body for e in events(project, run_id) if e.kind == "fault"]
+    assert (fault["stage"], fault["iteration"], fault["kind"]) == ("implement", 2, "meter_unreachable")
+    meter.down = False
+    assert control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter)) == ("passed", "")
+    assert "thing.py" in box.validated[-1]["files"] and "more.py" in box.validated[-1]["files"]

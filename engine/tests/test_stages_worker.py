@@ -644,8 +644,8 @@ def test_one_unanswered_tick_is_tolerated_and_the_next_answer_clears_it(ctx, box
 
 
 @pytest.mark.parametrize("reported, recorded", [(0.10, 0.75), (0.90, 0.90)])
-def test_a_meter_gone_quiet_when_the_worker_has_finished_records_the_larger_figure_and_stops(ctx, box, metered,
-                                                                                          reported, recorded):
+def test_a_meter_gone_quiet_when_the_worker_has_finished_keeps_the_stage_at_the_larger_figure(ctx, box, metered,
+                                                                                            reported, recorded):
     import time
 
     def finishing(repo, command):
@@ -656,7 +656,10 @@ def test_a_meter_gone_quiet_when_the_worker_has_finished_records_the_larger_figu
         return done
 
     box.rounds.append(finishing)
-    with pytest.raises(Fault) as caught:
-        drive(ctx, "implement", 1, **IMPLEMENT)
-    assert (caught.value.kind, caught.value.ended_by) == ("meter_unreachable", "meter")
-    assert ctx.stage_cost() == pytest.approx(recorded)
+    signal, output = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert signal == "done" and output["cost_usd"] == pytest.approx(recorded) and output["meter_total"] == "unknown"
+
+
+def test_a_meter_that_answered_at_the_end_leaves_no_mark_on_the_stage(ctx, box, metered):
+    box.rounds.append(commits("thing.py"))
+    assert "meter_total" not in drive(ctx, "implement", 1, **IMPLEMENT)[1]

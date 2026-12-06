@@ -96,7 +96,9 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
 
 def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend) -> tuple[Ran, bool]:
     """Run the worker to its end or its time limit, watched: its spend, its sandbox, its heartbeat. Returns how
-    it ran, and whether the meter answered when it ended (always True on a lane without one).
+    it ran, and whether the meter answered when it ended (always True on a lane without one): a worker that
+    finished is kept when only that last ask goes unanswered, and the next ask, as the next worker starts, stops
+    the run if the meter is still quiet.
 
     On a metered lane the heartbeat also goes to the meter, and each tick asks the meter what the run has cost
     since the stage began: that figure sees a caller the stream does not report. A worker the meter can no longer
@@ -149,7 +151,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         try:
             counted["now"] = max(meter.total(ctx.run_key) - counted["base"], 0.0)
         except Exception:
-            answered = False   # the last figure heard stands, and the stage is stopped once it is recorded
+            answered = False   # the last figure heard stands, and the stage says it is not the meter's final one
         ctx.metered = counted["now"]
     # What the watchdog did comes first: it deleted the sandbox, so whatever the command reported is its doing.
     if dog.tripped == "budget":
@@ -166,14 +168,6 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         raise Fault("worker_lost", "no heartbeat reached the sandbox, so the worker was ended there",
                     ended_by="heartbeat")
     return ran, answered
-
-
-def _unanswered(ctx: Context, cost: float) -> Fault:
-    """The fault for a stage whose worker finished while the meter did not answer. The stage is recorded at
-    `cost`, the larger of its own figure and the meter's last, and the run stops: the meter's figure is not known."""
-    ctx.stage_cost = lambda: cost
-    return Fault("meter_unreachable", "the meter did not answer when the worker had finished", ended_by="meter")
-
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     settings, plan, folder = node.settings, ctx.plan, ctx.stage_dir()
@@ -208,12 +202,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     output = {"session": ctx.session_id, "mode": "fresh" if plan["fresh"] else "resumed", "exit": ran.exit_code,
               "turns": None, "tool_calls": reader.tool_calls, "output_tokens": 0, "trajectory": str(trajectory),
               "summary": None, "cost_usd": 0.0, "session_cost_usd": ctx.session_cost, "start_commit": start}
+    if not answered:
+        output["meter_total"] = "unknown"   # the cost is the larger of the stage's figure and the meter's last
     if ran.timed_out:
         # Claude Code reports cost only when it ends. The stage's own count stands in (or the meter's, when that
         # is more), and is added to the conversation's total so the next round's difference does not count it again.
         cost = round(max(spend.usd, ctx.metered or 0.0), 6)
-        if not answered:
-            raise _unanswered(ctx, cost)
         ctx.session_rounds += 1
         ctx.session_cost = round(ctx.session_cost + cost, 6)
         output.update(cost_usd=cost, session_cost_usd=ctx.session_cost, ended_by="time")
@@ -228,8 +222,6 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     cost, ctx.session_cost = round(max(total - ctx.session_cost, 0.0), 6), total
     if ctx.metered is not None:
         cost = max(cost, round(ctx.metered, 6))   # a second caller in the sandbox is in the meter's figure only
-    if not answered:
-        raise _unanswered(ctx, cost)
     said = result.get("result")
     (folder / "summary.md").write_text(_clean(ctx, said if isinstance(said, str) else ""))
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
