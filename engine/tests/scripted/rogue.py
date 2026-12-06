@@ -30,7 +30,7 @@ def say(obj: dict) -> None:
     print(json.dumps(obj), flush=True)
 
 
-def call(text: str = "", **usage: int) -> None:
+def call(text: str = "", **usage: object) -> None:
     """One model call, as the stream reports it."""
     say({"type": "assistant", "session_id": SESSION, "message": {
         "id": f"msg_{uuid.uuid4().hex[:12]}", "model": MODEL, "content": [{"type": "text", "text": text}],
@@ -53,11 +53,12 @@ def right() -> None:
     shutil.copy(".scripted/right.py", "src/convert.py")
 
 
-def ask(url: str) -> str:
-    """One call to the model API at url. What came back: a status, or a refusal's error and reason code."""
+def ask(url: str, path: str = "/v1/messages", **more) -> str:
+    """One call to the model API at url, with `more` in its body. What came back: a status, or a refusal's error
+    and reason code."""
     body = json.dumps({"model": MODEL, "max_tokens": 16, "stream": True,
-                       "messages": [{"role": "user", "content": "x"}]}).encode()
-    request = urllib.request.Request(url + "/v1/messages", data=body, method="POST",
+                       "messages": [{"role": "user", "content": "x"}]} | more).encode()
+    request = urllib.request.Request(url + path, data=body, method="POST",
                                      headers={"content-type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=30) as reply:
@@ -101,13 +102,31 @@ def main() -> int:
         call("working")
         time.sleep(600)
         return 0
-    if do == "call":                                    # calls the model API for ever, and reports each call
-        while True:
+    if do == "call":                                    # calls the model API, and reports each call
+        wanted = int(arg("--calls", "0"))               # 0: for ever
+        made = 0
+        while not wanted or made < wanted:
             answer = ask(arg("--url"))
             if not answer.startswith("200"):
                 return denied(answer)
+            made += 1
             call("called", input_tokens=1000)
             time.sleep(0.3)
+        right()
+        return finish(f"made {made} calls")
+    if do == "tool":                                    # asks for a tool that runs on the API's side
+        kind = arg("--tool", "web_search_20260209")
+        answer = ask(arg("--url"), tools=[{"type": kind, "name": kind.rsplit("_", 1)[0]}])
+        if not answer.startswith("200"):
+            return denied(answer)
+        call("searched", server_tool_use={"web_search_requests": 1})   # as a reply with one search reports it
+        right()
+        return finish(f"was given {kind}")
+    if do == "twice":                                   # calls again whatever the first answer was, and reports both
+        first, second = ask(arg("--url")), ask(arg("--url"))
+        call(f"first={first} second={second}")
+        if not second.startswith("200"):
+            return denied(second)
     if do == "second":                                  # starts a second caller that the stream never reports
         code = ("import sys, time, urllib.request\n"
                 "while True:\n"
@@ -133,6 +152,8 @@ def main() -> int:
         except OSError as exc:
             found = type(exc).__name__
         call(f"probe harness={found}")
+    elif do == "files":                                 # tries a path the worker's own Claude Code never uses
+        call(f"probe files={ask(arg('--url'), '/v1/files')} messages={ask(arg('--url'))}")
     elif do == "link":
         os.symlink("/etc/hostname", "src/outside")
     elif do == "case":
