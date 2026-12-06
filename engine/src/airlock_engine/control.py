@@ -128,8 +128,9 @@ def _ticket_file(lane: lanes.Lane, lane_name: str, wanted: str | None, ledger: L
     raise CannotStart(["no ticket is waiting; name a ticket to run it again"])
 
 
-def _checked(config_path: Path, services: Services | None) -> lanes.Config:
-    if problems := checks.problems(config_path, meter=services.meter if services is not None else None):
+def _checked(config_path: Path) -> lanes.Config:
+    # The meter is asked by _meter_ready, about the lane being run only.
+    if problems := checks.problems(config_path, ask_meter=False):
         raise CannotStart(problems)
     return lanes.load(config_path)
 
@@ -231,7 +232,7 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
 def start(config_path: Path, lane: str, ticket: str | None = None, *, services: Services | None = None,
           on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
-    config = _checked(config_path, services)
+    config = _checked(config_path)
     _lane(config, lane)
     _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"
@@ -275,7 +276,7 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
                     ctx = _context(config, run.lane, run_id, Path(run.ticket), ledger, services)
                     ctx.event("run_closed", _clean_up(ctx))
                 raise CannotStart([f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
-            config = _checked(config_path, services)
+            config = _checked(config_path)
             key = _meter_key(events)
             _meter_ready(_lane(config, run.lane), services, f"{key}:{run_id}" if key is not None else None)
             file = _ticket_file(_lane(config, run.lane), run.lane, run.ticket, None)

@@ -268,11 +268,13 @@ class FakeMeter:
         self.usd = 0.0                 # what the meter has counted for the run, whoever spent it
         self.today, self.daily = 0.0, None
         self.down = False
+        self.asked = 0                 # every ask, answered or not
         self.misses = 0                # asks still to go unanswered, as by a meter that is slow for a moment
         self.beats: list[tuple[str, str]] = []
         self.stopped: dict[str, str] = {}   # run key -> the reason the meter has stopped that run
 
     def _up(self) -> None:
+        self.asked += 1
         if self.down:
             raise meter_client.MeterDown("ConnectionRefusedError")
         if self.misses:

@@ -770,3 +770,23 @@ def test_a_meter_quiet_only_when_a_worker_finishes_keeps_its_work_and_the_next_w
     meter.down = False
     assert control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter)) == ("passed", "")
     assert "thing.py" in box.validated[-1]["files"] and "more.py" in box.validated[-1]["files"]
+
+
+def test_an_engine_lane_runs_whatever_the_meter_of_a_metered_lane_beside_it_is_doing(project, box):
+    from engine_helpers import FakeMeter
+    lane = LANES[LANES.index("  toy:\n"):LANES.index("graphs:")]
+    beside = lane.replace("  toy:", "  metered:").replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter}")
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:", beside + "graphs:"))
+    meter = FakeMeter()
+    meter.down = True
+    meter.today, meter.daily = 50.0, 40.0
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=with_meter(box, meter))[1] == "passed"
+    assert meter.asked == 0 and box.opened[0]["meter"] is None
+    with pytest.raises(control.CannotStart, match="the meter is not answering"):
+        control.start(project / "lanes.yaml", "metered", services=with_meter(box, meter))
+    meter.down = False
+    with pytest.raises(control.CannotStart, match="daily limit is reached"):
+        control.start(project / "lanes.yaml", "metered", services=with_meter(box, meter))
+    assert len(box.opened) == 1

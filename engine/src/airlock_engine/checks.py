@@ -25,9 +25,10 @@ def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
     return found
 
 
-def problems(path: Path, *, meter: object | None = None) -> list[str]:
+def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True) -> list[str]:
     """Every reason the lane file cannot be run. Empty when it can. `meter` is the meter's client; None means
-    meter.client, asked only about a lane whose hard cap is at the gateway."""
+    meter.client, asked only about a lane whose hard cap is at the gateway, and only when `ask_meter`: a run asks
+    the meter about its own lane alone, so that a lane beside it is never stopped by a meter it does not use."""
     try:
         config = lanes.load(path)
     except lanes.LaneError as exc:
@@ -43,7 +44,7 @@ def problems(path: Path, *, meter: object | None = None) -> list[str]:
         for node in stage_nodes(parsed):
             found += [f"graph {name}: stage {node.stage}: {problem}" for problem in setting_problems(node)]
     for name, lane in config.lanes.items():
-        if lane.budgets.cap == "meter":
+        if ask_meter and lane.budgets.cap == "meter":
             try:
                 (meter or meter_client).status()
             except meter_client.MeterDown:
