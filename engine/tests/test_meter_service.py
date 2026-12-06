@@ -357,6 +357,46 @@ def test_a_reply_that_could_not_be_booked_shuts_its_run_out_until_the_books_can_
     assert meter.request(body=ask(), hard_usd=EXPECTED / 2) == ("deny", "spend_cap_exceeded")
 
 
+class Surprise(Exception):
+    """Something the hooks do not expect."""
+
+
+def surprise(*args, **kwargs):
+    raise Surprise("unexpected")
+
+
+@pytest.mark.parametrize("where", ["searching", "body_refusal"])
+def test_a_request_hook_that_meets_the_unexpected_refuses_by_its_own_hand(meter, monkeypatch, capsys, where):
+    client.beat(SANDBOX, KEY)
+    capsys.readouterr()
+    monkeypatch.setattr(rules, where, surprise)
+    assert meter.request(body=ask()) == ("deny", "meter_fault") and meter.sent == b""
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "Surprise" in said and "meter_fault" in said and "claude-sonnet" not in said
+
+
+def test_a_reply_hook_that_meets_the_unexpected_stops_a_model_reply_and_its_run(meter, monkeypatch, capsys):
+    client.beat(SANDBOX, KEY)
+    capsys.readouterr()
+    monkeypatch.setattr(rules.Usage, "feed", surprise)
+    assert meter.response(STOPPED) == ("deny", "meter_fault") and meter.sent == b""
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "Surprise" in said and KEY in said and "claude-sonnet" not in said
+    monkeypatch.undo()
+    assert meter.request(body=ask()) == ("deny", "reply_not_countable")
+
+
+def test_a_reply_hook_that_meets_the_unexpected_on_another_path_refuses_that_reply_only(meter, monkeypatch, capsys):
+    client.beat(SANDBOX, KEY)
+    capsys.readouterr()
+    monkeypatch.setattr(service, "_unread", surprise)
+    assert meter.response(b'{"ok": true}', path="/api/hello", content_type="application/json") == ("deny", "meter_fault")
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "Surprise" in said
+    monkeypatch.undo()
+    assert meter.request(body=ask()) == ("pass", ask())
+
+
 def test_running_airlock_without_the_meter_never_loads_grpc():
     code = ("import sys\nfrom airlock_engine import cli, control, checks\nimport airlock_engine.meter.client\n"
             "import airlock_engine.meter.store\nassert 'grpc' not in sys.modules, 'grpc was imported'\n")

@@ -99,14 +99,16 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 owed.pop(0)
         return True
 
-    def _uncounted(self, run_key: str, sandbox: str, status: int) -> None:
+    def _uncounted(self, run_key: str, sandbox: str, status: int, why: str = "could not be counted") -> bool:
         """A reply the API has billed could not be counted, so what the run has spent is no longer known: it is
-        stopped for as long as the meter runs. Error replies are not billed and stop nothing."""
+        stopped for as long as the meter runs. Error replies are not billed and stop nothing. True when this
+        stopped it, and said so."""
         if not 200 <= status < 300 or run_key in self._unknown:
-            return
+            return False
         self._unknown.add(run_key)
-        _log(f"{sandbox} (run {run_key}): a reply with status {status} could not be counted; "
+        _log(f"{sandbox} (run {run_key}): a reply with status {status} {why}; "
              "reply_not_countable for the run from now on")
+        return True
 
     def Describe(self, request, context):
         both = ((pb.SUPERVISOR_MIDDLEWARE_OPERATION_HTTP_REQUEST, pb.SUPERVISOR_MIDDLEWARE_PHASE_PRE_CREDENTIALS),
@@ -124,7 +126,29 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         problem = rules.config_problem(json_format.MessageToDict(request.config))
         return pb.ValidateConfigResponse(valid=problem is None, reason=problem or "")
 
+    # Each hook fails closed by its own hand, not by the gateway's failure setting: the unexpected is a refusal.
+    # A deny or a block is a valid result at every point the hooks reach, since each returns straight after
+    # its terminal result; were one ever reached after that, the exchange would end in a gRPC error, as before.
     def EvaluateHttpRequestHook(self, request_iterator, context) -> Iterator[pb.HttpRequestHookResult]:
+        try:
+            yield from self._request(request_iterator)
+        except Exception as exc:
+            _log(f"request hook: {type(exc).__name__}; meter_fault")
+            yield _deny("meter_fault")
+
+    def EvaluateHttpResponseHook(self, request_iterator, context) -> Iterator[pb.HttpResponseHookResult]:
+        seen: dict = {}     # what the preflight showed: path, run key, sandbox, status
+        try:
+            yield from self._reply(request_iterator, seen)
+        except Exception as exc:
+            # A model reply that met it was billed, perhaps, and not counted: its run is stopped, in one line.
+            if not (seen.get("path") == MESSAGES and self._uncounted(
+                    seen["run_key"], seen["sandbox"], seen["status"], f"met {type(exc).__name__}, meter_fault")):
+                _log(f"reply hook, {seen.get('sandbox', '?')} (run {seen.get('run_key', '?')}): "
+                     f"{type(exc).__name__}; meter_fault")
+            yield _block("meter_fault")
+
+    def _request(self, request_iterator) -> Iterator[pb.HttpRequestHookResult]:
         """Before a request leaves: is this sandbox still tracked and within its budgets, and, for a call to
         the model, does its body ask only for what a worker may have. The body is held until it has been
         checked, so nothing reaches the API first."""
@@ -171,7 +195,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             elif kind == "session_end":
                 return
 
-    def EvaluateHttpResponseHook(self, request_iterator, context) -> Iterator[pb.HttpResponseHookResult]:
+    def _reply(self, request_iterator, seen: dict) -> Iterator[pb.HttpResponseHookResult]:
         """As a reply passes: read its token counts and web searches and add what they cost to the sandbox's run.
         The bytes go on unchanged, as they arrive. A reply from the model that cannot be read, or whose search
         count cannot be, is cut off where that shows: what had passed has reached the worker, the rest is
@@ -187,6 +211,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     config = json_format.MessageToDict(shown.config)
                     sandbox, run_key = shown.context.sandbox, str(config.get("run_key", ""))
                     status = shown.response.status_code
+                    seen.update(path=shown.response.target.path, run_key=run_key, sandbox=sandbox, status=status)
                     if shown.response.target.path != MESSAGES:
                         yield pb.HttpResponseHookResult(preflight_result=_unread())
                         return
@@ -233,6 +258,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
 def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPRequestHandler]:
     class Control(BaseHTTPRequestHandler):
         timeout = 5                         # a caller that stalls does not keep a thread
+
         def _reply(self, code: int, said: dict) -> None:
             body = json.dumps(said).encode()
             self.send_response(code)
