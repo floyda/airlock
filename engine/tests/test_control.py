@@ -272,15 +272,35 @@ def killed_in_process(project, box, monkeypatch, held=None, *, lines=3):
             control.start(project / "lanes.yaml", "toy", services=held or services(box))
 
 
-def test_a_killed_stage_whose_trajectory_is_gone_is_recorded_at_zero_with_a_note(project, box, monkeypatch):
+def test_a_killed_stage_whose_trajectory_cannot_be_read_is_recorded_at_zero_with_a_note(project, box, monkeypatch):
     killed_in_process(project, box, monkeypatch)
     for each in (project / ".airlock" / "runs" / "T-001-1").glob("trajectory-*.jsonl"):
         each.unlink()
+        each.mkdir()                                            # there, and not a file that can be read
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
     assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
     (killed,) = [e.body for e in events(project) if e.kind == "stage_finished" and e.body.get("ended_by") == "killed"]
-    assert killed["cost_usd"] == 0 and "trajectory" in killed["note"] and "FileNotFoundError" in killed["note"]
+    assert killed["cost_usd"] == 0 and "trajectory" in killed["note"] and "Error" in killed["note"]
+
+
+def test_a_worker_stage_whose_worker_never_started_is_not_taken_for_a_killed_one(project, box, monkeypatch):
+    """An engine error before the worker started leaves a stage_started and no trajectory: nothing was spent,
+    so nothing is recorded, as for any exit with no spend."""
+    from airlock_engine import gitio
+
+    def broken(*args, **kwargs):
+        raise KeyboardInterrupt                                 # as the bundle is made, before any worker
+
+    with monkeypatch.context() as patched:
+        patched.setattr(gitio, "bundle", broken)
+        with pytest.raises(KeyboardInterrupt):
+            control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert not list((project / ".airlock" / "runs" / "T-001-1").glob("trajectory-*.jsonl"))
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    assert not [e for e in events(project) if e.kind == "stage_finished" and e.body.get("ended_by") == "killed"]
 
 
 def test_on_a_metered_lane_a_killed_stage_records_the_larger_of_its_trajectory_and_the_meter_and_counts_it_once(

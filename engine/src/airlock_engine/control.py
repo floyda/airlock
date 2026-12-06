@@ -219,13 +219,20 @@ def _killed_stage(events: list[Event]) -> Event | None:
     return open_
 
 
-def _replayed(trajectory: Path) -> tuple[float, int, str | None]:
+def _replayed(trajectory: Path) -> tuple[float, int, str | None] | None:
     """The stage's spend and searches, counted from its trajectory as the watchdog counted them while it ran, and
-    a note when the file could not be read (then nothing is counted)."""
+    a note when the file could not be read (then nothing is counted). None when there is no trajectory: the stage
+    makes it just before its worker starts, so the worker never did."""
     spend = prices.Spend()
+    try:
+        lines = open(trajectory, "rb")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return 0.0, 0, f"the trajectory could not be read ({type(exc).__name__}); nothing of it is counted"
     reader = worker.Reader(Path(os.devnull), spend.call, spend.printed, spend.search_call)
     try:
-        with open(trajectory, "rb") as lines:
+        with lines:
             for line in lines:
                 reader.feed(line)
     except OSError as exc:
@@ -242,7 +249,10 @@ def _settle_killed(ctx: Context, events: list[Event]) -> float:
     started = _killed_stage(events)
     if started is None:
         return 0.0
-    usd, searches, note = _replayed(ctx.folder / started.body["trajectory"])
+    replayed = _replayed(ctx.folder / started.body["trajectory"])
+    if replayed is None:
+        return 0.0   # the worker never started: nothing was spent, and nothing is recorded
+    usd, searches, note = replayed
     if ctx.lane.budgets.cap == "meter" and ctx.meter_key is not None:
         ledger_usd = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
         try:
