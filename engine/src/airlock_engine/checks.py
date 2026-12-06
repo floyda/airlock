@@ -113,13 +113,19 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
         else:
             found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
                          f"and request bodies are not checked; {_overshoot(config, lane)}")
-        if lane.repo.forge == "github" and lane.repo.allow_workflows:
-            # Asked only for a lane that allows workflows: check otherwise starts and reaches nothing.
+        if lane.repo.forge == "github":
             enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)
             if enabled is not False:
-                state = "Actions is on" if enabled else "whether Actions is on could not be asked"
-                found.append(f"lane {name}: workflows are allowed and {state} for {lane.repo.name}; "
-                             "a workflow a worker commits would run outside any sandbox")
+                # The branch is pushed at every collect, before the hidden tests have judged anything.
+                state = (f"Actions is on for {lane.repo.name};" if enabled else
+                         f"whether Actions is on for {lane.repo.name} could not be asked; if it is,")
+                found.append(f"lane {name}: {state} workflows already on the base branch run the worker's build and "
+                             "test scripts in its pull request, with whatever that repo gives pull requests; "
+                             "airlock does not stop that")
+                if lane.repo.allow_workflows:
+                    state = "Actions is on" if enabled else "whether Actions is on could not be asked"
+                    found.append(f"lane {name}: workflows are allowed and {state} for {lane.repo.name}; "
+                                 "a workflow a worker commits would run outside any sandbox")
         if lane.credential is not None and lane.web_search:
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
             found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "

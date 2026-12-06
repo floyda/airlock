@@ -85,19 +85,38 @@ MODE = ("lane toy: the engine's own count; a second Claude Code in the sandbox i
 GITHUB = LANES.replace("{forge: local, name: origin.git, base: main}", "{forge: github, name: o/r, base: main%s}")
 
 
-def test_a_lane_that_allows_workflows_is_noted_unless_actions_is_known_to_be_off(project):
+EXISTING = ("lane toy: Actions is on for o/r; workflows already on the base branch run the worker's build and test "
+            "scripts in its pull request, with whatever that repo gives pull requests; airlock does not stop that")
+
+
+def test_every_github_lane_with_actions_on_is_told_that_existing_workflows_run_the_workers_scripts(project):
     asked: list[str] = []
 
     def actions(answer):
         return lambda name: asked.append(name) or answer
 
     (project / "lanes.yaml").write_text(GITHUB % "")
-    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [MODE] and asked == []     # not even asked
+    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [MODE, EXISTING]
+    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE]
+    (_, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
+    assert unknown.startswith("lane toy: whether Actions is on for o/r could not be asked; if it is, workflows already")
+    assert asked == ["o/r"] * 3
+    (project / "lanes.yaml").write_text(LANES)                     # a local forge: nothing to ask
+    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [MODE] and asked == ["o/r"] * 3
+
+
+def test_a_lane_that_allows_workflows_is_noted_unless_actions_is_known_to_be_off(project):
+    asked: list[str] = []
+
+    def actions(answer):
+        return lambda name: asked.append(name) or answer
+
     (project / "lanes.yaml").write_text(GITHUB % ", allow_workflows: true")
     assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE]
-    (_, on) = checks.notes(project / "lanes.yaml", actions=actions(True))
-    (_, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
-    assert "lane toy" in on and "Actions is on" in on and "o/r" in on
+    (_, existing, on) = checks.notes(project / "lanes.yaml", actions=actions(True))
+    (_, _, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
+    assert existing == EXISTING and "lane toy" in on and "Actions is on" in on and "o/r" in on
+    assert "a workflow a worker commits would run outside any sandbox" in on
     assert "could not be asked" in unknown and asked == ["o/r"] * 3
 
 
