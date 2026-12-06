@@ -35,7 +35,15 @@ CHECK_OUT = 'git clone -q -b "$2" "$1" /sandbox/src && rm -rf /sandbox/src/.git 
 PACK = ('d=$(mktemp -d /sandbox/.airlock-out-XXXXXXXX) && { tar -cf - -C "$1" . ; echo "$?" > "$d/status"; } '
         '| head -c "$2" > "$d/built.tar" && echo "$d $(cat "$d/status") $(stat -c %s "$d/built.tar")"')
 PACKED = re.compile(r"(/sandbox/\.airlock-out-[A-Za-z0-9]{8}) ([0-9]+) ([0-9]+)")
-UNPACK = 'mkdir -p /sandbox/built && tar -xf "$1" -C /sandbox/built --no-same-owner && rm -f "$1"'
+HARNESS_PYTHON = "/opt/airlock/venv/bin/python"
+# $1 the archive, $2 the most bytes one file may grow to. The archive is the build's bytes, or a leftover
+# process's: tar runs under the harness's own seal, which lets it read the archive and the system folders and
+# write under /sandbox/built and nowhere else, so the kernel refuses a member that would land outside, through a
+# link or as a hard link to a file outside. GNU tar's own defaults (leading / stripped, .. refused, links made
+# last) and the options here are a second line. The seal's own failure is reported on standard error.
+UNPACK = ('mkdir -p /sandbox/built && ' + HARNESS_PYTHON + ' -I -m airlock_harness.sealed --seal --read "$1" '
+          '--write /sandbox/built --fsize "$2" --status-fd 3 -- /usr/bin/tar -xf "$1" -C /sandbox/built '
+          '--no-same-owner --no-same-permissions 3>&2 && rm -f "$1"')
 BEAT_EVERY_S = 30   # the supervisor in a worker sandbox ends a command after 120 s without a beat
 LOG_KEEP = 4 << 20  # the most of the build's output build.log holds: its first and its last 2 MB, around a [cut] line
 HARNESS_LOG_KEEP = 1 << 20   # the most of the harness's standard error harness.log holds: the end of it
@@ -165,7 +173,7 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
                                on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
             # The archive is opened first, while there is nothing else in the sandbox for it to land on.
             transfer.push_file(sb, built, BUILT_IN)
-            if openshell.exec(sb, ["sh", "-c", UNPACK, "sh", BUILT_IN], timeout=600).returncode != 0:
+            if openshell.exec(sb, ["sh", "-c", UNPACK, "sh", BUILT_IN, str(cap)], timeout=600).returncode != 0:
                 raise failed("the build output could not be unpacked in the test sandbox")
             transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
             openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])

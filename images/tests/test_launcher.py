@@ -156,6 +156,18 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
     assert fake.alive == set()
 
 
+def test_the_archive_is_unpacked_under_the_harness_s_own_seal_writing_only_the_built_folder(fake, tmp_path):
+    validate(tmp_path)
+    (unpack,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "tar -xf" in text]
+    assert unpack.startswith(f"sh -c {launcher.UNPACK} sh {launcher.BUILT_IN} {200 * 1024 * 1024}")
+    sealed = unpack[unpack.index(launcher.HARNESS_PYTHON):unpack.index(" -- ")]
+    assert "-I -m airlock_harness.sealed --seal" in sealed and '--write /sandbox/built' in sealed
+    assert '--read "$1"' in sealed and "--write" not in sealed.replace("--write /sandbox/built", "")
+    assert "--no-same-owner" in unpack and "--no-same-permissions" in unpack
+    kinds = [entry[:2] for entry in fake.log]
+    assert kinds.index(("exec", unpack)) < kinds.index(("push", "/sandbox/holdouts"))
+
+
 def test_the_harness_exit_status_is_returned(fake, tmp_path):
     fake.codes = {"airlock-harness run": 1}
     assert validate(tmp_path) == 1
