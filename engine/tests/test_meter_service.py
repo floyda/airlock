@@ -11,6 +11,7 @@ import grpc
 import pytest
 from google.protobuf import json_format, struct_pb2
 
+from airlock_engine import prices
 from airlock_engine.meter import client, rules, service, store
 from airlock_engine.meter.pb import supervisor_middleware_pb2 as pb
 from airlock_engine.meter.pb import supervisor_middleware_pb2_grpc as rpc
@@ -87,10 +88,14 @@ class Gateway:
 @pytest.fixture
 def meter(tmp_path, monkeypatch):
     books = store.Store(tmp_path)
-    running = service.start(books, grpc_address="127.0.0.1:0", control_address="127.0.0.1:0", test_clock=True)
+    # Ticks that stand still: a stream cut here is booked for what it showed, not for the time the test took.
+    running = service.start(books, grpc_address="127.0.0.1:0", control_address="127.0.0.1:0", test_clock=True,
+                            ticks=lambda: 0.0)
     monkeypatch.setenv("AIRLOCK_METER_CONTROL", f"http://127.0.0.1:{running.control_port}")
     try:
-        yield Gateway(running.grpc_port)
+        gateway = Gateway(running.grpc_port)
+        gateway.meter = running.hooks
+        yield gateway
     finally:
         running.stop()
         books.close()
@@ -366,7 +371,7 @@ def surprise(*args, **kwargs):
     raise Surprise("unexpected")
 
 
-@pytest.mark.parametrize("where", ["searching", "body_refusal"])
+@pytest.mark.parametrize("where", ["searching", "read_body"])
 def test_a_request_hook_that_meets_the_unexpected_refuses_by_its_own_hand(meter, monkeypatch, capsys, where):
     client.beat(SANDBOX, KEY)
     capsys.readouterr()
@@ -401,6 +406,7 @@ def test_a_reply_hook_that_meets_the_unexpected_on_another_path_refuses_that_rep
 def test_a_reply_cancelled_partway_is_booked_as_far_as_it_was_read_and_its_run_goes_on(meter, capsys):
     """An interrupted worker, or a dropped connection, cancels the exchange: that is not a fault of the meter's."""
     client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask()) == ("pass", ask()) and meter.meter.in_flight(KEY) == 1
     capsys.readouterr()
     let_go = threading.Event()
 
@@ -425,6 +431,7 @@ def test_a_reply_cancelled_partway_is_booked_as_far_as_it_was_read_and_its_run_g
         time.sleep(0.02)
     assert client.total(KEY) == pytest.approx(EXPECTED)
     time.sleep(0.2)                                      # anything the service would still do about it, done
+    assert meter.meter.in_flight(KEY) == 0               # and the call is no longer in flight
     assert meter.request(body=ask()) == ("pass", ask())
     assert "reply_not_countable" not in capsys.readouterr().err
 
@@ -514,40 +521,231 @@ def test_a_body_at_the_size_limit_still_goes_on_whole_once_output_starts_after_t
     assert meter.request(body=big) == ("pass", big)
 
 
-def held(tmp_path, between, *, hard_usd=3.0) -> tuple[str, str]:
-    """A request whose body is held back until `between(books, now)` has run, driven in this thread: what the
-    request hook says at its end."""
-    now = [1_800_000_000.0]
-    books = store.Store(tmp_path, clock=lambda: now[0])
-    books.beat(SANDBOX, KEY)
-    config = json_format.ParseDict({"run_key": KEY, "hard_usd": hard_usd}, struct_pb2.Struct())
 
-    def events():
-        yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
-            context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=config,
-            permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
-                target=pb.HttpRequestTarget(method="POST", path="/v1/messages", host="api.anthropic.com"))))
-        yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
-        yield pb.HttpRequestHookEvent(input_chunk=pb.HttpInputChunk(data=ask()))
-        between(books, now)
-        yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
+class Direct:
+    """Drives the hooks in this thread, as the gateway would, so that a test can act between any two events: the
+    meter's clock (`now`) and its monotonic ticks (`ticks`) are the test's to move."""
 
-    try:
-        said = [result for result in service.Hooks(books)._request(events())]
-    finally:
-        books.close()
-    last = said[-1]
-    return ("deny", last.deny.diagnostics.reason_code) if last.HasField("deny") else ("pass", last.WhichOneof("result"))
+    def __init__(self, folder) -> None:
+        self.now, self.ticks = [1_800_000_000.0], [1000.0]
+        self.books = store.Store(folder, clock=lambda: self.now[0])
+        self.books.beat(SANDBOX, KEY)
+        self.hooks = service.Hooks(self.books, ticks=lambda: self.ticks[0])
+
+    def close(self) -> None:
+        self.books.close()
+
+    @staticmethod
+    def _config(hard_usd, run_key=KEY):
+        return json_format.ParseDict({"run_key": run_key, "hard_usd": hard_usd}, struct_pb2.Struct())
+
+    def requesting(self, body=None, *, request_id="r", method="POST", path="/v1/messages", query="", hard_usd=3.0,
+                   run_key=KEY, between=None):
+        """The request hook's results, as a generator not yet started; `between(self)` runs before input_end."""
+        def events():
+            yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
+                config=self._config(hard_usd, run_key), permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
+                    target=pb.HttpRequestTarget(method=method, path=path, query=query, host="api.anthropic.com"))))
+            if body is None:
+                return
+            yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
+            yield pb.HttpRequestHookEvent(input_chunk=pb.HttpInputChunk(data=body))
+            if between is not None:
+                between(self)
+            yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
+        return self.hooks.EvaluateHttpRequestHook(events(), None)
+
+    def request(self, body=None, **given) -> tuple[str, str]:
+        return self._last(list(self.requesting(body, **given)), "deny")
+
+    def replying(self, data=b"", *, request_id="r", status=200, path="/v1/messages", took=0.0, run_key=KEY,
+                 content_type="text/event-stream", end=True):
+        """The reply hook's results, as a generator not yet started; the ticks move `took` seconds once the reply's
+        head has been seen, and `end` False leaves out its input_end, as a cut connection would."""
+        def events():
+            yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
+                config=self._config(3.0, run_key), permitted_body_modes=DUPLEX,
+                response=pb.HttpResponsePreflightHead(status_code=status, target=pb.HttpRequestTarget(method="POST", path=path),
+                                                      headers=[pb.HttpHeader(name="Content-Type", value=content_type)])))
+            self.ticks[0] += took
+            yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
+            for start in range(0, len(data), 100):
+                yield pb.HttpResponseHookEvent(input_chunk=pb.HttpInputChunk(data=data[start:start + 100]))
+            if end:
+                yield pb.HttpResponseHookEvent(input_end=pb.HttpInputEnd())
+        return self.hooks.EvaluateHttpResponseHook(events(), None)
+
+    def reply(self, data=b"", **given) -> tuple[str, str]:
+        return self._last(list(self.replying(data, **given)), "block_delivery")
+
+    @staticmethod
+    def _last(said, refusal) -> tuple[str, str]:
+        last = said[-1]
+        if last.HasField(refusal):
+            return "deny", getattr(last, refusal).diagnostics.reason_code
+        return "pass", last.WhichOneof("result")
 
 
-def test_a_request_whose_body_trickles_in_is_decided_again_when_the_body_ends(tmp_path):
+@pytest.fixture
+def direct(tmp_path):
+    held = Direct(tmp_path)
+    yield held
+    held.close()
+
+
+def test_a_request_whose_body_trickles_in_is_decided_again_when_the_body_ends(direct):
     """Review I1: a request let through at its head, and held while its run went stale, capped or over the day,
     is refused at its end with the code a new request would get."""
-    assert held(tmp_path / "a", lambda books, now: None) == ("pass", "finish")
-    assert held(tmp_path / "b", lambda books, now: now.__setitem__(0, now[0] + 3600)) == ("deny", "heartbeat_stale")
-    assert held(tmp_path / "c", lambda books, now: books.add(KEY, SANDBOX, 3.0)) == ("deny", "spend_cap_exceeded")
+    def later(by):
+        return lambda meter: meter.now.__setitem__(0, meter.now[0] + by)
 
-    def over_the_day(books, now):
-        books.set_daily(1.0)
-        books.add("q:T-007-1", "airlock-worker-cc33", 1.0)
-    assert held(tmp_path / "d", over_the_day) == ("deny", "daily_cap_exceeded")
+    def over_the_day(meter):
+        meter.books.set_daily(1.0)
+        meter.books.add("q:T-007-1", "airlock-worker-cc33", 1.0)
+
+    assert direct.request(ask(), between=later(0)) == ("pass", "finish")
+    assert direct.request(ask(), between=later(3600)) == ("deny", "heartbeat_stale")
+    direct.books.beat(SANDBOX, KEY)
+    assert direct.request(ask(), between=over_the_day) == ("deny", "daily_cap_exceeded")
+    direct.books.set_daily(None)
+    assert direct.request(ask(), between=lambda meter: meter.books.add(KEY, SANDBOX, 3.0)) == ("deny", "spend_cap_exceeded")
+
+
+DEAR = "claude-fable-5-1"      # the dearest row in the table
+THOUGHT = (b'event: message_start\ndata: {"type":"message_start","message":{"model":"' + DEAR.encode()
+           + b'","usage":{"input_tokens":100,"output_tokens":1}}}\n\n'
+           b'event: content_block_start\ndata: {"type":"content_block_start","index":0,'
+           b'"content_block":{"type":"thinking","thinking":""}}\n\n')
+
+
+def test_a_stream_cut_while_the_model_thinks_unseen_is_booked_for_the_time_it_ran(direct):
+    """Review C1: thinking is billed and shows no bytes. A stream cut before its message_stop is booked at the
+    larger of what it reported, what its visible deltas come to, and min(max_tokens, seconds x TOKENS_PER_S)."""
+    assert rules.TOKENS_PER_S == 400
+    assert direct.request(ask(model=DEAR, max_tokens=64_000), request_id="a") == ("pass", "finish")
+    assert direct.reply(THOUGHT, request_id="a", took=150.0) == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(prices.cost(DEAR, input=100, output=60_000))    # dollars
+    assert direct.books.run_total(KEY) > 3.0
+
+
+def test_a_cut_stream_is_booked_at_no_more_than_its_max_tokens_and_without_one_at_the_time_alone(direct):
+    assert direct.request(ask(model=DEAR, max_tokens=1_000), request_id="a") == ("pass", "finish")
+    direct.reply(THOUGHT, request_id="a", took=150.0)
+    assert direct.books.run_total(KEY) == pytest.approx(prices.cost(DEAR, input=100, output=1_000))
+    before = direct.books.run_total(KEY)
+    direct.reply(THOUGHT, request_id="never-seen", took=150.0)      # no request known for it: the time alone
+    assert direct.books.run_total(KEY) - before == pytest.approx(prices.cost(DEAR, input=100, output=60_000))
+
+
+def test_a_stream_cancelled_partway_is_booked_for_the_time_it_ran(direct):
+    assert direct.request(ask(model=DEAR, max_tokens=64_000), request_id="a") == ("pass", "finish")
+    call = direct.replying(THOUGHT, request_id="a", took=10.0, end=False)
+    for result in call:
+        if result.WhichOneof("result") == "output_chunk":
+            break
+    call.close()                                                    # as gRPC does when the exchange is cancelled
+    # Cut in its first line, so its message_start, and the input count in it, were never read: the input is taken
+    # from the size of the body that was sent, which is more tokens than it can have been.
+    sent = len(ask(model=DEAR, max_tokens=64_000))
+    assert direct.books.run_total(KEY) == pytest.approx(prices.cost(DEAR, input=-(-sent // prices.BYTES_PER_TOKEN),
+                                                                    output=4_000))
+
+
+def test_a_complete_stream_is_booked_from_what_it_reported_however_long_it_took(direct):
+    assert direct.request(ask(), request_id="a") == ("pass", "finish")
+    assert direct.reply(STOPPED, request_id="a", took=600.0) == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(EXPECTED)
+
+
+def test_a_run_may_have_at_most_sixteen_calls_to_the_model_in_flight(direct):
+    """Review I2: the margin past a limit is the cost of the calls in flight, so their number is bounded."""
+    assert service.IN_FLIGHT == 16
+    for each in range(16):
+        assert direct.request(ask(), request_id=f"c{each}") == ("pass", "finish")
+    assert direct.request(ask(), request_id="c16") == ("deny", "calls_in_flight")
+    assert direct.hooks.in_flight(KEY) == 16
+    assert direct.request(ask(), request_id="o", run_key="q:T-007-1") != ("deny", "calls_in_flight")  # another run
+    assert direct.reply(STOPPED, request_id="c3") == ("pass", "finish")
+    assert direct.request(ask(), request_id="c17") == ("pass", "finish")       # one ended, one more may start
+
+
+def _filled(direct) -> None:
+    for each in range(service.IN_FLIGHT - 1):
+        assert direct.request(ask(), request_id=f"f{each}") == ("pass", "finish")
+
+
+def _close_after_output(call) -> None:
+    for result in call:
+        if result.WhichOneof("result") in ("output_chunk", "preflight_result"):
+            break
+    call.close()
+
+
+@pytest.mark.parametrize("ending", [
+    "refused_on_body", "refused_at_end", "request_cancelled", "request_fault",
+    "reply_done", "reply_not_countable", "reply_cancelled", "reply_fault", "reply_error_status"])
+def test_every_way_a_call_ends_gives_its_slot_back(direct, monkeypatch, ending):
+    """The count of calls in flight cannot leak upwards: each way a call can end takes it off."""
+    _filled(direct)
+    if ending == "refused_on_body":
+        assert direct.request(ask(tools=[FETCH]), request_id="x") == ("deny", "server_tool_refused")
+    elif ending == "refused_at_end":
+        assert direct.request(ask(), request_id="x", between=lambda meter: meter.now.__setitem__(0, meter.now[0] + 3600)) \
+            == ("deny", "heartbeat_stale")
+        direct.books.beat(SANDBOX, KEY)
+    elif ending == "request_cancelled":
+        _close_after_output(direct.requesting(ask(), request_id="x"))
+    elif ending == "request_fault":
+        monkeypatch.setattr(rules, "read_body", surprise)
+        assert direct.request(ask(), request_id="x") == ("deny", "meter_fault")
+        monkeypatch.undo()
+    else:
+        assert direct.request(ask(), request_id="x") == ("pass", "finish")
+        assert direct.hooks.in_flight(KEY) == service.IN_FLIGHT
+        if ending == "reply_done":
+            assert direct.reply(STOPPED, request_id="x") == ("pass", "finish")
+        elif ending == "reply_not_countable":
+            assert direct.reply(STREAM + b"data: {cut\n\n", request_id="x") == ("deny", "reply_not_countable")
+        elif ending == "reply_cancelled":
+            _close_after_output(direct.replying(STOPPED, request_id="x", end=False))
+        elif ending == "reply_fault":
+            monkeypatch.setattr(rules.Usage, "feed", surprise)
+            assert direct.reply(STOPPED, request_id="x") == ("deny", "meter_fault")
+            monkeypatch.undo()
+        else:
+            direct.reply(b"<html>bad gateway</html>", request_id="x", status=502, content_type="text/html")
+    assert direct.hooks.in_flight(KEY) == service.IN_FLIGHT - 1
+
+
+def test_a_slot_whose_reply_never_comes_is_given_back_in_time(direct):
+    """A call let through whose reply the meter never sees (the upstream failed, say) cannot shut its run out
+    for ever: a call not yet answered lets go after AWAIT_S, and any call after HELD_S."""
+    for each in range(service.IN_FLIGHT):
+        direct.request(ask(), request_id=f"c{each}")
+    assert direct.request(ask(), request_id="late") == ("deny", "calls_in_flight")
+    direct.ticks[0] += service.AWAIT_S + 1
+    assert direct.request(ask(), request_id="late") == ("pass", "finish")
+    assert direct.hooks.in_flight(KEY) == 1
+
+
+def test_a_reply_that_never_ends_lets_go_of_its_slot_after_the_longest_a_call_may_hold_one(direct):
+    for each in range(service.IN_FLIGHT):
+        direct.request(ask(), request_id=f"c{each}")
+    hung = [direct.replying(STREAM, request_id=f"c{each}", end=False) for each in range(service.IN_FLIGHT)]
+    for call in hung:
+        next(call)                                                  # each reply's head has been seen
+    direct.ticks[0] += service.AWAIT_S + 1
+    assert direct.request(ask(), request_id="late") == ("deny", "calls_in_flight")   # replies in progress hold on
+    direct.ticks[0] += service.HELD_S
+    assert direct.request(ask(), request_id="late") == ("pass", "finish")
+    for call in hung:
+        call.close()
+    assert direct.hooks.in_flight(KEY) == 1
+
+
+def test_only_calls_to_the_model_count_as_in_flight(direct):
+    for each in range(service.IN_FLIGHT):
+        direct.request(ask(), request_id=f"c{each}")
+    assert direct.request(method="GET", path="/api/hello", request_id="h") == ("pass", "preflight_result")

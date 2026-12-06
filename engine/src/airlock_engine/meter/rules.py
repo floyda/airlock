@@ -11,6 +11,7 @@ STALE_AFTER_S = 120                      # a sandbox whose engine has not been h
 ALLOWED_TOOL_TYPES = (None, "custom")    # a tool the caller runs itself; anything else runs on the API's side
 SEARCH_TYPE = "web_search_"              # web search, the one server-side tool, for a lane that has it on
 MAX_BODY = 32 * 1024 * 1024              # the most of a request body that is held to be checked
+TOKENS_PER_S = 400                       # a ceiling on how fast a model writes, thinking included, for a cut stream
 
 
 def _finite(number: float) -> bool:
@@ -82,28 +83,46 @@ def _allowed(tool: object, search: bool) -> bool:
     return kind in ALLOWED_TOOL_TYPES or (search and isinstance(kind, str) and kind.startswith(SEARCH_TYPE))
 
 
-def body_refusal(body: bytes, *, search: bool = False) -> str | None:
-    """Why a /v1/messages request body is refused, or None. A worker's own Claude Code sends plain tools and a
-    model the price table knows, and, on a lane with search on, web search; any other server-side tool, or a
-    remote MCP server, is a way out of the sandbox."""
+def read_body(body: bytes, *, search: bool = False) -> tuple[str | None, dict]:
+    """Why a /v1/messages request body is refused, or None; and the body, read, when it could be. A worker's own
+    Claude Code sends plain tools and a model the price table knows, and, on a lane with search on, web search;
+    any other server-side tool, or a remote MCP server, is a way out of the sandbox."""
     if len(body) > MAX_BODY:
-        return "body_too_large"
+        return "body_too_large", {}
     try:
         asked = json.loads(body, object_pairs_hook=_no_repeats, parse_constant=_no_constant)
     except (ValueError, RecursionError):
-        return "body_unreadable"
+        return "body_unreadable", {}
     if not isinstance(asked, dict):
-        return "body_unreadable"
+        return "body_unreadable", {}
     tools, servers = asked.get("tools", []), asked.get("mcp_servers", [])
     if not isinstance(tools, list) or not isinstance(servers, list):
-        return "body_unreadable"
+        return "body_unreadable", asked
     if servers:
-        return "mcp_server_refused"
+        return "mcp_server_refused", asked
     if not all(_allowed(tool, search) for tool in tools):
-        return "server_tool_refused"
+        return "server_tool_refused", asked
     if prices.find(asked.get("model")) is None:
-        return "model_unpriced"
-    return None
+        return "model_unpriced", asked
+    return None, asked
+
+
+def body_refusal(body: bytes, *, search: bool = False) -> str | None:
+    return read_body(body, search=search)[0]
+
+
+def max_tokens(asked: dict) -> int | None:
+    """The most output a request asked for, or None when it named no whole number from 0 up."""
+    most = asked.get("max_tokens")
+    return most if isinstance(most, int) and not isinstance(most, bool) and most >= 0 else None
+
+
+def cut_output(most: int | None, seconds: float) -> int:
+    """The output a stream that ended without its message_stop is taken to have had at least: what the model
+    could have written in the time it ran, at TOKENS_PER_S, and no more than the request's max_tokens. Thinking is
+    billed and need show no bytes, so neither the stream's own counts nor its text can be relied on here."""
+    written = math.ceil(max(seconds, 0.0) * TOKENS_PER_S)
+    return written if most is None else min(most, written)
 
 
 def _delta_text(event: dict) -> int:
@@ -120,7 +139,8 @@ class Usage:
     lowers an earlier one. A reply that cannot be read as what it says it is (one JSON object, or events whose
     data are JSON objects, at least one of them), or has a count that is there and unreadable, is not countable.
     A stream that started and never stopped was cut off: it stays countable, `cut` says so, and its output is
-    taken as at least one token for every BYTES_PER_TOKEN bytes of the text it carried."""
+    taken as at least one token for every BYTES_PER_TOKEN bytes of the text it carried, and at least `floor`, which
+    the service sets from how long a stream ran when it ended without its message_stop."""
 
     def __init__(self, event_stream: bool) -> None:
         self._stream = event_stream
@@ -134,6 +154,8 @@ class Usage:
         self._events = 0
         self._started = self._stopped = False
         self._text = 0
+        self.floor = 0          # output tokens it is booked at the least, whatever it reported
+        self.input_floor = 0    # and input tokens, for a stream cut before its message_start could be read
 
     def _more(self, name: str, value: object) -> None:
         """A count that is absent (null) is skipped; one that is not a whole number from 0 up spoils the reply."""
@@ -202,6 +224,15 @@ class Usage:
         if len(self._buffer) > MAX_BODY:   # a line that never ends is not held without limit
             self._buffer, self.countable = b"", False
 
+    @property
+    def started(self) -> bool:
+        return self._started
+
+    @property
+    def unfinished(self) -> bool:
+        """A stream that ended without its message_stop, whether it had started or not."""
+        return self._stream and not self._stopped
+
     def end(self) -> None:
         if self._stream:
             if self._buffer.startswith(b"data:"):
@@ -219,6 +250,8 @@ class Usage:
         tokens = dict(self._tokens)
         if self.cut:
             tokens["output"] = max(tokens["output"], -(-self._text // prices.BYTES_PER_TOKEN))
+        tokens["output"] = max(tokens["output"], self.floor)
+        tokens["input"] = max(tokens["input"], self.input_floor)
         if not any(tokens.values()) and not self.searches:
             return 0.0
         try:
