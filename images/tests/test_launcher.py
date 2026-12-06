@@ -47,6 +47,10 @@ class FakeSandboxes:
             self.alive.discard(name)
             self.log.append(("delete", prefix))
 
+    def delete(self, name):
+        self.log.append(("kill", name))
+        self.alive.discard(name)
+
     def exec(self, name, argv, *, timeout=600):
         if self.raise_on_exec:
             raise SandboxError("lost contact")
@@ -84,7 +88,7 @@ class FakeSandboxes:
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeSandboxes()
-    for name in ("sandbox", "exec", "stream", "state_note", "provider"):
+    for name in ("sandbox", "exec", "stream", "state_note", "provider", "delete"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
     for name in ("push_dir", "pull_dir"):
         monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))
@@ -241,7 +245,7 @@ def test_a_worker_gets_the_repo_and_spec_and_only_the_repo_comes_back(fake, tmp_
     assert fake.log[1] == ("create", "airlock-worker", "worker.yaml", [], ["airlock-model"])
     assert [e[1] for e in fake.log if e[0] == "push"] == ["/sandbox/repo", "/sandbox/spec"]
     assert [e[1] for e in fake.log if e[0] == "pull"] == ["/sandbox/repo"]
-    run = next(e[1] for e in fake.log if e[0] == "exec")
+    run = next(e[1] for e in fake.log if e[0] == "exec" and "nohup" not in e[1])   # leave out the supervisor's start
     assert "cd /sandbox/repo" in run and run.endswith("agent --go")
     assert fake.log[-1] == ("delete", "airlock-worker")
 

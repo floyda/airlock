@@ -18,10 +18,20 @@ GIT = "/sandbox/repo/.git"
 IS_FOLDER = '[ -d "$1" ] && [ ! -L "$1" ] && echo folder || echo other'
 # Claude Code needs a home folder it can write; the image's own is read-only.
 RUN = f'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && echo $$ > {PID_FILE} && exec "$@"'
-# A sandbox refuses a signal to a process group, so the command's tree is ended one process at a time.
-STOP = (f'p=$(cat {PID_FILE} 2>/dev/null) || exit 0; '
-        'tree() { kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1"); do tree "$c"; done; '
-        f'kill -KILL "$1" 2>/dev/null; }}; tree "$p"; rm -f {PID_FILE}; exit 0')
+BEAT = "/tmp/airlock-beat"      # touched by the engine while it is alive and watching
+STALE = "/tmp/airlock-stale"    # left by the supervisor when it ended the worker for want of a heartbeat
+STALE_AFTER_S = 120
+# A sandbox refuses a signal to a process group, so a command's tree is ended one process at a time.
+TREE = ('tree() { kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1"); do tree "$c"; done; '
+        'kill -KILL "$1" 2>/dev/null; }')
+STOP = f'p=$(cat {PID_FILE} 2>/dev/null) || exit 0; {TREE}; tree "$p"; rm -f {PID_FILE}; exit 0'
+# The supervisor. $1 is the heartbeat file and $2 the seconds it may go untouched. It ends the running command's
+# tree and every Claude Code process, and goes on doing so until a heartbeat comes. It runs as the worker's own
+# user, so a worker that means harm can kill it: it guards against a dead or sleeping engine, not a hostile worker.
+WATCH = (f'{TREE}; while :; do sleep 5; now=$(date +%s); beat=$(stat -c %Y "$1" 2>/dev/null || echo 0); '
+         f'[ $((now - beat)) -le "$2" ] && continue; : > {STALE}; '
+         f'p=$(cat {PID_FILE} 2>/dev/null) && tree "$p"; pkill -KILL -x claude; pkill -KILL -x claude.exe; done')
+SUPERVISE = 'touch "$1" && (nohup sh -c "$3" sh "$1" "$2" >/dev/null 2>&1 &)'
 
 
 @dataclass(frozen=True)
@@ -141,6 +151,26 @@ class WorkerSession:
         """Why the sandbox is not Ready, or "" when it is Ready or cannot be asked."""
         return openshell.state_note(self.name)
 
+    def beat(self) -> None:
+        """Tell the supervisor in the sandbox that the engine is still here."""
+        try:
+            proc = openshell.exec(self.name, ["touch", BEAT], timeout=20)
+        except SandboxError as exc:
+            raise guard.without(exc, self._secret) from None
+        if proc.returncode != 0:
+            raise SandboxError(f"the heartbeat could not be written in sandbox {self.name}")
+
+    def stale(self) -> bool:
+        """Whether the supervisor ended the worker because no heartbeat came. False when it cannot be asked."""
+        try:
+            return openshell.exec(self.name, ["test", "-e", STALE], timeout=20).returncode == 0
+        except SandboxError:
+            return False
+
+    def kill(self) -> None:
+        """Delete the sandbox now, with whatever is running in it. Never raises; close() afterwards is harmless."""
+        openshell.delete(self.name)
+
     def close(self) -> None:
         try:
             self._stack.close()
@@ -149,8 +179,9 @@ class WorkerSession:
 
 
 def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None, image: str = paths.IMAGE,
-                on_start: Callable[[str], None] | None = None) -> WorkerSession:
-    """Start a worker sandbox holding one repo and its spec. The caller must close it."""
+                on_start: Callable[[str], None] | None = None, stale_after: int = STALE_AFTER_S) -> WorkerSession:
+    """Start a worker sandbox holding one repo and its spec. The caller must close it, and must call beat()
+    at least every stale_after seconds while a command runs, or the supervisor in the sandbox ends the command."""
     secret = credential.secret if credential is not None else ""
     providers: list[str] = []
     if credential is not None:
@@ -164,6 +195,9 @@ def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None,
         name = stack.enter_context(openshell.sandbox("airlock-worker", image=image,
                                                      policy=paths.POLICIES / "worker.yaml", providers=providers,
                                                      on_name=on_start))
+        started = openshell.exec(name, ["sh", "-c", SUPERVISE, "sh", BEAT, str(stale_after), WATCH], timeout=60)
+        if started.returncode != 0:
+            raise SandboxError(f"the supervisor could not be started in sandbox {name}")
         transfer.push_dir(name, repo, "/sandbox/repo")
         transfer.push_dir(name, spec, "/sandbox/spec")
     except BaseException as exc:

@@ -45,3 +45,55 @@ def test_a_command_past_its_limit_leaves_nothing_running_and_the_sandbox_usable(
     assert ran.timed_out is True
     assert left.stdout == b""
     assert after.exit_code == 0 and after.stdout == b"still here\n"
+
+
+def test_a_worker_whose_heartbeat_stops_is_ended_inside_the_sandbox(project):
+    import time
+    repo, spec = project
+    with session.open_worker(repo=repo, spec=spec, stale_after=15) as sb:
+        started = time.monotonic()
+        ran = sb.run(["sh", "-c", "sleep 300 & sleep 301"], timeout=120)     # no beat is ever sent
+        took = time.monotonic() - started
+        left = openshell.exec(sb.name, ["pgrep", "-f", "sleep 30"])
+        assert sb.stale() is True and sb.state() == ""                       # the worker is gone; the sandbox is not
+    assert ran.timed_out is False and ran.exit_code not in (0, None) and took < 60
+    assert left.stdout.strip() == b""
+
+
+def test_a_worker_whose_heartbeat_keeps_coming_is_left_alone(project):
+    import threading
+    repo, spec = project
+    with session.open_worker(repo=repo, spec=spec, stale_after=15) as sb:
+        done = threading.Event()
+
+        def keep_beating():
+            while not done.wait(5):
+                sb.beat()
+
+        beater = threading.Thread(target=keep_beating, daemon=True)
+        beater.start()
+        try:
+            ran = sb.run(["sh", "-c", "sleep 40; echo finished"], timeout=120)
+        finally:
+            done.set()
+            beater.join(30)
+        assert sb.stale() is False
+    assert ran.exit_code == 0 and ran.stdout == b"finished\n"
+
+
+def test_kill_takes_the_sandbox_away_under_a_running_command(project):
+    import threading, time
+    repo, spec = project
+    sb = session.open_worker(repo=repo, spec=spec)
+    try:
+        threading.Timer(5, sb.kill).start()
+        started = time.monotonic()
+        try:
+            ran = sb.run(["sleep", "300"], timeout=120)
+            ended = ran.exit_code
+        except session.SandboxError:
+            ended = "lost"
+        assert time.monotonic() - started < 60 and ended != 0
+        assert sb.name not in openshell.names()
+    finally:
+        sb.close()

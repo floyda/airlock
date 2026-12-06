@@ -165,6 +165,9 @@ Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current di
 - `pull_repo(dest)` copies the repo out and scans it. It returns `None`, or the reason the repo was withheld.
 - `pull_git(dest)` copies out only the repo's git data, `/sandbox/repo/.git`, into `dest/.git`, and scans it the same way. The working tree, and any link in it to a path outside the repo (a virtualenv's, say), stays behind. A `.git` that is not a real folder brings nothing back: `dest` is left empty. The engine takes a worker's commit this way.
 - `state()` returns why the sandbox is not Ready, or `""`.
+- `beat()` touches a heartbeat file in the sandbox. A supervisor started with the sandbox ends the running command, and any Claude Code process, when that file has not been touched for `stale_after` seconds (120 by default), and leaves a marker that `stale()` reports. The supervisor runs as the worker's own user, so it guards against a dead or sleeping engine and not against a worker that means harm.
+- `stale()` says whether the supervisor ended a command for want of a heartbeat.
+- `kill()` deletes the sandbox at once, with whatever is running in it.
 - `on_start` is called with the sandbox's name before the sandbox is created, so a caller can record it while there is nothing to lose. A name whose sandbox never came up is harmless to delete.
 - Errors a session raises are redacted for the credential too, as its output is.
 

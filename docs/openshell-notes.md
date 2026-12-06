@@ -102,3 +102,7 @@ What happens to a command already running when the main process dies (checked on
 ## A second provider, for an API key
 
 `images/providers/airlock-model-key.json` holds a Console API key in the same way the first holds the subscription token. The key travels in the `x-api-key` header, so the profile's credential has `auth_style: header` and `header_name: x-api-key`; Claude Code reads the placeholder from `ANTHROPIC_API_KEY`. The profile passes `openshell profile lint`. A real run passed through it on 5 December 2026: the toy ticket on the `toy-key` lane, 6 turns, 6 of 6 criteria met, $0.07, a pull request opened. The report showed the cache written with a five-minute life; the same ticket on the subscription the same day wrote it with a one-hour life ($0.09).
+
+## A process left running by `sandbox exec`
+
+A process started in the background by one `sandbox exec` (`nohup sh -c … &`) goes on running after that exec returns, until the sandbox is deleted. The worker session relies on this for its supervisor (checked on 6 December 2026 by `images/tests/test_sandbox_session.py`). Deleting a sandbox ends a `sandbox exec` that is still running in it: the local `openshell` command returns within seconds (the third sandbox test, `kill` under a running `sleep 300`, finished well inside its 60-second bound).

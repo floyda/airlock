@@ -46,8 +46,9 @@ def test_several_commands_run_in_the_same_sandbox(fake, tmp_path):
     sb = open_worker(tmp_path)
     first = sb.run(["agent", "one"])
     second = sb.run(["agent", "two"])
-    execs = [e[1] for e in fake.log if e[0] == "exec"]
+    execs = [e[1] for e in fake.log if e[0] == "exec" and "nohup" not in e[1]]   # leave out the supervisor's start
     assert len(execs) == 2 and execs[0].endswith("sh agent one") and execs[1].endswith("sh agent two")
+    assert len([e for e in fake.log if e[0] == "exec" and "nohup" in e[1]]) == 1
     assert "/tmp/airlock-run.pid" in execs[0] and "cd /sandbox/repo" in execs[0]
     assert first == session.Ran(0, b"out", b"err") and second.exit_code == 0
     assert len([e for e in fake.log if e[0] == "create"]) == 1
@@ -248,3 +249,39 @@ def test_a_repo_whose_git_is_not_a_real_folder_comes_back_with_none(here, tmp_pa
     sb = session.WorkerSession("sb", ExitStack(), "")
     assert sb.pull_git(tmp_path / "got") is None
     assert list((tmp_path / "got").iterdir()) == []
+
+
+def test_opening_starts_a_supervisor_with_the_heartbeat_limit(fake, tmp_path):
+    sb = open_worker(tmp_path, stale_after=45)
+    started = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "nohup" in text]
+    assert len(started) == 1 and session.BEAT in started[0] and " 45 " in started[0] and session.STALE in started[0]
+    sb.close()
+
+
+def test_a_beat_touches_the_heartbeat_file_and_a_lost_sandbox_is_an_error(fake, tmp_path):
+    sb = open_worker(tmp_path)
+    sb.beat()
+    assert ("exec", f"touch {session.BEAT}") in fake.log
+    fake.raise_on_exec = True
+    with pytest.raises(SandboxError):
+        sb.beat()
+    fake.raise_on_exec = False
+    fake.codes["touch"] = 1
+    with pytest.raises(SandboxError):
+        sb.beat()
+
+
+def test_stale_is_what_the_supervisor_left_and_false_when_it_cannot_be_asked(fake, tmp_path):
+    sb = open_worker(tmp_path)
+    assert sb.stale() is True                      # `test -e` exits 0: the marker is there
+    fake.codes["test -e"] = 1
+    assert sb.stale() is False
+    fake.raise_on_exec = True
+    assert sb.stale() is False
+
+
+def test_kill_deletes_the_sandbox_now_and_closing_afterwards_is_harmless(fake, tmp_path):
+    sb = open_worker(tmp_path)
+    sb.kill()
+    assert ("kill", sb.name) in fake.log and sb.name not in fake.alive
+    sb.close()
