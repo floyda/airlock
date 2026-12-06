@@ -25,6 +25,7 @@ class Box:
         self.said: list[str] = []
         self.leftovers: dict[int, str] = {}        # pid -> folder, of test meters left by an earlier session
         self.pid_files: list[Path] = []
+        self.live: list[str] = []                  # airlock sandboxes a live process owns: a run going on now
         (tmp_path / "agents").mkdir()
         config = tmp_path / "gateway.toml"
         config.write_text("[openshell]\n\n" + install.BLOCK)
@@ -76,7 +77,7 @@ class Box:
             ports_free=lambda: self.serving is None, gateway=lambda: self.gateway_up, stop_pid=self.stop_pid,
             launch=self.launch, set_clock=lambda offset: self.log.append(f"clock {offset}"),
             hook=lambda restore: self.log.append("hooked"), say=self.said.append, temp=self.temp, wait_s=3,
-            sleep=lambda seconds: None)
+            sleep=lambda seconds: None, live=lambda: self.live)
 
 
 class Own:
@@ -117,6 +118,36 @@ def test_the_way_back_is_registered_and_said_before_the_installed_meter_is_stopp
     (said,) = box.said
     assert said.index("pkill -f airlock-test-meter") < said.index("launchctl bootstrap") < said.index(
         "launchctl kickstart -k") < said.index("openshell status") < said.index("docs/meter.md")
+
+
+def test_a_session_does_not_begin_while_a_run_owns_a_sandbox_and_leaves_the_installed_meter_alone(box):
+    box.live = ["airlock-worker-1a2b", "airlock-build-3c4d"]
+    swap = meter_swap.Swap(box.world())
+    with pytest.raises(meter_swap.SwapError) as caught:
+        swap.begin()
+    assert "airlock-worker-1a2b, airlock-build-3c4d" in str(caught.value) and "a run is going on" in str(caught.value)
+    swap.restore()                                  # as the fixture's teardown does
+    assert box.log == [] and box.serving == "installed" and box.said == []
+
+
+def test_a_session_does_not_begin_when_the_sandboxes_cannot_be_listed(box):
+    def unlisted() -> list[str]:
+        raise OSError("openshell not found")
+
+    world = box.world()
+    world.live = unlisted
+    swap = meter_swap.Swap(world)
+    with pytest.raises(meter_swap.SwapError, match="could not be listed"):
+        swap.begin()
+    swap.restore()
+    assert box.log == [] and box.serving == "installed"
+
+
+def test_the_live_owner_check_counts_only_airlock_sandboxes_a_live_process_owns(monkeypatch):
+    from airlock_sandbox import openshell, owners
+    monkeypatch.setattr(openshell, "names", lambda: {"airlock-worker-1", "airlock-build-2", "someone-else", "airlock-old"})
+    monkeypatch.setattr(owners, "is_owned", lambda name: name in ("airlock-worker-1", "airlock-build-2", "someone-else"))
+    assert meter_swap.live_sandboxes() == ["airlock-build-2", "airlock-worker-1"]
 
 
 def test_a_start_that_fails_after_the_stop_is_still_put_back_by_the_restore_registered_first(box):

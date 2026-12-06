@@ -20,6 +20,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from airlock_sandbox import openshell, owners
+
 from airlock_engine.meter import client, install, store
 
 MARK = "airlock-test-meter"     # on a test meter's command line, so that one left behind can be found
@@ -79,6 +81,11 @@ def _gateway() -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return ran.returncode == 0 and re.search(rb"Status:\s*(\x1b\[[0-9;]*m)*Connected", ran.stdout) is not None
+
+
+def live_sandboxes() -> list[str]:
+    """The airlock sandboxes on this machine that a live process owns: a run going on now, whatever its lane."""
+    return sorted(name for name in openshell.names() if name.startswith(owners.PREFIX) and owners.is_owned(name))
 
 
 def _alive(pid: int) -> bool:
@@ -169,6 +176,7 @@ class World:
     set_clock: Callable[[float], None] = client.set_clock
     hook: Callable[[Callable[[], None]], None] = _hook
     say: Callable[[str], None] = _say
+    live: Callable[[], list[str]] = live_sandboxes
     temp: Path = field(default_factory=lambda: Path(tempfile.gettempdir()))
     wait_s: float = 60.0
     sleep: Callable[[float], None] = time.sleep
@@ -217,8 +225,23 @@ class Swap:
                 f"installed meter.\nWhat is wrong: {'; '.join(problems)}\nDo this, in order:\n{self.commands()}\n{rule}")
 
     def begin(self) -> None:
-        """Register the way back and say it, clear a test meter left by an earlier session off the ports, and
-        only then stop the installed meter."""
+        """Refuse while a run is going on; then register the way back and say it, clear a test meter left by an
+        earlier session off the ports, and only then stop the installed meter.
+
+        A run going on now would be metered by the test meter: empty books, no daily limit, a clock anyone can
+        move, and spend that never reaches the real books. Nothing has been changed when this refuses, so the
+        restore has nothing to put back and does nothing."""
+        try:
+            live = self.w.live()
+        except Exception as exc:
+            self._restored = True
+            raise SwapError(f"the sandboxes could not be listed ({type(exc).__name__}), so a run going on now "
+                            "cannot be ruled out; nothing was stopped") from None
+        if live:
+            self._restored = True
+            raise SwapError(f"a run is going on: a live process owns {', '.join(live)}. The meter tests would stop "
+                            "the installed meter under it; let it end (or stop it) and start the session again. "
+                            "Nothing was stopped")
         self.w.hook(self.restore)
         self.w.say(f"The meter tests stop the installed meter while they run. If this session dies before it "
                    f"ends, put the machine back:\n{self.commands()}")
