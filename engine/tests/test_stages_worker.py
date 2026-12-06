@@ -389,7 +389,7 @@ def spends(dollars_a_line: float, lines: int):
 
 def test_a_worker_that_reaches_the_tickets_budget_is_stopped_and_the_fault_says_what_ended_it(ctx, box):
     ctx.spent = 1.50                                           # the ticket had spent this before the stage
-    box.rounds.append(spends(0.20, lines=10))
+    box.rounds.append(spends(0.20, lines=5))                   # $1.00 in the stage: under the budget on its own
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert (caught.value.kind, caught.value.ended_by) == ("over_budget", "budget")

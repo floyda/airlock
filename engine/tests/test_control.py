@@ -563,7 +563,7 @@ def test_a_worker_cut_short_records_what_it_spent_before_its_fault_and_is_run_ag
     assert summarise(events(project)).cost_usd == pytest.approx(cut[2] + 0.10)
 
 
-def test_what_a_cut_short_stage_spent_counts_against_the_ticket(project, box):
+def test_a_stage_whose_first_line_reaches_the_tickets_budget_fails_the_ticket_without_a_fresh_worker(project, box):
     # The watchdog sees the spend as the line arrives, so the ticket fails in the stage, not before the next one.
     (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", "ticket_usd: 0.05"))
     box.rounds.append(cut_short())

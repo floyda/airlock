@@ -95,3 +95,13 @@ def test_a_stop_that_fails_is_still_a_trip_and_leaving_the_block_never_hangs():
         time.sleep(0.2)
     slow.set()
     assert dog.tripped == "budget" and time.monotonic() - started < 10
+
+
+def test_nothing_trips_once_the_block_is_left():
+    world = World()
+    with world.dog(limit=1.0, tick=60) as dog:
+        pass
+    world.spent, world.alive = 5.0, False
+    dog.spending()
+    dog._tick()                                    # a tick still in flight when the block was left
+    assert dog.tripped is None and world.stops == 0
