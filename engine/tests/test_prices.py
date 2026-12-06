@@ -1,0 +1,53 @@
+import pytest
+
+from airlock_engine import prices
+
+
+def test_a_call_is_priced_from_its_token_counts():
+    cost = prices.cost("claude-sonnet-5-5", input=1_000_000, output=1_000_000, cache_read=1_000_000,
+                       cache_write=3_000_000, cache_write_1h=1_000_000)
+    # 2.00 in, 10.00 out, 0.10 read, two million written for five minutes at 2.50, one million for an hour at 4.00
+    assert cost == pytest.approx(2.00 + 10.00 + 0.10 + 5.00 + 4.00)
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5[1m]", "claude-sonnet-5-5-20261001", "claude-sonnet-5-5@20261001"])
+def test_a_suffixed_id_is_priced_as_its_base_model(model):
+    assert prices.find(model) == prices.find("claude-sonnet-5-5")
+
+
+def test_an_id_that_only_starts_like_a_known_one_is_not_that_model():
+    assert prices.find("claude-sonnet-5-55") is None and prices.find("claude-sonnet") is None
+
+
+@pytest.mark.parametrize("model", ["scripted", None, "", 7])
+def test_a_model_with_no_row_is_priced_at_the_dearest_rate_and_never_free(model):
+    assert prices.find(model) is None
+    assert prices.cost(model, output=1_000_000) == prices.DEAREST.output > 0
+
+
+def test_every_row_has_five_positive_prices():
+    assert set(prices.TABLE) >= {"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1"}
+    for row in prices.TABLE.values():
+        assert min(row.input, row.output, row.cache_read, row.cache_write, row.cache_write_1h) > 0
+
+
+def test_spend_adds_up_calls_and_what_was_printed():
+    spend = prices.Spend()
+    spend.call({"model": "claude-sonnet-5-5", "input": 1000, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0})
+    spend.printed("claude-sonnet-5-5", 3000)        # 3 bytes a token: about 1000 tokens of output
+    assert spend.usd == pytest.approx(1000 * 2.00 / 1e6 + 1001 * 10.00 / 1e6)
+
+
+@pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-fable-5-1", "scripted"])
+def test_a_web_search_costs_a_cent_whatever_the_model(model):
+    assert prices.SEARCH_USD == 0.01
+    assert prices.cost(model, searches=3) == pytest.approx(0.03)
+
+
+def test_spend_counts_reported_searches_at_a_cent_and_a_search_call_at_its_most():
+    spend = prices.Spend()
+    spend.call({"model": "claude-sonnet-5-5", "input": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 0,
+                "searches": 2})
+    assert (spend.searches, spend.usd) == (2, pytest.approx(0.02))
+    spend.search_call()                              # Claude Code's own WebSearch tool: its searches are not reported
+    assert spend.searches == 3 and spend.usd == pytest.approx(0.02 + prices.SEARCHES_A_CALL * 0.01)

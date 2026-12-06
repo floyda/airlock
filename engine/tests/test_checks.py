@@ -54,3 +54,13 @@ def test_one_ticket_that_is_not_utf8_does_not_stop_the_others(project):
 def test_two_tickets_with_one_id_are_a_problem(project):
     (project / "tickets" / "T-002.md").write_text(TICKET)
     assert checks.problems(project / "lanes.yaml") == ["T-002.md: id T-001 is also used by T-001.md"]
+
+
+def test_a_model_with_no_price_is_a_problem_on_a_lane_that_can_reach_a_model(project, tmp_path):
+    assert checks.problems(project / "lanes.yaml") == []          # no credential: the model's name is not checked
+    secret = tmp_path / "token"
+    secret.write_text("tok")
+    (project / "lanes.yaml").write_text(LANES.replace(
+        "    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:"))
+    assert checks.problems(project / "lanes.yaml") == [
+        "lane toy: model test-model has no price; add it to airlock_engine/prices.json"]

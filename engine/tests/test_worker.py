@@ -53,9 +53,9 @@ def test_a_model_call_printed_as_several_lines_is_counted_once(tmp_path):
     assert reader.calls == 2 and reader.tool_calls == 3 and reader.session_id == SID
     assert calls == [
         {"session": SID, "message": "msg_1", "model": "claude-sonnet-5-5", "input": 2, "cache_read": 11382,
-         "cache_write": 5682, "cache_write_1h": 5682},
+         "cache_write": 5682, "cache_write_1h": 5682, "searches": 0},
         {"session": SID, "message": "msg_2", "model": "claude-sonnet-5-5", "input": 2, "cache_read": 17064,
-         "cache_write": 297, "cache_write_1h": 297},
+         "cache_write": 297, "cache_write_1h": 297, "searches": 0},
     ]
     assert reader.result["num_turns"] == 6 and reader.result["total_cost_usd"] == 0.0369
 
@@ -97,3 +97,31 @@ def test_a_rejected_login_and_a_usage_limit_are_told_from_fields_not_text(tmp_pa
 def test_a_line_nested_too_deep_to_parse_is_only_unreadable(tmp_path):
     reader, _ = read(tmp_path, [b"[" * 200_000 + b"\n", INIT, RESULT])
     assert reader.unreadable == 1 and reader.result is not None and reader.session_id == SID
+
+
+def test_every_assistant_line_is_reported_with_its_size(tmp_path):
+    printed: list[tuple] = []
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None, lambda model, size: printed.append((model, size)))
+    first = json.dumps({"type": "assistant", "message": {"id": "m-1", "model": "claude-sonnet-5-5",
+                                                         "content": [{"type": "text", "text": "x" * 50}]}}).encode()
+    second = json.dumps({"type": "assistant", "message": {"id": "m-1", "model": "claude-sonnet-5-5",
+                                                          "content": [{"type": "text", "text": "y"}]}}).encode()
+    for line in (first, second, b'{"type": "system"}', b"not json"):
+        reader.feed(line)
+    reader.close()
+    assert printed == [("claude-sonnet-5-5", len(first)), ("claude-sonnet-5-5", len(second))]
+
+
+def test_a_call_reports_its_searches_and_each_web_search_call_is_heard(tmp_path):
+    calls: list[dict] = []
+    heard: list[str] = []
+    reader = worker.Reader(tmp_path / "t.jsonl", calls.append, None, lambda: heard.append("search"))
+    usage = {"input_tokens": 5, "server_tool_use": {"web_search_requests": 2}}
+    blocks = [{"type": "tool_use", "name": "WebSearch", "input": {"query": "q"}},
+              {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}]
+    reader.feed(json.dumps({"type": "assistant", "message": {"id": "m-1", "model": "claude-sonnet-5-5",
+                                                             "content": blocks, "usage": usage}}).encode())
+    reader.feed(json.dumps({"type": "assistant", "message": {"id": "m-2", "model": "claude-sonnet-5-5", "content": [],
+                                                             "usage": {"server_tool_use": "two"}}}).encode())
+    reader.close()
+    assert [call["searches"] for call in calls] == [2, 0] and heard == ["search"] and reader.tool_calls == 2

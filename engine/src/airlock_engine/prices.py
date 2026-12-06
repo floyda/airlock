@@ -1,0 +1,72 @@
+"""What a model call costs: a small table of prices, and a running total for one worker stage.
+
+Prices are dollars per million tokens. A model with no row is priced at the dearest row: a count that
+runs high stops a worker early, one that runs low lets it overspend."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+BYTES_PER_TOKEN = 3   # deliberately low, so output priced from its size runs high
+SEARCH_USD = 0.01     # one web search, whatever the model: $10 per 1,000. Its results come back as input tokens.
+SEARCHES_A_CALL = 8   # the most one call of Claude Code's WebSearch tool may search (it asks the API for max_uses 8)
+
+
+@dataclass(frozen=True)
+class Price:
+    input: float
+    output: float
+    cache_read: float
+    cache_write: float       # written with a five-minute life
+    cache_write_1h: float    # written with a one-hour life
+
+
+TABLE: dict[str, Price] = {name: Price(**row) for name, row in
+                           json.loads((Path(__file__).parent / "prices.json").read_text()).items()}
+DEAREST = max(TABLE.values(), key=lambda row: row.output)
+
+
+def find(model: object) -> Price | None:
+    """The row for a model id. An id may carry a suffix: a date, or a setting in brackets."""
+    if not isinstance(model, str):
+        return None
+    for name, row in TABLE.items():
+        rest = model[len(name):] if model.startswith(name) else None
+        if rest == "" or (rest and (rest[0] == "[" or (rest[0] in "-@" and rest[1:].isdigit()))):
+            return row
+    return None
+
+
+def cost(model: object, *, input: int = 0, output: int = 0, cache_read: int = 0, cache_write: int = 0,
+         cache_write_1h: int = 0, searches: int = 0) -> float:
+    """Dollars for one call. cache_write is every token written; cache_write_1h is how many of those got an hour."""
+    row = find(model) or DEAREST
+    short = max(cache_write - cache_write_1h, 0)
+    return ((input * row.input + output * row.output + cache_read * row.cache_read + short * row.cache_write
+             + cache_write_1h * row.cache_write_1h) / 1_000_000 + searches * SEARCH_USD)
+
+
+class Spend:
+    """A worker stage's cost so far, from what its stream reports. Read by the watchdog while the worker runs."""
+
+    def __init__(self) -> None:
+        self.usd = 0.0
+        self.searches = 0   # web searches: those the stream reports, and one for each WebSearch tool call
+
+    def call(self, call: dict) -> None:
+        """One model call's input side and the searches it reports, as the reader hands them over."""
+        self.searches += call.get("searches", 0)
+        self.usd += cost(call.get("model"), input=call.get("input", 0), cache_read=call.get("cache_read", 0),
+                         cache_write=call.get("cache_write", 0), cache_write_1h=call.get("cache_write_1h", 0),
+                         searches=call.get("searches", 0))
+
+    def printed(self, model: object, size: int) -> None:
+        """Output, priced from the size of the line it arrived in: the stream's own output count is an early one."""
+        self.usd += cost(model, output=size // BYTES_PER_TOKEN + 1)
+
+    def search_call(self) -> None:
+        """One call of Claude Code's WebSearch tool. It searches in a model call of its own, whose usage the stream
+        does not print, so it is priced at the most that call may search, and counted as one search."""
+        self.searches += 1
+        self.usd += SEARCHES_A_CALL * SEARCH_USD
