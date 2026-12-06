@@ -72,6 +72,18 @@ class Budgets(_Strict):
     iterations: int = Field(ge=1)
     ticket_usd: float = Field(gt=0)
     stage_minutes: int = Field(ge=1)
+    cap: Literal["engine", "meter"] = "engine"   # who holds the hard cap: the engine's own count, or the meter at the gateway
+    hard_usd: float | None = Field(default=None, gt=0)   # the meter's cap for one ticket; see hard()
+
+    @model_validator(mode="after")
+    def _hard_is_not_below_the_ticket(self) -> Budgets:
+        if self.hard_usd is not None and self.hard_usd < self.ticket_usd:
+            raise ValueError("hard_usd is the wall behind ticket_usd and must not be below it")
+        return self
+
+    def hard(self) -> float:
+        """The meter's cap for one ticket: hard_usd, or one and a half times ticket_usd."""
+        return self.hard_usd if self.hard_usd is not None else round(self.ticket_usd * 1.5, 2)
 
 
 class Lane(_Strict):

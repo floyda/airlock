@@ -51,7 +51,8 @@ def test_a_run_takes_the_next_ticket_to_a_pull_request(project, box):
     assert seen == ["T-001-1"] and len(pull_requests(project)) == 1
     started = events(project)[0]
     assert started.kind == "run_started" and started.body["ticket"] == "T-001" and started.body["resumed"] is False
-    assert started.body["budgets"] == {"iterations": 3, "ticket_usd": 2.0, "stage_minutes": 30}
+    assert started.body["budgets"] == {"iterations": 3, "ticket_usd": 2.0, "stage_minutes": 30, "cap": "engine",
+                                       "hard_usd": None}
     assert started.body["graph_hash"].startswith("sha256:")
 
 
@@ -608,3 +609,74 @@ def test_a_worker_ended_for_want_of_a_heartbeat_is_replaced_and_the_run_goes_on(
     assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "passed"
     assert [each[:2] for each in stage_ends(project)] == [(None, "heartbeat"), ("done", None)]
     assert len(box.opened) == 2
+
+
+def metered_lane(project):
+    (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter}"))
+
+
+def with_meter(box, meter):
+    held = services(box)
+    held.meter = meter
+    return held
+
+
+def test_a_metered_lane_starts_nothing_while_the_daily_limit_is_reached_and_says_the_figures(project, box):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    meter = FakeMeter()
+    meter.today, meter.daily = 41.5, 40.0
+    with pytest.raises(control.CannotStart, match=r"daily limit is reached: \$41.50 of \$40.00 today"):
+        control.start(project / "lanes.yaml", "toy", services=with_meter(box, meter))
+    assert not (project / ".airlock" / "ledger.db").exists() and box.opened == []
+    meter.daily = 60.0                                        # raised: the same command now runs
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=with_meter(box, meter))[1] == "passed"
+
+
+def test_a_metered_lane_starts_nothing_while_the_meter_is_down(project, box):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    meter = FakeMeter()
+    meter.down = True
+    with pytest.raises(control.CannotStart, match="the meter is not answering"):
+        control.start(project / "lanes.yaml", "toy", services=with_meter(box, meter))
+    assert box.opened == []
+
+
+def test_a_run_the_daily_limit_stops_is_stopped_not_failed_and_resumes_once_there_is_room(project, box):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    meter = FakeMeter()
+    said = "API Error: 403 " + json.dumps({"error": "middleware_denied", "reason_code": "daily_cap_exceeded"})
+    refused = lambda repo, command: (  # noqa: E731
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 403, "result": said}).encode() + b"\n"],
+        Ran(1, b"", b""))
+    box.rounds += [refused, commits("thing.py", session="s-2", message="m-2")]
+    box.cards.append(MET)
+    run_id, result, reason = control.start(project / "lanes.yaml", "toy", services=with_meter(box, meter))
+    assert (result, reason.split(":")[0]) == ("stopped", "daily_limit")
+    assert stage_ends(project)[0][:2] == (None, "denied")
+    meter.today, meter.daily = 40.0, 40.0
+    with pytest.raises(control.CannotStart, match="daily limit is reached"):
+        control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter))
+    meter.today = 0.0                                          # the day has turned
+    assert control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter)) == ("passed", "")
+
+
+@pytest.mark.parametrize("code", ["reply_not_countable", "meter_fault"])
+def test_a_run_the_meter_cannot_count_is_stopped_with_the_reason_and_no_fresh_worker_is_tried(project, box, code):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    said = "API Error: 403 " + json.dumps({"error": "middleware_denied", "reason_code": code})
+    refused = lambda repo, command: (  # noqa: E731
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 403, "result": said}).encode() + b"\n"],
+        Ran(1, b"", b""))
+    box.rounds += [refused, commits("thing.py", session="s-2", message="m-2")]
+    run_id, result, reason = control.start(project / "lanes.yaml", "toy", services=with_meter(box, FakeMeter()))
+    assert (result, reason) == ("stopped", f"meter_fault: refused at the gateway: {code}")
+    (fault,) = [event.body for event in events(project, run_id) if event.kind == "fault"]
+    assert (fault["kind"], fault["response"], fault["detail"]) == ("meter_fault", "stop", f"refused at the gateway: {code}")
+    assert stage_ends(project, run_id)[0][:2] == (None, "denied")
+    assert len(box.opened) == 1 and len(box.rounds) == 1        # the second worker was never started

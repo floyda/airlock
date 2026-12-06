@@ -2,11 +2,19 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 LOGIN_ERRORS = {"authentication_failed", "billing_error"}
 LIMIT_ERRORS = {"rate_limit"}
+# A gateway middleware's refusal, by its reason code. One with no entry is a worker that asked for something
+# it may not have, and gets the answer a worker gone wrong gets. The meter refuses a run whose spend it could not
+# count or book until it is restarted, so a fresh worker would meet the same refusal: that run stops.
+DENIALS = {"spend_cap_exceeded": "over_budget", "daily_cap_exceeded": "daily_limit", "heartbeat_stale": "worker_lost",
+           "unknown_sandbox": "worker_lost", "model_unpriced": "misconfigured", "bad_config": "misconfigured",
+           "reply_not_countable": "meter_fault", "meter_fault": "meter_fault"}
+CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")   # what a reason code looks like; anything else is not recorded
 
 
 # Web fetch connects from inside the sandbox, which can reach only the model's host, so it could never work:
@@ -27,6 +35,23 @@ def command(prompt: str, *, program: Sequence[str] = ("claude",), model: str | N
         argv += ["--resume", resume]
     # Last: the flag takes a list, and nothing after it can be taken for part of that list.
     return [*argv, *(NO_FETCH if web_search else NO_WEB)]
+
+
+def _refusal(result: dict | None) -> tuple[str, str] | None:
+    """A gateway middleware's refusal, as (error, reason code), read from the JSON object the gateway sent and
+    Claude Code quotes in its closing line. None when there is no such object: the wording around it is not read.
+    A refusal because the middleware failed carries its code as failure_code."""
+    text = result.get("result") if result else None
+    if not isinstance(text, str) or "{" not in text:
+        return None
+    try:
+        said, _ = json.JSONDecoder().raw_decode(text[text.index("{"):])
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(said, dict) and said.get("error") in ("middleware_denied", "middleware_failed"):
+        code = said.get("reason_code" if said["error"] == "middleware_denied" else "failure_code")
+        return said["error"], code if isinstance(code, str) else ""
+    return None
 
 
 def _number(value: object) -> int:
@@ -51,6 +76,8 @@ class Reader:
         self.tool_calls = 0
         self.unreadable = 0     # lines that were not a JSON object
         self.result: dict | None = None   # the closing line; None when the worker ended without one
+        self.denied = False       # the gateway's middleware refused a call
+        self.reason: str | None = None    # the code it gave, when it did; only a code's form is ever kept
 
     def feed(self, line: bytes) -> None:
         self._file.write(line if line.endswith(b"\n") else line + b"\n")
@@ -106,6 +133,12 @@ class Reader:
     def fault(self) -> str | None:
         """A fault the worker's own output reports, from its fields and never from its wording."""
         status = self.result.get("api_error_status") if self.result else None
+        if status == 403 and (refused := _refusal(self.result)) is not None:
+            # The gateway answers 403 for its middleware too. Its body says which, in members with fixed values.
+            error, code = refused
+            self.denied = True
+            self.reason = code if CODE.fullmatch(code) else "an unreadable reason" if code else "no reason"
+            return "meter_unreachable" if error == "middleware_failed" else DENIALS.get(code, "worker_crashed")
         if self._errors & LOGIN_ERRORS or status in (401, 403):
             return "login_rejected"
         if self._errors & LIMIT_ERRORS or status == 429:

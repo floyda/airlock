@@ -38,7 +38,7 @@ def test_every_fault_kind_has_one_fixed_response():
         "forge_unreachable": ("stop", 0), "login_rejected": ("stop", 0), "usage_limit": ("stop", 0),
         "holdouts_faulty": ("stop", 0), "secret_in_repo": ("stop", 0), "misconfigured": ("stop", 0),
         "budget_spent": ("fail", 0), "over_budget": ("fail", 0), "meter_unreachable": ("stop", 0),
-        "daily_limit": ("stop", 0),
+        "daily_limit": ("stop", 0), "meter_fault": ("stop", 0),
     }
     fault = Fault("usage_limit", "resets at noon")
     assert (fault.kind, fault.detail, str(fault)) == ("usage_limit", "resets at noon", "usage_limit: resets at noon")

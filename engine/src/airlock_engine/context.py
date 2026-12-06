@@ -1,6 +1,7 @@
 """What a stage is given: the run so far, and the outside world it may use."""
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ from .ledger import Ledger
 class Services:
     sandboxes: object   # open_worker(...), validate(...), delete(name), names(); see sandboxes.Real
     forge: Forge
+    meter: object | None = None   # the meter's control client, for a lane with cap: meter; None means meter.client
 
 
 class Context:
@@ -40,6 +42,12 @@ class Context:
         self.spent = 0.0                # dollars the run had spent when the current stage began
         self.stage_cost: Callable[[], float] | None = None   # a worker stage's spend so far, while its worker runs
         self.stage_searches: Callable[[], int] | None = None   # and the web searches it has made
+        self.metered: float | None = None   # what the meter counted for the worker stage that just ran
+
+    @property
+    def run_key(self) -> str:
+        """Names this run to the meter, across projects: the project's run folder, hashed, and the run id."""
+        return hashlib.sha256(str(self.folder.resolve().parent).encode()).hexdigest()[:12] + ":" + self.run_id
 
     def ticket(self) -> tickets.Ticket:
         return tickets.load(self.ticket_path)

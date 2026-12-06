@@ -433,3 +433,13 @@ def test_running_airlock_without_the_meter_never_loads_grpc():
     code = ("import sys\nfrom airlock_engine import cli, control, checks\nimport airlock_engine.meter.client\n"
             "import airlock_engine.meter.store\nassert 'grpc' not in sys.modules, 'grpc was imported'\n")
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stderr == ""
+
+
+def test_a_metered_worker_policy_names_the_meter_and_carries_a_config_it_accepts():
+    import yaml
+    from airlock_sandbox import policies
+    assert policies.METER == service.MIDDLEWARE           # repeated in the sandbox package, which has no engine
+    for search in (True, False):
+        text = policies.worker(meter={"run_key": "0123456789ab:T-001-1", "hard_usd": 3.0, "web_search": search})
+        config = yaml.safe_load(text)["network_middlewares"][service.MIDDLEWARE]["config"]
+        assert rules.config_problem(config) is None and rules.searching(config) is search

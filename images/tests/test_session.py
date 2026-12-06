@@ -311,3 +311,17 @@ def test_a_clone_that_fails_in_the_sandbox_deletes_it(fake, tmp_path):
     with pytest.raises(SandboxError, match="could not be cloned"):
         session.open_worker(bundle=tmp_path / "b", branch="x", identity=("n", "e"), spec=tmp_path / "spec")
     assert fake.alive == set()
+
+
+def test_a_policy_given_as_text_is_the_one_the_sandbox_is_created_with(fake, tmp_path, monkeypatch):
+    seen: list[str] = []
+    real = fake.sandbox
+
+    def sandbox(prefix, *, policy, **rest):
+        seen.append(Path(policy).read_text())
+        return real(prefix, policy=policy, **rest)
+
+    monkeypatch.setattr(session.openshell, "sandbox", sandbox)
+    sb = open_worker(tmp_path, policy="version: 1\n# a test's own policy\n")
+    assert seen == ["version: 1\n# a test's own policy\n"]
+    sb.close()

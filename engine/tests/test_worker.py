@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from airlock_engine import worker
 
 SID = "aa4d6655-d2b6-47e7-89bf-abb4d2ffe848"
@@ -144,3 +146,53 @@ def test_web_fetch_is_off_for_every_worker_and_web_search_only_where_the_lane_sw
     assert worker.NO_FETCH[1:] == ("WebFetch",) and set(worker.NO_WEB[1:]) == {"WebSearch", "WebFetch"}
     assert worker.NO_FETCH[0] == worker.NO_WEB[0] and worker.NO_WEB[0].startswith("--")   # Task 1's spelling
     assert resumed[resumed.index("--resume") + 1] == "s-1"          # the flag's values did not swallow anything
+
+
+def closing(status, text):
+    return json.dumps({"type": "result", "is_error": True, "api_error_status": status, "result": text}).encode()
+
+
+def refusal(error="middleware_denied", **more):
+    return "Failed to authenticate. API Error: 403 " + json.dumps({"error": error, "detail": "x", **more})
+
+
+@pytest.mark.parametrize("line, kind, denied", [
+    (closing(403, refusal(reason_code="spend_cap_exceeded")), "over_budget", True),
+    (closing(403, refusal(reason_code="daily_cap_exceeded")), "daily_limit", True),
+    (closing(403, refusal(reason_code="heartbeat_stale")), "worker_lost", True),
+    (closing(403, refusal(reason_code="unknown_sandbox")), "worker_lost", True),
+    (closing(403, refusal(reason_code="model_unpriced")), "misconfigured", True),
+    (closing(403, refusal(reason_code="bad_config")), "misconfigured", True),
+    (closing(403, refusal(reason_code="reply_not_countable")), "meter_fault", True),
+    (closing(403, refusal(reason_code="meter_fault")), "meter_fault", True),
+    (closing(403, refusal(reason_code="server_tool_refused")), "worker_crashed", True),
+    (closing(403, refusal(reason_code="a_code_from_a_later_meter")), "worker_crashed", True),
+    (closing(403, refusal()), "worker_crashed", True),
+    (closing(403, refusal("middleware_failed", failure_code="middleware_unavailable")), "meter_unreachable", True),
+    (closing(403, "Failed to authenticate. API Error: 403 Forbidden"), "login_rejected", False),
+    (closing(403, 'API Error: 403 {"error": {"type": "permission_error"}}'), "login_rejected", False),
+    (closing(403, "middleware_denied spend_cap_exceeded"), "login_rejected", False),       # words, not the member
+    (closing(403, 'API Error: 403 {"error":"middleware_denied","reason_code":'), "login_rejected", False),
+    (closing(401, refusal(reason_code="spend_cap_exceeded")), "login_rejected", False),
+    (closing(403, None), "login_rejected", False),
+])
+def test_a_refusal_at_the_gateway_is_told_from_a_rejected_login_by_its_members_not_its_wording(tmp_path, line, kind, denied):
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None)
+    reader.feed(line)
+    reader.close()
+    assert (reader.fault(), reader.denied) == (kind, denied)
+
+
+@pytest.mark.parametrize("line, reason", [
+    (closing(403, refusal(reason_code="reply_not_countable")), "reply_not_countable"),
+    (closing(403, refusal("middleware_failed", failure_code="middleware_unavailable")), "middleware_unavailable"),
+    (closing(403, refusal()), "no reason"),
+    (closing(403, refusal(reason_code="not a code; tok-12345")), "an unreadable reason"),
+    (closing(403, "Failed to authenticate. API Error: 403 Forbidden"), None),
+])
+def test_the_reason_a_gateway_refusal_gives_is_kept_only_when_it_is_a_code(tmp_path, line, reason):
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None)
+    reader.feed(line)
+    reader.close()
+    reader.fault()
+    assert reader.reason == reason

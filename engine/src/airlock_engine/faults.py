@@ -35,4 +35,5 @@ RESPONSES: dict[str, Response] = {
     "over_budget": Response("fail"),                 # the watchdog or the meter stopped a worker for spend
     "meter_unreachable": Response("stop"),           # the meter is registered at the gateway but not answering
     "daily_limit": Response("stop"),                 # the meter's daily limit is reached; resumable
+    "meter_fault": Response("stop"),                 # the meter could not count or book a call; it refuses the run until restarted
 }

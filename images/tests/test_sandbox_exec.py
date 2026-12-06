@@ -96,3 +96,10 @@ def test_the_built_image_says_which_harness_it_holds_and_the_harness_in_it_agree
     assert inside == image.inspect()["harness_hash"] == image.harness_hash()
     said = tools.stdout.decode()
     assert "Python 3.14.7" in said and "v22.11.0" in said and "2.1.314" in said and "uv 0.12.13" in said
+
+
+def test_a_metered_worker_policy_is_one_openshell_accepts(tmp_path):
+    from airlock_sandbox import policies
+    file = tmp_path / "worker.yaml"
+    file.write_text(policies.worker(meter={"run_key": "p:T-001-1", "hard_usd": 3.0}))
+    openshell._checked("policy", "lint", str(file))          # offline: no gateway, no meter needed

@@ -225,7 +225,7 @@ lanes:
     tickets:    tickets
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; leave out for no model
     web_search: true                         # optional; false switches Claude Code's web search off for this lane's workers
-    budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
+    budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30, cap: engine}   # cap: meter puts the hard cap at the gateway; then hard_usd (default 1.5 x ticket_usd)
     graph:      default
 graphs:
   default: [...]
@@ -238,6 +238,8 @@ A commit that adds, changes, removes or moves anything under `.github/workflows/
 What this does not stop: workflows already on the base branch still run when the ticket branch is pushed or its pull request opened, and they run the worker's build and test scripts on GitHub's runners with whatever that repository gives such runs, its secrets included. airlock does not stop that. The owner's protection is to keep Actions off for the repository, or to give pull-request workflows no secrets. Nor are other files that GitHub or a person's tools read checked: `.github/dependabot.yml` and `CODEOWNERS` among them (GitHub reads both from the base branch, so a worker's copy matters little), and editor or agent settings such as `.vscode/` or `.claude/` in the repo.
 
 `web_search` (default `true`) lets a lane's workers use Claude Code's web search. It runs on the model provider's side, inside the call to the model, so it needs no way out of the sandbox, and each search costs a cent on top of the tokens. With it on, a worker can put what it can read, the repo and the spec, into search queries: an accepted risk, which `airlock check` notes for every lane that can reach a model. The hidden tests and the credential are never in a worker's sandbox. Web fetch is off for every worker: it would fetch from inside the sandbox, which can reach only the model's host. Both are flags on the command the engine starts, so they stop an accident, a well-behaved Claude Code, and not a hostile worker that starts a Claude Code of its own: what stands against that is the provider's list of allowed paths and, with the meter, its check of each request's body.
+
+`cap` says who holds the hard cap on a ticket's spend. `engine`, the default: the engine's own count, which misses a second program in the sandbox that calls the model and reports nothing, for at most one stage's time limit. `meter`: the spend meter at the gateway (`docs/meter.md`), which counts every call; the ticket is refused there at `hard_usd`, and the engine still stops it in an orderly way at `ticket_usd`. On a `meter` lane `run` and `resume` ask the meter first and start nothing while it is down or its daily limit is reached. `airlock check` reports a `meter` lane whose meter is not answering, and notes every lane's mode in words. A `meter` lane's worker policy also tells the meter the lane's `web_search`: with it off, a request that asks for web search is refused at the gateway, whatever started it in the sandbox.
 
 A model id with a bracket suffix, such as `claude-sonnet-5-5[1m]`, must be quoted in a lane file (`model: "claude-sonnet-5-5[1m]"`): left bare, YAML reads `[1m]` as a list.
 
@@ -316,6 +318,9 @@ A fault is something other than the work failing. Each kind has one fixed respon
 | `over_budget` | The watchdog, or the meter, stopped a running worker because the ticket's budget was reached | `fail` |
 | `meter_unreachable` | The meter is registered at the gateway but is not answering | `stop` |
 | `daily_limit` | The meter's daily limit is reached | `stop`; resume the next day, or once the limit is raised |
+| `meter_fault` | The meter could not count a reply of the run (`reply_not_countable`), or could not book one (`meter_fault`), and refuses the run's calls until it is restarted | `stop`; restart the meter, then resume |
+
+A refusal by the gateway's middleware reaches the engine in Claude Code's closing line as status 403 with a JSON object whose `error` is `middleware_denied` or `middleware_failed`; the engine reads that object's `error` and `reason_code` (`failure_code` for `middleware_failed`) and nothing else of the line. `middleware_failed` is `meter_unreachable`. Of the meter's reason codes, `spend_cap_exceeded` is `over_budget`, `daily_cap_exceeded` is `daily_limit`, `heartbeat_stale` and `unknown_sandbox` are `worker_lost`, `model_unpriced` and `bad_config` are `misconfigured`, `reply_not_countable` and `meter_fault` are `meter_fault`, and any other is `worker_crashed`: a worker that asked for something it may not have. The stage ends with `ended_by: denied`, and the fault's detail names the code.
 
 `fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
 
@@ -325,7 +330,7 @@ While a worker runs, the engine watches three things.
 
 | Check | How | Trips when |
 |---|---|---|
-| Spend | The stage's running count (above), as each line of the stream arrives | The ticket's spend before the stage plus the stage's own reaches `ticket_usd` |
+| Spend | The stage's running count, as each line of the stream arrives; on a `cap: meter` lane also the meter's total for the run since the stage began, asked on each tick | The ticket's spend before the stage plus the stage's own reaches `ticket_usd` |
 | Health | `openshell sandbox get`, every 30 seconds | The sandbox is known not to be Ready |
 | Time | The stage's time limit | `stage_minutes` is reached |
 

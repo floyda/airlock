@@ -79,6 +79,8 @@ def test_a_priced_model_and_a_stage_with_nothing_to_price_are_not_reported(proje
         assert not any("has no price" in problem for problem in checks.problems(project / "lanes.yaml"))
 
 
+MODE = ("lane toy: the engine's own count; a second Claude Code in the sandbox is not counted, "
+        "and request bodies are not checked")
 GITHUB = LANES.replace("{forge: local, name: origin.git, base: main}", "{forge: github, name: o/r, base: main%s}")
 
 
@@ -89,11 +91,11 @@ def test_a_lane_that_allows_workflows_is_noted_unless_actions_is_known_to_be_off
         return lambda name: asked.append(name) or answer
 
     (project / "lanes.yaml").write_text(GITHUB % "")
-    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [] and asked == []     # not even asked
+    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [MODE] and asked == []     # not even asked
     (project / "lanes.yaml").write_text(GITHUB % ", allow_workflows: true")
-    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == []
-    (on,) = checks.notes(project / "lanes.yaml", actions=actions(True))
-    (unknown,) = checks.notes(project / "lanes.yaml", actions=actions(None))
+    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE]
+    (_, on) = checks.notes(project / "lanes.yaml", actions=actions(True))
+    (_, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
     assert "lane toy" in on and "Actions is on" in on and "o/r" in on
     assert "could not be asked" in unknown and asked == ["o/r"] * 3
 
@@ -107,11 +109,11 @@ def test_a_lane_that_can_reach_a_model_with_search_on_is_noted_as_an_accepted_ri
     secret.write_text("tok")
     held = LANES.replace("    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:")
     (project / "lanes.yaml").write_text(held)
-    assert checks.notes(project / "lanes.yaml") == [SEARCH_NOTE]
+    assert checks.notes(project / "lanes.yaml") == [MODE, SEARCH_NOTE]
     (project / "lanes.yaml").write_text(held.replace("    budgets:", "    web_search: false\n    budgets:"))
-    assert checks.notes(project / "lanes.yaml") == []
+    assert checks.notes(project / "lanes.yaml") == [MODE]
     (project / "lanes.yaml").write_text(LANES)                     # no credential: no route to a model, no note
-    assert checks.notes(project / "lanes.yaml") == []
+    assert checks.notes(project / "lanes.yaml") == [MODE]
 
 
 def test_notes_on_a_file_that_does_not_load_are_empty(project):
@@ -123,6 +125,20 @@ def test_a_stale_image_is_a_note(project, monkeypatch):
     from airlock_sandbox import image
     stale = "the sandbox image airlock-base:dev holds an older harness than this checkout; run `airlock-sandbox build-image`"
     monkeypatch.setattr(image, "stale", lambda: stale)
-    assert checks.notes(project / "lanes.yaml") == [stale]
+    assert checks.notes(project / "lanes.yaml") == [MODE, stale]
     monkeypatch.setattr(image, "stale", lambda: None)
-    assert checks.notes(project / "lanes.yaml") == []
+    assert checks.notes(project / "lanes.yaml") == [MODE]
+
+
+def test_check_says_each_lanes_cap_mode_in_words_and_a_metered_lane_with_no_meter_is_a_problem(project):
+    from engine_helpers import FakeMeter
+    (mode,) = checks.notes(project / "lanes.yaml")
+    assert mode == ("lane toy: the engine's own count; a second Claude Code in the sandbox is not counted, "
+                    "and request bodies are not checked")
+    (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter}"))
+    assert checks.notes(project / "lanes.yaml") == ["lane toy: hard cap at the gateway, $3.00 a ticket"]
+    meter = FakeMeter()
+    assert checks.problems(project / "lanes.yaml", meter=meter) == []
+    meter.down = True
+    assert checks.problems(project / "lanes.yaml", meter=meter) == [
+        "lane toy: cap is meter and the meter is not answering; see docs/meter.md"]

@@ -54,3 +54,13 @@ def test_both_model_providers_carry_exactly_the_nine_checked_rules():
         assert "access" not in endpoint and endpoint["enforcement"] == "enforce"
         assert [each for each in endpoint["rules"] if set(each) != {"allow"} or set(each["allow"]) != {"method", "path"}] == []
         assert rules(profile) == MODEL_RULES
+
+
+def test_the_worker_policy_is_the_file_unless_a_meter_is_attached():
+    from airlock_sandbox import policies
+    plain = (paths.POLICIES / "worker.yaml").read_text()
+    assert policies.worker() == plain
+    metered = policies.worker(meter={"run_key": 'p:T-001-1 "quoted"', "hard_usd": 3.0})
+    assert metered.startswith(plain) and "network_middlewares:" in metered
+    assert f"middleware: {policies.METER}" in metered and 'include: ["api.anthropic.com"]' in metered
+    assert 'config: {"run_key": "p:T-001-1 \\"quoted\\"", "hard_usd": 3.0}' in metered

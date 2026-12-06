@@ -188,13 +188,14 @@ class WorkerSession:
 def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = None, branch: str | None = None,
                 identity: tuple[str, str] | None = None, credential: Credential | None = None,
                 image: str = paths.IMAGE, on_start: Callable[[str], None] | None = None,
-                stale_after: int = STALE_AFTER_S) -> WorkerSession:
+                stale_after: int = STALE_AFTER_S, policy: str | None = None) -> WorkerSession:
     """Start a worker sandbox holding one repo and its spec. The caller must close it, and must call beat()
     at least every stale_after seconds while a command runs, or the supervisor in the sandbox ends the command.
 
     The repo is either a folder on the host, uploaded as it is, or a git bundle, cloned inside the sandbox on
     `branch` with `identity` (a name and an email) to commit as. A bundle is how the engine hands over a branch:
-    nothing a worker committed is then ever written out on the host."""
+    nothing a worker committed is then ever written out on the host. `policy` is a policy's text to create the
+    sandbox with, in place of the worker policy file."""
     if (repo is None) == (bundle is None) or (bundle is not None and (branch is None or identity is None)):
         raise ValueError("give a repo folder, or a bundle with its branch and identity")
     secret = credential.secret if credential is not None else ""
@@ -206,9 +207,13 @@ def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = N
         providers = [provider]
     stack = ExitStack()
     try:
+        file = paths.POLICIES / "worker.yaml"
+        if policy is not None:
+            # The file is needed only while the sandbox is created; the folder goes when the session closes.
+            file = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "worker.yaml"
+            file.write_text(policy)
         # on_start hears the name before the sandbox exists: a kill during the boot leaves a name on record.
-        name = stack.enter_context(openshell.sandbox("airlock-worker", image=image,
-                                                     policy=paths.POLICIES / "worker.yaml", providers=providers,
+        name = stack.enter_context(openshell.sandbox("airlock-worker", image=image, policy=file, providers=providers,
                                                      on_name=on_start))
         started = openshell.exec(name, ["sh", "-c", SUPERVISE, "sh", BEAT, str(stale_after), WATCH], timeout=60)
         if started.returncode != 0:

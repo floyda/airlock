@@ -10,6 +10,7 @@ from pathlib import Path
 from . import checks, forge, gitio, graph, lanes, tickets
 from .context import Context, Services
 from .ledger import Event, Ledger
+from .meter import client as meter_client
 from .runner import Runner, _clean_up
 from .sandboxes import Real
 from .summary import summarise
@@ -126,10 +127,29 @@ def _ticket_file(lane: lanes.Lane, lane_name: str, wanted: str | None, ledger: L
     raise CannotStart(["no ticket is waiting; name a ticket to run it again"])
 
 
-def _checked(config_path: Path) -> lanes.Config:
-    if problems := checks.problems(config_path):
+def _checked(config_path: Path, services: Services | None) -> lanes.Config:
+    if problems := checks.problems(config_path, meter=services.meter if services is not None else None):
         raise CannotStart(problems)
     return lanes.load(config_path)
+
+
+def _meter_ready(lane: lanes.Lane, services: Services | None) -> None:
+    """A lane whose hard cap is at the gateway starts nothing while the meter is down or its daily limit is reached."""
+    if lane.budgets.cap != "meter":
+        return
+    meter = (services.meter if services is not None else None) or meter_client
+    try:
+        said = meter.status()
+    except meter_client.MeterDown:
+        raise CannotStart(["this lane's hard cap is at the gateway (cap: meter) and the meter is not answering; "
+                           "start it with `airlock meter serve`, or see docs/meter.md"]) from None
+    if said.get("config_error"):
+        raise CannotStart(["the meter cannot read its own config file, so it refuses every call; "
+                           "set the limit again with `airlock meter limit --daily N`"])
+    today, daily = said.get("today_usd") or 0.0, said.get("daily_usd")
+    if daily is not None and today >= daily:
+        raise CannotStart([f"the meter's daily limit is reached: ${today:.2f} of ${daily:.2f} today; "
+                           "raise it with `airlock meter limit --daily N`, or resume tomorrow"])
 
 
 def _lane(config: lanes.Config, name: str) -> lanes.Lane:
@@ -190,8 +210,9 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
 def start(config_path: Path, lane: str, ticket: str | None = None, *, services: Services | None = None,
           on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
-    config = _checked(config_path)
+    config = _checked(config_path, services)
     _lane(config, lane)
+    _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"
     ledger = Ledger(path) if path.is_file() else None
     try:
@@ -233,7 +254,8 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
                     ctx = _context(config, run.lane, run_id, Path(run.ticket), ledger, services)
                     ctx.event("run_closed", _clean_up(ctx))
                 raise CannotStart([f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
-            config = _checked(config_path)
+            config = _checked(config_path, services)
+            _meter_ready(_lane(config, run.lane), services)
             file = _ticket_file(_lane(config, run.lane), run.lane, run.ticket, None)
             return _go(config, run.lane, run_id, file, ledger, services, events)
     finally:

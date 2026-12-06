@@ -7,6 +7,7 @@ from pathlib import Path
 from airlock_sandbox import image
 
 from . import forge, graph, lanes, prices, tickets
+from .meter import client as meter_client
 from .specs import SPECS, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
@@ -24,8 +25,9 @@ def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
     return found
 
 
-def problems(path: Path) -> list[str]:
-    """Every reason the lane file cannot be run. Empty when it can."""
+def problems(path: Path, *, meter: object | None = None) -> list[str]:
+    """Every reason the lane file cannot be run. Empty when it can. `meter` is the meter's client; None means
+    meter.client, asked only about a lane whose hard cap is at the gateway."""
     try:
         config = lanes.load(path)
     except lanes.LaneError as exc:
@@ -41,6 +43,11 @@ def problems(path: Path) -> list[str]:
         for node in stage_nodes(parsed):
             found += [f"graph {name}: stage {node.stage}: {problem}" for problem in setting_problems(node)]
     for name, lane in config.lanes.items():
+        if lane.budgets.cap == "meter":
+            try:
+                (meter or meter_client).status()
+            except meter_client.MeterDown:
+                found.append(f"lane {name}: cap is meter and the meter is not answering; see docs/meter.md")
         # A lane with no credential has no route to a model, so there is nothing to price.
         if lane.credential is None or lane.graph not in config.graphs:
             continue
@@ -83,6 +90,11 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
         return []
     found: list[str] = []
     for name, lane in config.lanes.items():
+        if lane.budgets.cap == "meter":
+            found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a ticket")
+        else:
+            found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
+                         "and request bodies are not checked")
         if lane.repo.forge == "github" and lane.repo.allow_workflows:
             # Asked only for a lane that allows workflows: check otherwise starts and reaches nothing.
             enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)

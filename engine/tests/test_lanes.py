@@ -117,3 +117,15 @@ def test_web_search_is_on_unless_the_lane_switches_it_off(project):
     (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    web_search: sometimes\n    budgets:"))
     with pytest.raises(lanes.LaneError):
         lanes.load(project / "lanes.yaml")
+
+
+def test_a_lanes_hard_cap_is_the_engines_unless_it_asks_for_the_meter(project):
+    budgets = lanes.load(project / "lanes.yaml").lanes["toy"].budgets
+    assert (budgets.cap, budgets.hard_usd, budgets.hard()) == ("engine", None, 3.00)      # 1.5 x ticket_usd
+    (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter, hard_usd: 2.50}"))
+    budgets = lanes.load(project / "lanes.yaml").lanes["toy"].budgets
+    assert (budgets.cap, budgets.hard()) == ("meter", 2.50)
+    for bad in ("cap: gateway", "hard_usd: 1.00", "hard_usd: 0"):
+        (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", f"stage_minutes: 30, {bad}}}"))
+        with pytest.raises(lanes.LaneError):
+            lanes.load(project / "lanes.yaml")

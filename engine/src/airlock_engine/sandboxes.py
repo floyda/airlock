@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from airlock_sandbox import image, launcher, openshell, owners, session
+from airlock_sandbox import image, launcher, openshell, owners, policies, session
 
 from . import lanes
 from .faults import Fault
@@ -12,7 +12,8 @@ from .faults import Fault
 
 class Real:
     def open_worker(self, *, bundle: Path, branch: str, identity: tuple[str, str], spec: Path,
-                    credential: lanes.Credential | None, on_start: Callable[[str], None]) -> session.WorkerSession:
+                    credential: lanes.Credential | None, on_start: Callable[[str], None],
+                    meter: dict | None = None) -> session.WorkerSession:
         held = None
         if credential is not None:
             try:
@@ -24,7 +25,11 @@ class Real:
             # The value goes to the session and nowhere else; the session hands it to a provider, not the sandbox.
             held = session.Credential(credential.kind, secret)
         return session.open_worker(bundle=bundle, branch=branch, identity=identity, spec=spec, credential=held,
-                                   on_start=on_start)
+                                   on_start=on_start, policy=self.policy(meter))
+
+    def policy(self, meter: dict | None) -> str | None:
+        """The worker policy's text when it differs from the file: when the meter is attached."""
+        return policies.worker(meter=meter) if meter is not None else None
 
     def validate(self, *, bundle: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path, label: str,
                  test_limit: int, max_mb: int, on_start: Callable[[str, str], None]) -> int:

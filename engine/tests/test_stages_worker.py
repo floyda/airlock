@@ -522,3 +522,89 @@ def test_a_commit_that_changes_a_local_action_is_refused_like_a_workflow(ctx, bo
     drive(ctx, "implement", 1, **IMPLEMENT)
     signal, output = drive(ctx, "collect", 1)
     assert signal == "no_commit" and output["refused"] == "workflows" and output["pushed"] is False
+
+
+@pytest.fixture
+def metered(ctx, monkeypatch):
+    """The lane's hard cap is at the gateway, the meter is a fake, and the watchdog ticks fast."""
+    from airlock_engine import watchdog
+    from engine_helpers import FakeMeter
+    ctx.lane = ctx.lane.model_copy(update={"budgets": ctx.lane.budgets.model_copy(update={"cap": "meter"})})
+    ctx.services.meter = FakeMeter()
+    monkeypatch.setattr(watchdog, "TICK_S", 0.05)
+    return ctx.services.meter
+
+
+def test_a_metered_worker_is_named_to_the_meter_before_it_exists_and_its_policy_carries_the_cap(ctx, box, metered):
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    (opened,) = box.opened
+    assert opened["meter"] == {"run_key": ctx.run_key, "hard_usd": 3.00, "web_search": True}
+    assert ctx.run_key.endswith(":T-001-1") and len(ctx.run_key.split(":")[0]) == 12
+    assert metered.beats[0] == ("airlock-worker-0", ctx.run_key) and len(metered.beats) >= 2
+    kinds_ = kinds(ctx)
+    assert kinds_.index("sandbox_started") < kinds_.index("model_call")
+
+
+def test_a_lane_with_the_engines_own_cap_never_touches_the_meter(ctx, box):
+    from engine_helpers import FakeMeter
+    ctx.services.meter = FakeMeter()
+    ctx.services.meter.down = True
+    box.rounds.append(commits("thing.py"))
+    assert drive(ctx, "implement", 1, **IMPLEMENT)[0] == "done"
+    assert box.opened[0]["meter"] is None and ctx.services.meter.beats == []
+
+
+def test_spend_the_stream_never_reported_is_seen_through_the_meter_and_stops_the_worker(ctx, box, metered):
+    import time
+
+    def second_caller(repo, command):
+        metered.usd = 2.40                              # counted at the gateway; the stream says nothing of it
+        time.sleep(0.5)
+        return says()[:1], Ran(137, b"", b"")
+
+    box.rounds.append(second_caller)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("over_budget", "budget")
+    assert box.killed == ["airlock-worker-0"] and ctx.stage_cost() == pytest.approx(2.40)
+
+
+def test_a_worker_that_ends_normally_is_charged_what_the_meter_counted_when_that_is_more(ctx, box, metered):
+    def with_a_helper(repo, command):
+        metered.usd = 0.75
+        return commits("thing.py", cost=0.10)(repo, command)
+
+    box.rounds.append(with_a_helper)
+    _, output = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert output["cost_usd"] == pytest.approx(0.75) and output["session_cost_usd"] == pytest.approx(0.10)
+
+
+@pytest.mark.parametrize("reason, kind", [("spend_cap_exceeded", "over_budget"), ("daily_cap_exceeded", "daily_limit")])
+def test_a_refusal_from_the_meter_ends_the_stage_as_the_fault_its_reason_names(ctx, box, metered, reason, kind):
+    said = "API Error: 403 " + json.dumps({"error": "middleware_denied", "reason_code": reason})
+    box.rounds.append(lambda repo, command: (
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 403, "result": said}).encode() + b"\n"],
+        Ran(1, b"", b"")))
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == (kind, "denied")
+
+
+@pytest.mark.parametrize("reason", ["reply_not_countable", "meter_fault"])
+def test_a_run_the_meter_cannot_count_ends_the_stage_as_a_meter_fault_that_names_its_reason(ctx, box, metered, reason):
+    said = "API Error: 403 " + json.dumps({"error": "middleware_denied", "reason_code": reason})
+    box.rounds.append(lambda repo, command: (
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 403, "result": said}).encode() + b"\n"],
+        Ran(1, b"", b"")))
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("meter_fault", "denied")
+    assert caught.value.detail == f"refused at the gateway: {reason}"
+
+
+def test_a_meter_that_stops_answering_before_the_worker_starts_is_meter_unreachable(ctx, box, metered):
+    metered.down = True
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "meter_unreachable" and box.alive == set() and box.commands == []

@@ -10,6 +10,7 @@ from airlock_engine import forge, lanes
 from airlock_engine.context import Context, Services
 from airlock_engine.graph import StageNode
 from airlock_engine.ledger import Ledger
+from airlock_engine.meter import client as meter_client
 from airlock_engine.stages import STAGES
 
 
@@ -212,7 +213,7 @@ class FakeSandboxes:
     def image(self) -> dict:
         return {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
 
-    def open_worker(self, *, bundle, branch, identity, spec, credential, on_start):
+    def open_worker(self, *, bundle, branch, identity, spec, credential, on_start, meter=None):
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")
         name = f"airlock-worker-{len(self.opened)}"
@@ -225,7 +226,8 @@ class FakeSandboxes:
                      ["config", "user.email", identity[1]]):
             _git(repo, *args)
         self.opened.append({"name": name, "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
-                            "files": sorted(p.name for p in repo.iterdir()), "branch": branch})
+                            "files": sorted(p.name for p in repo.iterdir()), "branch": branch,
+                            "meter": meter})
         self.alive.add(name)
         return FakeSession(self, name, repo)
 
@@ -257,6 +259,32 @@ class FakeSandboxes:
 
     def names(self) -> set[str]:
         return set(self.alive)
+
+
+class FakeMeter:
+    """Stands in for the meter's control client."""
+
+    def __init__(self) -> None:
+        self.usd = 0.0                 # what the meter has counted for the run, whoever spent it
+        self.today, self.daily = 0.0, None
+        self.down = False
+        self.beats: list[tuple[str, str]] = []
+
+    def _up(self) -> None:
+        if self.down:
+            raise meter_client.MeterDown("ConnectionRefusedError")
+
+    def status(self) -> dict:
+        self._up()
+        return {"day": "2026-12-05", "today_usd": self.today, "daily_usd": self.daily, "config_error": False, "runs": {}}
+
+    def total(self, run_key: str) -> float:
+        self._up()
+        return self.usd
+
+    def beat(self, sandbox: str, run_key: str) -> None:
+        self._up()
+        self.beats.append((sandbox, run_key))
 
 
 def drive(ctx, stage: str, iteration: int = 0, **settings):

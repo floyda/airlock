@@ -11,6 +11,7 @@ from .. import crossing, gitio, prices, watchdog, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
+from ..meter import client as meter_client
 
 
 def _line(exc: BaseException) -> str:
@@ -31,6 +32,13 @@ def _clean(ctx: Context, value: object) -> object:
     """Text decoded from the worker's output, with the credential gone. The lines were redacted as they came,
     but an escape in the JSON can spell the credential so that only the decoded text holds it."""
     return ctx.session.redact(value.encode()).decode() if isinstance(value, str) else value
+
+
+def _meter(ctx: Context):
+    """The meter's client when the lane's hard cap is at the gateway, else None."""
+    if ctx.lane.budgets.cap != "meter":
+        return None
+    return ctx.services.meter or meter_client
 
 
 def given(ctx: Context, node: StageNode) -> dict:
@@ -56,9 +64,10 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
     """Start a fresh worker: the branch as it was last pushed, and the spec as it is on the base branch.
 
     The branch travels as a bundle and is cloned inside the sandbox; the host keeps no working copy of it.
-    The spec folder is the project owner's, from the base branch, and is the one thing still written out here."""
+    The spec folder is the project owner's, from the base branch, and is the one thing still written out here.
+    On a metered lane the sandbox is named to the meter before it exists, and its policy carries the run's cap."""
     ctx.drop_session()
-    clone = Path(prepared["clone"])
+    clone, meter = Path(prepared["clone"]), _meter(ctx)
     try:
         gitio.export(clone, prepared["base_commit"], ctx.lane.spec, folder / "spec")
     except gitio.GitError as exc:
@@ -66,21 +75,53 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
         raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} on the base branch cannot be handed to "
                                      f"a worker: {_line(exc)}") from None
     gitio.bundle(clone, gitio.rev(clone, prepared["branch"]), prepared["branch"], folder / "work.bundle")
+
+    def named(name: str) -> None:
+        ctx.event("sandbox_started", {"name": name, "role": "worker"})
+        if meter is not None:
+            meter.beat(name, ctx.run_key)   # the meter refuses a sandbox nobody named
+
     try:
         ctx.session = ctx.services.sandboxes.open_worker(
             bundle=folder / "work.bundle", branch=prepared["branch"],
             identity=(ctx.lane.commit.name, ctx.lane.commit.email), spec=folder / "spec",
-            credential=ctx.lane.credential,
-            on_start=lambda name: ctx.event("sandbox_started", {"name": name, "role": "worker"}))
+            credential=ctx.lane.credential, on_start=named,
+            meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": ctx.lane.web_search}
+            if meter is not None else None)
+    except meter_client.MeterDown:
+        raise Fault("meter_unreachable", "the meter did not answer when the worker sandbox was named") from None
     except SandboxError as exc:
         raise Fault("sandbox_failed", _line(exc)) from None
 
 
 def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend) -> Ran:
-    """Run the worker to its end or its time limit, watched: its spend, its sandbox, its heartbeat."""
-    session, budget = ctx.session, ctx.lane.budgets.ticket_usd
-    dog = watchdog.Watchdog(limit_usd=budget - ctx.spent, spent=lambda: spend.usd,
-                            healthy=lambda: not session.state(), beat=session.beat, stop=session.kill)
+    """Run the worker to its end or its time limit, watched: its spend, its sandbox, its heartbeat.
+
+    On a metered lane the heartbeat also goes to the meter, and each tick asks the meter what the run has cost
+    since the stage began: that figure sees a caller the stream does not report."""
+    session, budget, meter = ctx.session, ctx.lane.budgets.ticket_usd, _meter(ctx)
+    counted = {"base": 0.0, "now": 0.0}
+    ctx.metered = None
+    if meter is not None:
+        try:
+            counted["base"] = meter.total(ctx.run_key)
+        except meter_client.MeterDown:
+            raise Fault("meter_unreachable", "the meter did not answer before the worker started") from None
+
+    def running() -> float:
+        return max(spend.usd, counted["now"])
+
+    def beat() -> None:
+        try:
+            session.beat()
+        finally:
+            if meter is not None:
+                meter.beat(session.name, ctx.run_key)
+                counted["now"] = max(meter.total(ctx.run_key) - counted["base"], 0.0)
+
+    ctx.stage_cost = running
+    dog = watchdog.Watchdog(limit_usd=budget - ctx.spent, spent=running, healthy=lambda: not session.state(),
+                            beat=beat, stop=session.kill, tick_s=watchdog.TICK_S)
 
     def on_line(line: bytes) -> None:
         reader.feed(line)
@@ -95,9 +136,15 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         lost = exc
     finally:
         reader.close()
+    if meter is not None:
+        try:
+            counted["now"] = max(meter.total(ctx.run_key) - counted["base"], 0.0)
+        except meter_client.MeterDown:
+            pass   # the last tick's figure stands
+        ctx.metered = counted["now"]
     # What the watchdog did comes first: it deleted the sandbox, so whatever the command reported is its doing.
     if dog.tripped == "budget":
-        raise Fault("over_budget", f"ticket_usd: ${ctx.spent + spend.usd:.2f} of ${budget:.2f} spent",
+        raise Fault("over_budget", f"ticket_usd: ${ctx.spent + running():.2f} of ${budget:.2f} spent",
                     ended_by="budget")
     if dog.tripped == "health":
         raise Fault("worker_lost", "the worker sandbox stopped being Ready while the worker ran", ended_by="health")
@@ -127,12 +174,14 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     argv = worker.command(plan["text"], program=settings.get("program", ["claude"]), model=settings.get("model"),
                           max_turns=settings.get("max_turns", 60), resume=None if plan["fresh"] else ctx.session_id,
                           web_search=ctx.lane.web_search)
-    # From here a worker may be spending: whatever ends the stage, the runner records these figures.
-    ctx.stage_cost = lambda: spend.usd
+    # _work sets ctx.stage_cost before the worker starts, and the searches are set here: whatever ends the
+    # stage, the runner records both.
     ctx.stage_searches = lambda: spend.searches
     ran = _work(ctx, argv, reader, spend)
     (folder / "stderr.txt").write_bytes(ctx.session.redact(ran.stderr))
     if kind := reader.fault():
+        if reader.denied:
+            raise Fault(kind, f"refused at the gateway: {reader.reason}", ended_by="denied")
         raise Fault(kind, "reported by the worker's own output")
     if reader.session_id:
         ctx.session_id = _clean(ctx, reader.session_id)
@@ -140,9 +189,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
               "turns": None, "tool_calls": reader.tool_calls, "output_tokens": 0, "trajectory": str(trajectory),
               "summary": None, "cost_usd": 0.0, "session_cost_usd": ctx.session_cost, "start_commit": start}
     if ran.timed_out:
-        # Claude Code reports cost only when it ends. The stage's own count stands in, and is added to the
-        # conversation's total so that the next round's difference does not count it again.
-        cost = round(spend.usd, 6)
+        # Claude Code reports cost only when it ends. The stage's own count stands in (or the meter's, when that
+        # is more), and is added to the conversation's total so the next round's difference does not count it again.
+        cost = round(max(spend.usd, ctx.metered or 0.0), 6)
         ctx.session_rounds += 1
         ctx.session_cost = round(ctx.session_cost + cost, 6)
         output.update(cost_usd=cost, session_cost_usd=ctx.session_cost, ended_by="time")
@@ -155,6 +204,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     total = float(total) if isinstance(total, (int, float)) and not isinstance(total, bool) else ctx.session_cost
     # The cost Claude Code reports is a running total for the conversation; this stage's is the difference.
     cost, ctx.session_cost = round(max(total - ctx.session_cost, 0.0), 6), total
+    if ctx.metered is not None:
+        cost = max(cost, round(ctx.metered, 6))   # a second caller in the sandbox is in the meter's figure only
     said = result.get("result")
     (folder / "summary.md").write_text(_clean(ctx, said if isinstance(said, str) else ""))
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
