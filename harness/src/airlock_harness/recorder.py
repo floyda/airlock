@@ -211,7 +211,8 @@ class Broker:
         try:
             proc = subprocess.Popen([str(twin), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE, env=env, cwd=self._work, start_new_session=True)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
+            # ValueError: an argument holding a NUL, which no program can be given. A failed call, on record.
             code, out, err = 70, b"", str(exc).encode()
         else:
             with self._lock:

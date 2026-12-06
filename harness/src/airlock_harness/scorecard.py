@@ -50,7 +50,9 @@ def roll_up(criteria: list[str], results: list[ScenarioResult]) -> dict[str, str
 def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, seal: bool | None = None) -> Scorecard:
     """seal: None seals the program under test when the kernel can; True insists, and raises Unsealable when it cannot."""
     if seal and not sealed.available():
-        raise sealed.Unsealable(0, "cannot seal the program under test: Landlock is not available")
+        version = sealed.abi()
+        why = "Landlock is not available" if version < 1 else f"Landlock ABI {sealed.NEEDED} is needed; this kernel has {version}"
+        raise sealed.Unsealable(0, f"cannot seal the program under test: {why}")
     seal = sealed.available() if seal is None else seal
     started = datetime.now(timezone.utc)
     clock = time.monotonic()
@@ -58,7 +60,8 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, s
     scenarios = [*holdouts.scenarios, *generators.generate(holdouts, seed)]
 
     results: list[ScenarioResult] = []
-    with tempfile.TemporaryDirectory(prefix="airlock-") as tmp:
+    # A process the program left behind may still be writing in its folder while this one is cleared.
+    with tempfile.TemporaryDirectory(prefix="airlock-", ignore_cleanup_errors=True) as tmp:
         for number, scenario in enumerate(scenarios):
             began = time.monotonic()
             outcome = runner.run_scenario(scenario, holdouts, build, Path(tmp) / f"{number:05d}", seal=seal)
@@ -78,7 +81,7 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, s
 
     return Scorecard(
         harness_version=source_hash(), project=holdouts.manifest.project, holdouts_hash=before,
-        build_label=build_label, seed=seed, started_at=started.isoformat(timespec="seconds"),
+        build_label=build_label, seed=seed, sealed=seal, started_at=started.isoformat(timespec="seconds"),
         duration_s=round(time.monotonic() - clock, 3), scenarios=results,
         criteria=roll_up(holdouts.manifest.criteria, results),
     )

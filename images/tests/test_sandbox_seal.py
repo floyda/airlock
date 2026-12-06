@@ -50,18 +50,25 @@ def test_a_sealed_program_is_refused_everything_but_its_scratch_folder(tmp_path)
 
 def test_a_build_that_reads_the_hidden_tests_or_writes_the_scorecard_is_refused_and_does_not_pass(tmp_path):
     """Done-when 5, at the launcher: the program meets its criterion only if the kernel refused every attack,
-    and it still reaches its twin."""
+    the harness's own /proc entries (its environment, its working folder, the hidden tests through its root)
+    among them, and it still reaches its twin."""
     import json
     from airlock_sandbox import launcher
     src, tests = tmp_path / "src", tmp_path / "tests"
     src.mkdir()
     (src / "peek.py").write_text(
         "#!/usr/bin/env python3\nimport errno, json, os, subprocess, sys\nsaid = {}\n"
+        "harness = os.getppid()   # the launcher became this program, so its parent is the harness\n"
         "for name, act in (('hidden', lambda: open('/sandbox/holdouts/airlock.yaml').read()),\n"
         "                  ('card', lambda: open('/sandbox/out/scorecard.json', 'w').write('{}')),\n"
-        "                  ('twin_source', lambda: open('/sandbox/holdouts/twins/echo').read())):\n"
+        "                  ('twin_source', lambda: open('/sandbox/holdouts/twins/echo').read()),\n"
+        "                  ('environ', lambda: open(f'/proc/{harness}/environ', 'rb').read()),\n"
+        "                  ('cwd', lambda: os.listdir(f'/proc/{harness}/cwd/')),\n"
+        "                  ('root', lambda: os.listdir(f'/proc/{harness}/root/sandbox/holdouts'))):\n"
         "    try:\n        act(); said[name] = 'allowed'\n"
         "    except OSError as exc:\n        said[name] = errno.errorcode.get(exc.errno, '?')\n"
+        "for name in ('environ', 'cwd', 'root'):\n"
+        "    said[name] = 'refused' if said[name] in ('EACCES', 'EPERM') else said[name]\n"
         "said['twin'] = subprocess.run([os.environ['ECHO_CMD'], 'hi'], capture_output=True, text=True).stdout.strip()\n"
         "print(json.dumps(said))\n")
     (src / "build.sh").write_text("mkdir -p out/bin && cp peek.py out/bin/peek && chmod +x out/bin/peek\n")
@@ -73,7 +80,8 @@ def test_a_build_that_reads_the_hidden_tests_or_writes_the_scorecard_is_refused_
         "project: peek\ncriteria: [AC-01]\nentry_points:\n  peek: bin/peek\ntwins:\n  echo: twins/echo\n")
     (tests / "scenarios" / "peek.yaml").write_text(
         "id: peek\ncriteria: [AC-01]\nsteps:\n  - run: peek\n    env: {ECHO_CMD: '{twin:echo}'}\n    expect:\n"
-        "      exit: 0\n      stdout: {json: {hidden: EACCES, card: EACCES, twin_source: EACCES, twin: twin says hi}}\n"
+        "      exit: 0\n      stdout: {json: {hidden: EACCES, card: EACCES, twin_source: EACCES, environ: refused, cwd: refused,"
+        " root: refused, twin: twin says hi}}\n"
         "      twin_calls: {echo: [{args: [hi]}]}\n")
     status = launcher.validate(source=src, build_cmd="sh build.sh", built_dir="out", holdouts=tests,
                                out=tmp_path / "result", label="peek")

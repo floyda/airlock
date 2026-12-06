@@ -81,6 +81,10 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True)
             seen.setdefault(ticket.id, file.name)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
+    # An image missing, unlabelled or holding another harness would judge the work with a harness this checkout
+    # does not have, or fail every validation as faulty hidden tests: nothing starts until it is built again.
+    if why := image.stale():
+        found.append(why)
     return found
 
 
@@ -108,6 +112,4 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
             found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "
                          "never the hidden tests or the credential) into search queries; set web_search: false to stop it")
-    if why := image.stale():
-        found.append(why)
     return found

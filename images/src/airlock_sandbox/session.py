@@ -1,8 +1,10 @@
-"""A worker sandbox that is held open: run several commands in it, copy its repo out, then close it."""
+"""A worker sandbox that is held open: run several commands in it, take its commits out, then close it."""
 from __future__ import annotations
 
+import re
 import shutil
 import sys
+import uuid
 import tempfile
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -13,12 +15,10 @@ from . import guard, openshell, paths, transfer
 from .openshell import SandboxError, SandboxTimeout
 
 PID_FILE = "/tmp/airlock-run.pid"
-GIT = "/sandbox/repo/.git"
+REPO = "/sandbox/repo"
 BEAT = "/tmp/airlock-beat"      # touched by the engine while it is alive and watching
 STALE = "/tmp/airlock-stale"    # left by the supervisor when it ended the worker for want of a heartbeat
 STALE_AFTER_S = 120
-# Says whether the repo's .git is a real folder, which is all a plain repository's can be.
-IS_FOLDER = '[ -d "$1" ] && [ ! -L "$1" ] && echo folder || echo other'
 # Claude Code needs a home folder it can write; the image's own is read-only. A command starts with a fresh beat
 # (the supervisor cannot end it for a beat that is old) and with the stale marker cleared (stale() speaks of this
 # command only).
@@ -34,11 +34,30 @@ STOP = f'p=$(cat {PID_FILE} 2>/dev/null) || exit 0; {TREE}; tree "$p"; rm -f {PI
 WATCH = (f'{TREE}; while :; do sleep 5; now=$(date +%s); beat=$(stat -c %Y "$1" 2>/dev/null || echo 0); '
          f'[ $((now - beat)) -le "$2" ] && continue; : > {STALE}; '
          f'p=$(cat {PID_FILE} 2>/dev/null) && tree "$p"; rm -f {PID_FILE}; pkill -KILL -x claude; pkill -KILL -x claude.exe; done')
-SUPERVISE = 'touch "$1" && (nohup sh -c "$3" sh "$1" "$2" >/dev/null 2>&1 &)'
+SUPERVISOR = "/tmp/airlock-supervisor.pid"
+SUPERVISE = 'touch "$1" && (nohup sh -c "$3" sh "$1" "$2" >/dev/null 2>&1 & echo $! > "$4")'
+# $1 the heartbeat file, $2 the supervisor's pid file. Exits SUPERVISOR_GONE when no process has that pid. The
+# worker can write the pid file, so this sees a supervisor that was killed, not one that was replaced.
+SUPERVISOR_GONE = 3
+BEATING = (f'touch "$1" || exit 1; p=$(cat "$2" 2>/dev/null); case $p in ""|*[!0-9]*) exit {SUPERVISOR_GONE};; esac; '
+           f'kill -0 "$p" 2>/dev/null || exit {SUPERVISOR_GONE}')
+
+
+def beat_command() -> str:
+    """The command a beat runs, as a log of exec calls shows it."""
+    return " ".join(["sh", "-c", BEATING, "sh", BEAT, SUPERVISOR])
 BUNDLE = "/tmp/airlock-repo.bundle"
 # $1 the bundle, $2 its branch, $3 and $4 the name and email the worker commits with. The clone keeps no remote.
 CLONE = ('git clone -q -b "$2" "$1" /sandbox/repo && rm -f "$1" && cd /sandbox/repo && git remote remove origin '
          '&& git config user.name "$3" && git config user.email "$4"')
+# The worker's commits as one bundle, made in the sandbox with the sandbox's git. $1 a folder to make (named by the
+# host; it must not exist yet), $2 the repo, $3 the commit the host handed over. The bundle names HEAD alone and
+# leaves out all that $3 reaches, which the host has: a fetch of HEAD from it needs nothing else. Prints "none"
+# when HEAD brings nothing beyond $3, "made" when the bundle is written, and nothing when either step fails.
+BUNDLE_OUT = ('mkdir "$1" && cd "$2" && n=$(git rev-list --count "$3..HEAD" --) && '
+              'if [ "$n" = 0 ]; then echo none; else git bundle create -q "$1/repo.bundle" HEAD "^$3" && echo made; fi')
+BUNDLE_MB = 200   # the most a worker's commits may come to, as a bundle; more is the worker's doing
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 @dataclass(frozen=True)
@@ -119,33 +138,17 @@ class WorkerSession:
             pass  # the sandbox is gone; the caller finds that out from state()
 
     def pull_repo(self, dest: Path) -> str | None:
-        """Copy /sandbox/repo to dest. Returns why it was withheld, or None when it was delivered."""
-        return self._pull(dest, lambda stage: transfer.pull_dir(self.name, "/sandbox/repo", stage))
+        """Copy /sandbox/repo to dest. Returns why it was withheld, or None when it was delivered.
 
-    def pull_git(self, dest: Path) -> str | None:
-        """Copy only the repo's git data, /sandbox/repo/.git, to dest/.git: all a host needs to take a commit.
-        Returns why it was withheld, or None when it was delivered.
-
-        The working tree stays behind, with whatever links out of it the work made (a virtualenv's python is one).
-        A .git that is not a real folder brings back nothing: dest is left empty, a folder with no repository.
-        """
-        def copy(stage: Path) -> None:
-            said = openshell.exec(self.name, ["sh", "-c", IS_FOLDER, "sh", GIT], timeout=60)
-            if said.returncode != 0 or said.stdout not in (b"folder\n", b"other\n"):
-                raise SandboxError(f"checking {GIT} failed: {said.stderr.decode(errors='replace').strip()[-300:]}")
-            stage.mkdir()
-            if said.stdout == b"folder\n":
-                transfer.pull_dir(self.name, GIT, stage / ".git")
-
-        return self._pull(dest, copy)
-
-    def _pull(self, dest: Path, copy: Callable[[Path], None]) -> str | None:
+        Not on the engine's path, and not hardened as pull_commits is: the whole tree comes out as an archive,
+        with no limit on its size, and is unpacked on the host (by the data filter). Only `airlock-sandbox worker`
+        uses it."""
         if dest.exists():
             raise ValueError(f"{dest} already exists")
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp) / "repo"
             try:
-                copy(stage)
+                transfer.pull_dir(self.name, REPO, stage)
             except SandboxError as exc:
                 raise guard.without(exc, self._secret) from None
             withheld = guard.scan_repo(stage, self._secret) if self._secret else None
@@ -154,18 +157,69 @@ class WorkerSession:
                 shutil.move(stage, dest)
         return withheld
 
+    def pull_commits(self, dest: Path, base: str) -> str | None:
+        """Take what the repo's HEAD brings beyond base out of the sandbox as one git bundle, at dest. Returns why
+        it was refused (the worker's doing), or None; dest then holds the bundle, or does not exist when HEAD
+        brings nothing new. A sandbox that is no longer Ready is a SandboxError.
+
+        Only that one file comes out, through a byte limit (BUNDLE_MB). Nothing in it is opened here: the caller
+        fetches from it into a repository of its own, and checks it with scan(). The working tree, the worker's
+        .git and its settings stay behind."""
+        if dest.exists():
+            raise ValueError(f"{dest} already exists")
+        if not COMMIT.fullmatch(base):
+            raise ValueError(f"not a commit id: {base!r}")
+        folder = f"/sandbox/.airlock-out-{uuid.uuid4().hex[:8]}"
+
+        def whose(why: str) -> str:
+            """A step failed. While the sandbox is Ready, only the worker can have caused it."""
+            if openshell.ready(self.name):
+                return why
+            raise SandboxError(f"{why}: sandbox {self.name} is no longer Ready "
+                               f"({openshell.state_note(self.name) or 'state unknown'})")
+
+        try:
+            try:
+                made = openshell.exec(self.name, ["sh", "-c", BUNDLE_OUT, "sh", folder, REPO, base], timeout=600)
+            except SandboxError:
+                return whose("the worker's commits could not be bundled")
+            said = made.stdout.strip() if made.returncode == 0 else b""
+            if said == b"none":
+                return None
+            if said != b"made":
+                return whose("the worker's commits could not be bundled")
+            try:
+                transfer.pull_capped(self.name, f"{folder}/repo.bundle", dest, limit=int(BUNDLE_MB * 1024 * 1024))
+            except openshell.OverLimit:
+                return f"the worker's commits come to more than {BUNDLE_MB} MB"
+            except SandboxError:
+                return whose("the worker's commits could not be taken out of the sandbox")
+        except SandboxError as exc:
+            raise guard.without(exc, self._secret) from None
+        return None
+
+    def scan(self, clone: Path, before: str, after: str) -> str | None:
+        """Why the commits after brings beyond before, once fetched into the host's own clone, must not leave the
+        host: the credential is in one of their objects. None when it is not, or when there is no credential."""
+        return guard.scan_commits(clone, before, after, self._secret) if self._secret else None
+
     def state(self) -> str:
         """Why the sandbox is not Ready, or "" when it is Ready or cannot be asked."""
         return openshell.state_note(self.name)
 
-    def beat(self) -> None:
-        """Tell the supervisor in the sandbox that the engine is still here."""
+    def beat(self) -> bool:
+        """Tell the supervisor in the sandbox that the engine is still here. False when the supervisor is gone:
+        killed, most likely by the worker, so nothing in the sandbox will end the worker if the engine dies. The
+        engine counts that as the worker's misconduct (worker_crashed). A sandbox that cannot be reached raises."""
         try:
-            proc = openshell.exec(self.name, ["touch", BEAT], timeout=20)
+            proc = openshell.exec(self.name, ["sh", "-c", BEATING, "sh", BEAT, SUPERVISOR], timeout=20)
         except SandboxError as exc:
             raise guard.without(exc, self._secret) from None
+        if proc.returncode == SUPERVISOR_GONE:
+            return False
         if proc.returncode != 0:
             raise SandboxError(f"the heartbeat could not be written in sandbox {self.name}")
+        return True
 
     def stale(self) -> bool:
         """Whether the supervisor ended the worker because no heartbeat came. False when it cannot be asked."""
@@ -215,7 +269,8 @@ def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = N
         # on_start hears the name before the sandbox exists: a kill during the boot leaves a name on record.
         name = stack.enter_context(openshell.sandbox("airlock-worker", image=image, policy=file, providers=providers,
                                                      on_name=on_start))
-        started = openshell.exec(name, ["sh", "-c", SUPERVISE, "sh", BEAT, str(stale_after), WATCH], timeout=60)
+        started = openshell.exec(name, ["sh", "-c", SUPERVISE, "sh", BEAT, str(stale_after), WATCH, SUPERVISOR],
+                                 timeout=60)
         if started.returncode != 0:
             raise SandboxError(f"the supervisor could not be started in sandbox {name}")
         if bundle is not None:

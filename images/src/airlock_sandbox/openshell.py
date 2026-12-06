@@ -18,6 +18,12 @@ from pathlib import Path
 from . import owners
 
 _PIPE_GRACE = 2  # seconds to wait for a pipe to end after openshell has exited
+# What a command in a sandbox prints is a worker's or a build's to choose, so the host never holds it whole: of
+# each stream, exec keeps the first and the last KEEP // 2 bytes, with a CUT line between them when more came.
+KEEP = 1 << 20
+CUT = b"\n[cut]\n"
+LINE_MAX = 8 << 20   # the longest line stream hands over; the rest of a longer one is dropped, and it ends CUT_LINE
+CUT_LINE = b" [cut]\n"
 
 
 class SandboxError(RuntimeError):
@@ -38,6 +44,93 @@ class SandboxTimeout(SandboxError):
 
 
 KEEP_ALIVE = ["tail", "-f", "/dev/null"]
+
+
+class _Kept:
+    """The first and the last keep // 2 bytes of a stream, as it arrives. With `to`, the head is written there
+    as it comes, and only the tail is held."""
+
+    def __init__(self, keep: int = KEEP, to: BinaryIO | None = None) -> None:
+        self.half, self.to = keep // 2, to
+        self.head, self.tail, self.taken, self.cut = 0, bytearray(), bytearray(), False
+        self.closed = False
+        self.lock = threading.Lock()   # a reader may still be adding when the caller takes the value
+
+    def add(self, chunk: bytes) -> None:
+        with self.lock:
+            if not self.closed:
+                self._add(chunk)
+
+    def _add(self, chunk: bytes) -> None:
+        room = self.half - self.head
+        if room > 0:
+            first, chunk = chunk[:room], chunk[room:]
+            self.head += len(first)
+            if self.to is not None:
+                self.to.write(first)
+            else:
+                self.taken += first
+        if chunk:
+            self.tail += chunk
+            if len(self.tail) > self.half:
+                self.cut = True
+                del self.tail[:len(self.tail) - self.half]
+
+    def _value(self) -> bytes:
+        return bytes(self.taken) + (CUT if self.cut else b"") + bytes(self.tail)
+
+    def value(self) -> bytes:
+        """What was kept; with `to`, what is still to be written there."""
+        with self.lock:
+            return self._value()
+
+    def close(self) -> None:
+        """Nothing more is added. With `to`, the rest of what was kept is written there."""
+        with self.lock:
+            if self.to is not None and not self.closed:
+                self.to.write(self._value())
+            self.closed = True
+
+
+def _pumped(args: list[str], out: _Kept, err: _Kept | None, *, timeout: int) -> tuple[int, bool]:
+    """Run a command, handing what it prints to out and err a chunk at a time (with err None, standard error goes
+    to out as well). Returns its exit status and whether it ran past timeout seconds, when it is ended."""
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE if err is not None else subprocess.STDOUT)
+    except FileNotFoundError:
+        raise SandboxError("openshell is not installed") from None
+    expired = threading.Event()
+
+    def expire() -> None:
+        if proc.poll() is None:
+            expired.set()
+            proc.kill()
+
+    # As in stream: a descendant of openshell may hold a pipe open after openshell is gone, so the readers are
+    # daemon threads, and nothing here waits for EOF past the grace. Each sink is written by its own thread only.
+    def read(pipe: BinaryIO, sink: _Kept) -> None:
+        with pipe:
+            while chunk := pipe.read1(65536):
+                sink.add(chunk)
+
+    readers = [threading.Thread(target=read, args=(proc.stdout, out), daemon=True)]
+    if err is not None:
+        readers.append(threading.Thread(target=read, args=(proc.stderr, err), daemon=True))
+    timer = threading.Timer(timeout, expire)
+    for each in readers:
+        each.start()
+    timer.start()
+    try:
+        proc.wait()
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    for each in readers:
+        each.join(_PIPE_GRACE)
+    return proc.returncode, expired.is_set()
 
 
 def _openshell(*args: str, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
@@ -200,9 +293,37 @@ def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None
             delete(name)
 
 
-def exec(name: str, argv: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
+def _exec_args(name: str, argv: list[str]) -> list[str]:
     # --no-login-shell: a login profile in the sandbox must not change what runs.
-    return _openshell("sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell", "--", *argv, timeout=timeout)
+    return ["openshell", "sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell", "--", *argv]
+
+
+def exec(name: str, argv: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
+    """Run a command in the sandbox. Of each of its output streams the host holds no more than KEEP bytes: the
+    first and the last half, with a CUT line between them when more came. A command still running after timeout
+    seconds is a SandboxTimeout carrying what was kept; only the local openshell process is ended."""
+    args = _exec_args(name, argv)
+    out, err = _Kept(), _Kept()
+    code, expired = _pumped(args, out, err, timeout=timeout)
+    if expired:
+        raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s", out.value(), err.value())
+    return subprocess.CompletedProcess(args, code, out.value(), err.value())
+
+
+def exec_log(name: str, argv: list[str], log: BinaryIO, *, keep: int = KEEP,
+             timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
+    """Like exec, with standard output and standard error together written to log as they arrive: the first
+    keep // 2 bytes, then, when more came, a CUT line and the last keep // 2. Only that tail is ever held. The log
+    is complete when this returns or raises SandboxTimeout; the result's stdout and stderr are empty."""
+    args = _exec_args(name, argv)
+    out = _Kept(keep, to=log)
+    try:
+        code, expired = _pumped(args, out, None, timeout=timeout)
+    finally:
+        out.close()
+    if expired:
+        raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s")
+    return subprocess.CompletedProcess(args, code, b"", b"")
 
 
 def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], timeout: int = 600) -> subprocess.CompletedProcess[bytes]:
@@ -211,7 +332,7 @@ def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], time
     The result's stdout is empty. A command still running after timeout seconds is a SandboxTimeout;
     only the local openshell process is ended, so the caller must end the command inside the sandbox.
     """
-    args = ["openshell", "sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell", "--", *argv]
+    args = _exec_args(name, argv)
     try:
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except FileNotFoundError:
@@ -225,19 +346,33 @@ def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], time
 
     # A descendant of openshell may hold a pipe open after openshell is gone, so the readers are
     # daemon threads that close their own pipe at EOF, and nothing here waits for EOF past the grace.
-    lines: queue.Queue[bytes | None] = queue.Queue()
-    errors: list[bytes] = []
+    # The queue is short, so a reader waits for on_line rather than gather lines faster than they are handled.
+    lines: queue.Queue[bytes | None] = queue.Queue(maxsize=8)
+    errors = _Kept()
+    done = threading.Event()
+
+    def offer(line: bytes | None) -> None:
+        while not done.is_set():
+            try:
+                return lines.put(line, timeout=0.1)
+            except queue.Full:
+                continue
 
     def read_lines() -> None:
         with proc.stdout:
-            for line in proc.stdout:
-                lines.put(line)
-        lines.put(None)
+            while not done.is_set() and (line := proc.stdout.readline(LINE_MAX)):
+                if not line.endswith(b"\n") and len(line) == LINE_MAX:
+                    # Too long: what came is handed over, marked, and the rest of the line is dropped.
+                    while (rest := proc.stdout.readline(LINE_MAX)) and not rest.endswith(b"\n"):
+                        pass
+                    line += CUT_LINE
+                offer(line)
+        offer(None)
 
     def read_errors() -> None:
         with proc.stderr:
             while chunk := proc.stderr.read1(65536):
-                errors.append(chunk)
+                errors.add(chunk)
 
     readers = [threading.Thread(target=read_lines, daemon=True), threading.Thread(target=read_errors, daemon=True)]
     timer = threading.Timer(timeout, expire)
@@ -261,14 +396,15 @@ def stream(name: str, argv: list[str], *, on_line: Callable[[bytes], None], time
             on_line(line)
         proc.wait()
     finally:
+        done.set()
         timer.cancel()
         if proc.poll() is None:
             proc.kill()
             proc.wait()
     readers[1].join(_PIPE_GRACE)
     if expired.is_set():
-        raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s", b"", b"".join(errors))
-    return subprocess.CompletedProcess(args, proc.returncode, b"", b"".join(errors))
+        raise SandboxTimeout(f"openshell sandbox exec did not finish in {timeout}s", b"", errors.value())
+    return subprocess.CompletedProcess(args, proc.returncode, b"", errors.value())
 
 
 def exec_to(name: str, argv: list[str], dest: BinaryIO, *, limit: int,
@@ -279,7 +415,7 @@ def exec_to(name: str, argv: list[str], dest: BinaryIO, *, limit: int,
     is raised; so is a SandboxTimeout after timeout seconds. The result's stdout is empty. Binary output arrives
     intact: 150 MB were read this way three times, each matching its sha256 taken in the sandbox.
     """
-    args = ["openshell", "sandbox", "exec", "-n", name, "--no-tty", "--no-login-shell", "--", *argv]
+    args = _exec_args(name, argv)
     errors = tempfile.TemporaryFile()
     try:
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
@@ -330,7 +466,8 @@ def exec_to(name: str, argv: list[str], dest: BinaryIO, *, limit: int,
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-        errors.seek(0)
+        # Only the end of what it said is kept: it is a sandbox's to choose.
+        errors.seek(max(0, errors.seek(0, os.SEEK_END) - KEEP // 2))
         said = errors.read()
         errors.close()
     if expired.is_set():

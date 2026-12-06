@@ -133,6 +133,7 @@ class Scorecard(Strict):
     holdouts_hash: str
     build_label: str
     seed: int
+    sealed: bool    # whether the program under test ran sealed: an unsealed local run is told apart by this
     started_at: str
     duration_s: float = Field(strict=False)
     scenarios: list[ScenarioResult]

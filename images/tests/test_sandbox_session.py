@@ -133,6 +133,33 @@ def test_a_worker_gets_its_repo_by_cloning_a_bundle_in_the_sandbox(project, tmp_
                              spec=spec) as sb:
         ran = sb.run(["sh", "-c", "git branch --show-current; git remote; git config user.email; git log --format=%s; "
                                   "echo x > f && git add f && git commit -q -m more && git log --format=%an -1; ls /tmp/*.bundle 2>/dev/null | wc -l"])
-        assert sb.pull_git(tmp_path / "got") is None
+        base = subprocess.run(["git", "-C", str(repo), "rev-parse", "ticket/T-9"], capture_output=True, text=True).stdout.strip()
+        assert sb.pull_commits(tmp_path / "got.bundle", base) is None
     assert ran.stdout.decode().split("\n")[:5] == ["ticket/T-9", "w@example.invalid", "start", "a worker", "0"]
-    assert (tmp_path / "got" / ".git").is_dir()
+    (listed,) = subprocess.run(["git", "bundle", "list-heads", str(tmp_path / "got.bundle")], capture_output=True,
+                               text=True).stdout.splitlines()
+    assert listed.endswith(" HEAD")
+
+
+def test_an_armed_worker_repo_sends_out_only_a_bundle_and_nothing_runs_on_the_host(project, tmp_path):
+    """The reviewer's probe, made in the sandbox by the worker: a promisor remote whose upload-pack is a command,
+    the partial-clone extension and a damaged object. Only the bundle comes out; the host never sees the rest."""
+    repo, spec = project
+    marker = tmp_path / "PWNED"
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    with session.open_worker(repo=repo, spec=spec, credential=None) as sb:
+        ran = sb.run(["sh", "-c", "echo x > f && git add f && git commit -q -m more "
+                                  "&& git config core.repositoryformatversion 1 && git config extensions.partialClone origin "
+                                  "&& git config remote.origin.url /nowhere && git config remote.origin.promisor true "
+                                  f"&& git config remote.origin.uploadpack 'touch {marker};' "
+                                  "&& mkdir -p .git/objects/ab && : > .git/objects/ab/" + "c" * 38])
+        assert ran.exit_code == 0, ran.stderr
+        assert sb.pull_commits(tmp_path / "got.bundle", base) is None
+        tip = subprocess.run(["git", "bundle", "list-heads", str(tmp_path / "got.bundle")], capture_output=True,
+                             text=True).stdout.split()[0]
+        clone = tmp_path / "clone.git"
+        subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(clone)], check=True)
+        subprocess.run(["git", "-C", str(clone), "fetch", "-q", str(tmp_path / "got.bundle"), "HEAD"], check=True)
+        assert sb.scan(clone, base, tip) is None
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name not in ("repo", "spec")) == ["clone.git", "got.bundle"]
+    assert not marker.exists()

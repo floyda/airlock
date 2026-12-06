@@ -1,4 +1,4 @@
-"""Copies the repo out of the worker sandbox, takes its new commit into the host's clone, and pushes the branch."""
+"""Takes the worker's new commits out of its sandbox as one bundle, into the host's clone, and pushes the branch."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,17 +25,27 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             raise Fault("worker_lost", "there is no worker sandbox to collect from")
         ctx.services.forge.push(clone, ctx.lane.repo.name, branch)
         return "new_commit", {"before": start, "after": before, "pushed": True}
-    # Only the git data comes out: the working tree may hold links out of the repo, a virtualenv's for one.
-    dest = ctx.stage_dir() / "repo"
+    # Only one file comes out: a bundle of the worker's commits beyond the branch, made in the sandbox. The
+    # worker's repository, its settings and its working tree stay behind, so no git here ever reads them.
+    file = ctx.stage_dir() / "commits.bundle"
     try:
-        withheld = ctx.session.pull_git(dest)
+        refused = ctx.session.pull_commits(file, before)
     except SandboxError as exc:
-        raise Fault("worker_lost", (str(exc).strip().splitlines() or ["the repo could not be copied out"])[0]) from None
-    if withheld is not None:
-        raise Fault("secret_in_repo", withheld)
-    # The worker's copy of git is not trusted: its commit is fetched into the host's own clone. A repo refused
-    # as unsafe counts as no commit, and the ledger says why, so the two can be told apart.
-    after = gitio.fetch_head(clone, dest, on_refused=lambda reason: ctx.event("repo_refused", {"reason": reason}))
+        raise Fault("worker_lost", (str(exc).strip().splitlines() or ["the commits could not be taken out"])[0]) from None
+    # A bundle that is refused counts as no commit, and the ledger says why, so the two can be told apart.
+    def on_refused(reason: str) -> None:
+        ctx.event("repo_refused", {"reason": reason})
+
+    if refused is not None:
+        on_refused(refused)
+    after = gitio.fetch_bundle(clone, file, on_refused=on_refused) if refused is None and file.exists() else None
+    if after is not None and after != before:
+        # Checked for the credential in the host's own clone, as a stream; found, nothing of it goes further.
+        withheld = ctx.session.scan(clone, before, after)
+        if withheld is not None:
+            gitio.forget_fetch(clone)
+            file.unlink(missing_ok=True)
+            raise Fault("secret_in_repo", withheld)
     # Only a commit that builds on the branch counts: nothing uncommitted, nothing that rewrites what was pushed.
     if after is None or after == before or not gitio.is_ancestor(clone, before, after):
         return "no_commit", {"before": before, "after": before, "pushed": False}

@@ -394,6 +394,28 @@ def test_a_fault_at_filter_that_stopped_the_run_validates_again():
     assert control.recorded(log) == {("intake", 0): ("accepted", {"n": 1}), ("collect", 1): ("new_commit", {"n": 2})}
 
 
+STALE = "the sandbox image airlock-base:dev holds an older harness than this checkout; run `airlock-sandbox build-image`"
+
+
+def test_a_stale_image_stops_a_run_before_it_starts_and_says_to_build_the_image(project, box, monkeypatch):
+    from airlock_sandbox import image
+    monkeypatch.setattr(image, "stale", lambda: STALE)
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert STALE in caught.value.problems and box.opened == [] and not (project / ".airlock" / "runs").exists()
+
+
+def test_a_stale_image_stops_a_resume_too(project, box, monkeypatch):
+    from airlock_sandbox import image
+    box.rounds.append(interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    monkeypatch.setattr(image, "stale", lambda: STALE)
+    with pytest.raises(control.CannotStart) as caught:
+        control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    assert caught.value.problems == [STALE] and len(box.opened) == 1
+
+
 def test_a_resume_deletes_what_the_killed_run_left_before_it_starts_work(project, box):
     box.rounds.append(interrupted)
     with pytest.raises(KeyboardInterrupt):
@@ -425,16 +447,16 @@ def test_a_run_stopped_at_collect_with_its_restarts_used_up_resumes_by_running_i
 
 
 class KilledAtCollect(FakeSandboxes):
-    """Sandboxes whose first worker is interrupted as collect starts to copy its repo out."""
+    """Sandboxes whose first worker is interrupted as collect starts to take its commits out."""
 
     def open_worker(self, **kwargs):
         made = super().open_worker(**kwargs)
         if len(self.opened) == 1:
-            made.__class__ = type("Killed", (FakeSession,), {"pull_git": interrupted_pull})
+            made.__class__ = type("Killed", (FakeSession,), {"pull_commits": interrupted_pull})
         return made
 
 
-def interrupted_pull(session, dest):
+def interrupted_pull(session, dest, base):
     raise KeyboardInterrupt
 
 

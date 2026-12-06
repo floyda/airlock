@@ -195,7 +195,7 @@ def test_an_awkward_commit_is_built_as_committed_and_none_of_it_lands_on_the_hos
     tip = git(project / "origin.git", "ls-tree", "-r", "--name-only", "ticket/T-001-1").splitlines()
     assert all(any(path.endswith(name) for path in tip) for name in names)          # it is in the commit
     held = [path for path in run_folder(project).rglob("*") if "clone.git" not in path.parts]
-    # On the host: bundles, logs, the owner's spec, the worker's .git as data. Not one file of the commit's tree.
+    # On the host: bundles (the worker's commits among them), logs, the owner's spec. Not one file of the commit's tree.
     assert not any(path.is_symlink() for path in held)
     assert not any(path.name in (*names, "convert.py", "build.sh") for path in held)
     assert leftovers(project) == set()

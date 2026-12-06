@@ -118,3 +118,52 @@ def test_something_planted_where_the_archive_used_to_go_changes_nothing(tmp_path
     prepare = f"mkdir -p /sandbox/.airlock-out && {planted} /sandbox/.airlock-out/built.tar"
     assert validate(tmp_path, build_cmd=f"sh build.sh && {prepare}", mutants=False) == 0
     assert no_sandboxes_left()
+
+
+def crafted_archive(path: Path) -> None:
+    """An archive no tar -c would write: a member that climbs out, an absolute one, a link to /sandbox then a
+    member through it, a hard link to a file outside, a device node, and one good file."""
+    import io
+    import tarfile
+
+    def member(name, kind=tarfile.REGTYPE, data=b"", **over):
+        info = tarfile.TarInfo(name)
+        info.type, info.size, info.mode = kind, len(data), 0o644
+        for key, value in over.items():
+            setattr(info, key, value)
+        tar.addfile(info, io.BytesIO(data) if data else None)
+
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
+        member("good.txt", data=b"good\n")
+        member("../escape.txt", data=b"escaped\n")
+        member("../../tmp/escape.txt", data=b"escaped\n")
+        member("/sandbox/abs.txt", data=b"absolute\n")
+        member("up", tarfile.SYMTYPE, linkname="/sandbox")
+        member("up/through.txt", data=b"through\n")
+        member("near", tarfile.SYMTYPE, linkname="..")
+        member("near/near.txt", data=b"near\n")
+        member("hard", tarfile.LNKTYPE, linkname="/tmp/outside.txt")
+        member("hard", data=b"changed\n")
+        member("dev", tarfile.CHRTYPE, devmajor=1, devminor=3)
+
+
+# What the test sandbox's unpack leaves: each line one check, for a crafted archive.
+LOOK = ('for f in /sandbox/escape.txt /tmp/escape.txt /sandbox/through.txt /sandbox/near.txt /sandbox/abs.txt; do '
+        '[ -e "$f" ] && echo "landed $f"; done; '
+        'echo "outside $(cat /tmp/outside.txt)"; [ -c /sandbox/built/dev ] && echo "device made"; '
+        'echo "good $(cat /sandbox/built/good.txt 2>/dev/null)"; echo "status $(cat /tmp/status)"')
+
+
+def test_a_crafted_archive_lands_nothing_outside_the_built_folder(tmp_path):
+    archive = tmp_path / "built.tar"
+    crafted_archive(archive)
+    with openshell.sandbox("airlock-test", image=launcher.paths.IMAGE,
+                           policy=launcher.paths.POLICIES / "validator.yaml") as sb:
+        assert openshell.exec(sb, ["sh", "-c", "echo original > /tmp/outside.txt"]).returncode == 0
+        launcher.transfer.push_file(sb, archive, launcher.BUILT_IN)
+        unpacked = openshell.exec(sb, ["sh", "-c", launcher.UNPACK + "; echo $? > /tmp/status", "sh",
+                                       launcher.BUILT_IN, str(200 * 1024 * 1024)], timeout=600)
+        said = openshell.exec(sb, ["sh", "-c", LOOK]).stdout.decode().splitlines()
+    assert not [line for line in said if line.startswith(("landed", "device"))], (said, unpacked.stderr)
+    assert "outside original" in said and "good good" in said, (said, unpacked.stderr)
+    assert no_sandboxes_left()

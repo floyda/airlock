@@ -43,7 +43,9 @@ def pull_dir(name: str, remote: str, local: Path) -> None:
     _must(openshell.exec(name, ["sh", "-c", PACK, "sh", stage, remote]), f"packing {remote}")
     with tempfile.TemporaryDirectory() as tmp:
         openshell.download(name, f"{stage}/out.tar", Path(tmp) / "dl")
-        found = [p for p in sorted(Path(tmp).rglob("*")) if p.is_file() and tarfile.is_tarfile(p)]
+        # As in pull_file: what came back is checked, and a link in it is never followed.
+        landed = sorted(Path(tmp).rglob("*"))
+        found = [] if any(p.is_symlink() for p in landed) else [p for p in landed if p.is_file() and tarfile.is_tarfile(p)]
         if not found:
             raise SandboxError(f"nothing came back from {remote}")
         local.mkdir(parents=True, exist_ok=True)
