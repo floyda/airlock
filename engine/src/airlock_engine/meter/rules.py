@@ -167,6 +167,8 @@ class Usage:
     def _event(self, obj: dict) -> None:
         self._events += 1
         kind = obj.get("type")
+        if kind == "message_start" and self._started:
+            self.countable = False   # two messages in one reply: only the larger would be priced
         self._started = self._started or kind == "message_start"
         self._stopped = self._stopped or kind == "message_stop"
         self._text += _delta_text(obj)

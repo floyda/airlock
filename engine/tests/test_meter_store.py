@@ -103,9 +103,21 @@ def test_a_daily_limit_of_nothing_is_a_limit_that_stops_everything(books):
     assert books.daily_usd() == 0.0
 
 
-@pytest.mark.parametrize("usd", [float("nan"), float("inf"), -0.01])
+@pytest.mark.parametrize("usd", [float("nan"), -0.01, -float("inf")])
 def test_spend_that_is_negative_or_not_finite_is_not_booked(books, usd):
     books.add("p:T-001-1", "airlock-worker-aa11", 0.40)
     with pytest.raises(ValueError):
         books.add("p:T-001-1", "airlock-worker-aa11", usd)
     assert books.run_total("p:T-001-1") == pytest.approx(0.40)
+
+
+def test_infinite_spend_is_booked_and_every_total_reads_infinite_even_after_a_reopen(books, tmp_path, clock):
+    books.add("p:T-001-1", "airlock-worker-aa11", 0.40)
+    books.add("p:T-001-1", "airlock-worker-aa11", float("inf"))
+    books.close()
+    again = store.Store(tmp_path, clock=clock)
+    try:
+        assert again.run_total("p:T-001-1") == float("inf") and again.day_total() == float("inf")
+        assert again.today() == {"p:T-001-1": float("inf")}
+    finally:
+        again.close()

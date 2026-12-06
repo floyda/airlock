@@ -312,3 +312,15 @@ def test_a_stream_line_that_never_ends_is_uncountable_instead_of_held_without_li
 def test_an_absurd_count_prices_as_infinite_and_does_not_raise():
     usage = run(json.dumps({"model": "mystery", "usage": {"output_tokens": 10 ** 400}}).encode(), stream=False)
     assert usage.usd() == float("inf")
+
+
+def test_spend_of_an_infinite_cost_trips_both_caps(books):
+    books.add(OK["run_key"], SANDBOX, run(json.dumps({"model": "mystery", "usage": {"output_tokens": 10 ** 400}}).encode(),
+                                           stream=False).usd())
+    assert rules.decide(books, OK, SANDBOX) == "spend_cap_exceeded"
+    books.set_daily(1000)
+    assert rules.decide(books, OK, SANDBOX) == "daily_cap_exceeded"
+
+
+def test_two_messages_in_one_stream_are_not_countable():
+    assert run(STREAM + STOP + STREAM + STOP).countable is False

@@ -69,7 +69,8 @@ class Store:
         return datetime.fromtimestamp(self.now()).date().isoformat()
 
     def add(self, run_key: str, sandbox: str, usd: float) -> None:
-        _limit(usd)   # spend that is negative or not finite would lower, or ruin, a total
+        if isinstance(usd, bool) or not isinstance(usd, (int, float)) or math.isnan(usd) or usd < 0:
+            raise ValueError("spend must be a number, not below 0")   # infinity is allowed: it trips every cap
         self._ask("INSERT INTO spend VALUES (?, ?, ?, ?) ON CONFLICT (day, run_key, sandbox) "
                   "DO UPDATE SET usd = usd + excluded.usd", (self.day(), run_key, sandbox, usd))
 
