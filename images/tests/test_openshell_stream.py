@@ -1,4 +1,5 @@
 import os
+import subprocess
 import time
 
 import pytest
@@ -137,3 +138,110 @@ def test_a_command_writing_to_a_file_that_runs_too_long_is_a_timeout(fake_opensh
     with open(tmp_path / "got", "wb") as dest, pytest.raises(SandboxTimeout):
         openshell.exec_to("sb", ["anything"], dest, limit=100, timeout=1)
     assert time.monotonic() - started < 10
+
+
+def test_exec_returns_the_result_without_raising_and_passes_the_command_after_the_flags(fake_openshell):
+    fake_openshell('echo "$@"; echo oops >&2; exit 1\n')
+    proc = openshell.exec("sb", ["false"])
+    assert proc.returncode == 1 and proc.stderr == b"oops\n"
+    assert proc.stdout == b"sandbox exec -n sb --no-tty --no-login-shell -- false\n"
+
+
+def test_exec_never_reads_the_callers_stdin(fake_openshell):
+    fake_openshell("cat; echo read\n")
+    assert openshell.exec("sb", ["x"], timeout=5).stdout == b"read\n"
+
+
+def test_a_missing_openshell_is_a_sandbox_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(SandboxError, match="not installed"):
+        openshell.exec("sb", ["true"])
+
+
+def test_a_timed_out_command_keeps_its_partial_output(fake_openshell):
+    fake_openshell("echo partial; echo e >&2; exec sleep 30\n")
+    started = time.monotonic()
+    with pytest.raises(SandboxTimeout, match="did not finish in 1s") as caught:
+        openshell.exec("sb", ["sleep", "9"], timeout=1)
+    assert caught.value.stdout == b"partial\n" and caught.value.stderr == b"e\n" and time.monotonic() - started < 10
+
+
+def test_exec_holds_only_the_head_and_the_tail_of_output_past_the_cap(fake_openshell):
+    big = 3 * openshell.KEEP
+    fake_openshell(f"printf START; yes | head -c {big}; printf END; printf ERR >&2; yes e | head -c {big} >&2; printf FIN >&2\n")
+    proc = openshell.exec("sb", ["x"], timeout=60)
+    for said, first, last in ((proc.stdout, b"START", b"END"), (proc.stderr, b"ERR", b"FIN")):
+        assert len(said) == openshell.KEEP + len(openshell.CUT) and openshell.CUT in said
+        assert said.startswith(first) and said.endswith(last)
+
+
+def test_output_up_to_the_cap_is_kept_whole(fake_openshell):
+    fake_openshell(f"yes | head -c {openshell.KEEP}\n")
+    assert openshell.exec("sb", ["x"]).stdout == b"y\n" * (openshell.KEEP // 2)
+
+
+def test_a_log_is_written_as_it_comes_with_its_head_and_tail_around_a_cut_line(fake_openshell, tmp_path):
+    fake_openshell("printf START; yes | head -c 300000; printf MIDDLE >&2; yes | head -c 300000; printf END; exit 4\n")
+    with open(tmp_path / "build.log", "wb") as log:
+        proc = openshell.exec_log("sb", ["x"], log, keep=1000)
+    written = (tmp_path / "build.log").read_bytes()
+    assert proc.returncode == 4 and proc.stdout == b"" == proc.stderr
+    assert len(written) == 1000 + len(openshell.CUT) and written.startswith(b"START") and written.endswith(b"END")
+    assert b"MIDDLE" not in written
+
+
+def test_a_short_log_is_whole_with_both_streams_in_it(fake_openshell, tmp_path):
+    fake_openshell("echo out; echo err >&2; echo more\n")
+    with open(tmp_path / "build.log", "wb") as log:
+        openshell.exec_log("sb", ["x"], log)
+    assert (tmp_path / "build.log").read_bytes() == b"out\nerr\nmore\n"
+
+
+def test_a_log_that_runs_too_long_is_still_written(fake_openshell, tmp_path):
+    fake_openshell("echo started; exec sleep 30\n")
+    with open(tmp_path / "build.log", "wb") as log:
+        with pytest.raises(SandboxTimeout):
+            openshell.exec_log("sb", ["x"], log, timeout=1)
+    assert (tmp_path / "build.log").read_bytes() == b"started\n"
+
+
+def test_an_over_long_line_is_cut_and_marked_and_the_stream_goes_on(fake_openshell, monkeypatch):
+    monkeypatch.setattr(openshell, "LINE_MAX", 1000)
+    fake_openshell("echo one; printf HEAD; yes | tr -d '\\n' | head -c 50000; echo; echo two; "
+                   "yes e | head -c 3000000 >&2; printf LAST >&2\n")
+    seen: list[bytes] = []
+    result = openshell.stream("sb", ["x"], on_line=seen.append, timeout=60)
+    assert seen[0] == b"one\n" and seen[2] == b"two\n" and len(seen) == 3
+    assert seen[1].startswith(b"HEAD") and seen[1].endswith(openshell.CUT_LINE) and len(seen[1]) == 1000 + len(openshell.CUT_LINE)
+    assert len(result.stderr) == openshell.KEEP + len(openshell.CUT) and result.stderr.endswith(b"LAST")
+
+
+def test_a_line_exactly_at_the_limit_is_whole(fake_openshell, monkeypatch):
+    monkeypatch.setattr(openshell, "LINE_MAX", 1000)
+    fake_openshell("yes | tr -d '\\n' | head -c 999; echo; echo two\n")
+    seen: list[bytes] = []
+    openshell.stream("sb", ["x"], on_line=seen.append)
+    assert seen == [b"y" * 999 + b"\n", b"two\n"]
+
+
+def test_a_delete_whose_list_ask_hangs_is_cut_at_its_timeout_and_still_tries(fake_openshell, tmp_path, capsys):
+    tried = tmp_path / "tried"
+    fake_openshell(f'case "$*" in "sandbox list"*) exec sleep 30;; "sandbox delete"*) echo "$*" > {tried};; esac\n')
+    started = time.monotonic()
+    openshell.delete("airlock-x-1", timeout=1)
+    assert time.monotonic() - started < 5 and tried.read_text() == "sandbox delete airlock-x-1\n"
+
+
+def test_a_delete_that_hangs_is_cut_at_its_timeout_reported_and_never_raises(fake_openshell, capsys):
+    fake_openshell('case "$*" in "sandbox list"*) echo "airlock-x-1  now  Ready";; *) exec sleep 30;; esac\n')
+    started = time.monotonic()
+    openshell.delete("airlock-x-1", timeout=1)
+    assert time.monotonic() - started < 5 and "could not delete sandbox airlock-x-1" in capsys.readouterr().err
+
+
+def test_exec_and_stream_hand_over_their_local_process_as_it_starts(fake_openshell):
+    fake_openshell("echo one\n")
+    seen: list = []
+    openshell.exec("sb", ["x"], on_start=seen.append)
+    openshell.stream("sb", ["x"], on_line=lambda line: None, on_start=seen.append)
+    assert len(seen) == 2 and all(isinstance(each, subprocess.Popen) for each in seen)

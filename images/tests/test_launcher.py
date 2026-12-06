@@ -55,7 +55,7 @@ class FakeSandboxes:
         self.log.append(("kill", name))
         self.alive.discard(name)
 
-    def exec(self, name, argv, *, timeout=600):
+    def exec(self, name, argv, *, timeout=600, on_start=None):
         if self.raise_on_exec:
             raise SandboxError("lost contact")
         text = " ".join(argv)
@@ -66,10 +66,20 @@ class FakeSandboxes:
         out = next((o for key, o in self.outputs.items() if key in text), self.stdout)
         return subprocess.CompletedProcess(argv, code, out, self.stderr)
 
+    def exec_log(self, name, argv, log, *, keep, timeout=600):
+        self.log.append(("keep", keep))
+        try:
+            proc = self.exec(name, argv, timeout=timeout)
+        except SandboxTimeout as exc:
+            log.write(exc.stdout + exc.stderr)
+            raise
+        log.write(proc.stdout + proc.stderr)
+        return subprocess.CompletedProcess(argv, proc.returncode, b"", b"")
+
     def is_ready(self, name):
         return self.ready
 
-    def stream(self, name, argv, *, on_line, timeout=600):
+    def stream(self, name, argv, *, on_line, timeout=600, on_start=None):
         proc = self.exec(name, argv, timeout=timeout)
         for line in proc.stdout.splitlines(keepends=True):
             on_line(line)
@@ -111,7 +121,7 @@ class FakeSandboxes:
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeSandboxes()
-    for name in ("sandbox", "exec", "stream", "state_note", "provider", "delete"):
+    for name in ("sandbox", "exec", "exec_log", "stream", "state_note", "provider", "delete"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
     monkeypatch.setattr(launcher.openshell, "ready", fake.is_ready)
     for name in ("push_dir", "pull_dir", "push_file", "pull_file", "pull_capped"):
@@ -142,7 +152,52 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
     assert ("pull", "/sandbox/src/out") not in fake.log and ("pull", "/sandbox/results") in fake.log
     assert (tmp_path / "result" / "scorecard.json").is_file()
     assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
+    assert ("keep", launcher.LOG_KEEP) in fake.log   # the build's output reaches the log through the cap
     assert fake.alive == set()
+
+
+def test_the_archive_is_unpacked_under_the_harness_s_own_seal_writing_only_the_built_folder(fake, tmp_path):
+    validate(tmp_path)
+    (unpack,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "tar -xf" in text]
+    assert unpack.startswith(f"sh -c {launcher.UNPACK} sh {launcher.BUILT_IN} {200 * 1024 * 1024}")
+    sealed = unpack[unpack.index(launcher.HARNESS_PYTHON):unpack.index(" -- ")]
+    assert "-I -m airlock_harness.sealed --seal" in sealed and '--write /sandbox/built' in sealed
+    assert '--read "$1"' in sealed and "--write" not in sealed.replace("--write /sandbox/built", "")
+    assert "--no-same-owner" in unpack and "--no-same-permissions" in unpack
+    kinds = [entry[:2] for entry in fake.log]
+    assert kinds.index(("exec", unpack)) < kinds.index(("push", "/sandbox/holdouts"))
+
+
+@pytest.mark.parametrize("status, kind", [(b"s", "seal_unavailable"), (b"x", "no_results")])
+def test_an_unpack_the_launcher_could_not_seal_or_start_is_the_harness_s_fault_not_the_build_s(fake, tmp_path,
+                                                                                             status, kind):
+    fake.codes["tar -xf"] = 127
+    fake.outputs["tar -xf"] = status
+    fake.stderr = b"the launcher's words\n"
+    with pytest.raises(launcher.NoResults) as caught:
+        validate(tmp_path)
+    assert caught.value.kind == kind and not isinstance(caught.value, launcher.BuildFailed)
+    assert (tmp_path / "result" / "harness.log").read_bytes() == b"the launcher's words\n"
+    assert ("push", "/sandbox/holdouts") not in fake.log
+
+
+def test_an_unpack_that_tar_itself_refuses_is_still_a_failed_build(fake, tmp_path):
+    fake.codes["tar -xf"] = 2
+    fake.outputs["tar -xf"] = b""
+    with pytest.raises(launcher.BuildFailed, match="could not be unpacked"):
+        validate(tmp_path)
+
+
+def test_the_unpack_reports_the_launcher_s_own_status_on_its_output(tmp_path):
+    """The script for real, with a stand-in for the sealed launcher that writes its status and exits 127."""
+    import subprocess
+    fake_python = tmp_path / "python"
+    fake_python.write_text('#!/bin/sh\nprintf s >&3\nexit 127\n')
+    fake_python.chmod(0o755)
+    script = launcher.UNPACK.replace(launcher.HARNESS_PYTHON, str(fake_python)).replace("/sandbox/built", str(tmp_path / "b"))
+    ran = subprocess.run(["sh", "-c", script, "sh", str(tmp_path / "a.tar"), "100", str(tmp_path / "status")],
+                         capture_output=True)
+    assert (ran.returncode, ran.stdout) == (127, b"s")
 
 
 def test_the_harness_exit_status_is_returned(fake, tmp_path):
@@ -464,6 +519,33 @@ def test_a_test_stage_that_ends_without_results_has_its_own_error_type(fake, tmp
         validate(tmp_path)
 
 
+@pytest.mark.parametrize("said, kind", [
+    (b"airlock-harness: seal_unavailable: Landlock is not available on this kernel\n", "seal_unavailable"),
+    (b"usage: airlock-harness run ...\nairlock-harness: error: unrecognized arguments: --seal\n", "seal_unknown"),
+    (b"airlock-harness: KeyError: 'x'\n", "no_results"),
+    (b"", "no_results"),
+])
+def test_a_test_stage_without_results_says_what_kind_of_fault_and_keeps_the_harness_s_words(fake, tmp_path, said, kind):
+    fake.results = {}
+    fake.stderr = said
+    with pytest.raises(launcher.NoResults) as caught:
+        validate(tmp_path)
+    assert caught.value.kind == kind
+    assert (tmp_path / "result" / "harness.log").read_bytes() == said
+
+
+def test_the_harness_s_words_are_kept_through_a_cap_and_gone_from_a_later_validation(fake, tmp_path):
+    fake.results = {}
+    fake.stderr = b"x" * (3 * launcher.HARNESS_LOG_KEEP) + b"the end\n"
+    with pytest.raises(launcher.NoResults):
+        validate(tmp_path)
+    kept = (tmp_path / "result" / "harness.log").read_bytes()
+    assert len(kept) == launcher.HARNESS_LOG_KEEP and kept.endswith(b"the end\n")
+    fake.results = {"scorecard.json": b"{}"}
+    validate(tmp_path)
+    assert not (tmp_path / "result" / "harness.log").exists()
+
+
 def test_other_failures_of_validation_are_not_taken_for_missing_results(fake, tmp_path):
     fake.raise_on_pull = SandboxError("not ready (phase: Error)")
     with pytest.raises(SandboxError) as caught:
@@ -486,7 +568,7 @@ def test_the_worker_command_keeps_the_heartbeat_going_while_it_runs_and_stops_it
     monkeypatch.setattr(launcher, "BEAT_EVERY_S", 0.01)
 
     def beats():
-        return len([e for e in fake.log if e == ("exec", f"touch {launcher.session.BEAT}")])
+        return len([e for e in fake.log if e == ("exec", launcher.session.beat_command())])
 
     seen: dict[str, int] = {}
     real_run = launcher.session.WorkerSession.run

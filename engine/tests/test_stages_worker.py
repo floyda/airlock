@@ -1,15 +1,17 @@
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from airlock_sandbox import guard
 from airlock_sandbox.launcher import BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
 from airlock_engine import gitio, worker
 from airlock_engine.faults import Fault
-from engine_helpers import git, FakeSandboxes, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
+from engine_helpers import git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -174,7 +176,8 @@ def test_collect_pushes_the_new_commit_from_the_hosts_own_clone(ctx, box, projec
     assert signal == "new_commit" and output["before"] == base and output["after"] != base and output["pushed"] is True
     assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == output["after"]
     assert git(project / "origin.git", "rev-parse", "main") == base
-    assert git(ctx.folder / "stage-9" / "repo", "ls-tree", "--name-only", "HEAD", "thing.py") == "thing.py"
+    # One file came out of the sandbox: the bundle. Nothing of the worker's repository is on the host.
+    assert [p.name for p in (ctx.folder / "stage-9").iterdir()] == ["commits.bundle"]
 
 
 @pytest.mark.parametrize("act", [
@@ -285,7 +288,7 @@ def test_a_commit_holding_a_link_out_of_the_repo_goes_to_the_build_as_committed_
     assert drive(ctx, "collect", 1)[0] == "new_commit"
     signal, _ = drive(ctx, "validate", 1)
     assert signal == "scored" and ".venv" in box.validated[0]["files"]
-    # Under the run's folder: bundles, logs, the owner's spec and the worker's .git as data. No link, no .venv.
+    # Under the run's folder: bundles, logs and the owner's spec. No link, no .venv.
     assert not any(path.is_symlink() for path in ctx.folder.rglob("*"))
     assert not any(path.name == ".venv" for path in ctx.folder.rglob("*"))
 
@@ -295,20 +298,80 @@ def test_links_out_of_the_repo_left_in_the_worker_s_tree_do_not_stop_its_commit_
     drive(ctx, "implement", 1, **IMPLEMENT)
     signal, output = drive(ctx, "collect", 1)
     assert signal == "new_commit" and output["pushed"] is True
-    assert [p.name for p in (ctx.folder / f"stage-{ctx.seq}" / "repo").iterdir()] == [".git"]
+    assert [p.name for p in (ctx.folder / f"stage-{ctx.seq}").iterdir()] == ["commits.bundle"]
 
 
-def test_a_repo_refused_as_unsafe_is_no_commit_and_the_reason_is_recorded(ctx, box, project):
-    def act(repo, command):
-        result = commits("thing.py")(repo, command)
-        git(repo, "config", "core.pager", "sh -c true")
-        return result
-    box.rounds.append(act)
+def test_commits_the_session_refuses_to_take_out_are_no_commit_and_the_reason_is_recorded(ctx, box, project):
+    box.rounds.append(commits("thing.py"))
     drive(ctx, "implement", 1, **IMPLEMENT)
+    box.refused = "the worker's commits come to more than 200 MB"
     signal, output = drive(ctx, "collect", 1)
     assert signal == "no_commit" and output["pushed"] is False
     (refused,) = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "repo_refused"]
-    assert refused == {"reason": "setting not in a plain repository: core.pager"}
+    assert refused == {"reason": "the worker's commits come to more than 200 MB"}
+
+
+def test_a_bundle_git_will_not_take_is_no_commit_and_the_reason_is_recorded(ctx, box, monkeypatch):
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+
+    def garbage(self, dest, base):
+        dest.write_bytes(b"# v2 git bundle\n" + b"0" * 40 + b" HEAD\n\nPACK cut short")
+    monkeypatch.setattr(FakeSession, "pull_commits", garbage)
+    assert drive(ctx, "collect", 1)[0] == "no_commit"
+    (refused,) = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "repo_refused"]
+    assert refused == {"reason": "git could not take the commits in the worker's bundle"}
+
+
+def armed(marker: Path):
+    """A worker round that commits, then arms its repository to run a command on whatever git reads it next: a
+    promisor remote whose upload-pack is a shell command, the partial-clone extension that makes git ask it for a
+    missing object, and one damaged object for git to find missing. The reviewer's probe, as a worker's act."""
+    def act(repo: Path, command: list[str]):
+        result = commits("thing.py")(repo, command)
+        for key, value in (("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"),
+                           ("remote.origin.url", str(marker.parent / "nowhere")), ("remote.origin.promisor", "true"),
+                           ("remote.origin.uploadpack", f"touch {marker};"), ("core.fsmonitor", f"touch {marker}"),
+                           ("core.pager", f"touch {marker}")):
+            git(repo, "config", key, value)
+        (repo / ".git" / "objects" / "ab").mkdir(exist_ok=True)
+        (repo / ".git" / "objects" / "ab" / ("c" * 38)).write_bytes(b"")
+        return result
+    return act
+
+
+def test_a_worker_repo_armed_to_run_a_command_runs_nothing_on_the_host_in_any_path_collect_takes(ctx, box, tmp_path,
+                                                                                               monkeypatch):
+    marker = tmp_path / "PWNED"
+    # A lane with a credential: the scan of the fetched commits runs too, for real.
+    monkeypatch.setattr(FakeSession, "scan", lambda self, clone, before, after:
+                        guard.scan_commits(clone, before, after, "tok-12345"))
+    box.rounds.append(armed(marker))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "new_commit" and output["pushed"] is True
+    assert not marker.exists()
+    # The probe is live: the old route, git run in the copied-out repository, fires it.
+    worker = box.tmp / "airlock-worker-0"
+    subprocess.run(["git", "-C", str(worker), "cat-file", "--batch-all-objects", "--batch"], capture_output=True)
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("where", ["blob", "message", "name"])
+def test_commits_holding_the_credential_are_withheld_and_nothing_names_them(ctx, box, project, monkeypatch, where):
+    monkeypatch.setattr(FakeSession, "scan", lambda self, clone, before, after:
+                        guard.scan_commits(clone, before, after, "tok-12345"))
+    round_ = {"blob": commits("thing.py", content="x tok-12345 y"), "message": commits("thing.py", subject="tok-12345"),
+              "name": commits("tok-12345.py")}[where]
+    box.rounds.append(round_)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "collect", 1)
+    clone = Path(ctx.outputs[("prepare", 0)]["clone"])
+    assert caught.value.kind == "secret_in_repo" and caught.value.detail == "the token is in a git object"
+    assert not (clone / "FETCH_HEAD").exists() and not list(ctx.folder.rglob("commits.bundle"))
+    assert gitio.rev(clone, "ticket/T-001-1") == ctx.outputs[("prepare", 0)]["base_commit"]
+    assert git(project / "origin.git", "branch", "--list", "ticket/*") == ""
 
 
 def test_a_filter_output_that_cannot_be_read_is_a_fault_and_never_a_first_prompt(ctx, box):
@@ -364,8 +427,26 @@ def test_a_test_stage_with_no_results_is_a_fault_in_the_hidden_tests_that_quotes
     drive(ctx, "collect", 1)
     with pytest.raises(Fault) as caught:
         drive(ctx, "validate", 1)
-    assert caught.value.kind == "holdouts_faulty" and caught.value.detail == "the test stage produced no results"
+    assert caught.value.kind == "holdouts_faulty" and caught.value.detail.startswith("the test stage produced no results")
     assert "SCN-MARKER-7" not in str(caught.value)
+    assert all("SCN-MARKER-7" not in json.dumps(e.body) for e in ctx.ledger.events(ctx.run_id))
+
+
+@pytest.mark.parametrize("kind, detail", [
+    ("seal_unavailable", "the harness refused to run: it could not seal the program under test (seal_unavailable); "
+                         "its words are in harness.log beside the build log"),
+    ("seal_unknown", "the sandbox image's harness does not know --seal: the image is older than this checkout; "
+                     "run `airlock-sandbox build-image`"),
+    ("no_results", "the test stage produced no results; the harness's words are in harness.log beside the build log"),
+])
+def test_a_test_stage_with_no_results_says_which_fault_it_was_and_quotes_nothing(ctx, box, kind, detail):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(NoResults("the harness said: SCN-MARKER-7", kind=kind))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    drive(ctx, "collect", 1)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "validate", 1)
+    assert caught.value.kind == "holdouts_faulty" and caught.value.detail == detail
     assert all("SCN-MARKER-7" not in json.dumps(e.body) for e in ctx.ledger.events(ctx.run_id))
 
 

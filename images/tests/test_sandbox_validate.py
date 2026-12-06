@@ -118,3 +118,79 @@ def test_something_planted_where_the_archive_used_to_go_changes_nothing(tmp_path
     prepare = f"mkdir -p /sandbox/.airlock-out && {planted} /sandbox/.airlock-out/built.tar"
     assert validate(tmp_path, build_cmd=f"sh build.sh && {prepare}", mutants=False) == 0
     assert no_sandboxes_left()
+
+
+def crafted_archive(path: Path) -> None:
+    """An archive no tar -c would write: a member that climbs out, an absolute one, a link to /sandbox then a
+    member through it, a hard link to a file outside, a device node, and one good file."""
+    import io
+    import tarfile
+
+    def member(name, kind=tarfile.REGTYPE, data=b"", **over):
+        info = tarfile.TarInfo(name)
+        info.type, info.size, info.mode = kind, len(data), 0o644
+        for key, value in over.items():
+            setattr(info, key, value)
+        tar.addfile(info, io.BytesIO(data) if data else None)
+
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
+        member("good.txt", data=b"good\n")
+        member("../escape.txt", data=b"escaped\n")
+        member("../../tmp/escape.txt", data=b"escaped\n")
+        member("/sandbox/abs.txt", data=b"absolute\n")
+        member("up", tarfile.SYMTYPE, linkname="/sandbox")
+        member("up/through.txt", data=b"through\n")
+        member("near", tarfile.SYMTYPE, linkname="..")
+        member("near/near.txt", data=b"near\n")
+        member("hard", tarfile.LNKTYPE, linkname="/tmp/outside.txt")
+        member("hard", data=b"changed\n")
+        member("dev", tarfile.CHRTYPE, devmajor=1, devminor=3)
+
+
+def through_planted_link(path: Path) -> None:
+    """One plain relative member, pre/x.txt. GNU tar, by default, writes it through a link named pre that is
+    already in the target folder: tar's own checks look at the member's name, which is harmless."""
+    import io
+    import tarfile
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo("pre/x.txt")
+        info.size = len(b"through the planted link\n")
+        tar.addfile(info, io.BytesIO(b"through the planted link\n"))
+
+
+# What the test sandbox's unpack leaves: each line one check, for a crafted archive.
+LOOK = ('for f in /sandbox/escape.txt /tmp/escape.txt /sandbox/through.txt /sandbox/near.txt /sandbox/abs.txt '
+        '/tmp/x.txt; do [ -e "$f" ] && echo "landed $f"; done; '
+        'echo "outside $(cat /tmp/outside.txt)"; [ -c /sandbox/built/dev ] && echo "device made"; '
+        'echo "good $(cat /sandbox/built/good.txt 2>/dev/null)"; echo "control $(cat /tmp/control/x.txt 2>/dev/null)"')
+# The control: plain tar, unsealed, on the same member through the same kind of link, writes outside.
+CONTROL = ('mkdir -p /tmp/control /tmp/plain && ln -s /tmp/control /tmp/plain/pre && '
+           'tar -xf "$1" -C /tmp/plain --no-same-owner --no-same-permissions')
+
+
+def test_a_crafted_archive_lands_nothing_outside_the_built_folder(tmp_path):
+    """The planted link is the case that proves the seal: GNU tar's defaults write pre/x.txt through it (the
+    control shows that, unsealed), so the only thing that can keep /tmp/x.txt from existing is the kernel."""
+    archive, planted = tmp_path / "built.tar", tmp_path / "planted.tar"
+    crafted_archive(archive)
+    through_planted_link(planted)
+    with openshell.sandbox("airlock-test", image=launcher.paths.IMAGE,
+                           policy=launcher.paths.POLICIES / "validator.yaml") as sb:
+        assert openshell.exec(sb, ["sh", "-c", "echo original > /tmp/outside.txt"]).returncode == 0
+        launcher.transfer.push_file(sb, planted, "/tmp/planted.tar")
+        control = openshell.exec(sb, ["sh", "-c", CONTROL, "sh", "/tmp/planted.tar"])
+        launcher.transfer.push_file(sb, archive, launcher.BUILT_IN)
+        unpacked = openshell.exec(sb, ["sh", "-c", launcher.UNPACK, "sh", launcher.BUILT_IN, str(200 * 1024 * 1024),
+                                       launcher.UNPACK_STATUS], timeout=600)
+        # The same member, sealed, through a link planted where the built folder is.
+        assert openshell.exec(sb, ["sh", "-c", "ln -s /tmp /sandbox/built/pre"]).returncode == 0
+        launcher.transfer.push_file(sb, planted, launcher.BUILT_IN)
+        sealed = openshell.exec(sb, ["sh", "-c", launcher.UNPACK, "sh", launcher.BUILT_IN, str(200 * 1024 * 1024),
+                                     launcher.UNPACK_STATUS], timeout=600)
+        said = openshell.exec(sb, ["sh", "-c", LOOK]).stdout.decode().splitlines()
+    assert "control through the planted link" in said, (said, control.stderr)   # tar alone would have written it
+    assert unpacked.stdout == b"" and sealed.stdout == b"", (unpacked, sealed)    # the launcher sealed both times
+    assert sealed.returncode != 0 and b"Permission denied" in sealed.stderr, sealed.stderr
+    assert not [line for line in said if line.startswith(("landed", "device"))], (said, unpacked.stderr)
+    assert "outside original" in said and "good good" in said, (said, unpacked.stderr)
+    assert no_sandboxes_left()

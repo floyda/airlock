@@ -27,7 +27,8 @@ def commit_on(clone: Path, tmp_path: Path, branch: str, name: str = "work") -> s
     (tmp_path / name / f"{name}.txt").write_text(name)
     git(tmp_path / name, "add", ".")
     git(tmp_path / name, "commit", "-q", "-m", name)
-    commit = gitio.fetch_head(clone, tmp_path / name)
+    gitio.git("fetch", "--quiet", str(tmp_path / name), "HEAD", cwd=clone)
+    commit = gitio.rev(clone, "FETCH_HEAD")
     gitio.set_branch(clone, branch, commit)
     return commit
 

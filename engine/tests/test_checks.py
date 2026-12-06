@@ -141,13 +141,14 @@ def test_notes_on_a_file_that_does_not_load_are_empty(project):
     assert checks.notes(project / "lanes.yaml") == []
 
 
-def test_a_stale_image_is_a_note(project, monkeypatch):
+def test_a_stale_image_is_a_problem_and_not_a_note(project, monkeypatch):
     from airlock_sandbox import image
     stale = "the sandbox image airlock-base:dev holds an older harness than this checkout; run `airlock-sandbox build-image`"
     monkeypatch.setattr(image, "stale", lambda: stale)
-    assert checks.notes(project / "lanes.yaml") == [MODE, stale]
-    monkeypatch.setattr(image, "stale", lambda: None)
+    assert checks.problems(project / "lanes.yaml") == [stale]
     assert checks.notes(project / "lanes.yaml") == [MODE]
+    monkeypatch.setattr(image, "stale", lambda: None)
+    assert checks.problems(project / "lanes.yaml") == []
 
 
 def test_check_says_each_lanes_cap_mode_in_words_and_a_metered_lane_with_no_meter_is_a_problem(project):

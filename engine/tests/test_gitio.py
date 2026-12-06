@@ -1,3 +1,8 @@
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from airlock_engine import gitio
@@ -48,7 +53,7 @@ def test_a_commit_with_a_link_out_of_its_tree_cannot_be_exported_and_the_link_is
     (copy / link).symlink_to(target)
     git(copy, "add", link)
     git(copy, "commit", "-q", "-m", "link")
-    commit = gitio.fetch_head(clone, copy)
+    commit = take(clone, copy)
     with pytest.raises(gitio.Unexportable) as caught:
         gitio.export(clone, commit, "", tmp_path / "out")
     assert str(caught.value) == f"{link} is a link to a path outside the repository"
@@ -61,67 +66,12 @@ def test_a_new_commit_is_fetched_and_the_branch_moved_only_when_told(clone, tmp_
     (copy / "a.txt").write_text("a")
     git(copy, "add", "a.txt")
     git(copy, "commit", "-q", "-m", "a")
-    after = gitio.fetch_head(clone, copy)
+    after = take(clone, copy)
     assert after == git(copy, "rev-parse", "HEAD") != before
     assert gitio.rev(clone, "main") == before
     assert gitio.is_ancestor(clone, before, after) and not gitio.is_ancestor(clone, after, before)
     gitio.set_branch(clone, "ticket/T-001-1", after)
     assert gitio.rev(clone, "ticket/T-001-1") == after
-
-
-def test_a_folder_with_no_commit_or_no_repo_gives_nothing(clone, tmp_path):
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    assert gitio.fetch_head(clone, empty) is None
-    git(empty, "init", "-q")
-    assert gitio.fetch_head(clone, empty) is None
-
-
-def test_a_copied_out_repo_that_borrows_objects_from_elsewhere_is_refused(clone, tmp_path):
-    copy = work(clone, tmp_path)
-    (copy / ".git" / "objects" / "info").mkdir(exist_ok=True)
-    (copy / ".git" / "objects" / "info" / "alternates").write_text(str(clone / "objects") + "\n")
-    assert gitio.fetch_head(clone, copy) is None
-    other = work(clone, tmp_path, "other")
-    pointer = tmp_path / "pointer"
-    pointer.mkdir()
-    (pointer / ".git").write_text(f"gitdir: {other / '.git'}\n")
-    assert gitio.fetch_head(clone, pointer) is None
-
-
-def test_a_hook_in_the_copied_out_repo_is_never_run(clone, tmp_path):
-    copy = work(clone, tmp_path)
-    for name in ("pre-push", "post-checkout", "reference-transaction", "pre-auto-gc"):
-        hook = copy / ".git" / "hooks" / name
-        hook.write_text(f"#!/bin/sh\ntouch {tmp_path / 'ran'}\n")
-        hook.chmod(0o755)
-    (copy / "a.txt").write_text("a")
-    git(copy, "add", "a.txt")
-    git(copy, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "a")
-    assert gitio.fetch_head(clone, copy) is not None
-    assert not (tmp_path / "ran").exists()
-
-
-def test_a_copied_out_repo_with_settings_a_checkout_does_not_have_is_refused(clone, tmp_path):
-    copy = work(clone, tmp_path)
-    git(copy, "config", "core.fsmonitor", "touch " + str(tmp_path / "ran"))
-    assert gitio.fetch_head(clone, copy) is None
-    git(copy, "config", "--unset", "core.fsmonitor")
-    git(copy, "config", "include.path", "/etc/hosts")
-    assert gitio.fetch_head(clone, copy) is None
-    assert not (tmp_path / "ran").exists()
-
-
-def test_a_copied_out_repo_with_a_link_inside_its_git_folder_is_refused(clone, tmp_path):
-    copy = work(clone, tmp_path)
-    (copy / ".git" / "objects" / "info").mkdir(exist_ok=True)
-    (copy / ".git" / "objects" / "info" / "link").symlink_to(tmp_path)
-    assert gitio.fetch_head(clone, copy) is None
-    linked = work(clone, tmp_path, "linked")
-    moved = tmp_path / "moved"
-    (linked / ".git").rename(moved)
-    (linked / ".git").symlink_to(moved)
-    assert gitio.fetch_head(clone, linked) is None
 
 
 @pytest.fixture
@@ -143,74 +93,135 @@ def knows(clone, commit):
 
 
 def _has(clone, commit):
-    import subprocess
     return subprocess.run(["git", "cat-file", "-e", commit], cwd=clone, capture_output=True).returncode == 0
 
 
-def test_a_decoy_git_folder_with_a_repo_at_the_root_that_names_another_is_refused(clone, victim, tmp_path):
-    secret = git(victim, "rev-parse", "HEAD")
-    decoy = tmp_path / "decoy"
-    (decoy / ".git").mkdir(parents=True)
-    (decoy / ".git" / "config").write_text("")
-    (decoy / "HEAD").write_text("ref: refs/heads/main\n")
-    (decoy / "refs" / "heads").mkdir(parents=True)
-    (decoy / "refs" / "heads" / "main").write_text(secret + "\n")
-    (decoy / "objects").mkdir()
-    (decoy / "commondir").write_text(str(victim / ".git") + "\n")
-    assert gitio.fetch_head(clone, decoy) is None
-    assert not _has(clone, secret)
+def take(clone, copy):
+    """The copy's HEAD in the clone, as the engine takes a worker's: through a bundle of what main lacks."""
+    file = copy.parent / f"{copy.name}.bundle"
+    file.unlink(missing_ok=True)
+    main = gitio.rev(clone, "main")
+    git(copy, "bundle", "create", "-q", str(file), "HEAD", f"^{main}")
+    return gitio.fetch_bundle(clone, file, base=main)
 
 
-def test_an_empty_git_folder_with_a_root_level_repo_borrowing_objects_is_refused(clone, victim, tmp_path):
-    secret = git(victim, "rev-parse", "HEAD")
-    decoy = tmp_path / "decoy"
-    (decoy / ".git").mkdir(parents=True)
-    (decoy / "HEAD").write_text("ref: refs/heads/main\n")
-    (decoy / "refs" / "heads").mkdir(parents=True)
-    (decoy / "refs" / "heads" / "main").write_text(secret + "\n")
-    (decoy / "objects" / "info").mkdir(parents=True)
-    (decoy / "objects" / "info" / "alternates").write_text(str(victim / ".git" / "objects") + "\n")
-    assert gitio.fetch_head(clone, decoy) is None
-    assert not _has(clone, secret)
+def test_a_bundle_holding_only_what_is_new_is_fetched_and_no_branch_is_moved(clone, tmp_path):
+    copy = work(clone, tmp_path)
+    before = gitio.rev(clone, "main")
+    (copy / "a.txt").write_text("a")
+    git(copy, "add", "a.txt")
+    git(copy, "commit", "-q", "-m", "a")
+    git(copy, "bundle", "create", "-q", str(tmp_path / "w.bundle"), "HEAD", f"^{before}")
+    after = gitio.fetch_bundle(clone, tmp_path / "w.bundle", base=before)
+    assert after == git(copy, "rev-parse", "HEAD") != before
+    assert gitio.rev(clone, "main") == before
 
 
-def test_a_git_file_inside_the_git_folder_pointing_elsewhere_is_not_followed(clone, victim, tmp_path):
-    secret = git(victim, "rev-parse", "HEAD")
-    decoy = tmp_path / "decoy"
-    (decoy / ".git").mkdir(parents=True)
-    (decoy / ".git" / ".git").write_text(f"gitdir: {victim / '.git'}\n")
-    assert gitio.fetch_head(clone, decoy) is None
-    assert not _has(clone, secret)
+def bundled(clone, tmp_path):
+    """A good bundle of one new commit, as bytes, with the commit."""
+    copy = work(clone, tmp_path, "good")
+    (copy / "a.txt").write_text("a")
+    git(copy, "add", "a.txt")
+    git(copy, "commit", "-q", "-m", "a")
+    git(copy, "bundle", "create", "-q", str(tmp_path / "good.bundle"), "HEAD", f"^{gitio.rev(clone, 'main')}")
+    return (tmp_path / "good.bundle").read_bytes(), git(copy, "rev-parse", "HEAD")
 
 
-def test_a_head_naming_something_that_is_not_a_commit_gives_nothing(clone, tmp_path):
+@pytest.mark.parametrize("damage, reason", [
+    (lambda data, tip: b"", "the worker's bundle is not a git bundle"),
+    (lambda data, tip: b"PK\x03\x04 not a bundle at all", "the worker's bundle is not a git bundle"),
+    (lambda data, tip: data.replace(b"# v2", b"# v3", 1), "the worker's bundle is not a git bundle"),
+    (lambda data, tip: data[:data.index(b"\n\n")], "the worker's bundle has no end to its header"),
+    (lambda data, tip: data[:len(data) - 40], "git could not take the commits in the worker's bundle"),
+    (lambda data, tip: data[:data.index(b"PACK") + 20], "git could not take the commits in the worker's bundle"),
+    (lambda data, tip: data.replace(b" HEAD\n", b" refs/heads/main\n", 1), "the worker's bundle names something other than HEAD"),
+    (lambda data, tip: data.replace(b" HEAD\n", f" HEAD\n{tip} refs/heads/x\n".encode(), 1),
+     "the worker's bundle names something other than HEAD"),
+])
+def test_a_file_that_is_not_a_whole_bundle_of_one_head_is_refused_with_its_reason(clone, tmp_path, damage, reason):
+    data, tip = bundled(clone, tmp_path)
+    (tmp_path / "w.bundle").write_bytes(damage(data, tip))
+    reasons: list[str] = []
+    assert gitio.fetch_bundle(clone, tmp_path / "w.bundle", base=gitio.rev(clone, "main"), on_refused=reasons.append) is None
+    assert reasons == [reason]
+    assert not _has(clone, tip)
+
+
+@pytest.mark.parametrize("name", ["--upload-pack=touch {marker}", "-c core.fsmonitor=touch {marker}",
+                                  "HEAD --upload-pack=touch {marker}"])
+def test_a_ref_name_in_a_bundle_that_tries_to_be_an_option_is_refused_and_nothing_runs(clone, tmp_path, name):
+    data, tip = bundled(clone, tmp_path)
+    marker = tmp_path / "ran"
+    (tmp_path / "w.bundle").write_bytes(data.replace(b" HEAD\n", f" {name.format(marker=marker)}\n".encode(), 1))
+    reasons: list[str] = []
+    assert gitio.fetch_bundle(clone, tmp_path / "w.bundle", base=gitio.rev(clone, "main"), on_refused=reasons.append) is None
+    assert reasons == ["the worker's bundle names something other than HEAD"] and not marker.exists()
+
+
+def test_a_bundle_built_on_a_commit_the_clone_does_not_have_is_refused(clone, tmp_path, victim):
+    # A worker that rewrote its history beyond reach of the host's branch.
+    git(victim, "commit", "-q", "--allow-empty", "-m", "more")
+    git(victim, "bundle", "create", "-q", str(tmp_path / "w.bundle"), "HEAD", "^HEAD~1")
+    reasons: list[str] = []
+    assert gitio.fetch_bundle(clone, tmp_path / "w.bundle", base=gitio.rev(clone, "main"), on_refused=reasons.append) is None
+    assert reasons == ["the worker's bundle builds on commits that are not on its branch"]
+
+
+def other_branch(clone, tmp_path):
+    """A commit on another branch of the clone, built on main: another run's work, which the worker never had."""
+    other = work(clone, tmp_path, "other")
+    (other / "theirs.txt").write_text("another run's answer\n")
+    committed(other, "theirs")
+    tip = take(clone, other)
+    gitio.set_branch(clone, "ticket/T-002-1", tip)
+    gitio.forget_fetch(clone)
+    return tip
+
+
+def test_an_empty_bundle_naming_a_commit_the_clone_already_has_is_refused(clone, tmp_path):
+    theirs = other_branch(clone, tmp_path)
+    # The header form a worker's bundle has, naming the other branch's commit, with a pack that holds nothing.
+    empty = b"PACK\0\0\0\2\0\0\0\0"
+    forged = b"# v2 git bundle\n" + f"{theirs} HEAD\n\n".encode() + empty + hashlib.sha1(empty).digest()
+    (tmp_path / "w.bundle").write_bytes(forged)
+    reasons: list[str] = []
+    assert gitio.fetch_bundle(clone, tmp_path / "w.bundle", base=gitio.rev(clone, "main"), on_refused=reasons.append) is None
+    assert reasons == ["the worker's bundle names a commit it did not bring"]
+
+
+def test_a_new_commit_built_on_another_branch_s_commit_is_refused(clone, tmp_path):
+    theirs = other_branch(clone, tmp_path)
+    # A worker that knew the id: its own commit on top of the other branch, leaving that branch's commit out.
+    copy = work(clone, tmp_path, "mine")
+    git(copy, "fetch", "-q", str(clone), "ticket/T-002-1")
+    git(copy, "checkout", "-q", "FETCH_HEAD")
+    (copy / "mine.txt").write_text("x\n")
+    committed(copy, "mine")
+    git(copy, "bundle", "create", "-q", str(tmp_path / "w.bundle"), "HEAD", f"^{theirs}")
+    reasons: list[str] = []
+    assert gitio.fetch_bundle(clone, tmp_path / "w.bundle", base=gitio.rev(clone, "main"), on_refused=reasons.append) is None
+    assert reasons == ["the worker's bundle builds on commits that are not on its branch"]
+
+
+def test_a_bundle_whose_object_is_malformed_is_refused_by_the_check_on_the_way_in(clone, tmp_path):
     copy = work(clone, tmp_path)
     tree = git(copy, "rev-parse", "HEAD^{tree}")
-    (copy / ".git" / "HEAD").write_text(tree + "\n")
-    assert gitio.fetch_head(clone, copy) is None
+    # A commit git itself would never write: its author has no email.
+    text = f"tree {tree}\nparent {gitio.rev(clone, 'main')}\nauthor nobody 0 +0000\ncommitter nobody 0 +0000\n\nx\n"
+    bad = subprocess.run(["git", "-C", str(copy), "hash-object", "-t", "commit", "-w", "--literally", "--stdin"],
+                         input=text, capture_output=True, text=True, check=True).stdout.strip()
+    git(copy, "update-ref", "HEAD", bad)
+    git(copy, "bundle", "create", "-q", str(tmp_path / "w.bundle"), "HEAD", f"^{gitio.rev(clone, 'main')}")
+    assert gitio.fetch_bundle(clone, tmp_path / "w.bundle", base=gitio.rev(clone, "main")) is None
+    assert not _has(clone, bad)
 
 
-def test_a_refusal_says_why_and_an_empty_repo_does_not(clone, tmp_path):
-    reasons = []
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    git(empty, "init", "-q")
-    assert gitio.fetch_head(clone, empty, on_refused=reasons.append) is None and reasons == []
-    copy = work(clone, tmp_path)
-    git(copy, "config", "core.autocrlf", "input")
-    assert gitio.fetch_head(clone, copy, on_refused=reasons.append) is None
-    assert len(reasons) == 1 and "core.autocrlf" in reasons[0] and "\n" not in reasons[0]
-
-
-def test_only_the_settings_a_clone_writes_are_allowed_for_remotes_and_branches(clone, tmp_path):
-    copy = work(clone, tmp_path)
-    git(copy, "config", "remote.origin.url", "elsewhere")
-    git(copy, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
-    git(copy, "config", "branch.main.remote", "origin")
-    git(copy, "config", "branch.main.merge", "refs/heads/main")
-    assert gitio.fetch_head(clone, copy) is not None
-    git(copy, "config", "remote.origin.promisor", "true")
-    assert gitio.fetch_head(clone, copy) is None
+def test_forgetting_a_fetch_leaves_no_name_for_its_commits(clone, tmp_path):
+    data, tip = bundled(clone, tmp_path)
+    assert gitio.fetch_bundle(clone, tmp_path / "good.bundle", base=gitio.rev(clone, "main")) == tip
+    gitio.forget_fetch(clone)
+    assert not (clone / "FETCH_HEAD").exists()
+    gitio.forget_fetch(clone)
 
 
 def test_a_git_command_that_runs_past_its_limit_is_an_error(tmp_path):
@@ -233,7 +244,7 @@ def test_a_bundle_holds_only_its_own_commits_history(clone, tmp_path):
     (other / "earlier.txt").write_text("an earlier run's answer\n")
     git(other, "add", "earlier.txt")
     git(other, "commit", "-q", "-m", "earlier")
-    gitio.set_branch(clone, "ticket/T-001-1", gitio.fetch_head(clone, other))
+    gitio.set_branch(clone, "ticket/T-001-1", take(clone, other))
     earlier = git(other, "rev-parse", "HEAD:earlier.txt")
     gitio.bundle(clone, gitio.rev(clone, "main"), "ticket/T-001-2", tmp_path / "c.bundle")
     git(tmp_path, "clone", "-q", "-b", "ticket/T-001-2", str(tmp_path / "c.bundle"), str(tmp_path / "got"))
@@ -259,13 +270,13 @@ def with_ci(clone, tmp_path):
     (base / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
     (base / ".github" / "workflows" / "old name.yml").write_text("on: push\n")
     committed(base, "the owner's own workflows")
-    tip = gitio.fetch_head(clone, base)
+    tip = take(clone, base)
     gitio.set_branch(clone, "ci", tip)
     return tip
 
 
 def taken(clone, copy):
-    return gitio.fetch_head(clone, copy)
+    return take(clone, copy)
 
 
 def test_work_that_leaves_the_base_branchs_workflows_alone_changes_none(clone, tmp_path, with_ci):
@@ -304,26 +315,12 @@ def test_a_workflow_path_with_a_space_or_a_newline_in_it_is_read_whole(clone, tm
     assert gitio.changes_workflows(clone, base, tip) is True
 
 
-def test_a_setting_whose_subsection_has_a_space_is_judged_as_one_key(clone, tmp_path):
-    copy = work(clone, tmp_path)
-    (copy / "thing.py").write_text("x\n")
-    committed(copy)
-    with open(copy / ".git" / "config", "a") as config:
-        config.write('[branch "a b"]\n\tmerge = refs/heads/main\n\tremote = .\n')
-    assert gitio.fetch_head(clone, copy) is not None            # every key ends in a plain branch setting
-    with open(copy / ".git" / "config", "a") as config:
-        config.write('[branch "x core.fsmonitor"]\n\tpushRemote = y\n')
-    reasons: list[str] = []
-    assert gitio.fetch_head(clone, copy, on_refused=reasons.append) is None
-    assert reasons == ["setting not in a plain repository: branch.x core.fsmonitor.pushremote"]
-
-
 def test_a_change_to_a_local_action_is_seen_and_the_bases_own_actions_are_left_alone(clone, tmp_path):
     base = work(clone, tmp_path, "base")
     (base / ".github" / "actions" / "setup").mkdir(parents=True)
     (base / ".github" / "actions" / "setup" / "action.yml").write_text("runs: {using: composite, steps: []}\n")
     committed(base, "the owner's own action")
-    gitio.set_branch(clone, "acts", gitio.fetch_head(clone, base))
+    gitio.set_branch(clone, "acts", take(clone, base))
     start = gitio.rev(clone, "acts")
     untouched = work(clone, tmp_path, "a", "acts")
     (untouched / "thing.py").write_text("x\n")
@@ -362,9 +359,74 @@ def test_a_base_whose_github_folder_is_a_link_has_every_commit_refused(clone, tm
     (base / "ci" / "notes.txt").write_text("x\n")
     (base / ".github").symlink_to("ci")
     committed(base, "the owner's link")
-    gitio.set_branch(clone, "linked", gitio.fetch_head(clone, base))
+    gitio.set_branch(clone, "linked", take(clone, base))
     start = gitio.rev(clone, "linked")
     copy = work(clone, tmp_path, "a", "linked")
     (copy / "thing.py").write_text("x\n")
     committed(copy)
     assert gitio.changes_workflows(clone, start, taken(clone, copy)) is True
+
+
+def delta_bomb(path: Path, *, base_mb: int = 1, copies: int = 1024) -> None:
+    """A bundle of a few kilobytes that asks git for base_mb * copies MiB: one blob of base_mb MiB of zeros, and
+    one delta that copies it `copies` times. HEAD names a commit that is nowhere, so it could never be taken; git
+    must build the delta's result before it finds that out. The reviewer's bomb, made here."""
+    import hashlib
+    import struct
+    import zlib
+
+    def header(kind: int, size: int) -> bytes:
+        out = bytearray([(kind << 4) | (size & 0x0F) | (0x80 if size >> 4 else 0)])
+        size >>= 4
+        while size:
+            out.append((size & 0x7F) | (0x80 if size >> 7 else 0))
+            size >>= 7
+        return bytes(out)
+
+    def varint(n: int) -> bytes:
+        out = bytearray()
+        while True:
+            out.append((n & 0x7F) | (0x80 if n >> 7 else 0))
+            n >>= 7
+            if not n:
+                return bytes(out)
+
+    blob = b"\0" * (base_mb << 20)
+    base = hashlib.sha1(b"blob %d\0" % len(blob) + blob).digest()
+    copy = bytes([0x80 | 0x40, base_mb << 4])   # copy from offset 0, base_mb MiB (the third size byte)
+    delta = varint(len(blob)) + varint(len(blob) * copies) + copy * copies
+    pack = b"PACK" + struct.pack(">II", 2, 2)
+    pack += header(3, len(blob)) + zlib.compress(blob, 9)
+    pack += header(7, len(delta)) + base + zlib.compress(delta, 9)
+    pack += hashlib.sha1(pack).digest()
+    path.write_bytes(b"# v2 git bundle\n" + b"1" * 40 + b" HEAD\n\n" + pack)
+
+
+TAKE_AND_MEASURE = """
+import resource, sys, time
+from pathlib import Path
+from airlock_engine import gitio
+began = time.monotonic()
+reasons = []
+taken = gitio.fetch_bundle(Path(sys.argv[1]), Path(sys.argv[2]), base=sys.argv[3], on_refused=reasons.append)
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+print(taken, peak, round(time.monotonic() - began, 1), reasons[0] if reasons else "", sep="|")
+"""
+
+
+def test_a_bundle_that_asks_for_a_gibibyte_is_refused_at_once_and_git_stays_small(clone, tmp_path):
+    bomb = tmp_path / "bomb.bundle"
+    delta_bomb(bomb)
+    assert bomb.stat().st_size < 4096
+    # A fresh process, so that its children's peak (ru_maxrss of RUSAGE_CHILDREN) is git's alone.
+    said = subprocess.run([sys.executable, "-c", TAKE_AND_MEASURE, str(clone), str(bomb), gitio.rev(clone, "main")],
+                          capture_output=True, text=True, timeout=120)
+    taken, peak, seconds, reason = said.stdout.strip().split("|")
+    assert taken == "None" and reason == "the worker's bundle asks git for more memory than the host allows"
+    assert int(peak) < 200 << 20 and float(seconds) < 20, said.stdout
+
+
+def test_the_engine_and_the_guard_limit_git_alike():
+    from airlock_sandbox import guard
+    assert guard.ALLOC_LIMIT == gitio.ALLOC_LIMIT == "600m"
+    assert gitio.environment()["GIT_ALLOC_LIMIT"] == gitio.ALLOC_LIMIT

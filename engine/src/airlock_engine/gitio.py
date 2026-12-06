@@ -1,29 +1,33 @@
-"""Git on the host. A worker's own copy of git is never trusted: its hooks and settings are not used."""
+"""Git on the host. A worker's repository never reaches the host: only a bundle of its commits does, and git here
+is only ever run in the host's own repositories."""
 from __future__ import annotations
 
 import io
 import os
+import re
+import signal
 import subprocess
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
 
-# No hooks, no helper programs named by a repository's own settings. These reach git on the host's own
-# repositories only: for a fetch from a local path git clears them before it starts upload-pack in the source,
-# so they do nothing on the worker's side. There the only guard is _plain and the allowlist below.
-SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
-        "-c", "gc.auto=0"]
+# No hooks, no helper programs, and no lazy fetch (which runs the command a promisor remote names), whatever
+# a repository's own settings say.
+SAFE = ["--no-lazy-fetch", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "protocol.ext.allow=never", "-c", "gc.auto=0"]
+# A fetch from a worker's bundle reads one local file and nothing else, and checks every object it takes in.
+FROM_BUNDLE = ["-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "transfer.fsckObjects=true"]
 
 LIMIT = 300  # seconds a git or gh command may run before it is given up on
+# The most git on the host may allocate at once. A delta's result is built whole in memory, so a bundle of a few
+# kilobytes can ask for gigabytes; past this git stops with "over limit". Larger than core.bigFileThreshold
+# (512 MB), past which git streams a whole blob rather than hold it.
+ALLOC_LIMIT = "600m"
 
-# The only settings a copied-out repository may carry. Anything else (a program to run, a path to read,
-# a file to include, a URL to rewrite) is not something a plain checkout has, so the repository is refused.
-PLAIN_SETTINGS = {
-    "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
-    "core.precomposeunicode", "core.symlinks", "user.name", "user.email",
-}
-# What `git clone` writes for a remote and for a branch, under any name.
-PLAIN_SUFFIXES = {"remote": {"url", "fetch"}, "branch": {"remote", "merge"}}
+
+def environment() -> dict[str, str]:
+    """Git's environment on the host: no prompt for a password, and the allocation limit."""
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOC_LIMIT": ALLOC_LIMIT}
 
 
 class GitError(RuntimeError):
@@ -35,12 +39,19 @@ class Unexportable(GitError):
 
 
 def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT) -> str:
-    try:
-        proc = subprocess.run(["git", *SAFE, *args], cwd=cwd, capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=timeout,
-                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except subprocess.TimeoutExpired:
-        raise GitError(f"git {_name(args)} timed out after {timeout:g} seconds") from None
+    # A session of its own, so that a timeout ends what git started too (index-pack, under a fetch).
+    with subprocess.Popen(["git", *SAFE, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          stdin=subprocess.DEVNULL, env=environment(), start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.communicate()
+            raise GitError(f"git {_name(args)} timed out after {timeout:g} seconds") from None
+    proc = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     if proc.returncode != 0:
         raise GitError(f"git {_name(args)} failed: {proc.stderr.strip()[-300:]}")
     return proc.stdout.strip()
@@ -59,7 +70,8 @@ def set_branch(clone: Path, branch: str, commit: str) -> None:
 
 
 def is_ancestor(clone: Path, old: str, new: str) -> bool:
-    proc = subprocess.run(["git", "merge-base", "--is-ancestor", old, new], cwd=clone, capture_output=True)
+    proc = subprocess.run(["git", *SAFE, "merge-base", "--is-ancestor", old, new], cwd=clone, capture_output=True,
+                          stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
     return proc.returncode == 0
 
 
@@ -73,7 +85,7 @@ LINK_MODES = {b"120000", b"160000"}   # a symbolic link; a gitlink, which is wha
 def touched(clone: Path, base: str, tip: str) -> list[str]:
     """Every path that differs between two commits, read whole. A rename counts as both of its names."""
     proc = subprocess.run(["git", *SAFE, "diff", "--name-only", "-z", "--no-renames", base, tip], cwd=clone,
-                          capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT)
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
     if proc.returncode != 0:
         raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
     return [each.decode(errors="replace") for each in proc.stdout.split(b"\0") if each]
@@ -95,7 +107,7 @@ def changes_workflows(clone: Path, base: str, tip: str) -> bool:
 def _entries(clone: Path, tree: str) -> list[tuple[bytes, bytes, str]]:
     """The mode, object id and name of each entry at the top of a tree, names read whole."""
     proc = subprocess.run(["git", *SAFE, "ls-tree", "-z", tree], cwd=clone, capture_output=True,
-                          stdin=subprocess.DEVNULL, timeout=LIMIT)
+                          stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
     if proc.returncode != 0:
         raise GitError(f"git ls-tree failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
     found = []
@@ -131,59 +143,74 @@ def bundle(clone: Path, commit: str, branch: str, dest: Path) -> None:
     git("bundle", "create", "--quiet", str(dest), f"refs/heads/{branch}", cwd=clone)
 
 
-def _refusal(source: Path) -> str | None:
-    """Why a folder is not a plain repository, or None when it is: one that keeps all its own objects
-    and carries no settings of note.
+# What a worker's bundle must look like: the signature, any number of prerequisites, then HEAD alone, then a blank
+# line. It is what `git bundle create <file> HEAD ^<base>` writes, and nothing else is fetched from.
+OVER_LIMIT = "the worker's bundle asks git for more memory than the host allows"
+HEADER_MAX = 1 << 20
+SIGNATURE = b"# v2 git bundle\n"
+PREREQUISITE = re.compile(rb"-[0-9a-f]{40}( [^\n]*)?\n")
+HEAD = re.compile(rb"([0-9a-f]{40}) HEAD\n")
 
-    Refused: a `.git` that is a file or a link, any link inside it, objects borrowed from elsewhere, a shared
-    common directory, and any setting outside the allowlist. The repository's own settings are not neutralised
-    by SAFE on a local fetch (see above), so these checks and fetch_head's strict upload-pack are the guard.
-    """
-    store = source / ".git"
-    if store.is_symlink() or not store.is_dir():
-        return "no real .git folder"
-    for folder, dirs, files in os.walk(store):
-        for name in (*dirs, *files):
-            if (Path(folder) / name).is_symlink():
-                return f"a link inside .git: {(Path(folder) / name).relative_to(store)}"
-    for borrowed in ("commondir", "objects/info/alternates", "objects/info/http-alternates", "info/grafts"):
-        if (store / borrowed).exists():
-            return f"borrows from elsewhere: .git/{borrowed}"
-    config = store / "config"
-    if config.is_file():
-        # -z: each key ends with a NUL, so a key whose subsection holds a space or a line break is one key.
-        proc = subprocess.run(["git", "config", "--file", str(config), "--list", "--name-only", "-z"],
-                              capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT)
-        if proc.returncode != 0:
-            return "unreadable .git/config"
-        for key in filter(None, proc.stdout.decode(errors="replace").split("\0")):
-            section, last = key.partition(".")[0], key.rsplit(".", 1)[-1]
-            if key not in PLAIN_SETTINGS and last not in PLAIN_SUFFIXES.get(section, ()):
-                return f"setting not in a plain repository: {key}"
+
+def _header(bundle: Path) -> tuple[str | None, str, list[str]]:
+    """Why the file is not a bundle of a worker's HEAD (None when its header is one), the commit HEAD names, and
+    the prerequisites. Reads the header only."""
+    head, needs = "", []
+    with open(bundle, "rb") as file:
+        if file.readline(len(SIGNATURE)) != SIGNATURE:
+            return "the worker's bundle is not a git bundle", head, needs
+        read = len(SIGNATURE)
+        while (line := file.readline(HEADER_MAX)) != b"\n":
+            read += len(line)
+            if not line.endswith(b"\n") or read > HEADER_MAX:
+                return "the worker's bundle has no end to its header", head, needs
+            if (named := HEAD.fullmatch(line)) and not head:
+                head = named.group(1).decode()
+            elif PREREQUISITE.fullmatch(line) and not head:
+                needs.append(line[1:41].decode())
+            else:
+                return "the worker's bundle names something other than HEAD", head, needs
+        if not head:
+            return "the worker's bundle names something other than HEAD", head, needs
+    return None, head, needs
+
+
+def _has(clone: Path, oid: str) -> bool:
+    return subprocess.run(["git", *SAFE, "cat-file", "-e", oid], cwd=clone, capture_output=True,
+                          stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment()).returncode == 0
+
+
+def fetch_bundle(clone: Path, bundle: Path, *, base: str,
+                 on_refused: Callable[[str], None] | None = None) -> str | None:
+    """Bring the HEAD of a worker's bundle into the clone and return it. No branch is moved.
+
+    Only new commits built on base are taken: HEAD must be a commit the clone does not yet have, and every
+    commit the bundle leaves out (its prerequisites) must be base or under it. So every commit between base and
+    HEAD came in this bundle, and a worker cannot name a commit of another branch it never had.
+
+    None when the file is not such a bundle, or git will not take it (cut short, its objects damaged, more memory
+    asked for than ALLOC_LIMIT); on_refused is then called with a one-line reason. The fetch reads only the file:
+    a bundle carries no settings, hooks or programs, and its objects are checked on the way in."""
+    reason, head, needs = _header(bundle)
+    if reason is None and _has(clone, head):
+        reason = "the worker's bundle names a commit it did not bring"
+    if reason is None and not all(_has(clone, each) and is_ancestor(clone, each, base) for each in needs):
+        reason = "the worker's bundle builds on commits that are not on its branch"
+    if reason is None:
+        try:
+            git(*FROM_BUNDLE, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-gc",
+                str(bundle), "HEAD", cwd=clone)
+            return rev(clone, "FETCH_HEAD")
+        except GitError as exc:
+            reason = (OVER_LIMIT if "over limit" in str(exc) else "git could not take the commits in the worker's bundle")
+    if on_refused is not None:
+        on_refused(reason)
     return None
 
 
-def fetch_head(clone: Path, source: Path, *, on_refused: Callable[[str], None] | None = None) -> str | None:
-    """Bring the commit checked out in a copied-out repo into the clone. No branch is moved.
-
-    None when the folder has no commit, or is not a plain repository: one that points at, or borrows
-    objects from, somewhere else on the host could be used to carry other files out. on_refused is called
-    with a one-line reason when the repository is refused rather than merely empty.
-
-    The fetch names the vetted `.git` folder and runs upload-pack with --strict, so git cannot fall back to
-    reading the working tree's root as a repository, nor follow a gitfile inside `.git`.
-    """
-    reason = _refusal(source)
-    if reason is not None:
-        if on_refused is not None:
-            on_refused(reason)
-        return None
-    try:
-        git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--upload-pack=git upload-pack --strict",
-            str(source / ".git"), "HEAD", cwd=clone)
-        return rev(clone, "FETCH_HEAD")
-    except GitError:
-        return None
+def forget_fetch(clone: Path) -> None:
+    """The commits of the last fetch are no longer named by FETCH_HEAD. Their objects stay until git prunes them."""
+    (clone / "FETCH_HEAD").unlink(missing_ok=True)
 
 
 def export(clone: Path, commit: str, subdir: str, dest: Path) -> None:

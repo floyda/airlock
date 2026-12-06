@@ -21,6 +21,9 @@ from pathlib import Path
 # its parent and a sibling, so it is not asked for. A sealed program can end the harness, the broker or a twin;
 # that must end the run as a fault, never as a pass.
 SIGNALS_SCOPED = False
+# The Landlock version the seal was proven on. Below it a sealed program could truncate files it may only read
+# (before 3) or reach abstract sockets outside its rule set (before 6), so a seal is not made at all.
+NEEDED = 6
 
 CREATE_RULESET, ADD_RULE, RESTRICT_SELF = 444, 445, 446   # the same numbers on every Linux architecture
 PR_SET_NO_NEW_PRIVS = 38
@@ -58,7 +61,7 @@ def abi() -> int:
 
 
 def available() -> bool:
-    return abi() >= 1
+    return abi() >= NEEDED
 
 
 def handled(version: int) -> int:
@@ -90,6 +93,8 @@ def restrict(read: Sequence[Path], write: Sequence[Path]) -> None:
     version = abi()
     if version < 1:
         raise Unsealable(0, "Landlock is not available on this kernel")
+    if version < NEEDED:
+        raise Unsealable(0, f"Landlock ABI {NEEDED} is needed; this kernel has {version}")
     try:
         attr = struct.pack("QQQ", handled(version), 0, scoped(version))[:8 if version < 4 else 16 if version < 6 else 24]
         ruleset = _syscall(CREATE_RULESET, attr, ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))

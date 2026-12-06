@@ -136,6 +136,16 @@ def test_run_with_seal_on_a_kernel_that_cannot_seal_exits_2_and_writes_no_scorec
     assert status == 2 and not out.exists() and "Landlock" in capsys.readouterr().err
 
 
+def test_a_harness_that_cannot_seal_says_so_in_a_fixed_form_the_launcher_can_read(project, tmp_path, capsys, monkeypatch):
+    from airlock_harness import cli, sealed
+    monkeypatch.setattr(sealed, "abi", lambda: 0)
+    project.add()
+    out = tmp_path / "card.json"
+    status = cli.main(["run", "--holdouts", str(project.holdouts), "--build", str(project.build), "--out", str(out), "--seal"])
+    (line,) = capsys.readouterr().err.splitlines()
+    assert status == 2 and not out.exists() and line.startswith("airlock-harness: seal_unavailable: ")
+
+
 def test_a_program_that_kills_the_harness_leaves_no_scorecard(project, tmp_path, write_exec):
     """Landlock does not stop a sealed program signalling its parent (check 1): it can stop a run, never win one."""
     import subprocess

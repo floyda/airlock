@@ -6,7 +6,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import __version__, generators, loader, mutants, scorecard
+from . import __version__, generators, loader, mutants, scorecard, sealed
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -53,6 +53,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2 if report["error"] else 0 if report["ok"] else 1
     except loader.HoldoutsError as exc:
         print(exc, file=sys.stderr)
+        return 2
+    except sealed.Unsealable as exc:
+        # In a fixed form, so the launcher can tell a harness that would not run unsealed from any other fault.
+        print(f"airlock-harness: seal_unavailable: {' '.join((exc.strerror or str(exc)).split())}", file=sys.stderr)
         return 2
     except Exception as exc:
         # A fault in the harness itself: one line, and status 2 so it is never read as "not met".

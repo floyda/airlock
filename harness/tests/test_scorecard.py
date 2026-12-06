@@ -35,6 +35,27 @@ def test_a_run_produces_a_full_scorecard(project):
     assert card.holdouts_hash.startswith("sha256:")
 
 
+def test_the_scorecard_says_whether_the_program_was_sealed(project, monkeypatch):
+    project.add("good")
+    unsealed = scorecard.run_suite(project.load(), project.build, build_label="abc", seed=7, seal=False)
+    assert unsealed.sealed is False and '"sealed":false' in unsealed.model_dump_json()
+    seen: list[bool] = []
+    monkeypatch.setattr(scorecard.sealed, "abi", lambda: scorecard.sealed.NEEDED)
+    monkeypatch.setattr(scorecard.runner, "run_scenario",
+                        lambda *args, seal, **kwargs: seen.append(seal) or scorecard.runner.Outcome("pass"))
+    for asked in (True, None):
+        assert scorecard.run_suite(project.load(), project.build, build_label="abc", seed=7, seal=asked).sealed is True
+    assert seen == [True, True]
+
+
+def test_the_scratch_folder_is_cleared_even_when_a_leftover_process_writes_into_it(project, monkeypatch):
+    asked: list[dict] = []
+    real = scorecard.tempfile.TemporaryDirectory
+    monkeypatch.setattr(scorecard.tempfile, "TemporaryDirectory", lambda **kwargs: asked.append(kwargs) or real(**kwargs))
+    project.add("good")
+    scorecard.run_suite(project.load(), project.build, build_label="abc", seed=7)
+    assert asked and all(each.get("ignore_cleanup_errors") is True for each in asked)
+
 
 def test_refused_calls_are_reported_and_change_no_verdict(project):
     """A process that is not the step's program calls the twin: its call is refused, counted, and judged nowhere."""

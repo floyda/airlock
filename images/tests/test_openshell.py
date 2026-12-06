@@ -110,50 +110,12 @@ def test_a_sandbox_that_never_becomes_ready_is_an_error_and_is_deleted(fake, mon
     assert fake.commands()[-1] == "delete"
 
 
-def test_exec_returns_the_result_without_raising(fake):
-    fake.fail_on = "false"
-    proc = openshell.exec("sb", ["false"])
-    assert proc.returncode == 1
-    assert fake.calls[0][0] == [
-        "openshell", "sandbox", "exec", "-n", "sb", "--no-tty", "--no-login-shell", "--", "false",
-    ]
-
-
-def test_a_missing_openshell_is_a_sandbox_error(monkeypatch):
-    def missing(*args, **kwargs):
-        raise FileNotFoundError("openshell")
-    monkeypatch.setattr(openshell.subprocess, "run", missing)
-    with pytest.raises(SandboxError, match="not installed"):
-        openshell.exec("sb", ["true"])
-
-
-def test_a_timed_out_command_keeps_its_partial_output(monkeypatch):
-    def slow(*args, **kwargs):
-        raise subprocess.TimeoutExpired("openshell", 5, output=b"partial", stderr=b"e")
-    monkeypatch.setattr(openshell.subprocess, "run", slow)
-    with pytest.raises(SandboxTimeout) as caught:
-        openshell.exec("sb", ["sleep", "9"])
-    assert caught.value.stdout == b"partial" and caught.value.stderr == b"e"
-
-
 def test_a_failed_delete_is_reported_on_stderr_and_does_not_raise(fake, capsys):
     fake.fail_on = "delete"
     fake.created.append("airlock-x-1234")
     openshell.delete("airlock-x-1234")
     err = capsys.readouterr().err
     assert "airlock-x-1234" in err and "boom" in err
-
-
-def test_commands_never_read_the_callers_stdin(monkeypatch):
-    seen = {}
-
-    def run(argv, **kwargs):
-        seen.update(kwargs)
-        return subprocess.CompletedProcess(argv, 0, b"", b"")
-
-    monkeypatch.setattr(openshell.subprocess, "run", run)
-    openshell.exec("sb", ["true"])
-    assert seen["stdin"] is subprocess.DEVNULL
 
 
 def test_a_sandbox_can_be_given_a_provider(fake):
