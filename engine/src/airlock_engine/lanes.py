@@ -70,7 +70,7 @@ class Credential(_Strict):
 
 class Budgets(_Strict):
     iterations: int = Field(ge=1)
-    ticket_usd: float = Field(gt=0)
+    ticket_usd: float = Field(gt=0, allow_inf_nan=False)
     stage_minutes: int = Field(ge=1)
     cap: Literal["engine", "meter"] = "engine"   # who holds the hard cap: the engine's own count, or the meter at the gateway
     hard_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)   # the meter's cap for one ticket; see hard()

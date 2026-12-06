@@ -276,9 +276,14 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         raise Fault(_gone(ctx), f"the worker ended with exit status {ran.exit_code} and no result")
     ctx.session_rounds += 1
     total = result.get("total_cost_usd")
-    total = float(total) if isinstance(total, (int, float)) and not isinstance(total, bool) else ctx.session_cost
-    # The cost Claude Code reports is a running total for the conversation; this stage's is the difference.
-    cost, ctx.session_cost = round(max(total - ctx.session_cost, 0.0), 6), total
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        # The cost Claude Code reports is a running total for the conversation; this stage's is the difference.
+        total = float(total)
+        cost, ctx.session_cost = round(max(total - ctx.session_cost, 0.0), 6), total
+    else:
+        # No figure: the stage's own count stands in, and is added to the conversation's total, as at a timeout.
+        cost = round(spend.usd, 6)
+        total = ctx.session_cost = round(ctx.session_cost + cost, 6)
     if ctx.metered is not None:
         cost = max(cost, round(ctx.metered, 6))   # a second caller in the sandbox is in the meter's figure only
     said = result.get("result")

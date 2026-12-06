@@ -278,3 +278,9 @@ def test_check_prints_notes_after_nothing_wrong_and_they_do_not_change_its_statu
     code, out, err = airlock("check")
     first, *rest = out.splitlines()
     assert code == 0 and first.endswith("nothing wrong") and rest == ["note: lane toy: something to know"] and err == ""
+
+
+def test_run_prints_the_results_reason_as_one_plain_line(airlock, box, monkeypatch):
+    monkeypatch.setattr(control, "start", lambda *args, **kwargs: ("T-001-1", "stopped", "sandbox_failed: \x1b[2Jgone\nand more"))
+    code, out, err = airlock("run", "--lane", "toy", "--quiet")
+    assert code == 2 and "\x1b" not in out + err and "and more" not in out + err and "sandbox_failed:" in out + err

@@ -116,7 +116,7 @@ def _live(config: lanes.Config, quiet: bool, after: int = 0, wait: bool = False
 
 
 def _ended(run_id: str, result: str, reason: str) -> int:
-    _say(f"{run_id}: {result}" + (f": {reason}" if reason else ""))
+    _say(f"{run_id}: {result}" + (f": {watch.one_line(reason, watch.LONG)}" if reason else ""))
     return CODES.get(result, 2)
 
 

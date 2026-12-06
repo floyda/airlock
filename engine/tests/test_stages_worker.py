@@ -762,3 +762,15 @@ def test_a_worker_that_prints_without_end_is_stopped_as_a_crashed_worker_and_its
     assert (caught.value.kind, caught.value.ended_by) == ("worker_crashed", "output")
     assert "more than 20000 bytes" in caught.value.detail and box.killed == ["airlock-worker-0"]
     assert all(each.stat().st_size <= 20_000 for each in ctx.folder.glob("trajectory-*.jsonl"))
+
+
+def test_a_closing_line_with_no_cost_charges_the_engines_own_count_not_nothing(ctx, box):
+    def no_figure(repo, command):
+        lines, ran = commits("thing.py")(repo, command)
+        closing = json.loads(lines[-1])
+        closing.pop("total_cost_usd")
+        return [*lines[:-1], json.dumps(closing).encode() + b"\n"], ran
+
+    box.rounds.append(no_figure)
+    signal, output = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert signal == "done" and output["cost_usd"] > 0 and output["cost_usd"] == pytest.approx(ctx.stage_cost(), abs=1e-6)

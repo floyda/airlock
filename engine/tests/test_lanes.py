@@ -129,3 +129,10 @@ def test_a_lanes_hard_cap_is_the_engines_unless_it_asks_for_the_meter(project):
         (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", f"stage_minutes: 30, {bad}}}"))
         with pytest.raises(lanes.LaneError):
             lanes.load(project / "lanes.yaml")
+
+
+@pytest.mark.parametrize("bad", [".inf", ".nan"])
+def test_a_ticket_budget_that_is_not_a_finite_number_is_refused(project, bad):
+    (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", f"ticket_usd: {bad}"))
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")
