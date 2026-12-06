@@ -233,3 +233,30 @@ def test_only_the_settings_a_clone_writes_are_allowed_for_remotes_and_branches(c
 def test_a_git_command_that_runs_past_its_limit_is_an_error(tmp_path):
     with pytest.raises(gitio.GitError, match="timed out"):
         gitio.git("-c", "alias.slow=!sleep 5", "slow", cwd=tmp_path, timeout=0.2)
+
+
+def test_a_bundle_is_one_file_that_clones_to_the_commit_on_the_named_branch(clone, tmp_path):
+    tip = gitio.rev(clone, "main")
+    gitio.bundle(clone, tip, "airlock-build", tmp_path / "c.bundle")
+    assert (tmp_path / "c.bundle").is_file() and gitio.rev(clone, "airlock-build") == tip
+    git(tmp_path, "clone", "-q", "-b", "airlock-build", str(tmp_path / "c.bundle"), str(tmp_path / "got"))
+    assert git(tmp_path / "got", "rev-parse", "HEAD") == tip and (tmp_path / "got" / "spec" / "SPEC.md").is_file()
+    assert git(tmp_path / "got", "branch", "--show-current") == "airlock-build"
+
+
+def test_a_bundle_holds_only_its_own_commits_history(clone, tmp_path):
+    # Another run's branch in the host's clone, with a file of its own: it must not travel with this one.
+    other = work(clone, tmp_path, "other")
+    (other / "earlier.txt").write_text("an earlier run's answer\n")
+    git(other, "add", "earlier.txt")
+    git(other, "commit", "-q", "-m", "earlier")
+    gitio.set_branch(clone, "ticket/T-001-1", gitio.fetch_head(clone, other))
+    earlier = git(other, "rev-parse", "HEAD:earlier.txt")
+    gitio.bundle(clone, gitio.rev(clone, "main"), "ticket/T-001-2", tmp_path / "c.bundle")
+    git(tmp_path, "clone", "-q", "-b", "ticket/T-001-2", str(tmp_path / "c.bundle"), str(tmp_path / "got"))
+    assert earlier not in objects(tmp_path / "got")
+
+
+def test_a_bundle_of_something_that_is_not_a_commit_is_an_error(clone, tmp_path):
+    with pytest.raises(gitio.GitError):
+        gitio.bundle(clone, "0" * 40, "airlock-build", tmp_path / "c.bundle")

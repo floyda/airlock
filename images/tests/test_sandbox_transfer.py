@@ -23,3 +23,15 @@ def test_a_folder_survives_the_round_trip(tmp_path):
     assert (back / "data.bin").read_bytes() == bytes(range(256))
     assert (back / "bin" / "tool").stat().st_mode & 0o111
     assert name not in openshell._checked("sandbox", "list").stdout.decode()
+
+
+def test_a_single_file_goes_in_and_comes_out_byte_for_byte(tmp_path):
+    data = bytes(range(256)) * 4096                      # about a megabyte
+    (tmp_path / "in.bin").write_bytes(data)
+    with openshell.sandbox("airlock-rt", image=paths.IMAGE, policy=paths.POLICIES / "validator.yaml") as sb:
+        transfer.push_file(sb, tmp_path / "in.bin", "/tmp/deep/er/in.bin")
+        seen = openshell.exec(sb, ["sh", "-c", "wc -c < /tmp/deep/er/in.bin; ls /tmp/deep/er; "
+                                               "mkdir -p /sandbox/.airlock-out && cp /tmp/deep/er/in.bin /sandbox/.airlock-out/o"])
+        transfer.pull_file(sb, "/sandbox/.airlock-out/o", tmp_path / "out.bin")
+    assert seen.stdout.split() == [str(len(data)).encode(), b"in.bin"]
+    assert (tmp_path / "out.bin").read_bytes() == data

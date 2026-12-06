@@ -63,6 +63,18 @@ def is_ancestor(clone: Path, old: str, new: str) -> bool:
     return proc.returncode == 0
 
 
+def bundle(clone: Path, commit: str, branch: str, dest: Path) -> None:
+    """One file holding a commit and its history, as the branch `branch`. It is how a commit travels to a
+    sandbox: the host never writes the commit's files out, so nothing in them (a link, two names that differ
+    only in case, an attributes file) is ever acted on here.
+
+    A bundle must name a branch to be cloned from, so refs/heads/<branch> in the clone is moved to the commit.
+    It holds only what that commit can reach: another run's branch does not travel with it."""
+    git("update-ref", f"refs/heads/{branch}", rev(clone, commit), cwd=clone)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    git("bundle", "create", "--quiet", str(dest), f"refs/heads/{branch}", cwd=clone)
+
+
 def _refusal(source: Path) -> str | None:
     """Why a folder is not a plain repository, or None when it is: one that keeps all its own objects
     and carries no settings of note.

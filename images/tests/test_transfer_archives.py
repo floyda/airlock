@@ -89,3 +89,43 @@ def test_a_download_that_is_not_an_archive_is_nothing_coming_back(remote, tmp_pa
     remote.payload = b"this is not a tar file"
     with pytest.raises(SandboxError, match="nothing came back"):
         transfer.pull_dir("sb", "/sandbox/in", tmp_path / "back")
+
+
+def test_pull_file_takes_exactly_one_regular_file_and_unpacks_nothing(tmp_path, monkeypatch):
+    import tarfile
+    from airlock_sandbox import transfer
+    archive = tmp_path / "made.tar"
+    (tmp_path / "inside.txt").write_text("x")
+    with tarfile.open(archive, "w") as tar:
+        tar.add(tmp_path / "inside.txt", arcname="inside.txt")
+
+    def one_file(name, remote, local):
+        local.write_bytes(archive.read_bytes())
+
+    monkeypatch.setattr(transfer.openshell, "download", one_file)
+    transfer.pull_file("sb", "/sandbox/.airlock-out/built.tar", tmp_path / "got" / "built.tar")
+    assert (tmp_path / "got" / "built.tar").read_bytes() == archive.read_bytes()
+    assert sorted(p.name for p in (tmp_path / "got").iterdir()) == ["built.tar"]     # still an archive
+
+
+@pytest.mark.parametrize("made", ["folder", "link", "nothing", "two"])
+def test_pull_file_refuses_anything_that_is_not_one_regular_file(tmp_path, monkeypatch, made):
+    from airlock_sandbox import transfer
+    from airlock_sandbox.openshell import SandboxError
+
+    def odd(name, remote, local):
+        if made == "folder":
+            (local / "sub").mkdir(parents=True)
+            (local / "a").write_text("1")
+            (local / "sub" / "b").write_text("2")
+        elif made == "link":
+            local.symlink_to("/etc/hostname")
+        elif made == "two":
+            local.mkdir()
+            (local / "a").write_text("1")
+            (local / "b").write_text("2")
+
+    monkeypatch.setattr(transfer.openshell, "download", odd)
+    with pytest.raises(SandboxError, match="one file"):
+        transfer.pull_file("sb", "/sandbox/x", tmp_path / "got")
+    assert not (tmp_path / "got").exists()
