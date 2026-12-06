@@ -1,5 +1,4 @@
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -87,12 +86,12 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
-def commits(name: str, content: str = "x", **said):
+def commits(name: str, content: str = "x", subject: str | None = None, **said):
     """A worker round that commits one file."""
     def act(repo: Path, command: list[str]):
         (repo / name).write_text(content)
         _git(repo, "add", name)
-        _git(repo, "commit", "-q", "-m", f"add {name}")
+        _git(repo, "commit", "-q", "-m", subject or f"add {name}")
         return says(**said), Ran(0, b"", b"")
     return act
 
@@ -155,16 +154,24 @@ class FakeSession:
     def redact(self, data: bytes) -> bytes:
         return data.replace(self.box.secret.encode(), b"<redacted>") if self.box.secret else data
 
-    def pull_git(self, dest: Path):
+    def pull_commits(self, dest: Path, base: str):
+        """What the real session does: a bundle of HEAD beyond base, made beside the worker's repo with its git."""
         if self.box.lost:
             raise SandboxError("sandbox is not ready (phase: Error)")
-        if self.box.withheld:
-            return self.box.withheld
-        dest.mkdir(parents=True)
-        store = self.repo / ".git"
-        if store.is_dir() and not store.is_symlink():
-            shutil.copytree(store, dest / ".git", symlinks=True)
+        if self.box.refused:
+            return self.box.refused
+        counted = subprocess.run(["git", "rev-list", "--count", f"{base}..HEAD", "--"], cwd=self.repo,
+                                 capture_output=True, text=True)
+        if counted.returncode != 0:
+            return "the worker's commits could not be bundled"
+        if counted.stdout.strip() == "0":
+            return None
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        _git(self.repo, "bundle", "create", "-q", str(dest), "HEAD", f"^{base}")
         return None
+
+    def scan(self, clone: Path, before: str, after: str):
+        return self.box.withheld
 
     def beat(self) -> None:
         self.box.beats += 1
@@ -203,7 +210,8 @@ class FakeSandboxes:
         self.beats = 0                # heartbeats sent to worker sandboxes
         self.stale = False            # the supervisor in the sandbox ended the worker
         self.killed: list[str] = []   # worker sandboxes deleted under a running worker
-        self.withheld: str | None = None
+        self.withheld: str | None = None   # what the session's scan of the fetched commits finds
+        self.refused: str | None = None    # why the session refuses to take the worker's commits out
         self.fail_open = False
         self.secret = ""              # what the worker session redacts, as the real one does the credential
 

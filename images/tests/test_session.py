@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 from contextlib import ExitStack
@@ -200,7 +201,7 @@ def test_an_api_key_goes_to_its_own_provider(fake, tmp_path):
 @pytest.fixture
 def here(tmp_path, monkeypatch):
     """A sandbox that is a folder on this machine: commands run with /sandbox standing for it, through the real
-    copying code. Its repo is a git repository with one commit."""
+    copying code. Its repo is a git repository with one commit. The sandbox is Ready."""
     root = tmp_path / "sandbox"
 
     def local(text: str) -> str:
@@ -209,7 +210,18 @@ def here(tmp_path, monkeypatch):
     def exec(name, argv, *, timeout=600):
         return subprocess.run([local(arg) for arg in argv], capture_output=True, timeout=timeout)
 
+    def exec_to(name, argv, dest, *, limit, timeout=600):
+        ran = subprocess.run([local(arg) for arg in argv], capture_output=True, timeout=timeout)
+        if len(ran.stdout) > limit:
+            dest.write(ran.stdout[:limit])
+            raise session.openshell.OverLimit(f"the command wrote more than {limit} bytes")
+        dest.write(ran.stdout)
+        return subprocess.CompletedProcess(argv, ran.returncode, b"", ran.stderr)
+
     monkeypatch.setattr(session.openshell, "exec", exec)
+    monkeypatch.setattr(session.openshell, "exec_to", exec_to)
+    monkeypatch.setattr(session.openshell, "ready", lambda name: True)
+    monkeypatch.setattr(session.openshell, "state_note", lambda name: "phase Error")
     monkeypatch.setattr(session.openshell, "download", lambda name, remote, dest: shutil.copy(local(remote), dest))
     repo = root / "repo"
     repo.mkdir(parents=True)
@@ -219,36 +231,74 @@ def here(tmp_path, monkeypatch):
     return repo
 
 
-def test_the_git_data_comes_back_when_the_tree_holds_links_out_of_the_repo(here, tmp_path):
+def head(repo):
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def commit(repo, name="a.txt", content="a", message="more"):
+    (repo / name).write_text(content)
+    subprocess.run(["git", "-C", str(repo), "add", name], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", message], check=True)
+
+
+def test_the_commits_beyond_the_base_come_out_as_one_bundle_and_the_tree_stays_behind(here, tmp_path):
+    base = head(here)
+    commit(here)
     # A virtualenv's python is a link to an absolute path; a worker may make one, tracked or not.
     (here / ".venv" / "bin").mkdir(parents=True)
     (here / ".venv" / "bin" / "python3").symlink_to("/usr/bin/python3")
-    (here / "spec").symlink_to("/sandbox/spec")
     sb = session.WorkerSession("sb", ExitStack(), "tok-12345")
-    assert sb.pull_git(tmp_path / "got") is None
-    assert [p.name for p in (tmp_path / "got").iterdir()] == [".git"]
-    log = subprocess.run(["git", "-C", str(tmp_path / "got"), "log", "--format=%s"], capture_output=True, text=True)
-    assert log.stdout.split() == ["start"]
+    assert sb.pull_commits(tmp_path / "got.bundle", base) is None
+    listed = subprocess.run(["git", "bundle", "list-heads", str(tmp_path / "got.bundle")], capture_output=True, text=True)
+    assert listed.stdout == f"{head(here)} HEAD\n"
+    assert [p.name for p in tmp_path.iterdir() if p.name != "sandbox"] == ["got.bundle"]
 
 
-def test_git_data_holding_the_secret_is_withheld(here, tmp_path):
-    subprocess.run(["git", "-C", str(here), "commit", "-q", "--allow-empty", "-m", "tok-12345"], check=True)
-    sb = session.WorkerSession("sb", ExitStack(), "tok-12345")
-    assert sb.pull_git(tmp_path / "got") is not None
-    assert not (tmp_path / "got").exists()
-
-
-@pytest.mark.parametrize("replace", ["remove", "link", "file"])
-def test_a_repo_whose_git_is_not_a_real_folder_comes_back_with_none(here, tmp_path, replace):
-    moved = here.parent / "elsewhere"
-    (here / ".git").rename(moved)
-    if replace == "link":
-        (here / ".git").symlink_to(moved)
-    elif replace == "file":
-        (here / ".git").write_text(f"gitdir: {moved}\n")
+def test_a_head_that_brings_nothing_new_leaves_no_file(here, tmp_path):
     sb = session.WorkerSession("sb", ExitStack(), "")
-    assert sb.pull_git(tmp_path / "got") is None
-    assert list((tmp_path / "got").iterdir()) == []
+    assert sb.pull_commits(tmp_path / "got.bundle", head(here)) is None
+    assert not (tmp_path / "got.bundle").exists()
+
+
+def test_commits_over_the_cap_are_the_workers_doing_and_leave_no_file(here, tmp_path, monkeypatch):
+    base = head(here)
+    commit(here, content=os.urandom(4000).hex())
+    monkeypatch.setattr(session, "BUNDLE_MB", 0.001)
+    sb = session.WorkerSession("sb", ExitStack(), "")
+    assert sb.pull_commits(tmp_path / "got.bundle", base) == "the worker's commits come to more than 0.001 MB"
+    assert not (tmp_path / "got.bundle").exists()
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_commits_that_cannot_be_bundled_are_the_workers_doing_only_while_the_sandbox_is_ready(here, tmp_path, ready,
+                                                                                            monkeypatch):
+    base = head(here)
+    commit(here)
+    shutil.rmtree(here / ".git" / "objects")
+    monkeypatch.setattr(session.openshell, "ready", lambda name: ready)
+    sb = session.WorkerSession("sb", ExitStack(), "")
+    if ready:
+        assert sb.pull_commits(tmp_path / "got.bundle", base) == "the worker's commits could not be bundled"
+    else:
+        with pytest.raises(SandboxError, match="no longer Ready"):
+            sb.pull_commits(tmp_path / "got.bundle", base)
+    assert not (tmp_path / "got.bundle").exists()
+
+
+def test_the_base_must_be_a_commit_id_and_the_destination_must_not_exist(here, tmp_path):
+    sb = session.WorkerSession("sb", ExitStack(), "")
+    with pytest.raises(ValueError, match="not a commit id"):
+        sb.pull_commits(tmp_path / "got.bundle", "HEAD; touch x")
+    (tmp_path / "got.bundle").write_bytes(b"")
+    with pytest.raises(ValueError, match="already exists"):
+        sb.pull_commits(tmp_path / "got.bundle", head(here))
+
+
+def test_the_scan_of_fetched_commits_is_the_credentials_and_none_without_one(here, tmp_path):
+    base = head(here)
+    commit(here, message="tok-12345")
+    assert session.WorkerSession("sb", ExitStack(), "tok-12345").scan(here, base, head(here)) == "the token is in a git object"
+    assert session.WorkerSession("sb", ExitStack(), "").scan(here, base, head(here)) is None
 
 
 def test_opening_starts_a_supervisor_with_the_heartbeat_limit(fake, tmp_path):

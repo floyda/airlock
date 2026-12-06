@@ -425,16 +425,16 @@ def test_a_run_stopped_at_collect_with_its_restarts_used_up_resumes_by_running_i
 
 
 class KilledAtCollect(FakeSandboxes):
-    """Sandboxes whose first worker is interrupted as collect starts to copy its repo out."""
+    """Sandboxes whose first worker is interrupted as collect starts to take its commits out."""
 
     def open_worker(self, **kwargs):
         made = super().open_worker(**kwargs)
         if len(self.opened) == 1:
-            made.__class__ = type("Killed", (FakeSession,), {"pull_git": interrupted_pull})
+            made.__class__ = type("Killed", (FakeSession,), {"pull_commits": interrupted_pull})
         return made
 
 
-def interrupted_pull(session, dest):
+def interrupted_pull(session, dest, base):
     raise KeyboardInterrupt
 
 
