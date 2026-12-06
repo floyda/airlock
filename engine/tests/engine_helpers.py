@@ -165,6 +165,18 @@ class FakeSession:
             shutil.copytree(store, dest / ".git", symlinks=True)
         return None
 
+    def beat(self) -> None:
+        self.box.beats += 1
+        if self.box.lost:
+            raise SandboxError("sandbox is not ready (phase: Error)")
+
+    def stale(self) -> bool:
+        return self.box.stale
+
+    def kill(self) -> None:
+        self.box.killed.append(self.name)
+        self.box.alive.discard(self.name)
+
     def state(self) -> str:
         return "phase Error, exit code 143" if self.box.lost else ""
 
@@ -187,6 +199,9 @@ class FakeSandboxes:
         self.deleted: list[str] = []
         self.stray: list[str] = []      # sandboxes nobody owns
         self.lost = False             # the worker sandbox has died
+        self.beats = 0                # heartbeats sent to worker sandboxes
+        self.stale = False            # the supervisor in the sandbox ended the worker
+        self.killed: list[str] = []   # worker sandboxes deleted under a running worker
         self.withheld: str | None = None
         self.fail_open = False
         self.secret = ""              # what the worker session redacts, as the real one does the credential

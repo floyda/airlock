@@ -564,9 +564,10 @@ def test_a_worker_cut_short_records_what_it_spent_before_its_fault_and_is_run_ag
 
 
 def test_what_a_cut_short_stage_spent_counts_against_the_ticket(project, box):
+    # The watchdog sees the spend as the line arrives, so the ticket fails in the stage, not before the next one.
     (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", "ticket_usd: 0.05"))
     box.rounds.append(cut_short())
-    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == ("failed", "budget_spent: ticket_usd")
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == ("failed", "over_budget: ticket_usd")
     assert len(box.opened) == 1                # the fresh worker the fault asked for was never started
 
 
@@ -601,3 +602,22 @@ def test_a_stage_with_no_signal_is_never_taken_as_done():
            Event(2, "t", "stage_finished", {"stage": "implement", "iteration": 1, "signal": None, "output": {},
                                             "cost_usd": 0.3, "ended_by": "budget"})]
     assert set(control.recorded(log)) == {("prepare", 0)}
+
+
+def test_a_run_whose_worker_overspends_fails_with_the_spend_on_record(project, box):
+    from test_stages_worker import spends
+    box.rounds.append(spends(0.50, lines=10))
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == ("failed", "over_budget: ticket_usd")
+    (cut,) = stage_ends(project)
+    assert cut[:2] == (None, "budget") and 2.0 <= cut[2] <= 5.01
+    (fault,) = [e.body for e in events(project) if e.kind == "fault"]
+    assert (fault["kind"], fault["response"]) == ("over_budget", "fail")
+
+
+def test_a_worker_ended_for_want_of_a_heartbeat_is_replaced_and_the_run_goes_on(project, box):
+    box.stale = True
+    box.rounds += [cut_short(Ran(137, b"", b"")), commits("thing.py", session="s-2", message="m-2")]
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "passed"
+    assert [each[:2] for each in stage_ends(project)] == [(None, "heartbeat"), ("done", None)]
+    assert len(box.opened) == 2

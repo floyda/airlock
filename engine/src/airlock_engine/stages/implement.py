@@ -7,7 +7,7 @@ from pathlib import Path
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from .. import crossing, gitio, prices, worker
+from .. import crossing, gitio, prices, watchdog, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -67,13 +67,36 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
 
 
 def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend) -> Ran:
-    """Run the worker to its end or its time limit."""
+    """Run the worker to its end or its time limit, watched: its spend, its sandbox, its heartbeat."""
+    session, budget = ctx.session, ctx.lane.budgets.ticket_usd
+    dog = watchdog.Watchdog(limit_usd=budget - ctx.spent, spent=lambda: spend.usd,
+                            healthy=lambda: not session.state(), beat=session.beat, stop=session.kill)
+
+    def on_line(line: bytes) -> None:
+        reader.feed(line)
+        dog.spending()
+
+    ran, lost = None, None
     try:
-        return ctx.session.run(argv, timeout=ctx.lane.budgets.stage_minutes * 60, on_line=reader.feed)
+        with dog:
+            if dog.tripped is None:
+                ran = session.run(argv, timeout=ctx.lane.budgets.stage_minutes * 60, on_line=on_line)
     except SandboxError as exc:
-        raise Fault(_gone(ctx), _line(exc)) from None
+        lost = exc
     finally:
         reader.close()
+    # What the watchdog did comes first: it deleted the sandbox, so whatever the command reported is its doing.
+    if dog.tripped == "budget":
+        raise Fault("over_budget", f"ticket_usd: ${ctx.spent + spend.usd:.2f} of ${budget:.2f} spent",
+                    ended_by="budget")
+    if dog.tripped == "health":
+        raise Fault("worker_lost", "the worker sandbox stopped being Ready while the worker ran", ended_by="health")
+    if lost is not None:
+        raise Fault(_gone(ctx), _line(lost)) from None
+    if reader.result is None and not ran.timed_out and session.stale():
+        raise Fault("worker_lost", "no heartbeat reached the sandbox, so the worker was ended there",
+                    ended_by="heartbeat")
+    return ran
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:

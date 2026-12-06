@@ -373,3 +373,54 @@ def test_a_worker_stage_offers_its_spend_so_far_while_the_worker_runs(ctx, box):
     box.rounds.append(peeks)
     drive(ctx, "implement", 1, **IMPLEMENT)
     assert seen == [0.0] and ctx.stage_cost() > 0.10
+
+
+def spends(dollars_a_line: float, lines: int):
+    """A worker round that prints model calls on a priced model and no result."""
+    def act(repo, command):
+        tokens = int(dollars_a_line / 0.50 * 1_000_000)        # claude-haiku-5-5 input, at its table price
+        said = [json.dumps({"type": "system", "subtype": "init", "session_id": "s-1"}).encode() + b"\n"]
+        said += [json.dumps({"type": "assistant", "session_id": "s-1", "message": {
+            "id": f"m-{n}", "model": "claude-haiku-5-5", "content": [],
+            "usage": {"input_tokens": tokens}}}).encode() + b"\n" for n in range(lines)]
+        return said, Ran(137, b"", b"")
+    return act
+
+
+def test_a_worker_that_reaches_the_tickets_budget_is_stopped_and_the_fault_says_what_ended_it(ctx, box):
+    ctx.spent = 1.50                                           # the ticket had spent this before the stage
+    box.rounds.append(spends(0.20, lines=10))
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("over_budget", "budget")
+    assert caught.value.detail.startswith("ticket_usd: $") and box.killed == ["airlock-worker-0"]
+    assert ctx.stage_cost() >= 0.50                            # 1.50 + 0.50 reached 2.00
+
+
+def test_a_worker_under_budget_is_left_alone_and_gets_a_heartbeat(ctx, box):
+    box.rounds.append(commits("thing.py"))
+    signal, _ = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert signal == "done" and box.killed == [] and box.beats >= 1
+
+
+def test_a_sandbox_that_stops_being_ready_ends_the_stage_as_a_lost_worker(ctx, box):
+    box.lost = True
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("worker_lost", "health")
+    assert box.killed == ["airlock-worker-0"]
+
+
+def test_a_worker_ended_for_want_of_a_heartbeat_is_a_lost_worker_that_says_so(ctx, box):
+    """Review Focus 1: the engine slept, the supervisor ended the worker, the engine woke to a dead command."""
+    box.stale = True
+    box.rounds.append(cut_short(Ran(137, b"", b"")))
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("worker_lost", "heartbeat")
+
+
+def test_a_worker_that_ends_normally_is_not_blamed_on_a_stale_marker(ctx, box):
+    box.stale = True
+    box.rounds.append(commits("thing.py"))
+    assert drive(ctx, "implement", 1, **IMPLEMENT)[0] == "done"

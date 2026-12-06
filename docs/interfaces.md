@@ -306,6 +306,20 @@ A fault is something other than the work failing. Each kind has one fixed respon
 
 `fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
 
+### The watchdog
+
+While a worker runs, the engine watches three things.
+
+| Check | How | Trips when |
+|---|---|---|
+| Spend | The stage's running count (above), as each line of the stream arrives | The ticket's spend before the stage plus the stage's own reaches `ticket_usd` |
+| Health | `openshell sandbox get`, every 30 seconds | The sandbox is known not to be Ready |
+| Time | The stage's time limit | `stage_minutes` is reached |
+
+When spend or health trips, the engine deletes the worker sandbox, which ends everything in it, and the stage ends with what it had spent: `over_budget` (the run fails) or `worker_lost` (a fresh worker). The same 30-second tick touches a heartbeat file in the sandbox. If the engine dies, is stopped, or sleeps for more than two minutes, a supervisor in the sandbox ends the worker; the sandbox is deleted by the next `airlock run` or `resume` on the machine.
+
+What the engine's own count cannot see: a second program in the sandbox that calls the model and reports nothing. That is bounded by the stage's time limit, and closed by the meter.
+
 ### Resuming
 
 `resume` takes the run's lock, reads its events, and walks the graph again; a stage that finished is not run again, with these rules:
