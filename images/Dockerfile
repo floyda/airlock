@@ -1,5 +1,8 @@
-# Every input is named exactly, so the same checkout builds the same image.
-# The base and uv are named by digest; to move either, replace its digest (docs/openshell-notes.md says how).
+# The base image and uv are named by digest; Python, Node and Claude Code are named by exact version.
+# Not pinned: the Node download has no checksum, Claude Code's npm dependencies float, and git and the other
+# apt packages are whatever the pinned base's archives serve on the day of the build.
+# The label below and the image id a run records say which image was used; they do not make a rebuild identical.
+# To move the base or uv, replace its digest (docs/openshell-notes.md says how).
 FROM nvcr.io/nvidia/base/ubuntu:24.04@sha256:8b39ffabffe34dbd03644f0d92e82587681bca5ced1cf762a9c9d6523e177b17
 USER root
 ARG TARGETARCH

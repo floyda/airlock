@@ -31,24 +31,33 @@ def build(name: str = paths.IMAGE) -> str:
     return name
 
 
-def inspect(name: str = paths.IMAGE) -> dict:
-    """The image's id and the harness hash it was labelled with. Both are None when Docker has no such image
-    or cannot be asked."""
+def _ask(name: str) -> tuple[dict, bool]:
+    """What `inspect` says, and whether Docker could be asked at all (an image that is not there is an answer)."""
     found = {"name": name, "id": None, "harness_hash": None}
     try:
         proc = subprocess.run(["docker", "image", "inspect", name], capture_output=True, stdin=subprocess.DEVNULL,
                               timeout=60)
-        (said,) = json.loads(proc.stdout) if proc.returncode == 0 else [None]
+        if proc.returncode != 0:
+            return found, b"no such image" in proc.stderr.lower()
+        (said,) = json.loads(proc.stdout)
         labels = (said.get("Config") or {}).get("Labels") or {}
         found.update(id=said["Id"], harness_hash=labels.get(LABEL))
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError, KeyError, TypeError):
-        pass
-    return found
+        return found, False
+    return found, True
+
+
+def inspect(name: str = paths.IMAGE) -> dict:
+    """The image's id and the harness hash it was labelled with. Both are None when Docker has no such image
+    or cannot be asked."""
+    return _ask(name)[0]
 
 
 def stale(name: str = paths.IMAGE) -> str | None:
     """Why the image should be rebuilt, in one line, or None when it holds this checkout's harness."""
-    found = inspect(name)
+    found, asked = _ask(name)
+    if not asked:
+        return f"cannot ask Docker about the sandbox image {name}; is Docker running?"
     if found["id"] is None:
         return f"the sandbox image {name} is not built; run `airlock-sandbox build-image`"
     if found["harness_hash"] is None:

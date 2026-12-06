@@ -23,10 +23,10 @@ def test_the_base_image_is_named_by_digest_and_every_tool_by_an_exact_version():
     assert f"LABEL {image.LABEL}=$HARNESS_HASH" in DOCKERFILE
 
 
-def docker(answer: dict | None, code: int = 0):
+def docker(answer: dict | None, code: int = 0, said: bytes = b""):
     def run(argv, **kwargs):
         assert argv[:3] == ["docker", "image", "inspect"]
-        return subprocess.CompletedProcess(argv, code, json.dumps([answer] if answer else []).encode(), b"")
+        return subprocess.CompletedProcess(argv, code, json.dumps([answer] if answer else []).encode(), said)
     return run
 
 
@@ -54,8 +54,20 @@ def test_an_image_is_stale_when_its_label_is_not_this_checkouts_harness(monkeypa
 
 
 def test_an_image_that_is_not_built_is_stale_too(monkeypatch):
-    monkeypatch.setattr(image.subprocess, "run", docker(None, code=1))
+    monkeypatch.setattr(image.subprocess, "run", docker(None, code=1, said=b"Error response from daemon: No such image: x\n"))
     assert "is not built" in image.stale("airlock-base:dev")
+
+
+def test_a_docker_that_cannot_be_asked_is_not_called_an_unbuilt_image(monkeypatch):
+    monkeypatch.setattr(image.subprocess, "run", docker(None, code=1, said=b"Cannot connect to the Docker daemon at unix:///x"))
+    found = image.stale("airlock-base:dev")
+    assert "cannot ask Docker" in found and "is not built" not in found
+
+    def no_docker(argv, **kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(image.subprocess, "run", no_docker)
+    assert "cannot ask Docker" in image.stale("airlock-base:dev")
 
 
 def test_build_passes_the_harness_hash_as_a_build_argument(monkeypatch):
