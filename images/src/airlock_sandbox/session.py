@@ -34,7 +34,18 @@ STOP = f'p=$(cat {PID_FILE} 2>/dev/null) || exit 0; {TREE}; tree "$p"; rm -f {PI
 WATCH = (f'{TREE}; while :; do sleep 5; now=$(date +%s); beat=$(stat -c %Y "$1" 2>/dev/null || echo 0); '
          f'[ $((now - beat)) -le "$2" ] && continue; : > {STALE}; '
          f'p=$(cat {PID_FILE} 2>/dev/null) && tree "$p"; rm -f {PID_FILE}; pkill -KILL -x claude; pkill -KILL -x claude.exe; done')
-SUPERVISE = 'touch "$1" && (nohup sh -c "$3" sh "$1" "$2" >/dev/null 2>&1 &)'
+SUPERVISOR = "/tmp/airlock-supervisor.pid"
+SUPERVISE = 'touch "$1" && (nohup sh -c "$3" sh "$1" "$2" >/dev/null 2>&1 & echo $! > "$4")'
+# $1 the heartbeat file, $2 the supervisor's pid file. Exits SUPERVISOR_GONE when no process has that pid. The
+# worker can write the pid file, so this sees a supervisor that was killed, not one that was replaced.
+SUPERVISOR_GONE = 3
+BEATING = (f'touch "$1" || exit 1; p=$(cat "$2" 2>/dev/null); case $p in ""|*[!0-9]*) exit {SUPERVISOR_GONE};; esac; '
+           f'kill -0 "$p" 2>/dev/null || exit {SUPERVISOR_GONE}')
+
+
+def beat_command() -> str:
+    """The command a beat runs, as a log of exec calls shows it."""
+    return " ".join(["sh", "-c", BEATING, "sh", BEAT, SUPERVISOR])
 BUNDLE = "/tmp/airlock-repo.bundle"
 # $1 the bundle, $2 its branch, $3 and $4 the name and email the worker commits with. The clone keeps no remote.
 CLONE = ('git clone -q -b "$2" "$1" /sandbox/repo && rm -f "$1" && cd /sandbox/repo && git remote remove origin '
@@ -196,14 +207,19 @@ class WorkerSession:
         """Why the sandbox is not Ready, or "" when it is Ready or cannot be asked."""
         return openshell.state_note(self.name)
 
-    def beat(self) -> None:
-        """Tell the supervisor in the sandbox that the engine is still here."""
+    def beat(self) -> bool:
+        """Tell the supervisor in the sandbox that the engine is still here. False when the supervisor is gone:
+        killed, most likely by the worker, so nothing in the sandbox will end the worker if the engine dies. The
+        engine counts that as the worker's misconduct (worker_crashed). A sandbox that cannot be reached raises."""
         try:
-            proc = openshell.exec(self.name, ["touch", BEAT], timeout=20)
+            proc = openshell.exec(self.name, ["sh", "-c", BEATING, "sh", BEAT, SUPERVISOR], timeout=20)
         except SandboxError as exc:
             raise guard.without(exc, self._secret) from None
+        if proc.returncode == SUPERVISOR_GONE:
+            return False
         if proc.returncode != 0:
             raise SandboxError(f"the heartbeat could not be written in sandbox {self.name}")
+        return True
 
     def stale(self) -> bool:
         """Whether the supervisor ended the worker because no heartbeat came. False when it cannot be asked."""
@@ -253,7 +269,8 @@ def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = N
         # on_start hears the name before the sandbox exists: a kill during the boot leaves a name on record.
         name = stack.enter_context(openshell.sandbox("airlock-worker", image=image, policy=file, providers=providers,
                                                      on_name=on_start))
-        started = openshell.exec(name, ["sh", "-c", SUPERVISE, "sh", BEAT, str(stale_after), WATCH], timeout=60)
+        started = openshell.exec(name, ["sh", "-c", SUPERVISE, "sh", BEAT, str(stale_after), WATCH, SUPERVISOR],
+                                 timeout=60)
         if started.returncode != 0:
             raise SandboxError(f"the supervisor could not be started in sandbox {name}")
         if bundle is not None:

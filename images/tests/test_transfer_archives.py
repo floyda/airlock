@@ -160,3 +160,21 @@ def test_a_capped_pull_that_fails_or_overflows_leaves_nothing_on_the_host(tmp_pa
     with pytest.raises(openshell.OverLimit if ends == "over" else SandboxError):
         transfer.pull_capped("sb", "/sandbox/x", tmp_path / "got", limit=50)
     assert not (tmp_path / "got").exists()
+
+
+@pytest.mark.parametrize("made", ["link to an archive", "archive inside a linked folder"])
+def test_pull_dir_refuses_a_link_in_what_came_back_as_pull_file_does(tmp_path, monkeypatch, made):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "out.tar").write_bytes(archive((tarfile.TarInfo("x"), None)))
+    monkeypatch.setattr(transfer.openshell, "exec", lambda name, argv, **kw: subprocess.CompletedProcess(argv, 0, b"", b""))
+
+    def download(name, remote_path, local):
+        if made == "link to an archive":
+            local.symlink_to(outside / "out.tar")
+        else:
+            local.mkdir()
+            (local / "in").symlink_to(outside)
+    monkeypatch.setattr(transfer.openshell, "download", download)
+    with pytest.raises(SandboxError, match="nothing came back"):
+        transfer.pull_dir("sb", "/sandbox/x", tmp_path / "got")

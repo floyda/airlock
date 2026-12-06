@@ -92,3 +92,16 @@ def test_the_program_gets_back_the_signals_python_ignores(tmp_path):
     yes.stdout.read(10)
     yes.stdout.close()
     assert yes.wait(timeout=10) == -signal.SIGPIPE
+
+
+@pytest.mark.parametrize("version", [1, 3, 5])
+def test_a_seal_insists_on_the_landlock_version_it_was_proven_on_and_says_so(tmp_path, monkeypatch, version):
+    monkeypatch.setattr(sealed, "abi", lambda: version)
+    assert sealed.available() is False
+    with pytest.raises(sealed.Unsealable, match=f"Landlock ABI {sealed.NEEDED} is needed; this kernel has {version}"):
+        sealed.restrict([tmp_path], [tmp_path])
+
+
+def test_a_seal_is_available_from_the_version_it_was_proven_on(monkeypatch):
+    monkeypatch.setattr(sealed, "abi", lambda: sealed.NEEDED)
+    assert sealed.NEEDED == 6 and sealed.available() is True

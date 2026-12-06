@@ -99,6 +99,23 @@ def test_a_caller_that_goes_away_or_sends_rubbish_does_not_stop_the_broker(tmp_p
         assert len(held.calls("t")) == 1
 
 
+def test_an_argument_holding_a_nul_is_a_recorded_failed_call_and_the_broker_goes_on(tmp_path, write_exec):
+    import base64
+    import json
+    import socket
+    twin = write_exec(tmp_path / "twin", "#!/bin/sh\necho ok\n")
+    with broker(tmp_path) as held:
+        stand_in = held.install(tmp_path / "twins", "t", twin, {})
+        raw = socket.socket(socket.AF_UNIX)
+        raw.connect(held.address)
+        raw.sendall(json.dumps({"twin": "t", "args": ["a\0b"], "stdin": base64.b64encode(b"").decode()}).encode() + b"\n")
+        answer = json.loads(raw.makefile("rb").readline())
+        raw.close()
+        assert answer["exit"] == 70
+        assert held.calls("t") == [{"args": ["a\0b"], "stdin": b"", "exit": 70, "crashed": True}]
+        assert subprocess.run([stand_in], input=b"", capture_output=True).stdout == b"ok\n"
+
+
 def test_nothing_the_program_can_write_holds_the_call_log(tmp_path, write_exec):
     with broker(tmp_path) as held:
         held.install(tmp_path / "twins", "t", write_exec(tmp_path / "twin", "#!/bin/sh\ntrue\n"), {})

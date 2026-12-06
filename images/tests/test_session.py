@@ -310,15 +310,49 @@ def test_opening_starts_a_supervisor_with_the_heartbeat_limit(fake, tmp_path):
 
 def test_a_beat_touches_the_heartbeat_file_and_a_lost_sandbox_is_an_error(fake, tmp_path):
     sb = open_worker(tmp_path)
-    sb.beat()
-    assert ("exec", f"touch {session.BEAT}") in fake.log
+    assert sb.beat() is True
+    assert ("exec", session.beat_command()) in fake.log
     fake.raise_on_exec = True
     with pytest.raises(SandboxError):
         sb.beat()
     fake.raise_on_exec = False
-    fake.codes["touch"] = 1
+    fake.codes[session.BEAT] = 1
     with pytest.raises(SandboxError):
         sb.beat()
+
+
+def test_the_supervisor_s_pid_is_kept_where_a_beat_looks_for_it(fake, tmp_path):
+    sb = open_worker(tmp_path)
+    (started,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "nohup" in text]
+    assert "echo $!" in started and session.SUPERVISOR in started
+    sb.close()
+
+
+def test_a_beat_says_when_the_supervisor_is_gone(here, tmp_path):
+    """Run for real, with /tmp standing in the sandbox's place: a live supervisor, then a killed one."""
+    beat, pid_file = tmp_path / "beat", tmp_path / "supervisor.pid"
+    sb = session.WorkerSession("sb", ExitStack(), "")
+    alive = subprocess.Popen(["sleep", "30"])
+    try:
+        pid_file.write_text(f"{alive.pid}\n")
+        ran = subprocess.run(["sh", "-c", session.BEATING, "sh", str(beat), str(pid_file)])
+        assert ran.returncode == 0 and beat.exists()
+    finally:
+        alive.kill()
+        alive.wait()
+    ran = subprocess.run(["sh", "-c", session.BEATING, "sh", str(beat), str(pid_file)])
+    assert ran.returncode == session.SUPERVISOR_GONE
+    pid_file.write_text("not a pid\n")
+    assert subprocess.run(["sh", "-c", session.BEATING, "sh", str(beat), str(pid_file)]).returncode == session.SUPERVISOR_GONE
+    pid_file.unlink()
+    assert subprocess.run(["sh", "-c", session.BEATING, "sh", str(beat), str(pid_file)]).returncode == session.SUPERVISOR_GONE
+
+
+def test_a_beat_that_finds_no_supervisor_returns_false_and_does_not_raise(fake, tmp_path):
+    sb = open_worker(tmp_path)
+    fake.codes[session.BEAT] = session.SUPERVISOR_GONE
+    assert sb.beat() is False
+    sb.close()
 
 
 def test_stale_is_what_the_supervisor_left_and_false_when_it_cannot_be_asked(fake, tmp_path):

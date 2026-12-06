@@ -536,7 +536,7 @@ def test_the_worker_command_keeps_the_heartbeat_going_while_it_runs_and_stops_it
     monkeypatch.setattr(launcher, "BEAT_EVERY_S", 0.01)
 
     def beats():
-        return len([e for e in fake.log if e == ("exec", f"touch {launcher.session.BEAT}")])
+        return len([e for e in fake.log if e == ("exec", launcher.session.beat_command())])
 
     seen: dict[str, int] = {}
     real_run = launcher.session.WorkerSession.run
