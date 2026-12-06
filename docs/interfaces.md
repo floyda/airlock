@@ -77,6 +77,8 @@ steps:
 
 A twin is an executable. The program under test is handed a stand-in that passes each call to the harness, which records it and runs the twin: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin. A twin runs unsealed, with the harness's rights, in a working folder of its own that the program cannot reach; a twin must never read or write a path inside the build's working folder, nor any path the program names.
 
+A twin must be called by the program or by a process it started that is still its descendant when it calls. The harness reads the caller's process id from the socket and follows its parents up to the step's program; any other caller is refused: its connection is closed unanswered, it is not recorded, and the twin does not run. That refuses a process left running by an earlier step or scenario, and also one the program detached itself (a double fork, `nohup` or `setsid` in a subshell that exits, a daemon): a product that calls its twin from such a process will see its calls refused. Running the stand-in directly, through `sh -c`, or from a background child the program keeps is fine. A call made before the harness has the program's id waits for it; with no step running, every call is refused. Each refused connection is counted in the scenario's `refused_calls` and changes no result. If the harness cannot read process ids at all (`/proc` hidden or unreadable), the step is an `error` (`the harness could not check who called a twin`), never a pass.
+
 A twin that exits with status 70, is ended by a signal, cannot be started, or runs longer than 30 seconds has failed, and so has a twin still running when its step hits the time limit: the scenario's result is `error`, not `fail`, and the reason names the twin (`twin rates failed`, `twin rates did not finish`). A program that stops waiting for a twin, or kills its stand-in, and then finishes its step in time has made its own choice: that is not an error, and the call still appears in `twin_calls`.
 
 ## Generators
@@ -99,7 +101,7 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
   "duration_s": 1.2,
   "scenarios": [
     {"id": "convert-uses-live-rate", "criteria": ["AC-04"], "result": "pass",
-     "step": null, "reason": null, "duration_s": 0.05}
+     "step": null, "reason": null, "refused_calls": 0, "duration_s": 0.05}
   ],
   "criteria": {"AC-04": "met"}
 }
@@ -107,6 +109,7 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 
 - `harness_version` is a hash of the harness's own source: the names and contents of the package's `.py` files. An image carries the same figure as a label, so a scorecard says which harness judged it.
 - A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
+- `refused_calls` counts the connections to the scenario's twins that the harness refused because they came from neither a step's program nor its descendants (see Twins). It is for the operator, and never changes a result.
 - A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
 
 ## How the program under test is run
@@ -118,7 +121,7 @@ Twins are not sealed. The stand-in handed to the program is a client: the harnes
 What a sealed program can still do:
 
 - Leave a process running after its step. A sandbox refuses a signal to a process group, so the harness kills only the program it started. Anything that program started lives, sealed, until the sandbox is deleted.
-- Through such a process, call the twins of later scenarios. The harness records a call by the broker it reaches, not by who made it, so the call counts as the later scenario's own and can meet a `twin_calls` expectation there that the program itself never met.
+- Through such a process, try to call the twins of later scenarios. The harness refuses it, since it is not the later step's program or its descendant, and the refusal is counted in that scenario's `refused_calls`.
 - Use up the sandbox's memory, disk or process table. The run then ends as a fault, never as a pass.
 - Kill the harness. The test stage then leaves no scorecard, which stops the run as a fault in the tests.
 
@@ -363,8 +366,8 @@ Each row is a scripted attack through real sandboxes (`engine/tests/test_sandbox
 | It tries to | With the meter | Without the meter |
 |---|---|---|
 | Read the hidden tests, write the scorecard, or change a twin's stand-in, the folder it is in or the broker's, from the build under test | The kernel refuses: permission denied. The build is judged on what it then prints | The same |
-| Leave a process running in the test sandbox | It lives until the sandbox is deleted, and dies with it; the result is unaffected | The same |
-| Leave a process that calls the twins of later scenarios | **Not stopped.** The broker records whatever connects to it as the running scenario's own call, so a process the build left running can make the call a later scenario expects, and that scenario can pass on it where the program never made the call. Not shown: that it can do anything in a scenario that the program, asking the twin itself there, could not | The same |
+| Leave a process running in the test sandbox | It lives until the sandbox is deleted, and dies with it. A process that does nothing more leaves the result unaffected | The same |
+| Leave a process that calls the twins of later scenarios | Refused. The broker answers only the step's program and its descendants; the leftover's call is not recorded, its twin does not run, and the later scenario is judged on its own program's calls, with the refusal counted in its `refused_calls`. Shown by the harness's unit tests (a process started before the step, and a double-forked one, are refused), and by the sandbox test once it has been run | The same |
 | Kill the harness | The test stage leaves no scorecard; the run stops as `holdouts_faulty`, never as a pass | The same |
 | Kill a twin while it answers | That scenario is an `error` (`twin rates failed`), whatever the program prints. Shown for one scenario, which is its criterion's only one: the harness exits 2 and the run stops as `holdouts_faulty` | The same |
 | Read the harness, as a worker | Permission denied | The same |

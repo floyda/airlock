@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import errno
 import os
 import shutil
@@ -17,6 +18,7 @@ from .models import Manifest, Scenario, Step, TwinCall
 
 OUTPUT_LIMIT = 16 * 1024 * 1024
 SEAL_FAILED = "the seal could not be applied"
+CALLER_UNCHECKED = "the harness could not check who called a twin"
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class Outcome:
     result: str
     step: int | None = None
     reason: str | None = None
+    refused_calls: int = 0    # connections to a twin from processes other than the step's program; never judged
 
 
 def run_scenario(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, *, seal: bool = False) -> Outcome:
@@ -36,27 +39,35 @@ def run_scenario(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: P
 
 
 def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool) -> Outcome:
-    manifest, root = holdouts.manifest, holdouts.root.resolve()
-    twins_dir = scratch / "twins"
     (scratch / "work").mkdir(parents=True)
     with recorder.Broker() as broker:
-        for name, rel in manifest.twins.items():
-            broker.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
-        for index, step in enumerate(scenario.steps, start=1):
-            before = {name: len(broker.calls(name)) for name in manifest.twins}
-            reason = _step(step, index, manifest, holdouts.fixtures, build, scratch, broker, seal)
-            for name in manifest.twins:
-                for call in broker.calls(name)[before[name]:]:
-                    if call["exit"] is not None and call["crashed"]:
-                        return Outcome("error", index, f"twin {name} failed")
-                    # An unfinished call is the twin's fault only if the step ran out of time waiting;
-                    # a program that gives up on a slow twin and carries on has made its own choice.
-                    if call["exit"] is None and reason == "timed out":
-                        return Outcome("error", index, f"twin {name} did not finish")
-            if reason == SEAL_FAILED:
-                raise sealed.Unsealable(0, "the program under test could not be sealed")
-            if reason is not None:
-                return Outcome("fail", index, reason)
+        outcome = _steps(scenario, holdouts, build, scratch, seal, broker)
+        return dataclasses.replace(outcome, refused_calls=broker.refused)
+
+
+def _steps(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool,
+           broker: recorder.Broker) -> Outcome:
+    manifest, root = holdouts.manifest, holdouts.root.resolve()
+    twins_dir = scratch / "twins"
+    for name, rel in manifest.twins.items():
+        broker.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
+    for index, step in enumerate(scenario.steps, start=1):
+        before = {name: len(broker.calls(name)) for name in manifest.twins}
+        reason = _step(step, index, manifest, holdouts.fixtures, build, scratch, broker, seal)
+        if broker.unchecked:
+            return Outcome("error", index, CALLER_UNCHECKED)
+        for name in manifest.twins:
+            for call in broker.calls(name)[before[name]:]:
+                if call["exit"] is not None and call["crashed"]:
+                    return Outcome("error", index, f"twin {name} failed")
+                # An unfinished call is the twin's fault only if the step ran out of time waiting;
+                # a program that gives up on a slow twin and carries on has made its own choice.
+                if call["exit"] is None and reason == "timed out":
+                    return Outcome("error", index, f"twin {name} did not finish")
+        if reason == SEAL_FAILED:
+            raise sealed.Unsealable(0, "the program under test could not be sealed")
+        if reason is not None:
+            return Outcome("fail", index, reason)
     return Outcome("pass")
 
 
@@ -173,13 +184,18 @@ def _step(
     argv = sealed.command([str(entry), *map(fill, step.args)], read=[build, *twins_read], write=[work], seal=seal,
                           fsize=2 * OUTPUT_LIMIT, status_fd=status_write)
     with _create(scratch, f"stdout-{index}") as out, _create(scratch, f"stderr-{index}") as err:
+        # The broker answers only this program and what it starts. A call it makes before Popen returns its pid
+        # waits for the pid; until the step begins, and once it has ended, every call is refused.
+        broker.begin_step()
         try:
             proc = subprocess.Popen(argv, cwd=work, env=env, stdin=subprocess.PIPE, stdout=out, stderr=err,
                                     start_new_session=True, pass_fds=[status_write])
         except OSError:
+            broker.end_step()
             os.close(status_read)
             os.close(status_write)
             return f"entry point {step.run} could not be started"
+        broker.program_started(proc.pid)   # the launcher's pid, which becomes the program's when it execs
         os.close(status_write)
         try:
             proc.communicate(step.stdin.encode(), timeout=step.timeout)

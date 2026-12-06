@@ -64,7 +64,8 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, s
             outcome = runner.run_scenario(scenario, holdouts, build, Path(tmp) / f"{number:05d}", seal=seal)
             results.append(ScenarioResult(
                 id=scenario.id, criteria=scenario.criteria, result=outcome.result,
-                step=outcome.step, reason=outcome.reason, duration_s=round(time.monotonic() - began, 3),
+                step=outcome.step, reason=outcome.reason, refused_calls=outcome.refused_calls,
+                duration_s=round(time.monotonic() - began, 3),
             ))
     try:
         after = holdouts_hash(holdouts.root)

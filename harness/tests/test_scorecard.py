@@ -35,6 +35,17 @@ def test_a_run_produces_a_full_scorecard(project):
     assert card.holdouts_hash.startswith("sha256:")
 
 
+
+def test_refused_calls_are_reported_and_change_no_verdict(project):
+    """A process that is not the step's program calls the twin: its call is refused, counted, and judged nowhere."""
+    project.add("detached", steps=[{"run": "fork", "env": {"NAMES_CMD": "{twin:names}"},
+                                    "expect": {"stdout": {"exact": "done\n"}, "twin_calls": {"names": []}}}])
+    (project.build / "bin" / "fork").write_text(
+        '#!/bin/sh\n( (sleep 1; "$NAMES_CMD" x </dev/null >/dev/null) & )\nsleep 3\necho done\n')
+    card = scorecard.run_suite(project.load(), project.build, build_label="abc", seed=0)
+    assert [(s.result, s.refused_calls) for s in card.scenarios] == [("pass", 1)]
+    assert card.criteria["AC-01"] == "met" and card.model_dump()["scenarios"][0]["refused_calls"] == 1
+
 def test_the_hash_follows_the_content_and_ignores_caches(project):
     first = scorecard.holdouts_hash(project.holdouts)
     (project.holdouts / "__pycache__").mkdir()

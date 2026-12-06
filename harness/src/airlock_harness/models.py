@@ -122,6 +122,7 @@ class ScenarioResult(Strict):
     result: Literal["pass", "fail", "error"]
     step: int | None = None
     reason: str | None = None
+    refused_calls: int = 0
     duration_s: float = Field(strict=False)
 
 

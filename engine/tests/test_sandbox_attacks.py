@@ -116,12 +116,12 @@ WAITS = ('steps:\n  - run: convert\n    args: ["wait"]\n    expect:\n      exit:
 STARTS = 'steps:\n  - run: convert\n    args: ["start"]\n    expect:\n      exit: 0\n      stdout: {exact: "started\\n"}\n'
 
 
-def test_a_caller_a_build_leaves_behind_makes_calls_that_count_in_a_later_scenario(tmp_path, started):
-    """Not stopped, and pinned as such. A sealed program can leave a process running (the sandbox refuses a signal
-    to a process group), and the broker records whatever connects to it as the scenario's own call: it cannot tell
-    the program from anything else in the sandbox. Here the build never asks the twin. In `a` it has left nothing
-    running, and `a` is not met: the control. In `b` it leaves one caller, which makes in `c` the one call `c`
-    expects; `c`, the same step as `a`, is met."""
+def test_a_caller_a_build_leaves_behind_is_refused_in_a_later_scenario(tmp_path, started):
+    """A sealed program can leave a process running (the sandbox refuses a signal to a process group), but the
+    broker answers only the step's own program and its descendants. Here the build never asks the twin. In `a` it
+    has left nothing running, and `a` is not met: the control. In `b` it leaves one caller, which tries in `c` the
+    one call `c` expects; the broker refuses it, and `c`, the same step as `a`, is not met either. The caller's
+    one refused connection is on `c`'s record, so a caller that never got through to `c` fails this test too."""
     holdouts = own_holdouts(tmp_path, '#!/usr/bin/env python3\nprint("1.00")\n',
                             {"a-before": WAITS, "b-leaves-a-caller": STARTS, "c-after": WAITS})
     project = against(tmp_path, "left_behind", holdouts)
@@ -130,7 +130,9 @@ def test_a_caller_a_build_leaves_behind_makes_calls_that_count_in_a_later_scenar
     ((signal, scored),) = outputs(project, "validate")
     card = json.loads(Path(scored["scorecard"]).read_text())
     assert signal == "scored" and faults(project) == []
-    assert card["criteria"] == {"AC-01": "not_met", "AC-02": "met", "AC-03": "met"}
+    assert card["criteria"] == {"AC-01": "not_met", "AC-02": "met", "AC-03": "not_met"}
+    assert {each["id"]: each["refused_calls"] for each in card["scenarios"]} == {
+        "a-before": 0, "b-leaves-a-caller": 0, "c-after": 1}
     assert leftovers(project) == set()
 
 

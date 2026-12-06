@@ -260,3 +260,21 @@ def test_a_twin_does_not_write_through_a_link_the_program_planted(run, project, 
     outcome, _ = run(steps=[step(env={"NAMES_CMD": "{twin:names}", "TARGET": str(target)},
                                  expect={"exit": 0, "stdout": {"json": {"hello": "World"}}})])
     assert outcome == runner.Outcome("pass") and target.read_text() == "untouched\n"
+
+
+def test_a_call_from_a_process_the_program_detached_is_refused_counted_and_changes_nothing(run, shell):
+    # The daemon is no longer the program's descendant when it calls, as a process left by an earlier step never is.
+    detach = sh('( (sleep 1; "$NAMES_CMD" anyone </dev/null >/dev/null) & ); sleep 3; echo ok',
+                env={"NAMES_CMD": "{twin:names}"}, expect={"stdout": {"exact": "ok\n"}, "twin_calls": {"names": []}})
+    outcome, _ = run(steps=[detach])
+    assert outcome == runner.Outcome("pass", refused_calls=1)
+
+
+def test_a_step_whose_callers_the_harness_cannot_check_is_an_error(run, monkeypatch):
+    # /proc hidden or unreadable: the program's own call is refused, and the step is never judged on that.
+    def unreadable(pid):
+        raise PermissionError(13, "hidden")
+
+    monkeypatch.setattr(runner.recorder, "_parent", unreadable)
+    outcome, _ = run()
+    assert outcome == runner.Outcome("error", 1, runner.CALLER_UNCHECKED, refused_calls=1)
