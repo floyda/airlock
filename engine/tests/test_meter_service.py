@@ -86,6 +86,31 @@ class Gateway:
         return "pass", sent
 
 
+@pytest.fixture(autouse=True)
+def installed(tmp_path_factory, monkeypatch):
+    """`airlock meter status` looks at the installed login service. Here it sees a temporary machine with none,
+    never this machine's own; `installed(kind)` gives it a plist whose interpreter loads the meter ("loads"),
+    cannot ("broken"), or is not there ("missing")."""
+    from airlock_engine.meter import install
+    folder = tmp_path_factory.mktemp("machine")
+    real = install.Machine
+    monkeypatch.setattr(install, "Machine", lambda: real(
+        gateway_config=folder / "gateway.toml", agents=folder / "LaunchAgents", run=lambda argv: 1,
+        meter_up=lambda: False, gateway_up=lambda: False, wait_s=0.1, checkout=folder, ports_free=lambda: True))
+
+    def give(kind: str) -> None:
+        import plistlib
+        program = folder / f"python3-{kind}"
+        if kind != "missing":
+            program.write_text("#!/bin/sh\nexit 0\n" if kind == "loads" else
+                               "#!/bin/sh\necho \"ModuleNotFoundError: No module named 'grpc'\" >&2\nexit 1\n")
+            program.chmod(0o755)
+        (folder / "LaunchAgents").mkdir(exist_ok=True)
+        (folder / "LaunchAgents" / f"{install.LABEL}.plist").write_bytes(plistlib.dumps(
+            {"Label": install.LABEL, "ProgramArguments": [str(program), "-m", "airlock_engine.cli", "meter", "serve"]}))
+    return give
+
+
 @pytest.fixture
 def meter(tmp_path, monkeypatch):
     books = store.Store(tmp_path)
@@ -653,13 +678,13 @@ def test_a_complete_stream_is_booked_from_what_it_reported_however_long_it_took(
     assert direct.books.run_total(KEY) == pytest.approx(EXPECTED)
 
 
-def test_a_run_may_have_at_most_sixteen_calls_to_the_model_in_flight(direct):
+def test_a_run_may_have_at_most_eight_calls_to_the_model_in_flight(direct):
     """Review I2: the margin past a limit is the cost of the calls in flight, so their number is bounded."""
-    assert service.IN_FLIGHT == 16
-    for each in range(16):
+    assert service.IN_FLIGHT == 8
+    for each in range(8):
         assert direct.request(ask(), request_id=f"c{each}") == ("pass", "finish")
-    assert direct.request(ask(), request_id="c16") == ("deny", "calls_in_flight")
-    assert direct.hooks.in_flight(KEY) == 16
+    assert direct.request(ask(), request_id="c8") == ("deny", "calls_in_flight")
+    assert direct.hooks.in_flight(KEY) == 8
     assert direct.request(ask(), request_id="o", run_key="q:T-007-1") != ("deny", "calls_in_flight")  # another run
     assert direct.reply(STOPPED, request_id="c3") == ("pass", "finish")
     assert direct.request(ask(), request_id="c17") == ("pass", "finish")       # one ended, one more may start
@@ -857,3 +882,16 @@ def test_status_gives_each_run_its_total_over_all_days_and_lists_one_with_a_cap_
     assert cli.main(["meter", "status"]) == 0
     (line,) = [each for each in capsys.readouterr().out.splitlines() if KEY in each]
     assert f"today ${EXPECTED:.2f}" in line and f"all days ${2 * EXPECTED:.2f}" in line and "hard cap $3.00" in line
+
+
+@pytest.mark.parametrize("interpreter, said", [("loads", None), ("broken", "cannot load the meter"),
+                                               ("missing", "not there any more")])
+def test_status_says_when_the_installed_service_cannot_run_the_meter(meter, installed, capsys, interpreter, said):
+    """Status reads the login service of a temporary machine, never this one's: a fake plist naming a throwaway
+    interpreter that loads the meter, one that cannot, and one that is not there."""
+    from airlock_engine import cli
+    installed(interpreter)
+    capsys.readouterr()
+    assert cli.main(["meter", "status"]) == 0
+    out = capsys.readouterr().out
+    assert ("installed login service" not in out) if said is None else (said in out)

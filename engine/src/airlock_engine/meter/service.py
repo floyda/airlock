@@ -36,7 +36,7 @@ PAYLOAD = 4 * 1024 * 1024               # the largest piece of a body the protoc
 CHUNK = 64 * 1024
 MESSAGES = rules.MESSAGES
 STOP_GRACE_S = 5        # told to stop, the meter lets replies in flight run this long, then cuts and books them
-IN_FLIGHT = 16          # the most calls to the model one run may have in flight; the next is refused calls_in_flight
+IN_FLIGHT = 8           # the most calls to the model one run may have in flight; the next is refused calls_in_flight
 AWAIT_S = 15 * 60       # a call let through whose reply has not begun by then is taken to have failed upstream
 HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook never gave back is not held for ever
 
