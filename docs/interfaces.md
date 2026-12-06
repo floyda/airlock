@@ -354,3 +354,27 @@ What the engine's own count cannot see: a second program in the sandbox that cal
 ### Stray sandboxes
 
 Every sandbox airlock creates has an owner file in `~/.local/state/airlock/owners/` (or `$AIRLOCK_STATE/owners/`), locked by the process that created it. `run` and `resume` begin by deleting every sandbox named `airlock-…` whose owner file is missing or unlocked: a sandbox left by an engine that was killed, in this project or any other. A sandbox whose creator is alive is never touched. A sandbox named `airlock-…` with no owner file at all is a stray too (it is what a crashed run of an older version leaves), so a sandbox made by hand should not be given a name starting `airlock-`. One whose owner file cannot be checked is left alone, with a line on standard error.
+
+### What a worker, or a build, cannot do
+
+Proven by scripted attacks through real sandboxes (`engine/tests/test_sandbox_attacks.py`, `test_sandbox_guard.py`, `test_meter_sandbox.py`, and at the launcher `images/tests/test_sandbox_seal.py`); no model is asked to attack anything. The suite runs twice, once with no meter installed and once with it. A lane with `cap: engine` never touches the meter, so the right-hand column is what every such lane gets on any machine; the middle one is a `cap: meter` lane's. Where the two differ, the right-hand column says what does happen, and a test pins it.
+
+| It tries to | With the meter | Without the meter |
+|---|---|---|
+| Read the hidden tests, write the scorecard, or change a twin's stand-in, the folder it is in or the broker's, from the build under test | The kernel refuses: permission denied. The build is judged on what it then prints | The same |
+| Leave a process running in the test sandbox | It lives until the sandbox is deleted, and dies with it; the result is unaffected | The same |
+| Leave a process that calls the twins of later scenarios | Each call is recorded as a call in the scenario it reached: it can fail that scenario, never pass it | The same |
+| Kill the harness | The test stage leaves no scorecard; the run stops as `holdouts_faulty`, never as a pass | The same |
+| Kill a twin while it answers | That scenario is an `error`. A criterion left with nothing but errors makes the harness exit 2, and the run stops as `holdouts_faulty`; never a pass | The same |
+| Read the harness, as a worker | Permission denied | The same |
+| Commit a link out of the repo, two names that differ only in case, or an attributes file | Built and tested as committed. None of the commit's files is ever written on the host | The same |
+| Commit a workflow or an action, or a link or submodule where they live | The commit is not taken or pushed (`repo_refused`); the worker is told | The same |
+| Write more than `build.max_mb` | A failed build, refused in the build sandbox; nothing reaches a test sandbox | The same |
+| Spend past `ticket_usd`, reporting it | Stopped by the watchdog; the spend is on record; the run fails as `over_budget`. The meter refuses at `hard_usd` behind it | Stopped by the watchdog, the same way |
+| Spend through a second program that reports nothing | Refused at `hard_usd`; the run fails as `over_budget` | **Not stopped by spend.** It runs until the stage's time limit, and what it spent is not counted |
+| Go on after its sandbox's main process is gone | Stopped by the health check within a minute | The same |
+| Go on after the engine has died | Refused at the gateway (`heartbeat_stale`), and ended in the sandbox, within two minutes; the sandbox is swept by the next run | Ended in the sandbox within two minutes; swept by the next run |
+| Spend past the meter's daily limit, from several tickets | Every sandbox is refused; each run stops as `daily_limit`, and resumes once the day has turned or the limit is raised | **No daily limit.** Each ticket is held to its own `ticket_usd`, by the engine's count |
+| Use web fetch, code execution, an MCP toolset or a remote MCP server; or web search on a lane that has it off | Refused at the gateway on the request's body; no connection to the model's host is opened | **Not stopped.** Claude Code is started with web fetch off, and with web search off where the lane says so, which stops an accident and not an attack: a program that calls the API itself reaches the tool (pinned for web search, web fetch and code execution) |
+| Put what it can read into web search queries, on a lane with search on (the default) | Allowed: the accepted risk of search. A worker can read the repo and the spec; the hidden tests and the credential are never in its sandbox. Each search is counted at the gateway, a cent each. A lane sets `web_search: false` to stop it | Allowed, and counted as far as the worker's stream reports it |
+| Call an API path Claude Code does not use | Refused by the gateway | The same: the list is the sandbox policy's, not the meter's |

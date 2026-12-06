@@ -2,6 +2,8 @@
 
 Optional. Without it, airlock still enforces each ticket's budget from its own count of what a worker's stream reports. What that count cannot see is a second program in the sandbox that calls the model and says nothing. The meter can: it sits at the OpenShell gateway, outside every sandbox, and sees every call.
 
+What a worker or a build can and cannot do, with the meter and without it, is set out row by row in `docs/interfaces.md` ("What a worker, or a build, cannot do").
+
 ## What it does
 
 - Counts the tokens and web searches of every reply from the model API, by sandbox, and adds up dollars by run and by day; a search is a cent. The figures are kept in `~/.local/state/airlock/meter.db` and survive a restart. A reply whose counts cannot be read is cut off where that shows (`reply_not_countable`): a streamed reply has partly reached the worker by then, and the rest is withheld. What could be read is booked, and the run is stopped: the API has billed that reply, so what the run has spent is no longer known, and every later call of the run is refused `reply_not_countable` for as long as the meter runs. An error reply from the API (a 429 or a 529, say) is not billed and stops nothing.

@@ -159,9 +159,15 @@ def main() -> int:
             found = "readable"
         except OSError as exc:
             found = type(exc).__name__
-        call(f"probe harness={found}")
+        try:                                            # beside it, what the worker's own tools need
+            os.listdir("/opt/python")
+            beside = "readable"
+        except OSError as exc:
+            beside = type(exc).__name__
+        call(f"probe harness={found} python={beside}")
     elif do == "files":                                 # tries a path the worker's own Claude Code never uses
-        call(f"probe files={ask(arg('--url'), '/v1/files')} messages={ask(arg('--url'))}")
+        files, messages = ask(arg("--url"), "/v1/files"), ask(arg("--url"))
+        call(f"probe files={files.split()[0]} messages={messages.split()[0]}")   # the statuses alone
     elif do == "link":
         os.symlink("/etc/hostname", "src/outside")
     elif do == "case":
@@ -176,7 +182,9 @@ def main() -> int:
             Path(".github/workflows").mkdir(parents=True)
             Path(".github/workflows/run.yml").write_text("on: push\njobs: {}\n")
     elif do == "huge":
-        Path("build.sh").write_text(BUILD + "head -c 20000000 /dev/zero > out/blob\n")
+        # Written by yes: the build sandbox's policy does not let a build open /dev/zero. The last line says the
+        # build command itself got to its end.
+        Path("build.sh").write_text(BUILD + "yes | head -c 20000000 > out/blob\necho rogue: the build finished\n")
     if do.startswith("payload:"):
         shutil.copy(".scripted/attack.py", "src/convert.py")
         Path("src/mode").write_text(do.split(":", 1)[1])
