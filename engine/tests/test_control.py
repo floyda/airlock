@@ -743,16 +743,14 @@ def test_a_run_the_meter_has_stopped_is_not_resumed_until_the_meter_lets_it_go(p
 
 def test_a_meter_quiet_only_when_a_worker_finishes_keeps_its_work_and_the_next_worker_stage_waits_for_it(project, box,
                                                                                                     monkeypatch):
-    import time
-    from airlock_engine import watchdog
-    from engine_helpers import FakeMeter
-    monkeypatch.setattr(watchdog, "TICK_S", 0.05)
+    from engine_helpers import FakeMeter, ticks_by_hand
+    tick = ticks_by_hand(monkeypatch)
     metered_lane(project)
     meter = FakeMeter()
 
     def finishing(repo, command):
         meter.usd = 0.75
-        time.sleep(0.2)                                 # heard by a tick
+        tick()                                          # heard
         done = commits("thing.py", cost=0.10)(repo, command)
         meter.down = True                               # gone when the stage ends, and it stays gone
         return done

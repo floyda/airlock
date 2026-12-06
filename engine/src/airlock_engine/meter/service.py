@@ -114,9 +114,10 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         """A reply the API has billed could not be counted, so what the run has spent is no longer known: it is
         stopped for as long as the meter runs. Error replies are not billed and stop nothing. True when this
         stopped it, and said so."""
-        if not 200 <= status < 300 or run_key in self._unknown:
-            return False
-        self._unknown.add(run_key)
+        with self._lock:      # held() reads the set under the lock
+            if not 200 <= status < 300 or run_key in self._unknown:
+                return False
+            self._unknown.add(run_key)
         _log(f"{sandbox} (run {run_key}): a reply with status {status} {why}; "
              "reply_not_countable for the run from now on")
         return True

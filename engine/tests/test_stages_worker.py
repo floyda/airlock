@@ -525,14 +525,18 @@ def test_a_commit_that_changes_a_local_action_is_refused_like_a_workflow(ctx, bo
 
 
 @pytest.fixture
-def metered(ctx, monkeypatch):
-    """The lane's hard cap is at the gateway, the meter is a fake, and the watchdog ticks fast."""
-    from airlock_engine import watchdog
+def tick(monkeypatch):
+    from engine_helpers import ticks_by_hand
+    return ticks_by_hand(monkeypatch)
+
+
+@pytest.fixture
+def metered(ctx, tick):
+    """The lane's hard cap is at the gateway, the meter is a fake, and the watchdog ticks when a test says."""
     from engine_helpers import FakeMeter
     ctx.lane = ctx.lane.model_copy(update={"budgets": ctx.lane.budgets.model_copy(update={"cap": "meter"})})
     ctx.services.meter = FakeMeter()
     ctx.meter_key = "0123456789abcdef"            # made by control when the run starts, and kept in the ledger
-    monkeypatch.setattr(watchdog, "TICK_S", 0.05)
     return ctx.services.meter
 
 
@@ -556,12 +560,11 @@ def test_a_lane_with_the_engines_own_cap_never_touches_the_meter(ctx, box):
     assert box.opened[0]["meter"] is None and ctx.services.meter.beats == []
 
 
-def test_spend_the_stream_never_reported_is_seen_through_the_meter_and_stops_the_worker(ctx, box, metered):
-    import time
-
+def test_spend_the_stream_never_reported_is_seen_through_the_meter_and_stops_the_worker(ctx, box, metered, tick):
     def second_caller(repo, command):
         metered.usd = 2.40                              # counted at the gateway; the stream says nothing of it
-        time.sleep(0.5)
+        tick()
+        assert box.killed == ["airlock-worker-0"]       # on that tick
         return says()[:1], Ran(137, b"", b"")
 
     box.rounds.append(second_caller)
@@ -612,14 +615,16 @@ def test_a_meter_that_stops_answering_before_the_worker_starts_is_meter_unreacha
     assert caught.value.kind == "meter_unreachable" and box.alive == set() and box.commands == []
 
 
-def test_a_meter_that_stops_answering_while_the_worker_runs_stops_the_worker_on_the_second_unanswered_tick(ctx, box, metered):
-    import time
-
+def test_a_meter_that_stops_answering_while_the_worker_runs_stops_the_worker_on_the_second_unanswered_tick(ctx, box,
+                                                                                                        metered, tick):
     def going_quiet(repo, command):
         metered.usd = 0.30
-        time.sleep(0.2)                                 # a tick or two hears $0.30
+        tick()                                          # heard
         metered.down = True
-        time.sleep(0.5)
+        tick()
+        assert box.killed == []                         # one unanswered tick is let pass
+        tick()
+        assert box.killed == ["airlock-worker-0"]       # the second in a row is not
         return says()[:1], Ran(137, b"", b"")
 
     box.rounds.append(going_quiet)
@@ -629,28 +634,28 @@ def test_a_meter_that_stops_answering_while_the_worker_runs_stops_the_worker_on_
     assert box.killed == ["airlock-worker-0"] and ctx.stage_cost() == pytest.approx(0.30)    # the last figure heard
 
 
-def test_one_unanswered_tick_is_tolerated_and_the_next_answer_clears_it(ctx, box, metered):
-    import time
-
+def test_one_unanswered_tick_is_tolerated_and_the_next_answer_clears_it(ctx, box, metered, tick):
     def a_slow_moment(repo, command):
         metered.misses = 1
-        time.sleep(0.3)
+        tick()                                          # unanswered
+        assert metered.misses == 0 and box.killed == []
+        tick()                                          # answered: the count starts again
         metered.misses = 1
-        time.sleep(0.3)
+        tick()                                          # unanswered, but not two in a row
+        assert metered.misses == 0 and box.killed == []
         return commits("thing.py")(repo, command)
 
     box.rounds.append(a_slow_moment)
-    assert drive(ctx, "implement", 1, **IMPLEMENT)[0] == "done" and box.killed == []
+    signal, output = drive(ctx, "implement", 1, **IMPLEMENT)
+    assert signal == "done" and box.killed == [] and "meter_total" not in output
 
 
 @pytest.mark.parametrize("reported, recorded", [(0.10, 0.75), (0.90, 0.90)])
-def test_a_meter_gone_quiet_when_the_worker_has_finished_keeps_the_stage_at_the_larger_figure(ctx, box, metered,
+def test_a_meter_gone_quiet_when_the_worker_has_finished_keeps_the_stage_at_the_larger_figure(ctx, box, metered, tick,
                                                                                             reported, recorded):
-    import time
-
     def finishing(repo, command):
         metered.usd = 0.75
-        time.sleep(0.2)                                 # heard by a tick
+        tick()                                          # heard
         done = commits("thing.py", cost=reported)(repo, command)
         metered.down = True                             # and the meter is gone when the stage ends
         return done

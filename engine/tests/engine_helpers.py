@@ -261,6 +261,22 @@ class FakeSandboxes:
         return set(self.alive)
 
 
+def ticks_by_hand(monkeypatch):
+    """The watchdog ticks once as it starts, as always, and after that only when the test calls what this returns,
+    from inside a worker's round: the count of ticks a test makes is exact."""
+    from airlock_engine import watchdog
+    made: list = []
+
+    class ByHand(watchdog.Watchdog):
+        def __init__(self, **given) -> None:
+            super().__init__(**given)
+            made.append(self)
+
+    monkeypatch.setattr(watchdog, "Watchdog", ByHand)
+    monkeypatch.setattr(watchdog, "TICK_S", 3600)
+    return lambda: made[-1]._tick()
+
+
 class FakeMeter:
     """Stands in for the meter's control client."""
 
