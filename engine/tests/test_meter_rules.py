@@ -441,6 +441,8 @@ def test_a_reply_in_fast_mode_is_booked_at_the_fast_factor_and_a_standard_one_as
     {"iterations": {"input_tokens": 5}}, {"iterations": [5]}, {"iterations": [{"input_tokens": "5"}]},
     {"iterations": [{"model": 7, "input_tokens": 5}]}, {"iterations": [{"output_tokens": -1}]},
     {"iterations": [{"cache_creation": []}]}, {"iterations": [{"input_tokens": False}]},
-    {"iterations": [{"cache_creation": {"ephemeral_1h_input_tokens": "9"}}]}, {"speed": "turbo"}, {"speed": 2}, {"speed": ["fast"]}])
+    {"iterations": [{"cache_creation": {"ephemeral_1h_input_tokens": "9"}}]},
+    {"iterations": [{"model": "claude-fable-5-1"}]}, {"iterations": [{"usage": {"output_tokens": 5}}]},
+    {"iterations": [{}]}, {"speed": "turbo"}, {"speed": 2}, {"speed": ["fast"]}])
 def test_an_iterations_or_speed_value_that_cannot_be_read_makes_the_reply_uncountable(usage):
     assert priced({"input_tokens": 1000, "output_tokens": 100} | usage).countable is False

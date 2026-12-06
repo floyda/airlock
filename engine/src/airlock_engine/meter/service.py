@@ -37,8 +37,11 @@ CHUNK = 64 * 1024
 MESSAGES = rules.MESSAGES
 STOP_GRACE_S = 5        # told to stop, the meter lets replies in flight run this long, then cuts and books them
 IN_FLIGHT = 8           # the most calls to the model one run may have in flight; the next is refused calls_in_flight
-AWAIT_S = 15 * 60       # a call let through whose reply has not begun by then is taken to have failed upstream
+AWAIT_S = 15 * 60       # a call sent on whose reply has not begun by then is taken never to get one, and is booked
+AWAIT_STREAM_S = 120    # the same for a streamed call, whose reply's head comes as soon as the model starts
 HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook never gave back is not held for ever
+WORKERS = 256           # hook exchanges at once; a request's stays open to its session_end, a reply's to its end
+END = pb.MiddlewareSessionEndReason
 
 
 def _log(line: str) -> None:
@@ -74,6 +77,7 @@ class _Call:
     model: object = None
     sent: float | None = None       # ticks when its request went on upstream; None while its body is read
     body_bytes: int = 0
+    streamed: bool = False
     replying: bool = False
 
 
@@ -85,33 +89,90 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         self._owed: dict[str, list[tuple[str, float]]] = {}   # run key -> spend delivered and not yet booked
         self._unknown: set[str] = set()     # runs a billed reply of which could not be counted; in memory only
         self._calls: dict[tuple[str, str], _Call] = {}     # (sandbox, request id) -> a call to the model in flight
+        # Calls booked with their reply unseen, and what they were booked at: a reply that comes after all is
+        # booked for no more than it cost above that.
+        self._unseen: dict[tuple[str, str], tuple[_Call, float, float]] = {}
         self._lock = threading.Lock()
 
-    def _admit(self, call_id: tuple[str, str], run_key: str) -> bool:
-        """Count a call in flight for its run, or say False when the run has IN_FLIGHT already. Calls whose hooks
-        never gave them back are let go here, so the table stays small and no run is shut out for good."""
-        now = self._ticks()
+    def sweep(self) -> None:
+        """Let go of calls whose hooks never gave them back, so that the table stays small and no run is shut out
+        for good; one sent on whose reply never began is booked as it goes, never dropped unbooked."""
+        now, gone = self._ticks(), []
         with self._lock:
             for key, call in list(self._calls.items()):
-                if now - call.since > HELD_S or (not call.replying and call.sent is not None and now - call.sent > AWAIT_S):
+                waited = AWAIT_STREAM_S if call.streamed else AWAIT_S
+                if not call.replying and call.sent is not None and now - call.sent > waited:
+                    gone.append((key, self._calls.pop(key)))
+                elif now - call.since > HELD_S:
                     del self._calls[key]
-            if sum(call.run_key == run_key for call in self._calls.values()) >= IN_FLIGHT:
+            for key, (_, _, at) in list(self._unseen.items()):
+                if now - at > HELD_S:
+                    del self._unseen[key]
+        for key, call in gone:
+            self._unseen_booked(key, call, output=True, why="no reply began in time")
+
+    def abandon_all(self) -> None:
+        """The meter is stopping: every call sent on whose reply has not begun is booked now, or never would be."""
+        with self._lock:
+            gone = [(key, self._calls.pop(key)) for key, call in list(self._calls.items())
+                    if not call.replying and call.sent is not None]
+        for key, call in gone:
+            self._unseen_booked(key, call, output=True, why="the meter stopped first")
+
+    def _unseen_booked(self, call_id: tuple[str, str], call: _Call, *, output: bool, why: str) -> None:
+        """Book a call whose reply the meter never saw, on the high side, as a stream cut before its message_start
+        is: its input from the size of the body sent, and with `output`, what its model could have written since."""
+        now = self._ticks()
+        written = rules.cut_output(call.max_tokens, now - call.sent) if output else 0
+        try:
+            usd = prices.cost(call.model, input=-(-call.body_bytes // prices.BYTES_PER_TOKEN), output=written)
+        except OverflowError:
+            usd = float("inf")
+        with self._lock:
+            self._unseen[call_id] = (call, usd, now)
+        _log(f"{call_id[0]} (run {call.run_key}): a call whose reply was never seen ({why}), booked at ${usd:.4f}")
+        self._charge(call.run_key, call_id[0], usd)
+
+    def _request_ended(self, call_id: tuple[str, str], reason: int) -> None:
+        """What the gateway said of a call's request exchange as it closed, the reply not yet begun. UPSTREAM_FAILURE
+        is the upstream failing before a valid response: no reply is coming, and the call is booked for its input
+        alone. NORMAL, or nothing said, leaves room for a reply yet to come: the call stays, until sweep(). Any other
+        end (the sandbox gone, the exchange cancelled) is booked as a call cut unseen. Either way its slot is free."""
+        with self._lock:
+            call = self._calls.get(call_id)
+            if call is None or call.replying or call.sent is None or reason in (END.Value("MIDDLEWARE_SESSION_END_REASON_NORMAL"),
+                                                                                 END.Value("MIDDLEWARE_SESSION_END_REASON_UNSPECIFIED")):
+                return
+            del self._calls[call_id]
+        why = END.Name(reason).removeprefix("MIDDLEWARE_SESSION_END_REASON_").lower() if reason in END.values() else str(reason)
+        self._unseen_booked(call_id, call, output=reason != END.Value("MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE"),
+                            why=f"the request exchange ended: {why}")
+
+    def _admit(self, call_id: tuple[str, str], run_key: str) -> bool:
+        """Count a call in flight for its run, or say False when the run has IN_FLIGHT already, or when its id is in
+        flight already: ids are the gateway's own, and one that repeated would otherwise be counted once."""
+        with self._lock:
+            if call_id in self._calls or sum(call.run_key == run_key for call in self._calls.values()) >= IN_FLIGHT:
                 return False
-            self._calls[call_id] = _Call(run_key, now)
+            self._calls[call_id] = _Call(run_key, self._ticks())
             return True
 
     def _sent(self, call_id: tuple[str, str], asked: dict, size: int) -> None:
         with self._lock:
             if call := self._calls.get(call_id):
                 call.max_tokens, call.model, call.sent = rules.max_tokens(asked), asked.get("model"), self._ticks()
-                call.body_bytes = size
+                call.body_bytes, call.streamed = size, asked.get("stream") is True
 
-    def _claim(self, call_id: tuple[str, str]) -> _Call | None:
-        """The call a reply answers, now replying; None when the meter never let it in (it was restarted since)."""
+    def _claim(self, call_id: tuple[str, str]) -> tuple[_Call | None, float]:
+        """The call a reply answers, now replying, and what it was booked at already when its reply was given up
+        on; None when the meter never let it in (it was restarted since)."""
         with self._lock:
             if call := self._calls.get(call_id):
                 call.replying = True
-            return call
+                return call, 0.0
+            if seen := self._unseen.pop(call_id, None):
+                return seen[0], seen[1]
+            return None, 0.0
 
     def _let_go(self, call_id: tuple[str, str]) -> None:
         with self._lock:
@@ -133,15 +194,18 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             if usage.model is None and call is not None:
                 usage.model = call.model
 
-    def _book(self, run_key: str, sandbox: str, usage: rules.Usage) -> bool:
-        """Add a reply's cost to its run. False when it could not be written: some of the reply has gone to the
-        worker by then, so the run owes it, and is refused until it is written."""
+    def _book(self, run_key: str, sandbox: str, usage: rules.Usage, already: float = 0.0) -> bool:
+        """Add a reply's cost to its run, less what its call was `already` booked at. False when it could not be
+        written: some of the reply has gone to the worker by then, so the run owes it, and is refused until it is."""
         try:
             usd = usage.usd()
         except Exception:
             usd = float("inf")              # a cost that cannot be worked out is one too big to pay
         if usage.unfinished and usage.countable:   # one that cannot be counted is logged as that instead
             _log(f"{sandbox} (run {run_key}): a reply cut off before its end, priced at ${usd:.4f}")
+        return self._charge(run_key, sandbox, max(usd - already, 0.0))
+
+    def _charge(self, run_key: str, sandbox: str, usd: float) -> bool:
         if usd <= 0:
             return True
         with self._lock:
@@ -253,6 +317,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             for event in request_iterator:
                 kind = event.WhichOneof("event")
                 if kind == "preflight":
+                    self.sweep()
                     head = event.preflight
                     config = json_format.MessageToDict(head.config)
                     search = rules.searching(config)     # the lane's setting, from a policy the sandbox cannot change
@@ -293,6 +358,10 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     if reason is None:
                         reason, asked = (("body_too_large", {}) if size > rules.MAX_BODY
                                          else rules.read_body(body, search=search))
+                    if reason == "body_field_refused":
+                        named, others = rules.refused_keys(asked)
+                        _log(f"{head.context.sandbox} (run {config['run_key']}): body_field_refused: top-level key "
+                             f"{', '.join(named) or '(none plainly named)'}" + (f"; {others} more not shown" if others else ""))
                     if reason is not None:
                         yield _deny(reason)
                         return
@@ -302,6 +371,12 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                         yield pb.HttpRequestHookResult(output_chunk=pb.HttpOutputChunk(data=body[start:start + CHUNK]))
                     sent = True     # the whole body has gone on: the call is the reply's to end now
                     yield pb.HttpRequestHookResult(finish=pb.HttpFinish())
+                    # Kept open to its session_end, which says how the exchange ended: the one word on a call whose
+                    # reply never begins. It is best effort; with none, the call waits for sweep().
+                    for later in request_iterator:
+                        if later.WhichOneof("event") == "session_end":
+                            self._request_ended(call_id, later.session_end.reason)
+                            return
                     return
                 elif kind == "session_end":
                     return
@@ -322,6 +397,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         status = 0
         call_id: tuple[str, str] | None = None
         call: _Call | None = None
+        already = 0.0           # what its call was booked at when its reply was given up on, before this came
         began = self._ticks()
         model_call = False
         try:
@@ -334,7 +410,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     status = shown.response.status_code
                     seen.update(path=shown.response.target.path, run_key=run_key, sandbox=sandbox, status=status)
                     call_id = (sandbox, shown.context.request_id)
-                    call, began = self._claim(call_id), self._ticks()
+                    (call, already), began = self._claim(call_id), self._ticks()
                     model_call = shown.response.target.path == MESSAGES
                     if not 200 <= status < 300:
                         yield pb.HttpResponseHookResult(preflight_result=_unread())
@@ -357,7 +433,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     if not usage.countable and (model_call or usage.reported):     # withheld from here on
                         self._finished(usage, call, began, model_call)
                         reply, usage = usage, None
-                        booked = self._book(run_key, sandbox, reply)
+                        booked = self._book(run_key, sandbox, reply, already)
                         self._uncounted(run_key, sandbox, status)
                         yield _block("reply_not_countable" if booked else "meter_fault")
                         return
@@ -365,7 +441,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 elif kind == "input_end":
                     self._finished(usage, call, began, model_call)
                     reply, usage = usage, None
-                    if not self._book(run_key, sandbox, reply):
+                    if not self._book(run_key, sandbox, reply, already):
                         yield _block("meter_fault")     # not counted, so not completed
                         return
                     if not reply.countable and (model_call or reply.reported):
@@ -380,7 +456,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             # The exchange ended, or was cancelled, before the reply's end: what passed is counted all the same.
             if usage is not None:
                 self._finished(usage, call, began, model_call)
-                self._book(run_key, sandbox, usage)
+                self._book(run_key, sandbox, usage, already)
             if call_id is not None:
                 self._let_go(call_id)      # however the reply ended: the call is no longer in flight
 
@@ -462,7 +538,7 @@ def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
     hooks = Hooks(store, ticks=ticks)
     # A full-size piece of a body and its envelope must fit in one message.
     room = [("grpc.max_receive_message_length", PAYLOAD + (1 << 20)), ("grpc.max_send_message_length", PAYLOAD + (1 << 20))]
-    workers = futures.ThreadPoolExecutor(max_workers=64)
+    workers = futures.ThreadPoolExecutor(max_workers=WORKERS)
     server = grpc.server(workers, options=room)
     rpc.add_SupervisorMiddlewareServicer_to_server(hooks, server)
     rpc.add_HttpHooksServicer_to_server(hooks, server)
@@ -479,6 +555,7 @@ def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
         control.server_close()
         server.stop(grace).wait()
         workers.shutdown(wait=True)
+        hooks.abandon_all()
 
     return Running(grpc_port, control.server_address[1], stop, hooks)
 

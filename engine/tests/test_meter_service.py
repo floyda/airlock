@@ -18,6 +18,7 @@ from airlock_engine.meter.pb import supervisor_middleware_pb2_grpc as rpc
 from test_meter_rules import EXPECTED, FETCH, SEARCH, SEARCHED, SERVER, STREAM, with_searches
 
 SANDBOX, KEY = "airlock-worker-aa11", "p:T-001-1"
+IDS = iter(range(10 ** 9))      # the gateway gives each request an id of its own
 DUPLEX = [pb.HTTP_BODY_MODE_DUPLEX]
 
 
@@ -36,11 +37,13 @@ class Gateway:
         return json_format.ParseDict(config, struct_pb2.Struct())
 
     def request(self, method="POST", path="/v1/messages", body=None, *, sandbox=SANDBOX, hard_usd=3.0, modes=DUPLEX,
-                search=None, query=""):
+                search=None, query="", request_id=None):
         """What became of a request: ("deny", reason code), or ("pass", the bytes sent on upstream)."""
+        request_id = f"q{next(IDS)}" if request_id is None else request_id
+
         def events():
             yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
-                context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=sandbox),
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=sandbox),
                 config=self._config(hard_usd, search),
                 permitted_body_modes=modes,
                 request=pb.HttpRequestPreflightHead(target=pb.HttpRequestTarget(method=method, path=path, query=query,
@@ -424,7 +427,7 @@ def test_a_reply_hook_that_meets_the_unexpected_on_another_path_refuses_that_rep
 def test_a_reply_cancelled_partway_is_booked_as_far_as_it_was_read_and_its_run_goes_on(meter, capsys):
     """An interrupted worker, or a dropped connection, cancels the exchange: that is not a fault of the meter's."""
     client.beat(SANDBOX, KEY)
-    assert meter.request(body=ask()) == ("pass", ask()) and meter.meter.in_flight(KEY) == 1
+    assert meter.request(body=ask(), request_id="r") == ("pass", ask()) and meter.meter.in_flight(KEY) == 1
     capsys.readouterr()
     let_go = threading.Event()
 
@@ -558,9 +561,13 @@ class Direct:
     def _config(hard_usd, run_key=KEY):
         return json_format.ParseDict({"run_key": run_key, "hard_usd": hard_usd}, struct_pb2.Struct())
 
-    def requesting(self, body=None, *, request_id="r", method="POST", path="/v1/messages", query="", hard_usd=3.0,
-                   run_key=KEY, between=None):
-        """The request hook's results, as a generator not yet started; `between(self)` runs before input_end."""
+    def requesting(self, body=None, *, request_id=None, method="POST", path="/v1/messages", query="", hard_usd=3.0,
+                   run_key=KEY, between=None, ended=None, after=0.0):
+        """The request hook's results, as a generator not yet started; `between(self)` runs before input_end. With
+        `ended`, a session_end with that reason follows input_end, `after` seconds of ticks later; without, the
+        exchange closes there, as a stream does that is not told why."""
+        request_id = f"d{next(IDS)}" if request_id is None else request_id
+
         def events():
             yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
                 context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
@@ -573,6 +580,9 @@ class Direct:
             if between is not None:
                 between(self)
             yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
+            if ended is not None:
+                self.ticks[0] += after
+                yield pb.HttpRequestHookEvent(session_end=pb.MiddlewareSessionEnd(reason=ended))
         return self.hooks.EvaluateHttpRequestHook(events(), None)
 
     def request(self, body=None, **given) -> tuple[str, str]:
@@ -895,3 +905,95 @@ def test_status_says_when_the_installed_service_cannot_run_the_meter(meter, inst
     assert cli.main(["meter", "status"]) == 0
     out = capsys.readouterr().out
     assert ("installed login service" not in out) if said is None else (said in out)
+
+
+
+def _floor(body: bytes, output: int, model: str = DEAR) -> float:
+    """What a call whose reply was never seen is booked at: input from the body's size, and `output`."""
+    return prices.cost(model, input=-(-len(body) // prices.BYTES_PER_TOKEN), output=output)
+
+
+ABANDONED = ask(model=DEAR, max_tokens=64_000)          # not streamed: its reply's head comes only at its end
+
+
+def test_calls_abandoned_before_their_reply_begins_are_booked_and_give_their_slots_back(direct):
+    """Review N1, the probe: eight calls sent on, the sandbox gone before any reply. They were booked $0.00 and
+    held every slot for a quarter of an hour."""
+    for each in range(service.IN_FLIGHT):
+        assert direct.request(ABANDONED, request_id=f"c{each}", ended=pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT,
+                              after=60.0, hard_usd=1000.0) == ("pass", "finish")
+    assert direct.hooks.in_flight(KEY) == 0
+    # Each at its input, and at what the model could have written in the 60 seconds since it went on.
+    assert direct.books.run_total(KEY) == pytest.approx(service.IN_FLIGHT * _floor(ABANDONED, 24_000))
+    assert direct.request(ask(), request_id="ninth", hard_usd=1000.0) == ("pass", "finish")
+
+
+def test_calls_whose_exchange_ends_unexplained_are_booked_when_their_age_runs_out(direct):
+    """No session_end, or one that says the exchange ended normally: the reply may yet come, so the slot is kept,
+    until AWAIT_S; then the call is booked at the same floor, not dropped unbooked."""
+    for each in range(service.IN_FLIGHT):
+        ended = pb.MIDDLEWARE_SESSION_END_REASON_NORMAL if each % 2 else None
+        assert direct.request(ABANDONED, request_id=f"c{each}", ended=ended, hard_usd=1000.0) == ("pass", "finish")
+    assert direct.request(ask(), request_id="ninth") == ("deny", "calls_in_flight")
+    assert direct.books.run_total(KEY) == 0.0
+    direct.ticks[0] += service.AWAIT_S + 1
+    assert direct.request(ask(), request_id="tenth", hard_usd=1000.0) == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(service.IN_FLIGHT * _floor(ABANDONED, 64_000))
+
+
+def test_a_streamed_call_whose_reply_has_not_begun_lets_go_sooner(direct):
+    """A streamed reply's head comes as soon as the model starts: one not begun after AWAIT_STREAM_S is not coming."""
+    streamed = ask(model=DEAR, max_tokens=1_000, stream=True)
+    assert direct.request(streamed, request_id="s") == ("pass", "finish")
+    direct.ticks[0] += service.AWAIT_STREAM_S + 1
+    assert direct.request(ask(), request_id="next") == ("pass", "finish")
+    assert direct.hooks.in_flight(KEY) == 1 and direct.books.run_total(KEY) == pytest.approx(_floor(streamed, 1_000))
+
+
+def test_an_upstream_failure_gives_the_slot_back_at_once_books_only_the_input_and_stops_nothing(direct):
+    """A network blip: the upstream failed before a valid response. Eight in a row must not shut the run out."""
+    for each in range(service.IN_FLIGHT + 2):
+        assert direct.request(ABANDONED, request_id=f"c{each}", ended=pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE,
+                              after=30.0) == ("pass", "finish")
+    assert direct.hooks.in_flight(KEY) == 0
+    assert direct.books.run_total(KEY) == pytest.approx((service.IN_FLIGHT + 2) * _floor(ABANDONED, 0))
+    assert direct.request(ask(), request_id="after") == ("pass", "finish")
+
+
+def test_a_reply_that_comes_after_its_call_was_booked_unseen_is_not_booked_twice(direct):
+    assert direct.request(ask(), request_id="late") == ("pass", "finish")
+    direct.ticks[0] += service.AWAIT_S + 1
+    assert direct.request(ask(), request_id="other") == ("pass", "finish")       # the late one is let go and booked
+    floor = _floor(ask(), 16, "claude-sonnet-5-5")
+    assert direct.books.run_total(KEY) == pytest.approx(floor)
+    assert direct.reply(STOPPED, request_id="late") == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(EXPECTED)                # the reply's own figure, once
+    big = ask(model=DEAR, max_tokens=64_000)
+    assert direct.request(big, request_id="dear", ended=pb.MIDDLEWARE_SESSION_END_REASON_CANCELLATION,
+                          after=600.0) == ("pass", "finish")
+    before = direct.books.run_total(KEY)
+    assert direct.reply(STOPPED, request_id="dear") == ("pass", "finish")       # costs less than what was booked
+    assert direct.books.run_total(KEY) == pytest.approx(before)
+
+
+def test_a_request_id_already_in_flight_is_refused_not_counted_once(direct):
+    """The gateway's ids are its own and random; were one ever to repeat, the limit would not hold. Fail closed."""
+    assert direct.request(ask(), request_id="same") == ("pass", "finish")
+    assert direct.request(ask(), request_id="same") == ("deny", "calls_in_flight")
+    assert direct.hooks.in_flight(KEY) == 1
+
+
+def test_a_refused_body_key_is_named_in_the_log_and_its_value_never_is(direct, capsys):
+    capsys.readouterr()
+    sent = ask(fallbacks=[{"model": "secret-value"}], **{"Weird Key!": 1})
+    assert direct.request(sent) == ("deny", "body_field_refused")
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "body_field_refused" in said and "fallbacks" in said
+    assert "secret-value" not in said and "Weird Key!" not in said and "1 more not shown" in said
+
+
+def test_a_meter_that_stops_books_the_calls_whose_reply_had_not_begun(direct):
+    assert direct.request(ABANDONED, request_id="a") == ("pass", "finish")
+    direct.ticks[0] += 10.0
+    direct.hooks.abandon_all()
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 4_000)) and direct.hooks.in_flight(KEY) == 0

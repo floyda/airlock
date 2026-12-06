@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 from .. import prices
 from .store import Store
@@ -149,6 +150,14 @@ def read_body(body: bytes, *, search: bool = False) -> tuple[str | None, dict]:
     return None, asked
 
 
+def refused_keys(asked: dict) -> tuple[list[str], int]:
+    """The top-level keys a body was refused for, by name: those spelt as a key plainly is, and how many others,
+    which are not shown, since a sandbox chose them. Never their values."""
+    extra = set(asked) - BODY_KEYS
+    plain = sorted(key for key in extra if re.fullmatch(r"[a-z_]{1,40}", key))
+    return plain, len(extra) - len(plain)
+
+
 def body_refusal(body: bytes, *, search: bool = False) -> str | None:
     return read_body(body, search=search)[0]
 
@@ -178,6 +187,8 @@ def _step(entry: object, model: object) -> float:
         raise ValueError("an iteration that cannot be read")
     counts = {name: entry.get(key) for name, key in COUNTS}
     made = entry.get("cache_creation")
+    if all(each is None for each in counts.values()) and made is None:
+        raise ValueError("an iteration with no counts")        # never read as costing nothing
     if isinstance(made, dict):
         counts["cache_write_1h"] = made.get("ephemeral_1h_input_tokens")
     elif made is not None:
