@@ -64,3 +64,16 @@ def test_a_model_with_no_price_is_a_problem_on_a_lane_that_can_reach_a_model(pro
         "    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:"))
     assert checks.problems(project / "lanes.yaml") == [
         "lane toy: model test-model has no price; add it to airlock_engine/prices.json"]
+
+
+def test_a_priced_model_and_a_stage_with_nothing_to_price_are_not_reported(project, tmp_path):
+    secret = tmp_path / "token"
+    secret.write_text("tok")
+    with_credential = LANES.replace("    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:")
+    for text in (with_credential.replace("test-model", "claude-sonnet-5-5"),
+                 with_credential.replace("test-model", "\"claude-sonnet-5-5[1m]\""),
+                 with_credential.replace("model: test-model, ", ""),
+                 with_credential.replace("test-model", "claude-sonnet-5-5").replace("{stage: prepare}", "{stage: prepare, model: nonesuch}")):
+        (project / "lanes.yaml").write_text(text)
+        # a setting a non-worker stage may not take is reported by the graph check, but not as an unpriced model
+        assert not any("has no price" in problem for problem in checks.problems(project / "lanes.yaml"))

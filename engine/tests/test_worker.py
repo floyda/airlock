@@ -125,3 +125,12 @@ def test_a_call_reports_its_searches_and_each_web_search_call_is_heard(tmp_path)
                                                              "usage": {"server_tool_use": "two"}}}).encode())
     reader.close()
     assert [call["searches"] for call in calls] == [2, 0] and heard == ["search"] and reader.tool_calls == 2
+
+
+def test_an_assistant_line_with_no_message_still_counts_towards_the_spend(tmp_path):
+    printed: list[tuple] = []
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None, lambda model, size: printed.append((model, size)))
+    odd = json.dumps({"type": "assistant", "message": "x" * 40}).encode()
+    reader.feed(odd)
+    reader.close()
+    assert printed == [(None, len(odd))]

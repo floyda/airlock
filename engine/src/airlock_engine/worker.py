@@ -66,6 +66,8 @@ class Reader:
             self._errors.add(obj["error"])
         message = obj.get("message")
         if not isinstance(message, dict):
+            if self._on_printed is not None:
+                self._on_printed(None, size)
             return
         model = message.get("model") if isinstance(message.get("model"), str) else None
         if self._on_printed is not None:

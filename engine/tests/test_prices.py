@@ -51,3 +51,13 @@ def test_spend_counts_reported_searches_at_a_cent_and_a_search_call_at_its_most(
     assert (spend.searches, spend.usd) == (2, pytest.approx(0.02))
     spend.search_call()                              # Claude Code's own WebSearch tool: its searches are not reported
     assert spend.searches == 3 and spend.usd == pytest.approx(0.02 + prices.SEARCHES_A_CALL * 0.01)
+
+
+def test_the_dearest_row_is_at_least_every_row_on_every_field():
+    for row in prices.TABLE.values():
+        for field in ("input", "output", "cache_read", "cache_write", "cache_write_1h"):
+            assert getattr(prices.DEAREST, field) >= getattr(row, field)
+
+
+def test_the_current_fable_is_priced():
+    assert prices.find("claude-fable-5-2") is not None
