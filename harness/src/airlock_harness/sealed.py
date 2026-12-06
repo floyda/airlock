@@ -11,6 +11,7 @@ import argparse
 import ctypes
 import os
 import resource
+import signal
 import struct
 import sys
 from collections.abc import Sequence
@@ -141,6 +142,10 @@ def main(argv: list[str] | None = None) -> int:
     except Unsealable:
         os.write(args.status_fd, b"s")
         return 127
+    # Python ignores these at start-up, and an ignored signal stays ignored across exec: without them the
+    # program would carry on writing past the output limit, or into a pipe nobody reads.
+    for each in (signal.SIGPIPE, signal.SIGXFSZ):
+        signal.signal(each, signal.SIG_DFL)
     try:
         os.execv(args.program[0], args.program)
     except OSError:

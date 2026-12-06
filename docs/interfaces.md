@@ -65,7 +65,7 @@ steps:
 - At least one step must expect something (`exit`, `stdout`, `stderr`, `files` or `twin_calls`); a scenario, written or generated, that expects nothing is refused.
 - Every argument is a string: write `"10"`, not `10`.
 - Each scenario gets a fresh, empty working folder. The entry point runs with that folder as its current directory. Files persist between the steps of one scenario.
-- The entry point's environment is `PATH`, `HOME` (the working folder), `LANG=C.UTF-8`, plus the step's `env`.
+- The entry point's environment is `PATH`, `HOME` and `TMPDIR` (both the working folder), `LANG=C.UTF-8`, plus the step's `env`.
 - Placeholders, in `args` and `env` values: `{twin:NAME}` is the path of an executable that stands in for that twin; `{work}` is the working folder.
 - A match is exactly one of: `not_empty: true` (at least one byte, whatever it is; for "prints a message"), `exact` (the bytes of this text), `json` (equal as JSON; member order and whitespace ignored; `1` and `1.0` are equal, `1` and `true` are not), `file` (the bytes of a file in `fixtures/`, as it was when the folder was loaded: the harness reads every fixture once, before any scenario runs).
 - Output that holds `NaN`, `Infinity` or a key twice in one object is not JSON. A `json` expectation must hold only JSON values: quote dates (`"2026-12-04"`), and no sets, binary, `.nan`, `.inf` or keys that are not text.
@@ -75,9 +75,9 @@ steps:
 
 ## Twins
 
-A twin is an executable. The program under test is handed a stand-in that records each call and passes it on: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin.
+A twin is an executable. The program under test is handed a stand-in that passes each call to the harness, which records it and runs the twin: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin.
 
-A twin that exits with status 70, cannot be started, or runs longer than 30 seconds has failed, and so has a twin still running when its step hits the time limit: the scenario's result is `error`, not `fail`, and the reason names the twin (`twin rates failed`, `twin rates did not finish`). A program that stops waiting for a twin, or kills it, and then finishes its step in time has made its own choice: that is not an error, and the call still appears in `twin_calls`.
+A twin that exits with status 70, is ended by a signal, cannot be started, or runs longer than 30 seconds has failed, and so has a twin still running when its step hits the time limit: the scenario's result is `error`, not `fail`, and the reason names the twin (`twin rates failed`, `twin rates did not finish`). A program that stops waiting for a twin, or kills its stand-in, and then finishes its step in time has made its own choice: that is not an error, and the call still appears in `twin_calls`.
 
 ## Generators
 
@@ -108,23 +108,24 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 - A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
 - A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
 
-## What the harness does not defend against
+## How the program under test is run
 
-The program under test runs as the same user as the harness. Until it runs as a different user (planned hardening), a hostile program can do the following:
+Wherever the kernel has Landlock (every airlock sandbox does), the harness starts the program under test sealed. It can read and run the system folders and the built folder, read its twins' stand-ins, and write its own working folder. Everything else is refused by the kernel with "permission denied": the hidden tests, the expected outputs, the scorecard, the harness's own folder, `/tmp`. Whatever the program starts is sealed with it. `airlock-harness run --seal` (which the sandbox launcher always passes) exits 2 rather than run a program it cannot seal; without the flag, on a kernel with no Landlock such as a Mac's, the program runs unsealed.
 
-- Find and rewrite the twin call logs and the stand-ins, so `twin_calls` can be made to pass.
-- Change twins or broken builds in the hidden-tests folder while scenarios run. Fixtures are safe: the harness reads them once, before any scenario runs. The hash taken after the run catches any change that is not put back.
-- Leave a process running after its step by starting it in a new session (`setsid`). The harness kills the step's process group, not such a process.
-- Leave a process running after a step that timed out, whenever the harness runs in a sandbox. A sandbox refuses a signal to a process group, so the harness kills only the program it started. Anything that program started lives until the sandbox is deleted.
+Twins are not sealed. The stand-in handed to the program is a client: the harness itself records the call and runs the twin, with its own environment and the scenario's `twin_env`. The program's environment does not reach a twin.
 
-`twin_calls` and the tamper check are reliable against honest mistakes in a build, not against a hostile build.
+What a sealed program can still do:
+
+- Leave a process running after its step. A sandbox refuses a signal to a process group, so the harness kills only the program it started. Anything that program started lives, sealed, until the sandbox is deleted.
+- Use up the sandbox's memory, disk or process table. The run then ends as a fault, never as a pass.
+- Kill the harness. The test stage then leaves no scorecard, which stops the run as a fault in the tests.
 
 ## Commands
 
 ```
 airlock-harness validate <hidden tests>
-airlock-harness run --holdouts <dir> --build <dir> --out <file> [--build-label TEXT] [--seed N]
-airlock-harness mutants --holdouts <dir> --good <dir> [--seed N]
+airlock-harness run --holdouts <dir> --build <dir> --out <file> [--build-label TEXT] [--seed N] [--seal]
+airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
 ```
 
 | Command | Exit 0 | Exit 1 | Exit 2 |

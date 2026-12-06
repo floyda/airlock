@@ -124,3 +124,27 @@ def test_validate_refuses_a_bad_generator(project, write_exec, capsys, body, mes
     project.manifest(generators=["generators/gen"])
     assert main(["validate", str(project.holdouts)]) == 2
     assert message in capsys.readouterr().err
+
+
+def test_run_with_seal_on_a_kernel_that_cannot_seal_exits_2_and_writes_no_scorecard(project, tmp_path, capsys):
+    from airlock_harness import cli, sealed
+    if sealed.available():
+        pytest.skip("this machine has Landlock")
+    project.add()
+    out = tmp_path / "card.json"
+    status = cli.main(["run", "--holdouts", str(project.holdouts), "--build", str(project.build), "--out", str(out), "--seal"])
+    assert status == 2 and not out.exists() and "Landlock" in capsys.readouterr().err
+
+
+def test_a_program_that_kills_the_harness_leaves_no_scorecard(project, tmp_path, write_exec):
+    """Landlock does not stop a sealed program signalling its parent (check 1): it can stop a run, never win one."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    write_exec(project.build / "bin" / "greet", "#!/bin/sh\nkill -9 $PPID\n")
+    project.add()
+    out = tmp_path / "card.json"
+    harness = Path(sys.executable).parent / "airlock-harness"
+    proc = subprocess.run([harness, "run", "--holdouts", project.holdouts, "--build", project.build, "--out", out],
+                          capture_output=True, timeout=60)
+    assert proc.returncode == -9 and not out.exists()

@@ -23,11 +23,13 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--build-label", default="")
     run.add_argument("--seed", type=int, default=0)
+    run.add_argument("--seal", action="store_true", help="refuse to run if the program under test cannot be sealed")
 
     check = commands.add_parser("mutants", help="check that every broken build is caught")
     check.add_argument("--holdouts", type=Path, required=True)
     check.add_argument("--good", type=Path, required=True)
     check.add_argument("--seed", type=int, default=0)
+    check.add_argument("--seal", action="store_true", help="refuse to run if the builds cannot be sealed")
     return parser
 
 
@@ -41,11 +43,12 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(holdouts.manifest.criteria)} criteria")
             return 0
         if args.command == "run":
-            card = scorecard.run_suite(holdouts, args.build, build_label=args.build_label, seed=args.seed)
+            card = scorecard.run_suite(holdouts, args.build, build_label=args.build_label, seed=args.seed,
+                                       seal=True if args.seal else None)
             args.out.write_text(card.model_dump_json(indent=2) + "\n", encoding="utf-8")
             statuses = set(card.criteria.values())
             return 2 if "error" in statuses else 0 if statuses == {"met"} else 1
-        report = mutants.check(holdouts, args.good, args.seed)
+        report = mutants.check(holdouts, args.good, args.seed, seal=True if args.seal else None)
         print(json.dumps(report, indent=2))
         return 2 if report["error"] else 0 if report["ok"] else 1
     except loader.HoldoutsError as exc:

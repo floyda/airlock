@@ -1,4 +1,5 @@
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -76,3 +77,18 @@ def test_the_command_runs_the_launcher_with_this_python_in_isolated_mode():
     argv = sealed.command(["/x/prog", "--flag"], read=[Path("/b")], write=[Path("/w")], seal=True, fsize=5, status_fd=9)
     assert argv == [sys.executable, "-I", "-m", "airlock_harness.sealed", "--seal", "--read", "/b", "--write", "/w",
                     "--fsize", "5", "--status-fd", "9", "--", "/x/prog", "--flag"]
+
+
+def test_the_program_gets_back_the_signals_python_ignores(tmp_path):
+    """Python ignores SIGXFSZ and SIGPIPE, and an ignored signal stays ignored across exec. Without them back, a
+    program writing past the output limit, or into a closed pipe, would carry on for ever."""
+    proc, _ = launch(tmp_path, ["/bin/sh", "-c", f"exec head -c 5000 /dev/zero > {tmp_path / 'big'}"], fsize=1000)
+    assert proc.returncode == -signal.SIGXFSZ
+    reader, writer = os.pipe()
+    argv = sealed.command(["/bin/sh", "-c", "exec yes"], read=[], write=[], seal=False, fsize=1 << 20, status_fd=writer)
+    yes = subprocess.Popen(argv, pass_fds=[writer], stdout=subprocess.PIPE)
+    os.close(writer)
+    os.close(reader)
+    yes.stdout.read(10)
+    yes.stdout.close()
+    assert yes.wait(timeout=10) == -signal.SIGPIPE
