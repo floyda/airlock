@@ -113,6 +113,28 @@ def test_the_viewers_never_write_to_the_ledger(airlock, box, project):
     assert db.read_bytes() == before
 
 
+def test_report_on_a_metered_run_shows_the_meters_total_and_with_the_meter_down_still_reports_and_writes_nothing(
+        airlock, box, project):
+    from engine_helpers import FakeMeter
+
+    def spends(repo, command):
+        cli.SERVICES.meter.usd = 0.40
+        return commits("thing.py")(repo, command)
+
+    (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter}"))
+    cli.SERVICES.meter = FakeMeter()
+    box.rounds.append(spends)
+    box.cards.append(MET)
+    assert airlock("run", "--lane", "toy", "--quiet")[0] == 0
+    code, out, _ = airlock("report", "T-001-1")
+    assert code == 0 and "The meter's total for the run, over all days: $0.40; the ledger's: $0.40." in out
+    db = project / ".airlock" / "ledger.db"
+    before = db.read_bytes()
+    cli.SERVICES.meter.down = True
+    code, out, _ = airlock("report", "T-001-1")
+    assert code == 0 and "the meter did not answer; the ledger's: $0.40." in out and db.read_bytes() == before
+
+
 def test_a_lane_file_that_is_missing_or_wrong_is_a_message_not_a_traceback(airlock, project, capsys):
     (project / "lanes.yaml").write_text("version: 1\nlanes: [")
     for command, args in (("status", ()), ("list", ()), ("run", ("--lane", "toy")), ("resume", ("T-001-1",))):

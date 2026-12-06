@@ -668,3 +668,39 @@ def test_a_meter_gone_quiet_when_the_worker_has_finished_keeps_the_stage_at_the_
 def test_a_meter_that_answered_at_the_end_leaves_no_mark_on_the_stage(ctx, box, metered):
     box.rounds.append(commits("thing.py"))
     assert "meter_total" not in drive(ctx, "implement", 1, **IMPLEMENT)[1]
+
+
+def test_what_the_meter_books_between_two_worker_stages_lands_in_the_second_and_nothing_is_counted_twice(ctx, box,
+                                                                                                      metered):
+    def first(repo, command):
+        metered.usd = 0.50
+        return commits("thing.py", cost=0.10)(repo, command)
+
+    def second(repo, command):
+        metered.usd += 0.30
+        return commits("more.py", session="s-1", message="m-2", cost=0.15)(repo, command)
+
+    box.rounds += [first, second]
+    assert drive(ctx, "implement", 1, **IMPLEMENT)[1]["cost_usd"] == pytest.approx(0.50)
+    metered.usd += 0.20       # a helper left running in the kept sandbox, after the stage's last ask
+    assert drive(ctx, "implement", 2, **IMPLEMENT)[1]["cost_usd"] == pytest.approx(0.20 + 0.30)
+    assert ctx.meter_last == pytest.approx(metered.usd)
+
+
+@pytest.mark.parametrize("ledger, carried", [(0.80, 0.15), (1.10, 0.0)])
+def test_after_a_resume_the_meters_figure_beyond_the_ledgers_goes_to_the_first_worker_stage(ctx, box, metered,
+                                                                                            ledger, carried):
+    metered.usd = 0.95
+    ctx.meter_last = ledger        # as control sets it on resume: the ledger's sum of cost_usd so far
+    def working(repo, command):
+        metered.usd += 0.30
+        return commits("thing.py", cost=0.01)(repo, command)
+
+    box.rounds.append(working)
+    assert drive(ctx, "implement", 1, **IMPLEMENT)[1]["cost_usd"] == pytest.approx(carried + 0.30)
+
+
+def test_a_lane_with_the_engines_own_cap_keeps_no_meter_figure(ctx, box):
+    box.rounds.append(commits("thing.py", cost=0.10))
+    assert drive(ctx, "implement", 1, **IMPLEMENT)[1]["cost_usd"] == pytest.approx(0.10)
+    assert ctx.meter_last is None

@@ -280,7 +280,9 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
     folder = control.home(config) / "runs" / run.run_id
     running = control.is_locked(folder)
     if args.command == "report":
-        print(report.report_text(run, ledger.events(run.run_id), running=running), end="")
+        from .meter import client       # light: the control port's client; asked only about a metered run
+        meter = (SERVICES.meter if SERVICES is not None else None) or client
+        print(report.report_text(run, ledger.events(run.run_id), running=running, meter_total=meter.total), end="")
         return 0
     print(report.status_text(run, ledger.events(run.run_id), running=running), end="", flush=True)
     if args.command == "watch":

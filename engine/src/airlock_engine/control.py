@@ -223,6 +223,9 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     _untaken(done)
     # Counted from the runner's own events, the way the runner counts them while it runs.
     spent = sum(event.body.get("cost_usd") or 0.0 for event in before if event.kind == "stage_finished")
+    if lane.budgets.cap == "meter":
+        # What the meter booked for the run beyond the ledger's sum goes to the first worker stage from here.
+        ctx.meter_last = spent
     restarts = sum(1 for event in before if event.kind == "fault" and event.body["response"] == "fresh_worker")
     runner = Runner(ctx, graph.parse(config.graphs[lane.graph]), recorded=done, spent=spent,
                     fresh_restarts=restarts)

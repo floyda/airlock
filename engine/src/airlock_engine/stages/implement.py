@@ -101,16 +101,19 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     the run if the meter is still quiet.
 
     On a metered lane the heartbeat also goes to the meter, and each tick asks the meter what the run has cost
-    since the stage began: that figure sees a caller the stream does not report. A worker the meter can no longer
+    since the last worker stage's count ended: that figure sees a caller the stream does not report. A worker the meter can no longer
     watch is not left to run on the stream's count alone: two ticks in a row without an answer stop it."""
     session, budget, meter = ctx.session, ctx.lane.budgets.ticket_usd, _meter(ctx)
     counted = {"base": 0.0, "now": 0.0, "unanswered": 0}
     ctx.metered = None
     if meter is not None:
         try:
-            counted["base"] = meter.total(ctx.run_key)
+            total = meter.total(ctx.run_key)
         except meter_client.MeterDown:
             raise Fault("meter_unreachable", "the meter did not answer before the worker started") from None
+        # Counted from where the last stage's count ended, not from now: what the meter booked in between (a
+        # helper left running, a reply still in flight) is this stage's. Never from above the meter's own total.
+        counted["base"] = total if ctx.meter_last is None else min(total, ctx.meter_last)
 
     def running() -> float:
         return max(spend.usd, counted["now"])
@@ -153,6 +156,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         except Exception:
             answered = False   # the last figure heard stands, and the stage says it is not the meter's final one
         ctx.metered = counted["now"]
+        ctx.meter_last = counted["base"] + counted["now"]
     # What the watchdog did comes first: it deleted the sandbox, so whatever the command reported is its doing.
     if dog.tripped == "budget":
         raise Fault("over_budget", f"ticket_usd: ${ctx.spent + running():.2f} of ${budget:.2f} spent",

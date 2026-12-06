@@ -42,6 +42,9 @@ class Context:
         self.stage_cost: Callable[[], float] | None = None   # a worker stage's spend so far, while its worker runs
         self.stage_searches: Callable[[], int] | None = None   # and the web searches it has made
         self.metered: float | None = None   # what the meter counted for the worker stage that just ran
+        # The meter's total for the run as far as the ledger has it: the next worker stage counts from here, so
+        # what the meter books between two stages lands in the second. None on a lane without the meter.
+        self.meter_last: float | None = None
         self.meter_key: str | None = None   # a metered run's own random part of its key, kept in the ledger
 
     @property

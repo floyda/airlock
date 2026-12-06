@@ -800,6 +800,47 @@ def test_a_meter_quiet_only_when_a_worker_finishes_keeps_its_work_and_the_next_w
     assert "thing.py" in box.validated[-1]["files"] and "more.py" in box.validated[-1]["files"]
 
 
+def test_a_metered_runs_ledger_misses_nothing_the_meter_booked_between_stages_or_across_a_resume(project, box):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    meter = FakeMeter()
+    validating = box.validate
+
+    def then_a_helper_spends(**given):
+        meter.usd += 0.20       # after the first worker stage's last ask, before the second's first
+        box.validate = validating
+        return validating(**given)
+
+    box.validate = then_a_helper_spends
+
+    def first(repo, command):
+        meter.usd = 0.50
+        return commits("thing.py", cost=0.10)(repo, command)
+
+    def refused(repo, command):
+        meter.usd += 0.10
+        said = "API Error: 403 " + json.dumps({"error": "middleware_denied", "reason_code": "daily_cap_exceeded"})
+        return ([json.dumps({"type": "result", "is_error": True, "api_error_status": 403, "result": said}).encode()
+                 + b"\n"], Ran(1, b"", b""))
+
+    def again(repo, command):
+        meter.usd += 0.30
+        return commits("more.py", session="s-2", message="m-2", cost=0.02)(repo, command)
+
+    box.rounds += [first, refused, again]
+    box.cards += [HALF, MET]
+    run_id, result, _ = control.start(project / "lanes.yaml", "toy", services=with_meter(box, meter))
+    assert result == "stopped"
+    meter.usd += 0.15           # booked while the run was stopped: a call still in flight when it ended
+    assert control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter)) == ("passed", "")
+    costs = [(e.body["iteration"], e.body["signal"], e.body["cost_usd"])
+             for e in events(project, run_id) if e.kind == "stage_finished" and e.body["stage"] == "implement"]
+    assert costs == [(1, "done", pytest.approx(0.50)), (2, None, pytest.approx(0.20 + 0.10)),
+                     (2, "done", pytest.approx(0.15 + 0.30))]
+    total = sum(e.body["cost_usd"] for e in events(project, run_id) if e.kind == "stage_finished")
+    assert total == pytest.approx(meter.usd)    # every dollar the meter booked, and none of them twice
+
+
 def test_an_engine_lane_runs_whatever_the_meter_of_a_metered_lane_beside_it_is_doing(project, box):
     from engine_helpers import FakeMeter
     lane = LANES[LANES.index("  toy:\n"):LANES.index("graphs:")]

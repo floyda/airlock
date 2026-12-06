@@ -170,3 +170,68 @@ def test_a_stage_cut_short_shows_what_it_spent_and_what_ended_it():
     row = next(line for line in text.splitlines() if "implement (fresh)" in line)
     assert "cut short" in row and "$1.25" in row and row.endswith("ended by budget")
     assert "did not finish" not in text and text.splitlines()[-3].endswith("$1.25")
+
+
+METERED = Event(1, at(0), "run_started", {"ticket": "T-001", "lane": "toy", "graph_hash": "sha256:abc", "resumed": False,
+                                          "meter_key": "0123456789abcdef",
+                                          "budgets": {"iterations": 4, "ticket_usd": 2.0, "stage_minutes": 30,
+                                                      "cap": "meter", "hard_usd": 3.0}})
+
+
+def test_the_report_of_a_metered_run_puts_the_meters_total_over_all_days_beside_the_ledgers():
+    asked: list[str] = []
+
+    def total(key: str) -> float:
+        asked.append(key)
+        return 0.31
+
+    text = report.report_text(RUN, [METERED] + EVENTS[1:], meter_total=total)
+    assert asked == ["0123456789abcdef:T-001-1"]
+    assert "The meter's total for the run, over all days: $0.31; the ledger's: $0.24." in text.splitlines()
+
+
+def test_the_report_of_a_metered_run_says_so_when_the_meter_is_down_or_was_not_asked():
+    from airlock_engine.meter import client
+
+    def down(key: str) -> float:
+        raise client.MeterDown("ConnectionRefusedError")
+
+    assert ("The meter's total for the run: not known, the meter did not answer; the ledger's: $0.24."
+            in report.report_text(RUN, [METERED] + EVENTS[1:], meter_total=down).splitlines())
+    assert ("The meter's total for the run: not known, the meter was not asked; the ledger's: $0.24."
+            in report.report_text(RUN, [METERED] + EVENTS[1:]).splitlines())
+
+
+def test_the_report_does_not_wait_long_for_a_meter_that_hangs(monkeypatch):
+    import threading
+    import time
+    monkeypatch.setattr(report, "METER_LIMIT_S", 0.2)
+    released = threading.Event()
+    began = time.monotonic()
+    text = report.report_text(RUN, [METERED] + EVENTS[1:], meter_total=lambda key: released.wait(30) or 9.99)
+    released.set()
+    assert time.monotonic() - began < 2 and "the meter did not answer" in text
+
+
+def test_the_report_of_a_run_on_an_engine_lane_never_asks_the_meter():
+    def total(key: str) -> float:
+        raise AssertionError("asked")
+
+    assert "meter" not in report.report_text(RUN, LOG, meter_total=total)
+
+
+def test_the_report_of_a_metered_run_writes_nothing_even_with_the_meter_down(project):
+    from airlock_engine.meter import client
+    config = lanes.load(project / "lanes.yaml")
+    ledger = Ledger(control.home(config) / "ledger.db")
+    run = ledger.new_run("T-001", "toy", "h")
+    for event in [METERED] + EVENTS[1:]:
+        ledger.add(run, event.kind, event.body)
+    before = len(ledger.events(run))
+    reader = Ledger(control.home(config) / "ledger.db", readonly=True)
+
+    def down(key: str) -> float:
+        raise client.MeterDown("TimeoutError")
+
+    report.report_text(reader.run(run), reader.events(run), meter_total=down)
+    assert len(ledger.events(run)) == before
