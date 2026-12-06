@@ -9,8 +9,15 @@ LOGIN_ERRORS = {"authentication_failed", "billing_error"}
 LIMIT_ERRORS = {"rate_limit"}
 
 
+# Web fetch connects from inside the sandbox, which can reach only the model's host, so it could never work:
+# it is off for every worker. Web search runs on the provider's side, inside the call to the model, and is
+# the lane's choice (web_search, on by default). With it on, what a worker can read may go into its queries.
+NO_FETCH = ("--disallowedTools", "WebFetch")
+NO_WEB = ("--disallowedTools", "WebSearch", "WebFetch")
+
+
 def command(prompt: str, *, program: Sequence[str] = ("claude",), model: str | None = None, max_turns: int = 60,
-            resume: str | None = None) -> list[str]:
+            resume: str | None = None, web_search: bool = True) -> list[str]:
     """The command line for one run of the worker. The model's name is passed as written."""
     argv = [*program, "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--dangerously-skip-permissions", "--max-turns", str(max_turns)]
@@ -18,7 +25,8 @@ def command(prompt: str, *, program: Sequence[str] = ("claude",), model: str | N
         argv += ["--model", model]
     if resume:
         argv += ["--resume", resume]
-    return argv
+    # Last: the flag takes a list, and nothing after it can be taken for part of that list.
+    return [*argv, *(NO_FETCH if web_search else NO_WEB)]
 
 
 def _number(value: object) -> int:

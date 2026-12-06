@@ -108,3 +108,12 @@ def test_a_build_has_a_size_cap_with_a_default(project):
     (project / "lanes.yaml").write_text(LANES.replace("built_dir: out}", "built_dir: out, max_mb: 0}"))
     with pytest.raises(lanes.LaneError):
         lanes.load(project / "lanes.yaml")
+
+
+def test_web_search_is_on_unless_the_lane_switches_it_off(project):
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].web_search is True
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    web_search: false\n    budgets:"))
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].web_search is False
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    web_search: sometimes\n    budgets:"))
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")

@@ -7,7 +7,7 @@ from airlock_sandbox.launcher import BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from airlock_engine import gitio
+from airlock_engine import gitio, worker
 from airlock_engine.faults import Fault
 from engine_helpers import git, FakeSandboxes, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
 
@@ -499,3 +499,13 @@ def test_a_lane_can_allow_workflows(ctx, box):
     box.rounds.append(adds_workflow())
     drive(ctx, "implement", 1, **IMPLEMENT)
     assert drive(ctx, "collect", 1)[0] == "new_commit"
+
+
+@pytest.mark.parametrize("search", [True, False])
+def test_the_lanes_search_setting_reaches_the_workers_command_line(ctx, box, search):
+    ctx.lane = ctx.lane.model_copy(update={"web_search": search})
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    (argv,) = box.commands
+    flags = worker.NO_FETCH if search else worker.NO_WEB
+    assert tuple(argv[-len(flags):]) == flags and ("WebSearch" in argv) is not search

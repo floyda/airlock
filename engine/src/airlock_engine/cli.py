@@ -139,6 +139,8 @@ def _main(args: argparse.Namespace) -> int:
         if found := checks.problems(args.lanes):
             return _fail(*found)
         _say(f"{args.lanes}: nothing wrong")
+        for note in checks.notes(args.lanes):
+            _say(f"note: {note}")
         return 0
     config = lanes.load(args.lanes)
     if args.command == "run":

@@ -249,3 +249,10 @@ def test_closing_the_terminal_ends_a_run_like_sigterm(tmp_path):
               "raise SystemExit(cli.main(['list']))\n")
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
     assert done.returncode == 128 + signal.SIGHUP and done.stdout == "cleaned up\n"
+
+
+def test_check_prints_notes_after_nothing_wrong_and_they_do_not_change_its_status(airlock, monkeypatch):
+    monkeypatch.setattr(checks, "notes", lambda path: ["lane toy: something to know"])
+    code, out, err = airlock("check")
+    first, *rest = out.splitlines()
+    assert code == 0 and first.endswith("nothing wrong") and rest == ["note: lane toy: something to know"] and err == ""

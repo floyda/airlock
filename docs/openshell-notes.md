@@ -83,7 +83,7 @@ What was checked:
 - The real token is not in the environment of any process in the sandbox (`images/tests/test_sandbox_escape.py`).
 - The provider brings the network rule for `api.anthropic.com:443`. A policy file that lists the same host is refused as a conflict, so `worker.yaml` has no network section.
 - Only Claude Code gets through: `curl` and `node` are refused the model API, and every other host is refused to everything.
-- The endpoint's enforcement is set to `enforce`. The other value, `audit`, is the default; the difference was not explored, since nothing is allowed beyond the one host.
+- The endpoint's enforcement is `enforce`, and it carries a list of allowed method and path pairs in place of `access: full`: `POST /v1/messages` and the handful of `/api/` and `/mcp-registry/` paths Claude Code 2.1.314 calls when it starts. The Files and Batches APIs are not on it. Claude Code is started with web fetch disallowed, always: it fetches from inside the sandbox, which can reach only this host. Web search is disallowed only on a lane with `web_search: false`; it runs at the provider, inside `POST /v1/messages`, and needs no path of its own.
 - A longer real run works through the proxy: 21 turns, 157 seconds, writing and running tests in the toy repo.
 - On the host, the gateway keeps the token encrypted in `~/.local/state/openshell/gateway/openshell.db`, with the key in `credentials/key-encryption-key.bin` beside it. Both are mode 600. No plain, base64 or hex copy of the token was found there. This protects it about as well as the token file does: the same user can read both.
 

@@ -125,7 +125,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call)
     argv = worker.command(plan["text"], program=settings.get("program", ["claude"]), model=settings.get("model"),
-                          max_turns=settings.get("max_turns", 60), resume=None if plan["fresh"] else ctx.session_id)
+                          max_turns=settings.get("max_turns", 60), resume=None if plan["fresh"] else ctx.session_id,
+                          web_search=ctx.lane.web_search)
     # From here a worker may be spending: whatever ends the stage, the runner records these figures.
     ctx.stage_cost = lambda: spend.usd
     ctx.stage_searches = lambda: spend.searches

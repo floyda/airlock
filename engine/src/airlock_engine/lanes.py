@@ -85,6 +85,7 @@ class Lane(_Strict):
     build: Build
     tickets: Path
     credential: Credential | None = None   # none: the worker has no route to a model
+    web_search: bool = True   # Claude Code's web search, which runs at the provider; web fetch is off for every worker
     budgets: Budgets
     graph: str
 

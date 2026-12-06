@@ -187,7 +187,7 @@ airlock list    [--lanes FILE]
 
 | Command | What it does |
 |---|---|
-| `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. |
+| `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. After `nothing wrong` it prints notes, each starting `note:`; a note never changes the exit status. |
 | `run` | Runs the named ticket, or the first one with no run yet, and prints the live view (below) while it goes. `--quiet` prints only the result line, `RUN: passed`, or `RUN: failed: REASON`, or `RUN: stopped: REASON`. |
 | `status` | Where a run is: its state, stage, time and cost so far. |
 | `watch` | The status, then the live view of a run, until it closes. A run with no runner working on it is shown as far as it got, and `watch` returns. |
@@ -222,6 +222,7 @@ lanes:
     build:      {command: "sh build.sh", built_dir: out, max_mb: 200}   # max_mb: optional
     tickets:    tickets
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; leave out for no model
+    web_search: true                         # optional; false switches Claude Code's web search off for this lane's workers
     budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
     graph:      default
 graphs:
@@ -231,6 +232,10 @@ graphs:
 `holdouts`, `tickets`, the credential file and a local `repo.name` are relative to the lane file unless absolute or starting with `~/`; `spec` and `build.built_dir` are relative paths inside the repository with no `..`. A github `repo.name` is `owner/name`. The credential file holds the secret and is read only when a worker sandbox is started; its contents go to an OpenShell provider and nowhere else. A lane file names the file, never the secret.
 
 A commit that adds, changes, removes or moves anything under `.github/workflows/`, compared with the base commit, is not taken and not pushed: the forge would run it outside any sandbox. The worker is told and can commit again without it. `allow_workflows: true` on the lane's `repo` turns the check off; `airlock check` then notes it when Actions is on for the repo.
+
+`web_search` (default `true`) lets a lane's workers use Claude Code's web search. It runs on the model provider's side, inside the call to the model, so it needs no way out of the sandbox, and each search costs a cent on top of the tokens. With it on, a worker can put what it can read, the repo and the spec, into search queries: an accepted risk, which `airlock check` notes for every lane that can reach a model. The hidden tests and the credential are never in a worker's sandbox. Web fetch is off for every worker: it would fetch from inside the sandbox, which can reach only the model's host.
+
+A model id with a bracket suffix, such as `claude-sonnet-5-5[1m]`, must be quoted in a lane file (`model: "claude-sonnet-5-5[1m]"`): left bare, YAML reads `[1m]` as a list.
 
 ### A ticket
 
