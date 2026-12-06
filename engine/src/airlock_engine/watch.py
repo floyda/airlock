@@ -92,6 +92,9 @@ def _where(body: dict) -> str:
 
 def _finished(body: dict) -> str:
     output = body.get("output") or {}
+    if body.get("signal") is None:
+        return (f"{_where(body)}  cut short ({one_line(body.get('ended_by'), 12)})  {clock(body.get('duration_s') or 0)}"
+                f"  ${body.get('cost_usd') or 0:.2f}")
     text = f"{_where(body)}  {one_line(body.get('signal'))}  {clock(body.get('duration_s') or 0)}"
     if output.get("turns") is not None:
         text += f"  {one_line(output['turns'], 12)} turns  ${body.get('cost_usd') or 0:.2f}"

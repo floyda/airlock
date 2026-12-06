@@ -75,7 +75,8 @@ def recorded(events: list[Event]) -> dict[tuple[str, int], tuple[str, dict]]:
     for event in events:
         body = event.body
         if event.kind == "stage_finished":
-            found[(body["stage"], body["iteration"])] = (body["signal"], body["output"])
+            if body["signal"] is not None:   # a stage cut short says what it spent; it is not done
+                found[(body["stage"], body["iteration"])] = (body["signal"], body["output"])
         elif event.kind == "iteration_restarted" or (event.kind == "fault" and body["response"] == "fresh_worker"):
             # The iteration was started again from its first stage: what its dead worker did is not done.
             for key in [key for key in found if key[1] == body["iteration"] and body["iteration"] > 0]:

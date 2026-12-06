@@ -1,6 +1,7 @@
 """What a stage is given: the run so far, and the outside world it may use."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +37,9 @@ class Context:
         self.seq = 0                    # the number of the current stage's stage_started event
         self.iteration = 0              # 0 outside a loop
         self.plan: dict = {}            # what a stage's `given` decided, for its `run`
+        self.spent = 0.0                # dollars the run had spent when the current stage began
+        self.stage_cost: Callable[[], float] | None = None   # a worker stage's spend so far, while its worker runs
+        self.stage_searches: Callable[[], int] | None = None   # and the web searches it has made
 
     def ticket(self) -> tickets.Ticket:
         return tickets.load(self.ticket_path)

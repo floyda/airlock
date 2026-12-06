@@ -81,14 +81,18 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
 
 
 def _row(row: StageRow, *, active: bool = False) -> str:
-    if row.signal is None:
+    if row.signal is None and row.duration_s is None:
         return f"  {_label(row):<26}{'-':>12}  {'running' if active else 'did not finish'}"
-    text = f"  {_label(row):<26}{clock(row.duration_s or 0):>12}  {one_line(row.signal, 12):<12}"
-    if row.calls or row.turns is not None:
+    # A stage with a duration and no signal was cut short: it has a cost, and something that ended it.
+    signal = one_line(row.signal, 12) if row.signal is not None else "cut short"
+    text = f"  {_label(row):<26}{clock(row.duration_s or 0):>12}  {signal:<12}"
+    if row.calls or row.turns is not None or row.cost_usd:
         text += (f"{row.turns if row.turns is not None else '-':>6}{row.input:>10,}{row.output:>10,}"
                  f"{row.cache_read:>12,}{row.cache_write:>12,}{f'${row.cost_usd:.2f}':>9}")
         if row.cold:
             text += "   cold" + (f" after {clock(row.gap_s)}" if row.gap_s is not None else "")
+    if row.ended_by:
+        text += f"   ended by {one_line(row.ended_by, 12)}"
     return text.rstrip()
 
 

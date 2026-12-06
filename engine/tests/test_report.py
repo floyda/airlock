@@ -159,3 +159,14 @@ def test_a_long_fault_detail_is_cut_before_its_response_is_joined():
 def test_a_summary_path_that_cannot_be_opened_is_skipped():
     log = [e if e.seq != 12 else Event(12, e.at, e.kind, {**e.body, "output": {**e.body["output"], "summary": "a\0b"}}) for e in LOG]
     assert "closing summary" not in report.report_text(RUN, log)
+
+
+def test_a_stage_cut_short_shows_what_it_spent_and_what_ended_it():
+    log = [Event(1, at(0), "run_started", {"ticket": "T-001", "lane": "toy", "budgets": {"iterations": 3}, "resumed": False}),
+           Event(2, at(0), "stage_started", {"stage": "implement", "iteration": 1, "mode": "fresh", "trajectory": "t.jsonl"}),
+           Event(3, at(2), "stage_finished", {"stage": "implement", "iteration": 1, "signal": None, "output": {},
+                                              "duration_s": 95.0, "cost_usd": 1.25, "ended_by": "budget"})]
+    text = report.report_text(Run("T-001-1", "T-001", "toy", "sha256:x", at(0)), log)
+    row = next(line for line in text.splitlines() if "implement (fresh)" in line)
+    assert "cut short" in row and "$1.25" in row and row.endswith("ended by budget")
+    assert "did not finish" not in text and text.splitlines()[-3].endswith("$1.25")

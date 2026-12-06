@@ -9,7 +9,7 @@ from airlock_sandbox.session import Ran
 
 from airlock_engine import gitio
 from airlock_engine.faults import Fault
-from engine_helpers import git, FakeSandboxes, commits, crashes, drive, hangs, idle, links_out, make_context, says
+from engine_helpers import git, FakeSandboxes, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -350,3 +350,26 @@ def test_a_round_after_one_that_never_named_its_conversation_is_fresh(ctx, box):
     assert output["mode"] == "fresh" and "--resume" not in box.commands[1]
     started = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "stage_started"][-1]
     assert started["mode"] == "fresh"
+
+
+def test_a_stage_ended_at_its_time_limit_reports_what_it_spent_and_the_next_round_does_not_count_it_again(ctx, box):
+    box.rounds.append(cut_short(Ran(None, b"", b"", timed_out=True)))
+    signal, first = drive(ctx, "implement", 1, **IMPLEMENT)
+    # test-model has no price, so the one call is priced at the dearest rate: 5,000 tokens written for an hour.
+    assert signal == "timeout" and first["ended_by"] == "time" and first["cost_usd"] > 0.10
+    assert first["session_cost_usd"] == first["cost_usd"]
+    box.rounds.append(commits("thing.py", cost=0.50, message="m-2"))
+    _, second = drive(ctx, "implement", 2, **IMPLEMENT)
+    assert second["cost_usd"] == pytest.approx(0.50 - first["cost_usd"]) and "ended_by" not in second
+
+
+def test_a_worker_stage_offers_its_spend_so_far_while_the_worker_runs(ctx, box):
+    seen: list[float] = []
+
+    def peeks(repo, command):
+        seen.append(ctx.stage_cost())          # before any line: nothing spent
+        return says(cost=0.10), Ran(0, b"", b"")
+
+    box.rounds.append(peeks)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert seen == [0.0] and ctx.stage_cost() > 0.10

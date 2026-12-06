@@ -267,7 +267,7 @@ The ticket's body and the spec folder; each gate criterion's id with `met` or `n
 | `sandbox_started` | `name`, `role` (`worker`, `build` or `test`); written before the sandbox is created |
 | `swept` | `deleted` (names): airlock sandboxes on this machine that no live process owned, deleted as the run started; `list_failed` (an exception type name) when they could not be listed. Written only when there is something to say |
 | `model_call` | `stage`, `iteration`, `session`, `message`, `model`, `input`, `cache_read`, `cache_write`, `cache_write_1h` (tokens) |
-| `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd` |
+| `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd`; for a worker stage also `searches` (the web searches its worker made: those its stream reports, and one for each call of Claude Code's WebSearch tool), and, when it did not end normally, `ended_by` (`time`, `budget`, `health`, `heartbeat`, `denied`, `crash` or `error`). A worker stage that ended with no signal has `signal: null` and an empty `output`: it records what was spent and is not a finished stage, so a resume runs it again |
 | `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`) |
 | `iteration_restarted` | `iteration`, `reason` (the fault kind); written straight after a `fresh_worker` fault |
 | `repo_refused` | `reason`: the worker's repo was refused as unsafe, and counts as no commit |
@@ -276,6 +276,8 @@ The ticket's body and the spec folder; each gate criterion's id with `met` or `n
 | `run_closed` | `sandboxes_deleted`; `sandboxes_left` (names) when any remain; `list_failed` (an exception type name) when the live sandboxes could not be listed, and then `sandboxes_deleted` means "delete was attempted and did not fail"; `record_failed` when the run's recorded sandboxes could not be read |
 
 A stage's output tokens are in its `output.output_tokens`, from Claude Code's closing line; the count on each model call in the stream is an early one. A stage's cost is Claude Code's running total for the conversation less the previous total, so it is right across resumes. A `filter` output holds `verdicts` (each gate criterion's id and `met` or `not met`) on every signal, built from the ticket's gate and never from a scorecard's own words.
+
+While a worker runs, the engine keeps its own count of what the stage has spent: each model call's input and cache tokens from the stream at the prices in `airlock_engine/prices.json`, output priced from the size of what was printed (one token for every three bytes, which runs high), and web searches at a cent each: those a call's usage reports, and eight for each call of Claude Code's WebSearch tool, the most one call may make, since that tool searches in a model call of its own that the stream does not show. When Claude Code ends normally its own figure replaces the count. When it does not (a fault, the time limit, an exception), the count is what is recorded, so no exit from a worker stage is free.
 
 A resumed worker stage is called **cold** in the report when its first model call read less than half of its input from the cache.
 
@@ -295,6 +297,9 @@ A fault is something other than the work failing. Each kind has one fixed respon
 | `secret_in_repo` | The credential was found in a repo copied out of a worker | `stop` |
 | `misconfigured` | The lane names something that is not there | `stop` |
 | `budget_spent` | `ticket_usd` was reached, checked before each worker stage | `fail` |
+| `over_budget` | The watchdog, or the meter, stopped a running worker because the ticket's budget was reached | `fail` |
+| `meter_unreachable` | The meter is registered at the gateway but is not answering | `stop` |
+| `daily_limit` | The meter's daily limit is reached | `stop`; resume the next day, or once the limit is raised |
 
 `fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
 

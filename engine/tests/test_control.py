@@ -6,11 +6,13 @@ import fcntl
 
 import pytest
 
+from airlock_sandbox.session import Ran
+
 from airlock_engine import control, forge, lanes
 from airlock_engine.context import Context, Services
 from airlock_engine.ledger import Event, Ledger
 from airlock_engine.stages import validate
-from engine_helpers import LANES, git, FakeSandboxes, FakeSession, commits, crashes, links_out
+from engine_helpers import LANES, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, links_out, searched, says
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -542,3 +544,60 @@ def test_a_live_run_in_another_project_keeps_its_sandboxes(monkeypatch):
     finally:
         other.kill()
         other.wait()
+
+
+def stage_ends(project, run_id="T-001-1"):
+    return [(e.body["signal"], e.body.get("ended_by"), e.body["cost_usd"]) for e in events(project, run_id)
+            if e.kind == "stage_finished" and e.body["stage"] == "implement"]
+
+
+def test_a_worker_cut_short_records_what_it_spent_before_its_fault_and_is_run_again(project, box):
+    box.rounds += [cut_short(), commits("thing.py", cost=0.10, session="s-2", message="m-2")]
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "passed"
+    (cut, done) = stage_ends(project)
+    assert cut[:2] == (None, "crash") and cut[2] > 0.10 and done == ("done", None, 0.10)
+    kinds = [e.kind for e in events(project)]
+    assert kinds.index("fault") == kinds.index("stage_finished", kinds.index("model_call")) + 1
+    from airlock_engine.summary import summarise
+    assert summarise(events(project)).cost_usd == pytest.approx(cut[2] + 0.10)
+
+
+def test_what_a_cut_short_stage_spent_counts_against_the_ticket(project, box):
+    (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", "ticket_usd: 0.05"))
+    box.rounds.append(cut_short())
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == ("failed", "budget_spent: ticket_usd")
+    assert len(box.opened) == 1                # the fresh worker the fault asked for was never started
+
+
+def test_an_engine_error_mid_stage_records_the_stage_as_cut_short_and_resume_runs_it_again(project, box):
+    def bug(repo, command):
+        raise RuntimeError("a bug in the engine")
+
+    box.rounds += [bug, commits("thing.py")]
+    box.cards.append(MET)
+    with pytest.raises(RuntimeError):
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert stage_ends(project) == [(None, "error", 0.0)]
+    assert ("implement", 1) not in control.recorded(events(project))
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+
+
+def test_a_worker_stage_records_the_searches_it_made_however_it_ends(project, box):
+    def commits_after_a_search(repo, command):
+        lines, ran = commits("thing.py", cost=0.10, session="s-2", message="m-2")(repo, command)
+        return [*lines[:-1], searched("m-3", reported=0), lines[-1]], ran
+
+    box.rounds += [lambda repo, command: ([*says()[:2], searched()], Ran(1, b"", b"")), commits_after_a_search]
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "passed"
+    ends = [(e.body["signal"], e.body["searches"]) for e in events(project)
+            if e.kind == "stage_finished" and e.body["stage"] == "implement"]
+    assert ends == [(None, 3), ("done", 1)]        # two reported and one WebSearch call; then one call
+
+
+def test_a_stage_with_no_signal_is_never_taken_as_done():
+    log = [done(1, "prepare", 0, "ready"),
+           Event(2, "t", "stage_finished", {"stage": "implement", "iteration": 1, "signal": None, "output": {},
+                                            "cost_usd": 0.3, "ended_by": "budget"})]
+    assert set(control.recorded(log)) == {("prepare", 0)}

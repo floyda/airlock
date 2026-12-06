@@ -5,8 +5,9 @@ import hashlib
 from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
+from airlock_sandbox.session import Ran
 
-from .. import crossing, gitio, worker
+from .. import crossing, gitio, prices, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -51,34 +52,51 @@ def given(ctx: Context, node: StageNode) -> dict:
             "trajectory": f"trajectory-{ctx.seq}.jsonl"}
 
 
-def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
-    settings, plan, folder = node.settings, ctx.plan, ctx.stage_dir()
-    prepared = ctx.out("prepare")
+def _open(ctx: Context, folder: Path, prepared: dict) -> None:
+    """Start a fresh worker: the branch as it was last pushed, and the spec as it is on the base branch."""
+    ctx.drop_session()
     clone = Path(prepared["clone"])
-    start = gitio.rev(clone, prepared["branch"])
-    if plan["fresh"]:
-        ctx.drop_session()
-        # A fresh worker gets the branch as it was last pushed, and the spec as it is on the base branch.
-        gitio.checkout(clone, prepared["branch"], folder / "work", ctx.lane.commit.name, ctx.lane.commit.email)
-        gitio.export(clone, prepared["base_commit"], ctx.lane.spec, folder / "spec")
-        try:
-            ctx.session = ctx.services.sandboxes.open_worker(
-                repo=folder / "work", spec=folder / "spec", credential=ctx.lane.credential,
-                on_start=lambda name: ctx.event("sandbox_started", {"name": name, "role": "worker"}))
-        except SandboxError as exc:
-            raise Fault("sandbox_failed", _line(exc)) from None
-    trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
-    reader = worker.Reader(trajectory, lambda call: ctx.event(
-        "model_call", {"stage": "implement", "iteration": ctx.iteration,
-                       **{key: _clean(ctx, value) for key, value in call.items()}}))
-    argv = worker.command(plan["text"], program=settings.get("program", ["claude"]), model=settings.get("model"),
-                          max_turns=settings.get("max_turns", 60), resume=None if plan["fresh"] else ctx.session_id)
+    gitio.checkout(clone, prepared["branch"], folder / "work", ctx.lane.commit.name, ctx.lane.commit.email)
+    gitio.export(clone, prepared["base_commit"], ctx.lane.spec, folder / "spec")
     try:
-        ran = ctx.session.run(argv, timeout=ctx.lane.budgets.stage_minutes * 60, on_line=reader.feed)
+        ctx.session = ctx.services.sandboxes.open_worker(
+            repo=folder / "work", spec=folder / "spec", credential=ctx.lane.credential,
+            on_start=lambda name: ctx.event("sandbox_started", {"name": name, "role": "worker"}))
+    except SandboxError as exc:
+        raise Fault("sandbox_failed", _line(exc)) from None
+
+
+def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend) -> Ran:
+    """Run the worker to its end or its time limit."""
+    try:
+        return ctx.session.run(argv, timeout=ctx.lane.budgets.stage_minutes * 60, on_line=reader.feed)
     except SandboxError as exc:
         raise Fault(_gone(ctx), _line(exc)) from None
     finally:
         reader.close()
+
+
+def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    settings, plan, folder = node.settings, ctx.plan, ctx.stage_dir()
+    prepared = ctx.out("prepare")
+    start = gitio.rev(Path(prepared["clone"]), prepared["branch"])
+    if plan["fresh"]:
+        _open(ctx, folder, prepared)
+    trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
+    spend = prices.Spend()
+
+    def on_call(call: dict) -> None:
+        spend.call(call)
+        ctx.event("model_call", {"stage": "implement", "iteration": ctx.iteration,
+                                 **{key: _clean(ctx, value) for key, value in call.items()}})
+
+    reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call)
+    argv = worker.command(plan["text"], program=settings.get("program", ["claude"]), model=settings.get("model"),
+                          max_turns=settings.get("max_turns", 60), resume=None if plan["fresh"] else ctx.session_id)
+    # From here a worker may be spending: whatever ends the stage, the runner records these figures.
+    ctx.stage_cost = lambda: spend.usd
+    ctx.stage_searches = lambda: spend.searches
+    ran = _work(ctx, argv, reader, spend)
     (folder / "stderr.txt").write_bytes(ctx.session.redact(ran.stderr))
     if kind := reader.fault():
         raise Fault(kind, "reported by the worker's own output")
@@ -88,8 +106,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
               "turns": None, "tool_calls": reader.tool_calls, "output_tokens": 0, "trajectory": str(trajectory),
               "summary": None, "cost_usd": 0.0, "session_cost_usd": ctx.session_cost, "start_commit": start}
     if ran.timed_out:
-        # Claude Code reports cost when it ends; a run ended at its limit shows up in the next round's difference.
+        # Claude Code reports cost only when it ends. The stage's own count stands in, and is added to the
+        # conversation's total so that the next round's difference does not count it again.
+        cost = round(spend.usd, 6)
         ctx.session_rounds += 1
+        ctx.session_cost = round(ctx.session_cost + cost, 6)
+        output.update(cost_usd=cost, session_cost_usd=ctx.session_cost, ended_by="time")
         return "timeout", output
     result = reader.result
     if result is None:

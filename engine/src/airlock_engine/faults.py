@@ -7,10 +7,11 @@ from dataclasses import dataclass
 class Fault(Exception):
     """Raised by a stage that could not do its job because something outside the work failed."""
 
-    def __init__(self, kind: str, detail: str = "") -> None:
+    def __init__(self, kind: str, detail: str = "", *, ended_by: str | None = None) -> None:
         super().__init__(f"{kind}: {detail}" if detail else kind)
         self.kind = kind
         self.detail = detail
+        self.ended_by = ended_by   # for a worker stage: budget, health, time, heartbeat, denied or crash
 
 
 @dataclass(frozen=True)
@@ -31,4 +32,7 @@ RESPONSES: dict[str, Response] = {
     "secret_in_repo": Response("stop"),              # the credential was found in a repo copied out of a worker
     "misconfigured": Response("stop"),               # the lane names something that is not there
     "budget_spent": Response("fail"),
+    "over_budget": Response("fail"),                 # the watchdog or the meter stopped a worker for spend
+    "meter_unreachable": Response("stop"),           # the meter is registered at the gateway but not answering
+    "daily_limit": Response("stop"),                 # the meter's daily limit is reached; resumable
 }

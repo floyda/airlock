@@ -125,6 +125,18 @@ def crashes():
     return lambda repo, command: ([b"not json\n"], Ran(1, b"", b"boom"))
 
 
+def cut_short(ran: Ran = Ran(1, b"", b"")):
+    """A worker round that makes one model call and then ends with no result line."""
+    return lambda repo, command: (says()[:2], ran)
+
+
+def searched(message: str = "m-9", *, reported: int = 2) -> bytes:
+    """A line in which the worker calls Claude Code's WebSearch tool, in a call whose usage reports `reported` searches."""
+    return json.dumps({"type": "assistant", "message": {
+        "id": message, "model": "test-model", "usage": {"input_tokens": 1, "server_tool_use": {"web_search_requests": reported}},
+        "content": [{"type": "tool_use", "name": "WebSearch", "input": {"query": "q"}}]}}).encode() + b"\n"
+
+
 class FakeSession:
     def __init__(self, box: "FakeSandboxes", name: str, repo: Path) -> None:
         self.box, self.name, self.repo = box, name, repo

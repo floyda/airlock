@@ -152,26 +152,53 @@ class Runner:
         while True:
             ctx.iteration = iteration
             if spec.worker and self.spent >= ctx.lane.budgets.ticket_usd:
-                # A stage already running is limited by its turns and minutes; the dollars are checked between stages.
+                # A stage already running is watched as it goes; this is the check between stages.
                 detail = f"ticket_usd: ${self.spent:.2f} of ${ctx.lane.budgets.ticket_usd:.2f} spent"
                 self._respond(node, iteration, Fault("budget_spent", detail), 0)
             ctx.seq = ctx.ledger.next_seq(ctx.run_id)
+            ctx.spent, ctx.stage_cost, ctx.stage_searches = self.spent, None, None
+            started = self.clock()
             try:
                 given = stage.given(ctx, node) if stage.given else {}
                 ctx.event("stage_started", {"stage": node.stage, "iteration": iteration, **given})
                 started = self.clock()
                 signal, output = stage.run(ctx, node)
             except Fault as fault:
+                self._cut_short(node, iteration, started, fault.ended_by or "crash")
                 self._respond(node, iteration, fault, retries)
                 retries += 1
                 continue
+            except BaseException:
+                self._cut_short(node, iteration, started, "error")
+                raise
             cost = output.get("cost_usd") or 0.0
             self.spent += cost
+            ended = {"ended_by": output["ended_by"]} if output.get("ended_by") else {}
+            # Set only by a worker stage, while its worker runs.
+            searched = {"searches": int(ctx.stage_searches())} if ctx.stage_searches is not None else {}
             ctx.event("stage_finished", {"stage": node.stage, "iteration": iteration, "signal": signal,
                                          "output": output, "duration_s": round(self.clock() - started, 1),
-                                         "cost_usd": cost})
+                                         "cost_usd": cost, **ended, **searched})
             ctx.signals[key], ctx.outputs[key] = signal, output
             return signal
+
+    def _cut_short(self, node: StageNode, iteration: int, started: float, ended_by: str) -> None:
+        """A worker that was running when its stage ended with no signal: record what it had spent. Never raises.
+
+        The event has no signal, so a resume does not take the stage as done."""
+        cost_of, self.ctx.stage_cost = self.ctx.stage_cost, None
+        count_of, self.ctx.stage_searches = self.ctx.stage_searches, None
+        if cost_of is None:
+            return   # no worker had started
+        try:
+            cost = round(float(cost_of()), 6)
+            self.spent += cost
+            searched = {"searches": int(count_of())} if count_of is not None else {}
+            self.ctx.event("stage_finished", {"stage": node.stage, "iteration": iteration, "signal": None,
+                                              "output": {}, "duration_s": round(self.clock() - started, 1),
+                                              "cost_usd": cost, "ended_by": ended_by, **searched})
+        except Exception:
+            pass   # the fault or the error that ended the stage is what must be seen
 
     def _respond(self, node: StageNode, iteration: int, fault: Fault, retries: int) -> None:
         """Record the fault and make its one fixed response. Returns only when the stage is to be tried again."""
