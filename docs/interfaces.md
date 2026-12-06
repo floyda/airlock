@@ -90,7 +90,7 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 ```json
 {
   "schema_version": 1,
-  "harness_version": "0.1.0",
+  "harness_version": "sha256:...",
   "project": "toy-converter",
   "holdouts_hash": "sha256:...",
   "build_label": "abc123",
@@ -105,6 +105,7 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 }
 ```
 
+- `harness_version` is a hash of the harness's own source: the names and contents of the package's `.py` files. An image carries the same figure as a label, so a scorecard says which harness judged it.
 - A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
 - A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
 

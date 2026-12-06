@@ -1,3 +1,4 @@
+import re
 import os
 
 import pytest
@@ -144,3 +145,28 @@ def test_hidden_tests_that_cannot_be_read_after_the_run_count_as_changed(project
     finally:
         target.chmod(0o644)
     assert [(s.result, s.reason) for s in card.scenarios] == [("error", "the hidden tests changed during the run")]
+
+
+def test_the_source_hash_names_exactly_the_packages_python_files(tmp_path):
+    from airlock_harness import scorecard
+    package = tmp_path / "pkg"
+    (package / "sub").mkdir(parents=True)
+    (package / "a.py").write_text("A = 1\n")
+    (package / "sub" / "b.py").write_text("B = 2\n")
+    first = scorecard.source_hash(package)
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", first)
+    (package / "__pycache__").mkdir()
+    (package / "__pycache__" / "a.cpython-314.pyc").write_bytes(b"\0")
+    (package / "notes.txt").write_text("not source\n")
+    assert scorecard.source_hash(package) == first                  # only .py files count
+    (package / "sub" / "b.py").write_text("B = 3\n")
+    changed = scorecard.source_hash(package)
+    (package / "sub" / "b.py").rename(package / "sub" / "c.py")
+    assert len({first, changed, scorecard.source_hash(package)}) == 3    # content and names both count
+
+
+def test_a_scorecard_carries_the_hash_of_the_harness_that_made_it(project):
+    from airlock_harness import scorecard
+    project.add()
+    card = scorecard.run_suite(project.load(), project.build, build_label="x", seed=0)
+    assert card.harness_version == scorecard.source_hash() and card.harness_version.startswith("sha256:")
