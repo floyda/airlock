@@ -19,6 +19,16 @@ ROUTES = (("POST", MESSAGES), ("HEAD", "/api/hello"), ("GET", "/api/hello"), ("G
           ("GET", "/api/claude_code/policy_limits"), ("GET", "/api/claude_cli/bootstrap"),
           ("POST", "/api/event_logging/v2/batch"), ("POST", "/api/eval/*"), ("GET", "/mcp-registry/v0/servers"))
 MESSAGES_QUERIES = ("", "beta=true")     # Claude Code's SDK asks for the model with `?beta=true`
+# The top-level keys of a request body: those Claude Code 2.1.314 was seen to send, the standard sampling ones,
+# and `mcp_servers`, only to be refused below. Any other (`speed`, `fallbacks`, `service_tier`, `inference_geo`)
+# may change what a call costs without the reply's top-level counts showing it.
+BODY_KEYS = frozenset({"context_management", "diagnostics", "max_tokens", "messages", "metadata", "model",
+                       "output_config", "stream", "system", "thinking", "thread", "tools",
+                       "temperature", "top_p", "top_k", "stop_sequences", "tool_choice", "mcp_servers"})
+FAST_FACTOR = 2.0       # a reply whose usage says fast mode is booked at this many times the table: a ceiling
+SPEEDS = {"standard": 1.0, "fast": FAST_FACTOR}
+COUNTS = (("input", "input_tokens"), ("output", "output_tokens"), ("cache_read", "cache_read_input_tokens"),
+          ("cache_write", "cache_creation_input_tokens"))
 
 
 def _finite(number: float) -> bool:
@@ -124,6 +134,8 @@ def read_body(body: bytes, *, search: bool = False) -> tuple[str | None, dict]:
         return "body_unreadable", {}
     if not isinstance(asked, dict):
         return "body_unreadable", {}
+    if not BODY_KEYS.issuperset(asked):
+        return "body_field_refused", asked
     tools, servers = asked.get("tools", []), asked.get("mcp_servers", [])
     if not isinstance(tools, list) or not isinstance(servers, list):
         return "body_unreadable", asked
@@ -152,6 +164,27 @@ def cut_output(most: int | None, seconds: float) -> int:
     billed and need show no bytes, so neither the stream's own counts nor its text can be relied on here."""
     written = math.ceil(max(seconds, 0.0) * TOKENS_PER_S)
     return written if most is None else min(most, written)
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _step(entry: object, model: object) -> float:
+    """What one of a reply's `iterations` cost, at its own model, or the reply's when it names none. ValueError
+    when it cannot be read."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("model", ""), str):
+        raise ValueError("an iteration that cannot be read")
+    counts = {name: entry.get(key) for name, key in COUNTS}
+    made = entry.get("cache_creation")
+    if isinstance(made, dict):
+        counts["cache_write_1h"] = made.get("ephemeral_1h_input_tokens")
+    elif made is not None:
+        raise ValueError("cache_creation that cannot be read")
+    counts = {name: 0 if value is None else value for name, value in counts.items()}     # absent: none
+    if not all(_whole(each) for each in counts.values()):
+        raise ValueError("a count that cannot be read")
+    return prices.cost(entry.get("model", model), **counts)
 
 
 def _delta_text(event: dict) -> int:
@@ -183,6 +216,8 @@ class Usage:
         self._events = 0
         self._started = self._stopped = False
         self.reported = False   # a usage object was seen: this reply says it was billed
+        self._steps_usd = 0.0   # the most its `iterations`, each at its own model, were seen to come to
+        self._factor = 1.0      # FAST_FACTOR once a usage says fast mode
         self._text = 0
         self.floor = 0          # output tokens it is booked at the least, whatever it reported
         self.input_floor = 0    # and input tokens, for a stream cut before its message_start could be read
@@ -191,7 +226,7 @@ class Usage:
         """A count that is absent (null) is skipped; one that is not a whole number from 0 up spoils the reply."""
         if value is None:
             return
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        if _whole(value):
             self._tokens[name] = max(self._tokens[name], value)
         else:
             self.countable = False
@@ -200,9 +235,23 @@ class Usage:
         if not isinstance(usage, dict):
             return
         self.reported = True
-        for name, key in (("input", "input_tokens"), ("output", "output_tokens"),
-                          ("cache_read", "cache_read_input_tokens"), ("cache_write", "cache_creation_input_tokens")):
+        for name, key in COUNTS:
             self._more(name, usage.get(key))
+        steps, speed = usage.get("iterations"), usage.get("speed")
+        if steps is not None:
+            try:
+                if not isinstance(steps, list):
+                    raise ValueError("iterations that are not a list")
+                self._steps_usd = max(self._steps_usd, sum(_step(each, self.model) for each in steps))
+            except ValueError:
+                self.countable = False
+            except OverflowError:   # a count too big for a float is a cost too big to pay
+                self._steps_usd = float("inf")
+        if speed is not None:
+            if isinstance(speed, str) and speed in SPEEDS:
+                self._factor = max(self._factor, SPEEDS[speed])
+            else:
+                self.countable = False
         made = usage.get("cache_creation")
         if isinstance(made, dict):
             self._more("cache_write_1h", made.get("ephemeral_1h_input_tokens"))
@@ -283,9 +332,10 @@ class Usage:
             tokens["output"] = max(tokens["output"], -(-self._text // prices.BYTES_PER_TOKEN))
         tokens["output"] = max(tokens["output"], self.floor)
         tokens["input"] = max(tokens["input"], self.input_floor)
-        if not any(tokens.values()) and not self.searches:
-            return 0.0
         try:
-            return prices.cost(self.model, **tokens, searches=self.searches)
+            top = prices.cost(self.model, **tokens, searches=self.searches) if any(tokens.values()) or self.searches else 0.0
         except OverflowError:   # a count too big for a float is a cost too big to pay
             return float("inf")
+        # Billed in iterations (a fallback, a compaction): each at its own model, and never below the top level.
+        steps = self._steps_usd + self.searches * prices.SEARCH_USD if self._steps_usd else 0.0
+        return max(top, steps) * self._factor
