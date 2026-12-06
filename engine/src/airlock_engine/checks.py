@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from airlock_sandbox import image
+
 from . import forge, graph, lanes, prices, tickets
 from .specs import SPECS, setting_problems
 
@@ -92,4 +94,6 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
             found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "
                          "never the hidden tests or the credential) into search queries; set web_search: false to stop it")
+    if why := image.stale():
+        found.append(why)
     return found

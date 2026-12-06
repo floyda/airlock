@@ -117,3 +117,12 @@ def test_a_lane_that_can_reach_a_model_with_search_on_is_noted_as_an_accepted_ri
 def test_notes_on_a_file_that_does_not_load_are_empty(project):
     (project / "lanes.yaml").write_text("version: 9\n")
     assert checks.notes(project / "lanes.yaml") == []
+
+
+def test_a_stale_image_is_a_note(project, monkeypatch):
+    from airlock_sandbox import image
+    stale = "the sandbox image airlock-base:dev holds an older harness than this checkout; run `airlock-sandbox build-image`"
+    monkeypatch.setattr(image, "stale", lambda: stale)
+    assert checks.notes(project / "lanes.yaml") == [stale]
+    monkeypatch.setattr(image, "stale", lambda: None)
+    assert checks.notes(project / "lanes.yaml") == []

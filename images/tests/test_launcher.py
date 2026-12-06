@@ -556,6 +556,7 @@ def test_an_archive_packed_larger_than_the_cap_in_bytes_is_a_failed_build_that_n
 
 def test_an_archive_at_exactly_the_cap_is_taken(fake, tmp_path):
     fake.outputs["mktemp"] = PACKED % b"0 1048576"
+    fake.built_bytes = 1024 * 1024
     assert validate(tmp_path, max_mb=1) == 0
 
 
@@ -570,6 +571,13 @@ def test_an_archive_that_arrives_larger_than_the_cap_anyway_is_a_failed_build(fa
     fake.built_bytes = 1024 * 1024 + 1
     with pytest.raises(launcher.BuildFailed, match="grew past 1 MB"):
         validate(tmp_path, max_mb=1)
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+def test_an_archive_that_arrives_a_different_size_from_the_one_packed_is_a_failed_build(fake, tmp_path):
+    fake.built_bytes = 7                                   # packing said 10: cut short, or changed, on the way out
+    with pytest.raises(launcher.BuildFailed, match="changed while it was taken out"):
+        validate(tmp_path)
     assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
 
 
@@ -606,3 +614,10 @@ def test_a_failure_to_take_the_output_out_is_the_builds_while_the_sandbox_is_rea
         assert not isinstance(caught.value, launcher.BuildFailed)
     assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
 
+
+
+def test_the_harness_is_always_told_to_seal_the_program_under_test(fake, tmp_path):
+    fake.results["mutants.json"] = b"{}"
+    assert validate(tmp_path, mutants=True) == 0
+    runs = [entry[1] for entry in fake.log if entry[0] == "exec" and "airlock-harness" in entry[1]]
+    assert len(runs) == 2 and all(" --seal" in text for text in runs)

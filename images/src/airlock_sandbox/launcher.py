@@ -14,9 +14,11 @@ from pathlib import Path, PurePosixPath
 from . import guard, image, openshell, paths, session, transfer
 from .openshell import SandboxError
 
-HARNESS = ["airlock-harness", "run", "--holdouts", "/sandbox/holdouts", "--build", "/sandbox/built",
+# --seal: the harness refuses to run a program it cannot seal, rather than run it beside the hidden tests.
+HARNESS = ["airlock-harness", "run", "--seal", "--holdouts", "/sandbox/holdouts", "--build", "/sandbox/built",
            "--out", "/sandbox/out/scorecard.json"]
-MUTANTS = "airlock-harness mutants --holdouts /sandbox/holdouts --good /sandbox/built --seed {seed} > /sandbox/out/mutants.json"
+MUTANTS = ("airlock-harness mutants --seal --holdouts /sandbox/holdouts --good /sandbox/built --seed {seed} "
+           "> /sandbox/out/mutants.json")
 RESULT_FILES = ("scorecard.json", "mutants.json")
 # Copy only the result files into a fresh folder, so that nothing else the test stage left behind is pulled out.
 RESULTS = "/sandbox/results"
@@ -132,6 +134,9 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
                 raise whose(sb, "the build output could not be taken out of the build sandbox") from None
         if built.stat().st_size > cap:
             raise failed(f"the build output grew past {max_mb} MB while it was taken out")
+        if built.stat().st_size != size:
+            # Cut short on the way, or changed by a process the build left running: either way it is not what was packed.
+            raise failed("the build output changed while it was taken out")
         # Stage 2: a fresh sandbox with the built folder and the hidden tests.
         with openshell.sandbox("airlock-test", image=image, policy=policy,
                                on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:

@@ -248,12 +248,13 @@ def test_a_worker_sandbox_that_dies_mid_stage_is_replaced_by_a_fresh_one(tmp_pat
         raise outcome["error"]
     assert outcome.get("result") == ("T-001-1", "passed", "")
     log = events(project)
-    # A command already running in the sandbox goes on to its end; the next exec, collect's, finds it gone.
+    # The watchdog's next tick finds the sandbox no longer Ready and ends the stage, with what it spent recorded.
     at = [i for i, e in enumerate(log) if e.kind == "fault"]
     assert len(at) == 1
-    fault, after = log[at[0]].body, log[at[0] + 1]
+    fault, before, after = log[at[0]].body, log[at[0] - 1], log[at[0] + 1]
     assert (fault["stage"], fault["iteration"], fault["kind"], fault["response"]) == (
-        "collect", 1, "worker_lost", "fresh_worker")
+        "implement", 1, "worker_lost", "fresh_worker")
+    assert before.kind == "stage_finished" and before.body["signal"] is None and before.body["ended_by"] == "health"
     assert (after.kind, after.body) == ("iteration_restarted", {"iteration": 1, "reason": "worker_lost"})
     workers = [e.body["name"] for e in log if e.kind == "sandbox_started" and e.body["role"] == "worker"]
     assert len(workers) == 2 and workers[0] == name

@@ -35,3 +35,11 @@ def owner_files_in_a_temporary_folder(request, monkeypatch, tmp_path_factory):
     machine's own folder, or their sweep would take another live run's sandboxes for strays."""
     if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
         monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture(autouse=True)
+def the_image_is_not_asked_about(request, monkeypatch):
+    """No test asks Docker about the sandbox image, except those that use real sandboxes."""
+    if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
+        from airlock_sandbox import image
+        monkeypatch.setattr(image, "stale", lambda: None)
