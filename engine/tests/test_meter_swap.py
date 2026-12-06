@@ -238,16 +238,61 @@ def _ended(box: Box, state: Path) -> Own:
     return own
 
 
-def test_a_test_meter_ends_by_itself_when_whoever_started_it_has_gone(tmp_path):
-    """On ports of its own, never the registered ones. Closing its stdin is what pytest's end does to it."""
+OWN_PORTS = ("--grpc", "127.0.0.1:0", "--control", "127.0.0.1:0")   # never the registered ones
+REPORTS = Path.home() / "Library" / "Logs" / "DiagnosticReports"
+
+
+def crash_reports() -> set[str]:
+    return {each.name for each in REPORTS.glob("Python-*.ips")} if REPORTS.is_dir() else set()
+
+
+def up(state: Path) -> None:
+    """Wait until the test meter has started its servers, as it says in its log."""
     import time
-    own = meter_swap.OwnMeter(tmp_path, "--grpc", "127.0.0.1:0", "--control", "127.0.0.1:0")
-    try:
-        assert (tmp_path / meter_swap.PID_FILE).read_text() == str(own.pid)
-        time.sleep(1)
-        assert own.running(), (tmp_path / "meter.err.log").read_text()
-        own.proc.stdin.close()
-        own.proc.wait(15)
-    finally:
-        own.stop()
-    assert not own.running() and not (tmp_path / meter_swap.PID_FILE).exists()
+    deadline = time.monotonic() + 30
+    while "airlock test meter: gateway side on port" not in (state / "meter.err.log").read_text():
+        assert time.monotonic() < deadline, (state / "meter.err.log").read_text()
+        time.sleep(0.2)
+
+
+@pytest.mark.parametrize("way", ["stdin closed", "SIGTERM", "parent killed"])
+def test_a_test_meter_ends_cleanly_however_it_is_stopped(tmp_path, way):
+    """A Python that aborts at exit leaves a crash report on the owner's Mac for every test meter. It must end
+    with status 0 or the signal it was sent, never SIGABRT, and leave no crash report."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+    before = crash_reports()
+    if way == "parent killed":
+        parent = subprocess.Popen([sys.executable, "-c",
+                                   "import sys, time; sys.path.insert(0, sys.argv[1]); import meter_swap; from pathlib import Path; "
+                                   "own = meter_swap.OwnMeter(Path(sys.argv[2]), *sys.argv[3:]); print(own.pid, flush=True); "
+                                   "time.sleep(600)", str(Path(__file__).parent), str(tmp_path), *OWN_PORTS],
+                                  stdout=subprocess.PIPE, text=True)
+        pid = int(parent.stdout.readline())
+        up(tmp_path)
+        parent.kill()
+        parent.wait()
+        deadline = time.monotonic() + 15
+        while meter_swap._alive(pid):
+            assert time.monotonic() < deadline, "the test meter outlived its parent"
+            time.sleep(0.2)
+    else:
+        own = meter_swap.OwnMeter(tmp_path, *OWN_PORTS)
+        try:
+            up(tmp_path)
+            if way == "stdin closed":
+                own.proc.stdin.close()
+            else:
+                own.proc.send_signal(signal.SIGTERM)
+            status = own.proc.wait(15)
+        finally:
+            own.stop()
+        assert status in (0, -signal.SIGTERM), (status, (tmp_path / "meter.err.log").read_text())
+        assert not (tmp_path / meter_swap.PID_FILE).exists()
+    log = (tmp_path / "meter.err.log").read_text()
+    assert "Fatal Python error" not in log and "_enter_buffered_busy" not in log, log
+    time.sleep(3)                                    # the system writes a crash report a moment after the crash
+    assert crash_reports() - before == set()

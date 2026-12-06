@@ -133,6 +133,7 @@ def test_what_the_meter_counts_stops_a_ticket_whose_stream_says_almost_nothing(t
     ((signal, ended_by, cost, _),) = worker_ends(project)
     # Five cents a call. The engine asks the meter every 30 seconds; the meter's own wall is at one dollar.
     assert signal is None and ended_by in ("budget", "denied") and 0.50 <= cost <= 1.05
+    print(f"cost {cost}, calls {model.calls()}, meter {client.total(run_key(project))}, ended by {ended_by}")
     assert 10 <= model.calls() <= 21 and client.total(run_key(project)) <= 1.05   # 0.50 is ten calls that got through
     assert leftovers(project) == set()
 
@@ -208,8 +209,10 @@ def test_a_server_side_tool_the_lane_does_not_allow_never_reaches_the_api(tmp_pa
     # Three workers tried; the meter refused each one's call for the tool.
     assert result == "stopped" and reason == "worker_crashed: refused at the gateway: server_tool_refused"
     assert faults(project) == [("worker_crashed", "fresh_worker")] * 2 + [("worker_crashed", "stop")]
-    # Each worker's plain call first went through to the dummy; no call asking for the tool did.
+    # Each worker's plain call first went through to the dummy; no call asking for the tool did, and the meter
+    # holds output back until a body has passed, so a refused one does not even open a connection to it.
     assert model.calls() == 3 and [each.get("tools") for each in model.asked] == [None] * 3
+    assert model.aborted == [], model.aborted
     assert leftovers(project) == set()
 
 
@@ -247,6 +250,7 @@ def test_a_model_reply_the_meter_cannot_count_stops_the_run_and_every_later_call
     assert model.calls() == 1
     assert "second=403 middleware_denied reply_not_countable" in trajectory(project)
     assert "first=200" not in trajectory(project)
+    print("what the stand-in was told of the withheld reply:", trajectory(project).split("first=")[1].split(" second=")[0])
     key = run_key(project)
     assert client.status()["runs"][key]["stopped"] == "reply_not_countable"
     with pytest.raises(control.CannotStart, match="the meter has stopped run T-001-1"):

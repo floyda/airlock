@@ -10,10 +10,16 @@ MODEL = "claude-haiku-5-5"
 INPUT_PRICE = 0.50          # dollars a million input tokens, as engine/src/airlock_engine/prices.json has it
 
 
+class _Cut(Exception):
+    """A request's connection ended before its body did."""
+
+
 class DummyModel:
     def __init__(self, port: int, usd_a_call: float = 0.05, searches_a_call: int = 0, host: str = "0.0.0.0") -> None:
         self.hits: list[tuple[float, str, str]] = []        # when, method, path
         self.asked: list[object] = []                       # each request's body, as JSON; None when it was not
+        # Requests whose headers came and whose body never did: the connection ended first. Never a call.
+        self.aborted: list[tuple[float, str, str]] = []
         self.usd_a_call = usd_a_call
         self.searches_a_call = searches_a_call              # web searches a reply to a call with web search made, a cent each
         self.uncountable = 0        # the next this many replies are sent whole, which the meter is not handed
@@ -23,10 +29,20 @@ class DummyModel:
             protocol_version = "HTTP/1.1"
 
             def _body(self) -> bytes:
+                """The request's body. Raises _Cut when the connection ended before all of it came."""
                 if "chunked" not in (self.headers.get("transfer-encoding") or "").lower():
-                    return self.rfile.read(int(self.headers.get("content-length") or 0))
+                    wanted = int(self.headers.get("content-length") or 0)
+                    data = self.rfile.read(wanted)
+                    if len(data) < wanted:
+                        raise _Cut()
+                    return data
                 data = b""      # the gateway may pass a body on in chunks
-                while size := int(self.rfile.readline().split(b";")[0], 16):
+                while True:
+                    line = self.rfile.readline()
+                    if not line.strip():
+                        raise _Cut()
+                    if not (size := int(line.split(b";")[0], 16)):
+                        break
                     data += self.rfile.read(size)
                     self.rfile.readline()
                 while self.rfile.readline() not in (b"\r\n", b"\n", b""):
@@ -35,7 +51,13 @@ class DummyModel:
 
             def _any(self) -> None:
                 try:
-                    asked = json.loads(self._body())
+                    raw = self._body()
+                except _Cut:
+                    owner.aborted.append((time.monotonic(), self.command, self.path))
+                    self.close_connection = True
+                    return
+                try:
+                    asked = json.loads(raw)
                 except ValueError:
                     asked = None
                 owner.hits.append((time.monotonic(), self.command, self.path))

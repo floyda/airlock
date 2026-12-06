@@ -63,6 +63,16 @@ def test_the_dummy_reads_a_request_body_sent_in_chunks():
         assert model.asked == [SEARCH] and model.calls() == 1
 
 
+@pytest.mark.parametrize("framing", [b"transfer-encoding: chunked", b"content-length: 40"])
+def test_a_request_whose_body_never_came_is_kept_apart_and_is_never_a_call(framing):
+    with loopback() as model:
+        with socket.create_connection(("127.0.0.1", model.port), timeout=10) as raw:
+            raw.sendall(b"POST /v1/messages HTTP/1.1\r\nhost: x\r\n" + framing + b"\r\n\r\n")
+            raw.shutdown(socket.SHUT_WR)                                   # and then nothing: the body never comes
+            assert raw.makefile("rb").read() == b""                        # nor is it answered
+        assert model.calls() == 0 and model.asked == [] and [hit[1:] for hit in model.aborted] == [("POST", "/v1/messages")]
+
+
 def test_the_dummy_can_send_a_reply_whole_as_the_gateway_cannot_hand_it_to_the_meter():
     with loopback() as model:
         model.uncountable = 1

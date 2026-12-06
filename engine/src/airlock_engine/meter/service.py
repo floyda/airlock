@@ -167,7 +167,8 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
     def _request(self, request_iterator) -> Iterator[pb.HttpRequestHookResult]:
         """Before a request leaves: is this sandbox still tracked and within its budgets, and, for a call to
         the model, does its body ask only for what a worker may have. The body is held until it has been
-        checked, so nothing reaches the API first."""
+        checked, and output is not started before then: the gateway opens the upstream request when it is, so
+        for a request refused on its body not even its headers reach the API."""
         held: list[bytes] = []
         size, search = 0, False
         for event in request_iterator:
@@ -193,7 +194,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     return
                 yield pb.HttpRequestHookResult(preflight_result=_duplex())
             elif kind == "begin":
-                yield pb.HttpRequestHookResult(output_start=pb.HttpOutputStart())
+                pass    # output starts only once the body has passed: the gateway opens the upstream request then
             elif kind == "input_chunk":
                 size += len(event.input_chunk.data)
                 if size <= rules.MAX_BODY:
@@ -204,6 +205,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 if reason is not None:
                     yield _deny(reason)
                     return
+                yield pb.HttpRequestHookResult(output_start=pb.HttpOutputStart())
                 for start in range(0, len(body), CHUNK):
                     yield pb.HttpRequestHookResult(output_chunk=pb.HttpOutputChunk(data=body[start:start + CHUNK]))
                 yield pb.HttpRequestHookResult(finish=pb.HttpFinish())

@@ -222,6 +222,7 @@ class Runner:
             raise _Restart()
         if response.action == "fail":
             record("fail")
-            raise _Failed(f"{fault.kind}: {fault.detail.split(':')[0]}")
+            # The reason names the limit, not the figures after it; a gateway's refusal carries only its code.
+            raise _Failed(f"{fault.kind}: {fault.detail if fault.ended_by == 'denied' else fault.detail.split(':')[0]}")
         record("stop")
         raise _Stop(f"{fault.kind}: {fault.detail}")

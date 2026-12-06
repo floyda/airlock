@@ -471,3 +471,44 @@ def test_status_says_which_runs_the_meter_has_stopped_and_why(meter, monkeypatch
 
 def test_status_names_the_folder_its_books_are_in_so_a_test_meter_is_told_from_the_installed_one(meter, tmp_path):
     assert client.status()["state"] == str(tmp_path)
+
+
+def interleaved(tmp_path, body: bytes, search: bool = False) -> list[str]:
+    """What the request hook takes and gives, in the order it does, driven in this thread."""
+    books = store.Store(tmp_path)
+    books.beat(SANDBOX, KEY)
+    config = json_format.ParseDict({"run_key": KEY, "hard_usd": 3.0, "web_search": search}, struct_pb2.Struct())
+    log: list[str] = []
+
+    def events():
+        for each in (pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+                         context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=config,
+                         permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
+                             target=pb.HttpRequestTarget(method="POST", path="/v1/messages", host="api.anthropic.com")))),
+                     pb.HttpRequestHookEvent(begin=pb.HttpBegin()),
+                     pb.HttpRequestHookEvent(input_chunk=pb.HttpInputChunk(data=body)),
+                     pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())):
+            log.append("in " + each.WhichOneof("event"))
+            yield each
+
+    for result in service.Hooks(books)._request(events()):
+        log.append("out " + result.WhichOneof("result"))
+    books.close()
+    return log
+
+
+def test_nothing_is_started_upstream_until_the_body_has_passed_its_check(tmp_path):
+    """The gateway opens the upstream request once it is told output has started: a request refused on its body
+    must not open one, so output starts only after the check."""
+    assert interleaved(tmp_path, ask(tools=[FETCH]), search=True) == [
+        "in preflight", "out preflight_result", "in begin", "in input_chunk", "in input_end", "out deny"]
+    assert interleaved(tmp_path, ask()) == [
+        "in preflight", "out preflight_result", "in begin", "in input_chunk", "in input_end",
+        "out output_start", "out output_chunk", "out finish"]
+
+
+def test_a_body_at_the_size_limit_still_goes_on_whole_once_output_starts_after_the_check(meter):
+    client.beat(SANDBOX, KEY)
+    big = ask("y" * (rules.MAX_BODY - 200))
+    assert len(big) <= rules.MAX_BODY
+    assert meter.request(body=big) == ("pass", big)

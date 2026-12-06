@@ -27,14 +27,7 @@ PID_FILE = "test-meter.pid"     # in a test meter's own folder
 PORTS = (50651, 50652)          # the gateway's side and the control port, as registered
 UNDO = 'docs/meter.md, "Installing it, and undoing it by hand"'
 GATEWAY_LOG = "/opt/homebrew/var/log/openshell/openshell-gateway.err.log"
-# What a test meter runs. It ends itself when its stdin closes, which is when pytest has gone, however it went.
-WATCHED = ("import os, sys, threading\n"
-           "def watch():\n"
-           "    sys.stdin.buffer.read()\n"
-           "    os._exit(0)\n"
-           "threading.Thread(target=watch, daemon=True).start()\n"
-           "from airlock_engine import cli\n"
-           "raise SystemExit(cli.main(['meter', 'serve', '--state', sys.argv[2], '--test-clock', *sys.argv[3:]]))\n")
+OWN_METER = Path(__file__).parent / "scripted" / "own_meter.py"   # what a test meter runs
 
 
 class SwapError(Exception):
@@ -141,7 +134,7 @@ class OwnMeter:
     def __init__(self, state: Path, *more: str) -> None:
         self.state = state
         self._log = open(state / "meter.err.log", "wb")
-        self.proc = subprocess.Popen([sys.executable, "-c", WATCHED, MARK, str(state), *more], stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen([sys.executable, str(OWN_METER), MARK, str(state), *more], stdin=subprocess.PIPE,
                                      stdout=subprocess.DEVNULL, stderr=self._log, start_new_session=True)
         self.pid = self.proc.pid
         (state / PID_FILE).write_text(str(self.pid))

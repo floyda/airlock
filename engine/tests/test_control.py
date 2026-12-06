@@ -673,6 +673,19 @@ def test_a_run_the_daily_limit_stops_is_stopped_not_failed_and_resumes_once_ther
     assert len(box.opened) == 2 and keys == {meter_key(project, run_id) + ":" + run_id}   # one run, one key
 
 
+def test_a_run_the_meters_spend_cap_refuses_fails_with_the_meters_code_in_its_reason(project, box):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    said = "API Error: 403 " + json.dumps({"error": "middleware_denied", "reason_code": "spend_cap_exceeded"})
+    refused = lambda repo, command: (  # noqa: E731
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 403, "result": said}).encode() + b"\n"],
+        Ran(1, b"", b""))
+    box.rounds.append(refused)
+    run_id, result, reason = control.start(project / "lanes.yaml", "toy", services=with_meter(box, FakeMeter()))
+    assert (result, reason) == ("failed", "over_budget: refused at the gateway: spend_cap_exceeded")
+    assert stage_ends(project, run_id)[0][:2] == (None, "denied")
+
+
 @pytest.mark.parametrize("code", ["reply_not_countable", "meter_fault"])
 def test_a_run_the_meter_cannot_count_is_stopped_with_the_reason_and_no_fresh_worker_is_tried(project, box, code):
     from engine_helpers import FakeMeter
