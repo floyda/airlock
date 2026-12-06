@@ -45,7 +45,8 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--control", default="127.0.0.1:50652", help="where the engine reaches it")
     serve.add_argument("--test-clock", action="store_true", help="let a test move the meter's clock")
     serve.add_argument("--kick-gateway", action="store_true", help="start the gateway's own service once the meter is up")
-    meter.add_parser("status", help="today's total, the daily limit, and each run's total and hard cap")
+    meter.add_parser("status", help="today's total, the daily limit, and each run's spend today and on all days, "
+                                    "and its hard cap")
     meter.add_parser("limit", help="set the daily limit, at once").add_argument(
         "--daily", required=True, help="dollars a day across everything the meter sees; 0 refuses every call; "
                                        "`none` takes the limit off")
@@ -224,10 +225,12 @@ def _meter(args: argparse.Namespace) -> int:
     daily = said.get("daily_usd")
     limit = "unreadable; every call is refused" if said.get("config_error") else "none" if daily is None else f"${daily:.2f}"
     _say(f"{said.get('day')}  today: ${said.get('today_usd') or 0:.2f}  daily limit: {limit}")
+    # Each run: what it spent today, and on all days, which its hard cap counts.
     for key, each in (said.get("runs") or {}).items():
         cap = each.get("hard_usd")
         stopped = each.get("stopped")
-        _say(f"  {watch.one_line(key, 60)}  ${each.get('usd') or 0:.2f}" + (f"  hard cap ${cap:.2f}" if cap else "")
+        _say(f"  {watch.one_line(key, 60)}  today ${each.get('usd') or 0:.2f}  all days ${each.get('total_usd') or 0:.2f}"
+             + (f"  hard cap ${cap:.2f}" if cap else "")
              + (f"  stopped: {watch.one_line(str(stopped), 40)}" if stopped else ""))
     if stale:
         _say(stale)

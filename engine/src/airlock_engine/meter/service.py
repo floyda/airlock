@@ -418,11 +418,12 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
                 except ConfigError:
                     daily, config_error = None, True
                 stops = {key: hooks.stopped(key) for key in hooks.held()}   # first: it books what it can
-                totals = store.today()
-                for key in set(stops) - set(totals):         # a stopped run may have nothing booked today
-                    totals[key] = store.run_total(key)
-                runs = {key: {"usd": usd, "hard_usd": hooks.caps.get(key), "stopped": stops.get(key)}
-                        for key, usd in totals.items()}
+                today, caps = store.today(), hooks.caps.copy()
+                # Each run with spend today, a cap it was seen with, or a stop: today's dollars, and the run's
+                # whole total, on every day, which is what its hard cap counts.
+                runs = {key: {"usd": today.get(key, 0.0), "total_usd": store.run_total(key), "hard_usd": caps.get(key),
+                              "stopped": stops.get(key)}
+                        for key in sorted(set(today) | set(stops) | set(caps))}
                 # The folder tells a test's own meter from the installed one, which keeps its books in the real one.
                 return {"day": store.day(), "state": str(store.folder), "today_usd": store.day_total(), "daily_usd": daily,
                         "config_error": config_error, "runs": runs}
