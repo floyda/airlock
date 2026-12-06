@@ -757,6 +757,35 @@ def test_a_worker_ended_for_want_of_a_heartbeat_is_replaced_and_the_run_goes_on(
     assert len(box.opened) == 2
 
 
+def test_a_laptop_that_sleeps_three_times_mid_stage_still_finishes_without_using_the_fresh_worker_restarts(project,
+                                                                                                         box):
+    box.stale = True                                            # each wake finds the worker ended for want of a beat
+
+    def awake_and_crashes(repo, command):
+        box.stale = False
+        return crashes()(repo, command)
+
+    box.rounds += [cut_short(Ran(137, b"", b""))] * 3 + [awake_and_crashes, crashes(), commits("thing.py")]
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == ("passed", "")
+    said = [(e.body["kind"], e.body["response"], e.body.get("allowance")) for e in events(project) if e.kind == "fault"]
+    assert said == [("worker_lost", "fresh_worker", "heartbeat")] * 3 + [("worker_crashed", "fresh_worker", None)] * 2
+
+
+def test_a_laptop_that_sleeps_six_times_stops_the_run_and_it_resumes(project, box):
+    from airlock_engine.faults import SLEEPS
+    assert SLEEPS == 5
+    box.stale = True
+    box.rounds += [cut_short(Ran(137, b"", b""))] * 6
+    run_id, result, reason = control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert (result, reason.split(":")[0]) == ("stopped", "worker_lost")
+    said = [(e.body["response"], e.body.get("allowance")) for e in events(project) if e.kind == "fault"]
+    assert said == [("fresh_worker", "heartbeat")] * 5 + [("stop", "heartbeat")]
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.resume(project / "lanes.yaml", run_id, services=services(box)) == ("passed", "")
+
+
 def meter_key(project, run_id="T-001-1"):
     (key,) = {event.body["meter_key"] for event in events(project, run_id)
               if event.kind == "run_started" and "meter_key" in event.body}

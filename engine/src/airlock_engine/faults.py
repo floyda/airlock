@@ -20,6 +20,11 @@ class Response:
     limit: int = 0   # how many times, for retry and fresh_worker
 
 
+# A worker ended for want of a heartbeat (ended_by: heartbeat) is most often a laptop that slept, not a worker
+# gone wrong: it has fresh workers of its own, this many a ticket, and does not draw on the two below. After them
+# the run stops for a person, and can be resumed; it never fails the ticket.
+SLEEPS = 5
+
 RESPONSES: dict[str, Response] = {
     # The two share one count: at most two fresh-worker restarts in a run.
     "worker_lost": Response("fresh_worker", 2),      # the worker sandbox was lost, or was ended from inside

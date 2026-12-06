@@ -288,7 +288,7 @@ The ticket's body and the spec folder; each gate criterion's id with `met` or `n
 | `swept` | `deleted` (names): airlock sandboxes on this machine that no live process owned, deleted as the run started; `list_failed` (an exception type name) when they could not be listed. Written only when there is something to say |
 | `model_call` | `stage`, `iteration`, `session`, `message`, `model`, `input`, `cache_read`, `cache_write`, `cache_write_1h` (tokens) |
 | `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd`; for a worker stage also `searches` (the web searches its worker made: those its stream reports, and one for each call of Claude Code's WebSearch tool), and, when it did not end normally, `ended_by` (`time`, `budget`, `health`, `heartbeat`, `denied`, `meter`, `crash`, `error` or `killed`; `meter`: the meter stopped answering; `killed`: the engine died without running its handlers, and the next `resume` wrote this end before anything else, with `cost_usd` and `searches` counted from the stage's trajectory as the watchdog counted them, on a `cap: meter` lane the larger of that and the meter's total for the run beyond the ledger's sum, and a `note` when the trajectory could not be read). A worker stage that ended with no signal has `signal: null` and an empty `output`: it records what was spent and is not a finished stage, so a resume runs it again |
-| `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`) |
+| `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`); `allowance: heartbeat` for a worker ended for want of a heartbeat, whose fresh workers are counted apart |
 | `iteration_restarted` | `iteration`, `reason` (the fault kind); written straight after a `fresh_worker` fault |
 | `repo_refused` | `reason`: the worker's repo was refused as unsafe, or its commit changes CI workflows (and the lane does not allow that); either counts as no commit |
 | `session_close_failed` | `error` (an exception type name): the worker sandbox did not close cleanly |
@@ -339,7 +339,7 @@ A refusal by the gateway's middleware reaches the engine in Claude Code's closin
 
 The stage ends with `ended_by: denied`, and the fault's detail names the code; for `meter_fault` it also says what to do. Only a `cap: meter` lane reads a 403 this way: on an `engine` lane every 403 is `login_rejected`.
 
-`fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
+`fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). A worker ended for want of a heartbeat (`ended_by: heartbeat`, most often a laptop that slept) does not draw on those two: it has fresh workers of its own, five a ticket (`faults.SLEEPS`), counted across resumes, and the sixth stops the run for a person; it is resumable and never fails the ticket. Its `fault` events carry `allowance: heartbeat`. It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
 
 ### The watchdog
 

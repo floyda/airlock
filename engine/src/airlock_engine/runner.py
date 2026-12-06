@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable, Mapping
 
 from .context import Context
-from .faults import RESPONSES, Fault, Response
+from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
 from .specs import SPECS
 from .stages import STAGES, Stage
@@ -70,11 +70,12 @@ class Runner:
     def __init__(self, ctx: Context, graph: tuple[Node, ...], *, stages: Mapping[str, Stage] = STAGES,
                  specs: Mapping[str, StageSpec] = SPECS,
                  recorded: Mapping[tuple[str, int], tuple[str, dict]] | None = None, spent: float = 0.0,
-                 fresh_restarts: int = 0, clock: Callable[[], float] = time.monotonic) -> None:
+                 fresh_restarts: int = 0, sleeps: int = 0, clock: Callable[[], float] = time.monotonic) -> None:
         self.ctx, self.graph, self.stages, self.specs, self.clock = ctx, graph, stages, specs, clock
         self.recorded = dict(recorded or {})   # stages that finished before a resume: (stage, iteration) -> result
         self.spent = spent                     # dollars, over the whole run
         self.fresh_restarts = fresh_restarts
+        self.sleeps = sleeps                   # fresh workers after a heartbeat ended one: faults.SLEEPS a ticket
         self.endings: dict[str, str] = {}      # loop name -> converged or exhausted
 
     def run(self) -> tuple[str, str]:
@@ -204,15 +205,25 @@ class Runner:
         """Record the fault and make its one fixed response. Returns only when the stage is to be tried again."""
         response = RESPONSES.get(fault.kind, Response("stop"))
 
+        slept = fault.ended_by == "heartbeat"
+
         def record(said: str) -> None:
             self.ctx.event("fault", {"stage": node.stage, "iteration": iteration, "kind": fault.kind,
-                                     "detail": fault.detail, "response": said})
+                                     "detail": fault.detail, "response": said,
+                                     **({"allowance": "heartbeat"} if slept else {})})
 
         if response.action == "retry" and retries < response.limit:
             record("retry")
             return
-        if response.action == "fresh_worker" and iteration > 0 and self.fresh_restarts < response.limit:
-            self.fresh_restarts += 1
+        if slept and response.action == "fresh_worker" and iteration > 0:
+            if self.sleeps >= SLEEPS:
+                record("stop")
+                raise _Stop(f"{fault.kind}: {fault.detail}; that is {SLEEPS} times this ticket, so it waits "
+                            "for a person (is the machine going to sleep?); resume it to go on")
+            self.sleeps += 1
+        if response.action == "fresh_worker" and iteration > 0 and (slept or self.fresh_restarts < response.limit):
+            if not slept:
+                self.fresh_restarts += 1
             record("fresh_worker")
             # Resume drops this iteration's stage_finished events from before this mark.
             self.ctx.event("iteration_restarted", {"iteration": iteration, "reason": fault.kind})
