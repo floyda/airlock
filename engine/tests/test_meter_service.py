@@ -140,6 +140,7 @@ def test_a_large_body_goes_on_upstream_byte_for_byte_only_after_it_was_checked(m
     (ask(tools=[SEARCH], mcp_servers=[SERVER]), DUPLEX, True, "mcp_server_refused"),
     (ask(mcp_servers=[SERVER]), DUPLEX, None, "mcp_server_refused"),
     (ask(model="mystery"), DUPLEX, None, "model_unpriced"),
+    (ask(speed="fast"), DUPLEX, None, "body_field_refused"),
     (b"\x1f\x8b not json", DUPLEX, None, "body_unreadable"),
     (None, [], None, "body_not_inspectable"),
 ])
@@ -272,10 +273,10 @@ def test_the_limit_command_writes_the_meters_config_and_status_says_when_there_i
 def test_a_daily_limit_that_is_not_a_finite_number_is_refused_and_nothing_is_written(tmp_path, monkeypatch, capsys):
     from airlock_engine import cli
     monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path))
-    for given in ("inf", "nan", "1e999", "0", "forty"):
+    for given in ("inf", "nan", "1e999", "-0.01", "forty"):
         assert cli.main(["meter", "limit", "--daily", given]) == 2
     assert not (tmp_path / "meter.json").exists()
-    assert "above 0" in capsys.readouterr().err
+    assert "0 or more" in capsys.readouterr().err
 
 def test_status_prints_todays_total_and_both_kinds_of_limit(meter, tmp_path, capsys):
     from airlock_engine import cli
@@ -789,3 +790,47 @@ def test_an_error_reply_is_passed_on_unread_on_every_path_and_stops_nothing(mete
         assert meter.response(body, path=path, content_type=content_type, status=status) == ("pass", b"")
         assert meter.response(body, path=path, content_type=content_type, status=status, modes=[]) == ("pass", b"")
     assert meter.request(body=ask()) == ("pass", ask()) and client.total(KEY) == 0.0
+
+
+def test_a_meter_told_to_stop_books_every_reply_in_flight_before_it_goes(tmp_path):
+    """Review Minor 2: launchctl bootout, kickstart -k and logout send SIGTERM; what had passed is booked."""
+    import os
+    import signal
+    meter = subprocess.Popen([sys.executable, "-m", "airlock_engine.cli", "meter", "serve", "--state", str(tmp_path),
+                              "--grpc", "127.0.0.1:0", "--control", "127.0.0.1:0"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True)
+    try:
+        line = meter.stdout.readline()
+        grpc_port, control_port = (int(each) for each in
+                                   (line.split("gateway side on port ")[1].split(",")[0], line.rsplit(" ", 1)[1]))
+        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{control_port}/beat", method="POST",
+                               data=json.dumps({"sandbox": SANDBOX, "run_key": KEY}).encode()), timeout=5).read()
+        gateway = Gateway(grpc_port)
+        let_go = threading.Event()
+
+        def events():
+            yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+                context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=Gateway._config(3.0),
+                permitted_body_modes=DUPLEX,
+                response=pb.HttpResponsePreflightHead(status_code=200, target=pb.HttpRequestTarget(method="POST", path="/v1/messages"),
+                                                      headers=[pb.HttpHeader(name="Content-Type", value="text/event-stream")])))
+            yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
+            yield pb.HttpResponseHookEvent(input_chunk=pb.HttpInputChunk(data=STREAM))
+            let_go.wait(30)                              # the rest of the reply has not come when the meter is told to go
+
+        call = gateway.hooks.EvaluateHttpResponseHook(events())
+        for result in call:
+            if result.WhichOneof("result") == "output_chunk":
+                break
+        meter.send_signal(signal.SIGTERM)
+        assert meter.wait(timeout=20) == 0
+        let_go.set()
+    finally:
+        if meter.poll() is None:
+            meter.kill()
+            meter.wait()
+    books = store.Store(tmp_path)
+    try:
+        assert books.run_total(KEY) >= EXPECTED      # what was read, and more for the time it ran
+    finally:
+        books.close()

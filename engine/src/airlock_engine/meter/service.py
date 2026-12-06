@@ -7,6 +7,7 @@ says only which sandbox and run, and what was booked or could not be."""
 from __future__ import annotations
 
 import json
+import signal
 import sys
 import threading
 import time
@@ -34,6 +35,7 @@ HTTP_HOOKS = "openshell.supervisor-middleware.http-hooks"
 PAYLOAD = 4 * 1024 * 1024               # the largest piece of a body the protocol hands over
 CHUNK = 64 * 1024
 MESSAGES = rules.MESSAGES
+STOP_GRACE_S = 5        # told to stop, the meter lets replies in flight run this long, then cuts and books them
 IN_FLIGHT = 16          # the most calls to the model one run may have in flight; the next is refused calls_in_flight
 AWAIT_S = 15 * 60       # a call let through whose reply has not begun by then is taken to have failed upstream
 HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook never gave back is not held for ever
@@ -450,7 +452,7 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
 class Running:
     grpc_port: int
     control_port: int
-    stop: Callable[[], None]
+    stop: Callable[..., None]
     hooks: Hooks
 
 
@@ -459,7 +461,8 @@ def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
     hooks = Hooks(store, ticks=ticks)
     # A full-size piece of a body and its envelope must fit in one message.
     room = [("grpc.max_receive_message_length", PAYLOAD + (1 << 20)), ("grpc.max_send_message_length", PAYLOAD + (1 << 20))]
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=64), options=room)
+    workers = futures.ThreadPoolExecutor(max_workers=64)
+    server = grpc.server(workers, options=room)
     rpc.add_SupervisorMiddlewareServicer_to_server(hooks, server)
     rpc.add_HttpHooksServicer_to_server(hooks, server)
     grpc_port = server.add_insecure_port(grpc_address)
@@ -468,21 +471,29 @@ def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
     server.start()
     threading.Thread(target=control.serve_forever, daemon=True).start()
 
-    def stop() -> None:
+    def stop(grace: float = 0) -> None:
+        """New exchanges are refused at once; those in flight have `grace` seconds, then are cancelled, and each
+        hook books what it read on its way out before this returns."""
         control.shutdown()
         control.server_close()
-        server.stop(0).wait()
+        server.stop(grace).wait()
+        workers.shutdown(wait=True)
 
     return Running(grpc_port, control.server_address[1], stop, hooks)
 
 
 def serve(store: Store, *, grpc_address: str = GRPC, control_address: str = CONTROL, test_clock: bool = False) -> None:
-    """Start the meter and stay up until the process is ended."""
+    """Start the meter and stay up until the process is ended. SIGTERM (launchctl bootout, kickstart -k, logging
+    out) stops it in order, so that every reply in flight is booked before it goes."""
+    told = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: told.set())
     running = start(store, grpc_address=grpc_address, control_address=control_address, test_clock=test_clock)
     print(f"airlock meter: gateway side on port {running.grpc_port}, control on port {running.control_port}", flush=True)
     if test_clock:
         _log("started with --test-clock: anything on this machine can move its day, and so its daily limit")
     try:
-        threading.Event().wait()
+        while not told.wait(1):
+            pass
+        _log("told to stop; replies in flight are booked first")
     finally:
-        running.stop()
+        running.stop(STOP_GRACE_S)

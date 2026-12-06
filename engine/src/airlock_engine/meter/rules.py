@@ -8,6 +8,7 @@ from .. import prices
 from .store import Store
 
 STALE_AFTER_S = 120                      # a sandbox whose engine has not been heard from for this long is refused
+FUTURE_S = 5                             # a beat this far ahead is a small step back of the clock, and fresh
 ALLOWED_TOOL_TYPES = (None, "custom")    # a tool the caller runs itself; anything else runs on the API's side
 SEARCH_TYPE = "web_search_"              # web search, the one server-side tool, for a lane that has it on
 MAX_BODY = 32 * 1024 * 1024              # the most of a request body that is held to be checked
@@ -69,7 +70,7 @@ def decide(store: Store, config: object, sandbox: str) -> str | None:
         # The engine names a sandbox, and its run, before it creates it. One nobody named is nobody's.
         if known is None or known[0] != config["run_key"]:
             return "unknown_sandbox"
-        if not 0 <= known[1] <= STALE_AFTER_S:   # a beat from the future is no fresher than an old one
+        if not -FUTURE_S <= known[1] <= STALE_AFTER_S:   # one from further in the future is no fresher than an old one
             return "heartbeat_stale"
         daily = store.daily_usd()
         if daily is not None and store.day_total() >= daily:

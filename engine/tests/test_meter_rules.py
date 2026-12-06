@@ -30,6 +30,15 @@ def test_a_beat_from_the_future_is_not_fresh(books):
     assert rules.decide(books, OK, SANDBOX) == "heartbeat_stale"
 
 
+def test_a_beat_a_few_seconds_in_the_future_is_fresh(books):
+    """Review Minor 3: a small step back of the clock just after a beat must not cost the run its worker."""
+    assert rules.FUTURE_S == 5
+    books.tick(-5)
+    assert rules.decide(books, OK, SANDBOX) is None
+    books.tick(-0.01)
+    assert rules.decide(books, OK, SANDBOX) == "heartbeat_stale"
+
+
 def test_each_refusal_has_its_own_reason_code(books):
     assert rules.decide(books, OK, "airlock-worker-zz99") == "unknown_sandbox"
     assert rules.decide(books, OK | {"run_key": "someone:elses"}, SANDBOX) == "unknown_sandbox"

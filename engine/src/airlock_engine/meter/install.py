@@ -9,6 +9,7 @@ import math
 import os
 import plistlib
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -22,6 +23,8 @@ from .store import Store, state_dir
 GATEWAY_RETRIES = True   # Task 1: launchd starts the gateway again by itself until the meter answers
 UID = os.getuid()
 LABEL = "dev.airlock.meter"
+PORTS = (50651, 50652)   # where the meter listens: the gateway's side, and the control port
+PROBE_S = 20             # the longest the installed interpreter is given to load the meter, when asked if it can
 BEGIN, END = "# airlock-meter begin", "# airlock-meter end"
 BLOCK = f"""{BEGIN}
 [[openshell.supervisor.middleware]]
@@ -57,6 +60,31 @@ def _gateway_up() -> bool:
     return _run(["openshell", "status"]) == 0
 
 
+def _ports_free() -> bool:
+    """Whether nothing listens on the meter's ports any more."""
+    for port in PORTS:
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return False
+    return True
+
+
+def _cannot_load(program: str) -> str | None:
+    """Why an interpreter cannot run the meter, or None: it is asked to load gRPC and the meter, in bounded time."""
+    try:
+        done = subprocess.run([program, "-I", "-B", "-c", "import grpc, airlock_engine.meter.service"],
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=PROBE_S, text=True)
+    except subprocess.TimeoutExpired:
+        return f"did not load the meter within {PROBE_S} s"
+    except OSError as exc:
+        return f"cannot be run ({exc.strerror or type(exc).__name__})"
+    if done.returncode == 0:
+        return None
+    said = [line for line in done.stderr.splitlines() if line.strip()]
+    return f"cannot load the meter ({said[-1].strip() if said else f'exit status {done.returncode}'})"
+
+
 def _checkout() -> Path | None:
     """The git checkout this code runs from: the one the login service will depend on."""
     for each in Path(__file__).resolve().parents:
@@ -76,6 +104,7 @@ class Machine:
     gateway_up: Callable[[], bool] = _gateway_up
     wait_s: float = 60.0
     checkout: Path | None = field(default_factory=_checkout)
+    ports_free: Callable[[], bool] = _ports_free
 
     @property
     def job(self) -> Path:
@@ -108,17 +137,27 @@ def _job(machine: Machine) -> bytes:
         "StandardOutPath": str(logs / "meter.out.log"), "StandardErrorPath": str(logs / "meter.err.log")})
 
 
-def stale_program(machine: Machine) -> str | None:
-    """A line saying so when the installed service points at a program that is no longer there."""
+def _program_problem(machine: Machine) -> str | None:
+    """What is wrong with the program the installed service runs, or None: not there any more, or there and
+    unable to load the meter (a checkout switched to a commit without it, an environment without grpcio)."""
     try:
         program = plistlib.loads(machine.job.read_bytes())["ProgramArguments"][0]
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         return None
-    if Path(program).exists():
+    if not Path(program).exists():
+        return f"runs {program}, which is not there any more"
+    if why := _cannot_load(str(program)):
+        return f"runs {program}, which {why}"
+    return None
+
+
+def stale_program(machine: Machine) -> str | None:
+    """A line saying so when the installed service cannot run the meter."""
+    if (problem := _program_problem(machine)) is None:
         return None
-    return (f"the installed login service runs {program}, which is not there any more, so the meter cannot start "
-            f"and neither will the gateway. Run `airlock meter uninstall` (or undo it by hand: docs/meter.md), "
-            f"then install again from the checkout you keep")
+    return (f"the installed login service {problem}, so the meter cannot start and neither will the gateway. "
+            f"Run `airlock meter uninstall` (or undo it by hand: docs/meter.md), then install again from the "
+            f"checkout you keep")
 
 
 def parse_daily(value: float | str | None) -> float | str | None:
@@ -202,6 +241,16 @@ def stop_service(machine: Machine) -> None:
     machine.run(["launchctl", "bootout", f"gui/{UID}/{LABEL}"])
 
 
+def _stop_and_wait(machine: Machine) -> None:
+    """Stop the service and see it gone: a bootout can return while the job is still going down, and a
+    bootstrap in that moment fails. Gone is launchctl not knowing it, and nothing on the meter's ports."""
+    stop_service(machine)
+    gone = lambda: machine.run(["launchctl", "print", f"gui/{UID}/{LABEL}"]) != 0 and machine.ports_free()
+    if not _wait(gone, machine.wait_s):
+        raise InstallError(f"the meter's login service did not stop within {machine.wait_s:.0f} s "
+                           f"(see `launchctl print gui/{UID}/{LABEL}`)")
+
+
 def _restart_gateway(machine: Machine, state: str) -> None:
     """Restart it and see it answer. Raises if it did not, saying what state it was left in."""
     if machine.run(["brew", "services", "restart", "openshell"]) != 0:
@@ -245,6 +294,8 @@ def plan(machine: Machine, daily: float | str | None, from_worktree: bool = Fals
         blank = 1
     added = len(BLOCK.splitlines()) + blank          # the block, and the blank line install puts before it
     lines = [
+        *([f"now: the installed login service {problem}; this install replaces it"]
+          if (problem := _program_problem(machine)) else []),
         f"write {machine.job}: a login service that runs `{' '.join(machine.program)}` and restarts it if it dies",
         f"  that program belongs to the checkout {machine.checkout or 'of unknown place'}; the service needs it to stay where it is",
         *(["  WARNING: that checkout is a linked git worktree. If it is removed the service stops working, and the "
@@ -327,13 +378,13 @@ def install(machine: Machine, *, daily: float | str | None, from_worktree: bool 
 
         def put_service_back() -> None:
             _restore(machine.job, old_job)
-            stop_service(machine)
+            _stop_and_wait(machine)
             if old_job is not None and machine.run(["launchctl", "bootstrap", f"gui/{UID}", str(machine.job)]) != 0:
                 raise InstallError("launchctl would not start it")
         undo.add("the login service", f"launchctl bootout gui/{UID}/{LABEL}; rm {machine.job}"
                  + (" (and put the old file back)" if old_job is not None else ""), put_service_back)
         _replace(machine.job, new_job)
-        stop_service(machine)             # an older copy of the job, if there is one
+        _stop_and_wait(machine)           # an older copy of the job, if there is one
         if machine.run(["launchctl", "bootstrap", f"gui/{UID}", str(machine.job)]) != 0:
             raise InstallError("launchctl would not start the login service")
         if not _wait(machine.meter_up, machine.wait_s) or machine.run(["launchctl", "print", f"gui/{UID}/{LABEL}"]) != 0:
