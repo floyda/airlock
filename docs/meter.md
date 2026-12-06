@@ -4,11 +4,11 @@ Optional. Without it, airlock still enforces each ticket's budget from its own c
 
 ## What it does
 
-- Counts the tokens and web searches of every reply from the model API, by sandbox, and adds up dollars by run and by day; a search is a cent. The figures are kept in `~/.local/state/airlock/meter.db` and survive a restart. A reply whose counts cannot be read is not delivered (`reply_not_countable`).
+- Counts the tokens and web searches of every reply from the model API, by sandbox, and adds up dollars by run and by day; a search is a cent. The figures are kept in `~/.local/state/airlock/meter.db` and survive a restart. A reply whose counts cannot be read is cut off where that shows (`reply_not_countable`): a streamed reply has partly reached the worker by then, and the rest is withheld. What could be read is booked, and the run is stopped: the API has billed that reply, so what the run has spent is no longer known, and every later call of the run is refused `reply_not_countable` for as long as the meter runs. An error reply from the API (a 429 or a 529, say) is not billed and stops nothing.
 - Refuses a sandbox's calls once its ticket reaches the lane's `hard_usd` (reason `spend_cap_exceeded`), and every sandbox's calls once the day's total reaches the daily limit (`daily_cap_exceeded`).
 - Refuses a sandbox the engine has not named, or has not been heard from about for two minutes (`unknown_sandbox`, `heartbeat_stale`). A worker whose engine has died cannot go on spending.
 - Refuses a call to the model that declares a remote MCP server, or a server-side tool other than web search, or names a model with no price (`mcp_server_refused`, `server_tool_refused`, `model_unpriced`). Web search is allowed only for a lane that has it on (`web_search`, on by default), which the lane's worker policy tells the meter; web fetch, code execution and MCP toolsets never are.
-- Fails closed. If the meter is down, the gateway blocks every model call from a metered sandbox, and nothing is spent. If a reply's cost cannot be written to its books, that run's calls are refused (`meter_fault`) until it has been.
+- Fails closed. If the meter is down, the gateway blocks every model call from a metered sandbox, and nothing is spent. If a reply's cost cannot be written to its books, that run's calls are refused (`meter_fault`) until it has been. Both stops, this one and `reply_not_countable`'s, are held in the meter's memory: restarting the meter lifts them.
 
 It never sees a credential: the gateway adds those after the meter has been asked. It listens on this machine's loopback address only, with no authentication: anything running as you on this machine can talk to it.
 
@@ -19,7 +19,7 @@ It never sees a credential: the gateway adds those after the meter has been aske
 | `hard_usd` | a lane's `budgets` (default: one and a half times `ticket_usd`) | one ticket, across all its rounds and sandboxes |
 | daily | `airlock meter limit --daily N` | everything the meter sees in a calendar day, across all lanes and credentials |
 
-The engine stops a ticket in an orderly way at `ticket_usd`; the meter is the wall behind it. The day turns at local midnight. A run the daily limit stops is stopped, not failed: `airlock resume RUN` carries it on the next day, or at once after `airlock meter limit --daily` raises the limit. `airlock meter status` prints today's total, the daily limit, and each run's total and hard cap.
+The engine stops a ticket in an orderly way at `ticket_usd`; the meter is the wall behind it. Neither meter limit is exact: a limit is checked when a call arrives and its cost booked when the reply ends, so a run can pass `hard_usd`, and a day the daily limit, by at most the cost of the calls already in flight when it is reached. A worker that runs several calls at once (subagents, say) can have several in flight, each up to its `max_tokens` of output. The day turns at local midnight. A run the daily limit stops is stopped, not failed: `airlock resume RUN` carries it on the next day, or at once after `airlock meter limit --daily` raises the limit. `airlock meter status` prints today's total, the daily limit, and each run's total and hard cap.
 
 ## Commands
 

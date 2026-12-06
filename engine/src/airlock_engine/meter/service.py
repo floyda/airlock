@@ -63,6 +63,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         self._store = store
         self.caps: dict[str, float] = {}    # run key -> the hard cap its policy last carried; for `status` only
         self._owed: dict[str, list[tuple[str, float]]] = {}   # run key -> spend delivered and not yet booked
+        self._unknown: set[str] = set()     # runs a billed reply of which could not be counted; in memory only
         self._lock = threading.Lock()
 
     def _book(self, run_key: str, sandbox: str, usage: rules.Usage) -> bool:
@@ -72,7 +73,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             usd = usage.usd()
         except Exception:
             usd = float("inf")              # a cost that cannot be worked out is one too big to pay
-        if usage.cut:
+        if usage.cut and usage.countable:   # one that cannot be counted is logged as that instead
             _log(f"{sandbox} (run {run_key}): a reply cut off before its end, priced at ${usd:.4f}")
         if usd <= 0:
             return True
@@ -82,6 +83,8 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
 
     def _settle(self, run_key: str) -> bool:
         """Write what a run owes. True when it owes nothing now."""
+        if run_key not in self._owed:       # the common case, without waiting on a booking that is failing
+            return True
         with self._lock:
             owed = self._owed.pop(run_key, [])
             while owed:
@@ -95,6 +98,15 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     return False
                 owed.pop(0)
         return True
+
+    def _uncounted(self, run_key: str, sandbox: str, status: int) -> None:
+        """A reply the API has billed could not be counted, so what the run has spent is no longer known: it is
+        stopped for as long as the meter runs. Error replies are not billed and stop nothing."""
+        if not 200 <= status < 300 or run_key in self._unknown:
+            return
+        self._unknown.add(run_key)
+        _log(f"{sandbox} (run {run_key}): a reply with status {status} could not be counted; "
+             "reply_not_countable for the run from now on")
 
     def Describe(self, request, context):
         both = ((pb.SUPERVISOR_MIDDLEWARE_OPERATION_HTTP_REQUEST, pb.SUPERVISOR_MIDDLEWARE_PHASE_PRE_CREDENTIALS),
@@ -125,7 +137,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 config = json_format.MessageToDict(asked.config)
                 search = rules.searching(config)     # the lane's setting, from a policy the sandbox cannot change
                 owing = rules.config_problem(config) is None and not self._settle(config["run_key"])
-                reason = "meter_fault" if owing else rules.decide(self._store, config, asked.context.sandbox)
+                reason = ("meter_fault" if owing else "reply_not_countable" if config.get("run_key") in self._unknown
+                          # The display name, not sandbox_id: the engine names a sandbox before it exists.
+                          else rules.decide(self._store, config, asked.context.sandbox))
                 if rules.config_problem(config) is None:
                     self.caps[config["run_key"]] = float(config["hard_usd"])
                 to_model = asked.request.target.method == "POST" and asked.request.target.path == MESSAGES
@@ -160,9 +174,11 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
     def EvaluateHttpResponseHook(self, request_iterator, context) -> Iterator[pb.HttpResponseHookResult]:
         """As a reply passes: read its token counts and web searches and add what they cost to the sandbox's run.
         The bytes go on unchanged, as they arrive. A reply from the model that cannot be read, or whose search
-        count cannot be, is not delivered, since it could not be counted."""
+        count cannot be, is cut off where that shows: what had passed has reached the worker, the rest is
+        withheld, what was read is booked, and its run is stopped."""
         usage: rules.Usage | None = None
         sandbox = run_key = ""
+        status = 0
         try:
             for event in request_iterator:
                 kind = event.WhichOneof("event")
@@ -170,10 +186,12 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     shown = event.preflight
                     config = json_format.MessageToDict(shown.config)
                     sandbox, run_key = shown.context.sandbox, str(config.get("run_key", ""))
+                    status = shown.response.status_code
                     if shown.response.target.path != MESSAGES:
                         yield pb.HttpResponseHookResult(preflight_result=_unread())
                         return
                     if pb.HTTP_BODY_MODE_DUPLEX not in shown.permitted_body_modes:
+                        self._uncounted(run_key, sandbox, status)
                         yield _block("reply_not_countable")
                         return
                     kinds = [each.value for each in shown.response.headers if each.name.lower() == "content-type"]
@@ -183,6 +201,13 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     yield pb.HttpResponseHookResult(output_start=pb.HttpOutputStart())
                 elif kind == "input_chunk":
                     usage.feed(event.input_chunk.data)
+                    if not usage.countable:     # this piece, and everything after it, is withheld
+                        usage.end()
+                        reply, usage = usage, None
+                        booked = self._book(run_key, sandbox, reply)
+                        self._uncounted(run_key, sandbox, status)
+                        yield _block("reply_not_countable" if booked else "meter_fault")
+                        return
                     yield pb.HttpResponseHookResult(output_chunk=pb.HttpOutputChunk(data=event.input_chunk.data))
                 elif kind == "input_end":
                     usage.end()
@@ -191,6 +216,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                         yield _block("meter_fault")     # not counted, so not completed
                         return
                     if not reply.countable:
+                        self._uncounted(run_key, sandbox, status)
                         yield _block("reply_not_countable")   # what could be read is counted; the rest could not be
                         return
                     yield pb.HttpResponseHookResult(finish=pb.HttpFinish())
@@ -203,8 +229,10 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 usage.end()
                 self._book(run_key, sandbox, usage)
 
+
 def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPRequestHandler]:
     class Control(BaseHTTPRequestHandler):
+        timeout = 5                         # a caller that stalls does not keep a thread
         def _reply(self, code: int, said: dict) -> None:
             body = json.dumps(said).encode()
             self.send_response(code)
@@ -241,7 +269,7 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
 
         def do_POST(self) -> None:
             def act() -> dict | None:
-                sent = json.loads(self.rfile.read(min(int(self.headers.get("content-length") or 0), 65536)))
+                sent = json.loads(self.rfile.read(min(max(int(self.headers.get("content-length") or 0), 0), 65536)))
                 if self.path == "/beat":
                     store.beat(str(sent["sandbox"]), str(sent["run_key"]))
                     return {}
@@ -281,7 +309,7 @@ def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
     def stop() -> None:
         control.shutdown()
         control.server_close()
-        server.stop(0)
+        server.stop(0).wait()
 
     return Running(grpc_port, control.server_address[1], stop)
 
@@ -290,6 +318,8 @@ def serve(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
     """Start the meter and stay up until the process is ended."""
     running = start(store, grpc_address=grpc_address, control_address=control_address, test_clock=test_clock)
     print(f"airlock meter: gateway side on port {running.grpc_port}, control on port {running.control_port}", flush=True)
+    if test_clock:
+        _log("started with --test-clock: anything on this machine can move its day, and so its daily limit")
     try:
         threading.Event().wait()
     finally:

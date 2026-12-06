@@ -49,12 +49,13 @@ class Gateway:
                 yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
         return self._outcome(self.hooks.EvaluateHttpRequestHook(events()), "deny")
 
-    def response(self, body, *, path="/v1/messages", content_type="text/event-stream", modes=DUPLEX, hard_usd=3.0):
+    def response(self, body, *, path="/v1/messages", content_type="text/event-stream", modes=DUPLEX, hard_usd=3.0,
+                 status=200):
         def events():
             yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
                 context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=self._config(hard_usd),
                 permitted_body_modes=modes,
-                response=pb.HttpResponsePreflightHead(status_code=200, target=pb.HttpRequestTarget(method="POST", path=path),
+                response=pb.HttpResponsePreflightHead(status_code=status, target=pb.HttpRequestTarget(method="POST", path=path),
                                                       headers=[pb.HttpHeader(name="Content-Type", value=content_type)])))
             yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
             for start in range(0, len(body), 100):
@@ -62,9 +63,9 @@ class Gateway:
             yield pb.HttpResponseHookEvent(input_end=pb.HttpInputEnd())
         return self._outcome(self.hooks.EvaluateHttpResponseHook(events()), "block_delivery")
 
-    @staticmethod
-    def _outcome(results, refusal):
-        sent = b""
+    def _outcome(self, results, refusal):
+        """What became of the exchange; `self.sent` keeps the bytes that went on, refused or not."""
+        sent = self.sent = b""
         try:
             for result in results:
                 kind = result.WhichOneof("result")
@@ -73,6 +74,7 @@ class Gateway:
                 if kind == "output_chunk":
                     assert len(result.output_chunk.data) <= 65536
                     sent += result.output_chunk.data
+                    self.sent = sent
                 if kind == "finish" or (kind == "preflight_result" and result.preflight_result.HasField("continue_without_body")):
                     return "pass", sent
         except grpc.RpcError as exc:      # the service ended the exchange once it had decided
@@ -174,6 +176,47 @@ def test_a_reply_that_cannot_be_read_is_not_delivered_and_other_paths_pass_uncou
     assert client.total(KEY) == 0.0
     assert meter.response(STREAM + b"data: {cut\n\n") == ("deny", "reply_not_countable")
     assert client.total(KEY) == pytest.approx(EXPECTED)          # what could be read is counted all the same
+    assert meter.request(body=ask()) == ("deny", "reply_not_countable")     # the first reply above stopped the run
+
+
+def test_a_reply_offered_unreadable_stops_its_run_for_as_long_as_the_meter_runs(meter, capsys):
+    """The API has billed a reply the meter could not read, so the run's spend is no longer known: it is stopped,
+    and said so once, with no body."""
+    client.beat(SANDBOX, KEY)
+    capsys.readouterr()
+    assert meter.response(STOPPED, modes=[]) == ("deny", "reply_not_countable") and meter.sent == b""
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and all(each in said for each in (KEY, SANDBOX, "reply_not_countable", "200"))
+    assert meter.request(body=ask()) == ("deny", "reply_not_countable")
+    assert meter.request("GET", "/api/hello") == ("deny", "reply_not_countable")
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask()) == ("deny", "reply_not_countable")      # a heartbeat does not lift it
+    assert capsys.readouterr().err == ""                                     # said once
+
+
+def test_a_stream_found_unreadable_is_cut_off_there_and_its_run_is_stopped(meter, capsys):
+    client.beat(SANDBOX, KEY)
+    capsys.readouterr()
+    bad = STREAM + b"data: {cut\n\n" + STOPPED[len(STREAM):]
+    assert meter.response(bad) == ("deny", "reply_not_countable")
+    shown = bad.index(b"{cut\n") + len(b"{cut")          # the line end that shows the event cannot be read
+    assert meter.sent == bad[:shown // 100 * 100]        # the pieces before the one that showed it, and none after
+    assert client.total(KEY) == pytest.approx(EXPECTED)  # what was read is booked
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "reply_not_countable" in said and KEY in said and "{cut" not in said
+    assert meter.request(body=ask()) == ("deny", "reply_not_countable")
+    assert meter.response(STOPPED) == ("pass", STOPPED)  # a reply to a call let through earlier is still counted
+    assert client.total(KEY) == pytest.approx(2 * EXPECTED)
+
+
+@pytest.mark.parametrize("status", [429, 529])
+def test_an_error_reply_from_the_api_costs_nothing_and_stops_nothing(meter, status):
+    client.beat(SANDBOX, KEY)
+    error = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}).encode()
+    assert meter.response(error, content_type="application/json", status=status) == ("pass", error)
+    assert meter.response(b"<html>busy</html>", content_type="text/html", status=status) == ("deny", "reply_not_countable")
+    assert meter.response(error, content_type="application/json", status=status, modes=[]) == ("deny", "reply_not_countable")
+    assert meter.request(body=ask()) == ("pass", ask()) and client.total(KEY) == 0.0
 
 
 def test_the_daily_limit_and_the_clock(meter, tmp_path):
@@ -255,8 +298,8 @@ def test_a_reply_offered_with_no_way_to_read_it_whole_is_not_delivered(meter):
     """The gateway offers no duplex when it cannot tell a reply's end from a cut connection (HTTP/1.0 with a
     content-length): such a reply could not be counted, so it is refused, not passed."""
     client.beat(SANDBOX, KEY)
-    assert meter.response(STOPPED, modes=[pb.HTTP_BODY_MODE_WHOLE_BODY]) == ("deny", "reply_not_countable")
     assert meter.request(body=ask(), modes=[pb.HTTP_BODY_MODE_WHOLE_BODY]) == ("deny", "body_not_inspectable")
+    assert meter.response(STOPPED, modes=[pb.HTTP_BODY_MODE_WHOLE_BODY]) == ("deny", "reply_not_countable")
     assert client.total(KEY) == 0.0
 
 
@@ -284,7 +327,7 @@ def test_a_reply_whose_exchange_ends_early_is_still_booked(meter):
         yield pb.HttpResponseHookEvent(begin=pb.HttpBegin())
         yield pb.HttpResponseHookEvent(input_chunk=pb.HttpInputChunk(data=STREAM))
 
-    assert Gateway._outcome(meter.hooks.EvaluateHttpResponseHook(events()), "block_delivery") == ("pass", STREAM)
+    assert meter._outcome(meter.hooks.EvaluateHttpResponseHook(events()), "block_delivery") == ("pass", STREAM)
     deadline = time.monotonic() + 5
     while client.total(KEY) == 0.0 and time.monotonic() < deadline:
         time.sleep(0.02)

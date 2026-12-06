@@ -41,7 +41,9 @@ def searching(config: object) -> bool:
 
 def decide(store: Store, config: object, sandbox: str) -> str | None:
     """Why a request from this sandbox is refused, or None to let it through. The meter's own files failing is
-    a refusal like any other: nothing passes uncounted."""
+    a refusal like any other: nothing passes uncounted. A cap is checked when a request arrives and booked when
+    its reply ends, so a run can pass `hard_usd`, and a day `daily_usd`, by at most the cost of the calls already
+    in flight when it is reached."""
     try:
         if config_problem(config) is not None:
             return "bad_config"
