@@ -164,6 +164,15 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                      f"{type(exc).__name__}; meter_fault")
             yield _block("meter_fault")
 
+    def _refusal(self, config: dict, sandbox: str) -> str | None:
+        """Why a request of this run, from this sandbox, is refused now, or None."""
+        if rules.config_problem(config) is None and not self._settle(config["run_key"]):
+            return "meter_fault"
+        if config.get("run_key") in self._unknown:
+            return "reply_not_countable"
+        # The display name, not sandbox_id: the engine names a sandbox before it exists.
+        return rules.decide(self._store, config, sandbox)
+
     def _request(self, request_iterator) -> Iterator[pb.HttpRequestHookResult]:
         """Before a request leaves: is this sandbox still tracked and within its budgets, and, for a call to
         the model, does its body ask only for what a worker may have. The body is held until it has been
@@ -177,10 +186,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 asked = event.preflight
                 config = json_format.MessageToDict(asked.config)
                 search = rules.searching(config)     # the lane's setting, from a policy the sandbox cannot change
-                owing = rules.config_problem(config) is None and not self._settle(config["run_key"])
-                reason = ("meter_fault" if owing else "reply_not_countable" if config.get("run_key") in self._unknown
-                          # The display name, not sandbox_id: the engine names a sandbox before it exists.
-                          else rules.decide(self._store, config, asked.context.sandbox))
+                reason = self._refusal(config, asked.context.sandbox)
                 if rules.config_problem(config) is None:
                     self.caps[config["run_key"]] = float(config["hard_usd"])
                 to_model = asked.request.target.method == "POST" and asked.request.target.path == MESSAGES
@@ -201,7 +207,10 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     held.append(event.input_chunk.data)
             elif kind == "input_end":
                 body = b"".join(held)
-                reason = "body_too_large" if size > rules.MAX_BODY else rules.body_refusal(body, search=search)
+                # Decided again: a body may take as long as the sandbox likes to arrive, and the run may have gone
+                # stale, or reached a limit, meanwhile. A new request would be refused; so is this one.
+                reason = (self._refusal(config, asked.context.sandbox)
+                          or ("body_too_large" if size > rules.MAX_BODY else rules.body_refusal(body, search=search)))
                 if reason is not None:
                     yield _deny(reason)
                     return

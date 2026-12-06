@@ -512,3 +512,42 @@ def test_a_body_at_the_size_limit_still_goes_on_whole_once_output_starts_after_t
     big = ask("y" * (rules.MAX_BODY - 200))
     assert len(big) <= rules.MAX_BODY
     assert meter.request(body=big) == ("pass", big)
+
+
+def held(tmp_path, between, *, hard_usd=3.0) -> tuple[str, str]:
+    """A request whose body is held back until `between(books, now)` has run, driven in this thread: what the
+    request hook says at its end."""
+    now = [1_800_000_000.0]
+    books = store.Store(tmp_path, clock=lambda: now[0])
+    books.beat(SANDBOX, KEY)
+    config = json_format.ParseDict({"run_key": KEY, "hard_usd": hard_usd}, struct_pb2.Struct())
+
+    def events():
+        yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+            context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=config,
+            permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
+                target=pb.HttpRequestTarget(method="POST", path="/v1/messages", host="api.anthropic.com"))))
+        yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
+        yield pb.HttpRequestHookEvent(input_chunk=pb.HttpInputChunk(data=ask()))
+        between(books, now)
+        yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
+
+    try:
+        said = [result for result in service.Hooks(books)._request(events())]
+    finally:
+        books.close()
+    last = said[-1]
+    return ("deny", last.deny.diagnostics.reason_code) if last.HasField("deny") else ("pass", last.WhichOneof("result"))
+
+
+def test_a_request_whose_body_trickles_in_is_decided_again_when_the_body_ends(tmp_path):
+    """Review I1: a request let through at its head, and held while its run went stale, capped or over the day,
+    is refused at its end with the code a new request would get."""
+    assert held(tmp_path / "a", lambda books, now: None) == ("pass", "finish")
+    assert held(tmp_path / "b", lambda books, now: now.__setitem__(0, now[0] + 3600)) == ("deny", "heartbeat_stale")
+    assert held(tmp_path / "c", lambda books, now: books.add(KEY, SANDBOX, 3.0)) == ("deny", "spend_cap_exceeded")
+
+    def over_the_day(books, now):
+        books.set_daily(1.0)
+        books.add("q:T-007-1", "airlock-worker-cc33", 1.0)
+    assert held(tmp_path / "d", over_the_day) == ("deny", "daily_cap_exceeded")
