@@ -306,3 +306,15 @@ def test_a_sandbox_that_fails_to_boot_was_still_named_and_is_still_deleted(monke
         with openshell.sandbox("airlock-worker", image="i", policy=Path("p.yaml"), on_name=seen.append):
             pass
     assert len(seen) == 2 and seen[1] == f"delete {seen[0]}"
+
+
+def test_a_sandbox_that_is_not_listed_gets_no_delete_call(fake, capsys):
+    openshell.delete("airlock-x-0000")
+    assert fake.commands() == ["list"]
+    assert capsys.readouterr().err == ""
+
+
+def test_a_list_that_fails_still_leads_to_a_delete_attempt(fake):
+    fake.fail_on = "list"
+    openshell.delete("airlock-x-0000")
+    assert fake.commands() == ["list", "delete"]

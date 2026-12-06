@@ -313,4 +313,4 @@ A fault is something other than the work failing. Each kind has one fixed respon
 
 ### Stray sandboxes
 
-Every sandbox airlock creates has an owner file in `~/.local/state/airlock/owners/` (or `$AIRLOCK_STATE/owners/`), locked by the process that created it. `run` and `resume` begin by deleting every sandbox named `airlock-…` whose owner file is missing or unlocked: a sandbox left by an engine that was killed, in this project or any other. A sandbox whose creator is alive is never touched.
+Every sandbox airlock creates has an owner file in `~/.local/state/airlock/owners/` (or `$AIRLOCK_STATE/owners/`), locked by the process that created it. `run` and `resume` begin by deleting every sandbox named `airlock-…` whose owner file is missing or unlocked: a sandbox left by an engine that was killed, in this project or any other. A sandbox whose creator is alive is never touched. A sandbox named `airlock-…` with no owner file at all is a stray too (it is what a crashed run of an older version leaves), so a sandbox made by hand should not be given a name starting `airlock-`. One whose owner file cannot be checked is left alone, with a line on standard error.

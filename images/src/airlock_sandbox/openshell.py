@@ -157,7 +157,7 @@ def delete(name: str) -> None:
     try:
         if name not in names():
             return
-    except SandboxError:
+    except Exception:
         pass   # could not list: try the delete anyway
     try:
         proc = _openshell("sandbox", "delete", name, timeout=120)

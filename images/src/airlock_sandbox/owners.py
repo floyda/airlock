@@ -6,6 +6,7 @@ from __future__ import annotations
 import fcntl
 import os
 import re
+import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -34,22 +35,43 @@ def owned(name: str) -> Iterator[None]:
             path.unlink(missing_ok=True)
 
 
-def is_owned(name: str) -> bool:
-    """Whether a live process holds the sandbox's lock. Creates nothing; holds the lock only for the moment it asks."""
+def _held(name: str) -> tuple[bool, OSError | None]:
+    """Whether the sandbox's lock is held, and the error when that could not be told. Only a missing owner file
+    means nobody owns it; any other trouble counts as owned, so that it never leads to a deletion."""
     if not NAME.fullmatch(name):
-        return False
+        return False, None
     try:
         handle = open(folder() / name, "rb")
-    except OSError:
-        return False
+    except FileNotFoundError:
+        return False, None
+    except OSError as exc:
+        return True, exc
     with handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return True
-        return False
+        except BlockingIOError:
+            return True, None
+        except OSError as exc:
+            return True, exc
+        return False, None
+
+
+def is_owned(name: str) -> bool:
+    """Whether a live process holds the sandbox's lock. Creates nothing; holds the lock only for the moment it asks."""
+    return _held(name)[0]
 
 
 def strays(names: Iterable[str]) -> list[str]:
-    """The airlock sandboxes among names that no live process owns."""
-    return sorted(name for name in names if name.startswith(PREFIX) and NAME.fullmatch(name) and not is_owned(name))
+    """The airlock sandboxes among names that no live process owns. One whose owner file cannot be checked is
+    left alone, and a line on stderr says why."""
+    found = []
+    for name in sorted(names):
+        if not (name.startswith(PREFIX) and NAME.fullmatch(name)):
+            continue
+        owned_, error = _held(name)
+        if error is not None:
+            print(f"not sweeping sandbox {name}: its owner file cannot be checked ({type(error).__name__}: {error})",
+                  file=sys.stderr)
+        if not owned_:
+            found.append(name)
+    return found
