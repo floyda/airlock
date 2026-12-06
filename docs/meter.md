@@ -26,7 +26,7 @@ The engine stops a ticket in an orderly way at `ticket_usd`; the meter is the wa
     airlock meter serve      run the meter (the installed service does this)
     airlock meter status     today's total and the limits
     airlock meter limit --daily 40
-    airlock meter install [--daily N] [--yes]
+    airlock meter install [--daily N|none] [--yes] [--from-worktree]
                              register it at the gateway and start it at login; prints what it will change and asks first
     airlock meter uninstall [--yes]
                              the reverse; keeps the gateway's config as it found it in
@@ -37,3 +37,19 @@ A lane uses it with `budgets: {..., cap: meter}`. `airlock check` says which lan
 ## What it costs to rely on
 
 The gateway will not start while a registered meter is unreachable, and the gateway starts at login. The installed meter is a login service that restarts if it dies. If you ever find the gateway down after an upgrade or a crash, start the meter (`airlock meter serve`) and the gateway comes up within seconds; or take the registration out with `airlock meter uninstall`.
+
+## Installing it, and undoing it by hand
+
+Install from the checkout you keep. The login service runs that checkout's Python and source; if the checkout is moved or removed the meter cannot start, and then the gateway cannot start either. `install` refuses to run from a linked git worktree (it says so, and `--from-worktree` overrides it, with a warning in the plan). After moving or removing a checkout, run `airlock meter uninstall` first, or install again from the new place; `airlock meter status` and the uninstall plan say when the installed service's program is no longer there.
+
+`airlock meter install` prints this, and asks, before it does any of it:
+
+- writes `~/Library/LaunchAgents/dev.airlock.meter.plist`, a login service that runs `airlock meter serve --state ~/.local/state/airlock` and restarts it if it dies; its logs are `~/.local/state/airlock/meter.out.log` and `meter.err.log`;
+- runs `launchctl bootstrap` and `launchctl print` on it, and waits for the meter to answer;
+- with `--daily`, writes the limit to `~/.local/state/airlock/meter.json` (`meter.db`, the books, is created there when the meter starts);
+- copies `/opt/homebrew/var/openshell/gateway.toml` to `gateway.toml.before-airlock-meter` beside it, then adds a blank line and an 8-line block (between `# airlock-meter begin` and `# airlock-meter end`) to it;
+- runs `brew services restart openshell` and waits for `openshell status` to answer. This takes a few seconds; sandboxes running at the time would be interrupted.
+
+If any step fails, what was changed is put back and what could not be is listed with the command to do it. An install over a working install changes only what differs. `airlock meter uninstall` reverses it in this order: copy the config to `gateway.toml.before-uninstall-<date and time>`, take the block out, restart the gateway and see it answer, and only then stop the service and delete the plist. The books are kept.
+
+To undo by hand, in this order: take the lines from `# airlock-meter begin` to `# airlock-meter end` out of `/opt/homebrew/var/openshell/gateway.toml` (or copy `gateway.toml.before-airlock-meter` back over it, if nothing else in it has changed since); `brew services restart openshell`; then `launchctl bootout gui/$(id -u)/dev.airlock.meter` and `rm ~/Library/LaunchAgents/dev.airlock.meter.plist`.

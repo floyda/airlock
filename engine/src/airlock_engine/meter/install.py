@@ -5,6 +5,7 @@ sees it answer before it touches the gateway's config, and uninstall takes the r
 the gateway back, before it stops the meter. Every change is undone if the step after it fails."""
 from __future__ import annotations
 
+import math
 import os
 import plistlib
 import shutil
@@ -38,7 +39,10 @@ class InstallError(Exception):
 
 
 def _run(argv: list[str]) -> int:
-    return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL).returncode
+    try:
+        return subprocess.run(argv, capture_output=True, stdin=subprocess.DEVNULL).returncode
+    except OSError:                       # the program is not there
+        return 127
 
 
 def _meter_up() -> bool:
@@ -53,6 +57,14 @@ def _gateway_up() -> bool:
     return _run(["openshell", "status"]) == 0
 
 
+def _checkout() -> Path | None:
+    """The git checkout this code runs from: the one the login service will depend on."""
+    for each in Path(__file__).resolve().parents:
+        if (each / ".git").exists():
+            return each
+    return None
+
+
 @dataclass
 class Machine:
     """What set-up touches. The defaults are a Mac with OpenShell from Homebrew."""
@@ -63,6 +75,7 @@ class Machine:
     meter_up: Callable[[], bool] = _meter_up
     gateway_up: Callable[[], bool] = _gateway_up
     wait_s: float = 60.0
+    checkout: Path | None = field(default_factory=_checkout)
 
     @property
     def job(self) -> Path:
@@ -72,17 +85,57 @@ class Machine:
     def backup(self) -> Path:
         return self.gateway_config.with_name(self.gateway_config.name + ".before-airlock-meter")
 
+    @property
+    def linked_worktree(self) -> bool:
+        """A linked git worktree has a `.git` file, not a folder, and can be removed while the service depends on it."""
+        return self.checkout is not None and (self.checkout / ".git").is_file()
+
     def uninstall_backup(self) -> Path:
         """Where uninstall keeps the config as it found it: beside it, named by the time it was taken."""
-        return self.gateway_config.with_name(f"{self.gateway_config.name}.before-uninstall-{time.strftime('%Y%m%dT%H%M%S')}")
+        stem = f"{self.gateway_config.name}.before-uninstall-{time.strftime('%Y%m%dT%H%M%S')}"
+        found, number = self.gateway_config.with_name(stem), 1
+        while found.exists():             # two in one second: the second does not overwrite the first
+            number += 1
+            found = self.gateway_config.with_name(f"{stem}-{number}")
+        return found
 
 
 def _job(machine: Machine) -> bytes:
     logs = state_dir()
     return plistlib.dumps({
         "Label": LABEL, "RunAtLoad": True, "KeepAlive": True,      # started at login, restarted if it dies
-        "ProgramArguments": [*machine.program, *([] if GATEWAY_RETRIES else ["--kick-gateway"])],
+        "ProgramArguments": [*machine.program, "--state", str(logs), *([] if GATEWAY_RETRIES else ["--kick-gateway"])],
         "StandardOutPath": str(logs / "meter.out.log"), "StandardErrorPath": str(logs / "meter.err.log")})
+
+
+def stale_program(machine: Machine) -> str | None:
+    """A line saying so when the installed service points at a program that is no longer there."""
+    try:
+        program = plistlib.loads(machine.job.read_bytes())["ProgramArguments"][0]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+    if Path(program).exists():
+        return None
+    return (f"the installed login service runs {program}, which is not there any more, so the meter cannot start "
+            f"and neither will the gateway. Run `airlock meter uninstall` (or undo it by hand: docs/meter.md), "
+            f"then install again from the checkout you keep")
+
+
+def parse_daily(value: float | str | None) -> float | str | None:
+    """A limit in dollars, 0 or more; `none` takes the limit off; None leaves it alone."""
+    wrong = InstallError("--daily must be a number of dollars, 0 or more, or `none`")
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if value.strip().lower() == "none":
+            return "none"
+        try:
+            value = float(value)
+        except ValueError:
+            raise wrong from None
+    if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+        raise wrong
+    return float(value)
 
 
 def _registered(text: str) -> bool:
@@ -93,6 +146,43 @@ def _registered(text: str) -> bool:
         raise InstallError(f"the gateway config holds an airlock-meter block that was changed by hand; "
                            f"remove the lines from `{BEGIN}` to `{END}` yourself and run this again")
     return True
+
+
+def _replace(path: Path, data: bytes) -> None:
+    """Write a file in one move, so that a reader, or a crash, never leaves half of it. The mode is kept."""
+    temp = path.with_name(f".{path.name}.airlock-{os.getpid()}")
+    try:
+        with open(temp, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        if path.exists():
+            shutil.copymode(path, temp)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+def _keep(machine: Machine, target: Path) -> None:
+    _replace(target, machine.gateway_config.read_bytes())
+    shutil.copymode(machine.gateway_config, target)
+
+
+def _restore(path: Path, data: bytes | None) -> None:
+    if data is None:
+        path.unlink(missing_ok=True)
+    else:
+        _replace(path, data)
+
+
+def _read(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
 
 
 def _wait(test: Callable[[], bool], seconds: float) -> bool:
@@ -112,82 +202,181 @@ def stop_service(machine: Machine) -> None:
     machine.run(["launchctl", "bootout", f"gui/{UID}/{LABEL}"])
 
 
-def _restart_gateway(machine: Machine) -> bool:
-    machine.run(["brew", "services", "restart", "openshell"])
-    return _wait(machine.gateway_up, machine.wait_s)
+def _restart_gateway(machine: Machine, state: str) -> None:
+    """Restart it and see it answer. Raises if it did not, saying what state it was left in."""
+    if machine.run(["brew", "services", "restart", "openshell"]) != 0:
+        raise InstallError("`brew services restart openshell` failed")
+    if not _wait(machine.gateway_up, machine.wait_s):
+        raise InstallError(f"the gateway did not come back {state}; its log is "
+                           "/opt/homebrew/var/log/openshell/openshell-gateway.err.log")
 
 
-def plan(machine: Machine, daily: float | None) -> list[str]:
-    added = len(BLOCK.splitlines()) + 1      # the block, and the blank line install puts before it
-    return [
+class _Undo:
+    """What a run has changed, each with how to put it back; run newest first, each tried even if another fails."""
+
+    def __init__(self) -> None:
+        self._steps: list[tuple[str, str, Callable[[], None]]] = []
+
+    def add(self, what: str, by_hand: str, put_back: Callable[[], None]) -> None:
+        self._steps.append((what, by_hand, put_back))
+
+    def run(self) -> str:
+        done, stuck = [], []
+        for what, by_hand, put_back in reversed(self._steps):
+            try:
+                put_back()
+                done.append(what)
+            except Exception as exc:
+                stuck.append(f"{what} ({type(exc).__name__}: {exc}); by hand: {by_hand}")
+        return ("; ".join(filter(None, [
+            f"put back: {', '.join(done)}" if done else "",
+            "NOT put back: " + " | ".join(stuck) if stuck else ""])) or "nothing had been changed")
+
+
+def _fail_with(reason: BaseException, undo: _Undo) -> InstallError:
+    said = str(reason) if isinstance(reason, InstallError) else f"{type(reason).__name__}: {reason}"
+    return InstallError(f"{said}. {undo.run()}")
+
+
+def plan(machine: Machine, daily: float | str | None, from_worktree: bool = False) -> list[str]:
+    try:
+        blank = 1 if machine.gateway_config.read_bytes().endswith(b"\n") else 0
+    except OSError:
+        blank = 1
+    added = len(BLOCK.splitlines()) + blank          # the block, and the blank line install puts before it
+    lines = [
         f"write {machine.job}: a login service that runs `{' '.join(machine.program)}` and restarts it if it dies",
+        f"  that program belongs to the checkout {machine.checkout or 'of unknown place'}; the service needs it to stay where it is",
+        *(["  WARNING: that checkout is a linked git worktree. If it is removed the service stops working, and the "
+           "gateway will not start; run `airlock meter uninstall` before removing it"] if machine.linked_worktree else []),
         "start that service now and wait for the meter to answer",
-        *([f"set the meter's daily limit to ${daily:.2f}"] if daily is not None else
+        *([f"set the meter's daily limit to ${daily:.2f}"] if isinstance(daily, float) else
+          ["take the meter's daily limit off"] if daily == "none" else
           ["leave the meter's daily limit as it is (none, unless you set one: `airlock meter limit --daily N`)"]),
         f"copy {machine.gateway_config} to {machine.backup}",
-        f"add {added} lines to {machine.gateway_config} (a blank line, then {added - 1} lines), "
-        "registering the meter at http://127.0.0.1:50651",
+        f"add {added} lines to {machine.gateway_config}" + (" (a blank line, then " + str(added - 1) + " lines)" if blank else "")
+        + ", registering the meter at http://127.0.0.1:50651",
         "run `brew services restart openshell` and wait for the gateway to answer",
         "From then on the gateway will not start unless the meter is running. The service starts both at login"
         + ("; the gateway waits for the meter." if GATEWAY_RETRIES else ", and the meter starts the gateway once it is up."),
+        "If anything fails along the way, what was changed is put back, and what could not be is listed.",
         "Undo: `airlock meter uninstall`.",
     ]
+    return lines
 
 
 def unplan(machine: Machine) -> list[str]:
     return [
+        *([stale] if (stale := stale_program(machine)) else []),
         f"if the meter's lines are in {machine.gateway_config}: copy it to "
         f"{machine.gateway_config.name}.before-uninstall-<date and time> beside it, then take those lines out "
         "(nothing is copied or rewritten if they are not there)",
-        "run `brew services restart openshell` and wait for the gateway to answer",
-        f"stop the meter's login service and delete {machine.job}",
+        "run `brew services restart openshell` and wait for the gateway to answer (this starts it if it was stopped)",
+        f"only then stop the meter's login service and delete {machine.job}",
         f"The meter's books are kept: {state_dir() / 'meter.db'} and {state_dir() / 'meter.json'}.",
         "Lanes with `cap: meter` will not start until it is installed again.",
     ]
 
 
-def install(machine: Machine, *, daily: float | None) -> None:
+def guard(machine: Machine, from_worktree: bool) -> None:
+    if machine.linked_worktree and not from_worktree:
+        raise InstallError(f"this checkout ({machine.checkout}) is a linked git worktree, which can be removed while the "
+                           "login service depends on it, and then the gateway will not start. Install from the checkout "
+                           "you keep, or pass --from-worktree to install from here anyway")
+
+
+def _set_daily(daily: float | str) -> None:
+    held = Store(state_dir())
+    try:
+        held.set_daily(None if daily == "none" else daily)
+    finally:
+        held.close()
+
+
+def _config(machine: Machine) -> tuple[bytes, str]:
     if not machine.gateway_config.is_file():
         raise InstallError(f"there is no gateway config at {machine.gateway_config}")
-    before = machine.gateway_config.read_text()
-    registered = _registered(before)
-    machine.agents.mkdir(parents=True, exist_ok=True)
-    state_dir().mkdir(parents=True, exist_ok=True)
-    machine.job.write_bytes(_job(machine))
-    stop_service(machine)                 # an older copy of the job, if there is one
-    start_service(machine)
-    if not _wait(machine.meter_up, machine.wait_s):
-        stop_service(machine)
-        machine.job.unlink(missing_ok=True)
-        raise InstallError("the meter did not start; nothing else was changed. Try `airlock meter serve` to see why")
-    if daily is not None:
-        held = Store(state_dir())
-        try:
-            held.set_daily(daily)
-        finally:
-            held.close()
-    if registered:
-        return                            # the gateway already knows the meter
-    shutil.copyfile(machine.gateway_config, machine.backup)
-    machine.gateway_config.write_text(before + ("" if before.endswith("\n") else "\n") + "\n" + BLOCK)
-    if not _restart_gateway(machine):
-        machine.gateway_config.write_text(before)
-        _restart_gateway(machine)
-        raise InstallError("the gateway did not come back with the meter registered; its config was put back "
-                           f"and it was restarted. See /opt/homebrew/var/log/openshell/openshell-gateway.err.log")
+    try:
+        data = machine.gateway_config.read_bytes()
+        return data, data.decode()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InstallError(f"the gateway config at {machine.gateway_config} cannot be read as text: {exc}") from None
+
+
+def install(machine: Machine, *, daily: float | str | None, from_worktree: bool = False) -> None:
+    daily = parse_daily(daily)
+    guard(machine, from_worktree)
+    before, text = _config(machine)
+    registered = _registered(text)
+    old_job = _read(machine.job)
+    if registered and old_job is None:
+        raise InstallError("the gateway config registers the meter but there is no login service file; run "
+                           "`airlock meter uninstall` first, then install again")
+    new_job = _job(machine)
+    if registered and old_job == new_job and machine.meter_up():
+        if daily is not None:             # already installed and answering: only what differs
+            try:
+                _set_daily(daily)
+            except (OSError, ValueError) as exc:
+                raise InstallError(f"the daily limit could not be set: {exc}") from None
+        return
+    undo = _Undo()
+    try:
+        machine.agents.mkdir(parents=True, exist_ok=True)
+        state_dir().mkdir(parents=True, exist_ok=True)
+
+        def put_service_back() -> None:
+            _restore(machine.job, old_job)
+            stop_service(machine)
+            if old_job is not None and machine.run(["launchctl", "bootstrap", f"gui/{UID}", str(machine.job)]) != 0:
+                raise InstallError("launchctl would not start it")
+        undo.add("the login service", f"launchctl bootout gui/{UID}/{LABEL}; rm {machine.job}"
+                 + (" (and put the old file back)" if old_job is not None else ""), put_service_back)
+        _replace(machine.job, new_job)
+        stop_service(machine)             # an older copy of the job, if there is one
+        if machine.run(["launchctl", "bootstrap", f"gui/{UID}", str(machine.job)]) != 0:
+            raise InstallError("launchctl would not start the login service")
+        if not _wait(machine.meter_up, machine.wait_s) or machine.run(["launchctl", "print", f"gui/{UID}/{LABEL}"]) != 0:
+            raise InstallError("the meter did not start; the gateway was not touched. Try `airlock meter serve` to see why")
+        if daily is not None:
+            kept = _read(state_dir() / "meter.json")
+            undo.add("the daily limit", f"set it with `airlock meter limit --daily N`",
+                     lambda: _restore(state_dir() / "meter.json", kept))
+            _set_daily(daily)
+        if not registered:
+            _keep(machine, machine.backup)
+            undo.add("the gateway restarted with its old config", "brew services restart openshell",
+                     lambda: _restart_gateway(machine, "with its old config put back"))
+            undo.add("the gateway's config", f"cp {machine.backup} {machine.gateway_config}",
+                     lambda: _replace(machine.gateway_config, before))
+            _replace(machine.gateway_config, (text + "\n" + BLOCK).encode())
+            _restart_gateway(machine, "with the meter registered")
+    except Exception as exc:
+        raise _fail_with(exc, undo) from exc
 
 
 def uninstall(machine: Machine) -> None:
+    undo = _Undo()
     if machine.gateway_config.is_file():
-        before = machine.gateway_config.read_text()
-        if _registered(before):
-            shutil.copyfile(machine.gateway_config, machine.uninstall_backup())
-            # Exactly what install added: the block, and the blank line before it.
-            machine.gateway_config.write_text(before.replace("\n" + BLOCK, "", 1) if "\n" + BLOCK in before
-                                              else before.replace(BLOCK, "", 1))
-            if not _restart_gateway(machine):
-                machine.gateway_config.write_text(before)
-                _restart_gateway(machine)
-                raise InstallError("the gateway did not come back without the meter; its config was put back")
+        before, text = _config(machine)
+        if _registered(text):
+            try:
+                kept = machine.uninstall_backup()
+                _keep(machine, kept)
+                undo.add("the gateway restarted with the meter registered again", "brew services restart openshell",
+                         lambda: _restart_gateway(machine, "with the meter registered again"))
+                undo.add("the gateway's config", f"cp {kept} {machine.gateway_config}",
+                         lambda: _replace(machine.gateway_config, before))
+                # Exactly what install added: the block, and the line break before it.
+                _replace(machine.gateway_config, (text.replace("\n" + BLOCK, "", 1) if "\n" + BLOCK in text
+                                                  else text.replace(BLOCK, "", 1)).encode())
+                _restart_gateway(machine, "without the meter registered")
+            except Exception as exc:
+                raise _fail_with(exc, undo) from exc
+    # The gateway is back without the meter, or never had it: now the meter can go.
     stop_service(machine)
-    machine.job.unlink(missing_ok=True)
+    try:
+        machine.job.unlink(missing_ok=True)
+    except OSError as exc:
+        raise InstallError(f"the meter is stopped and out of the gateway, but {machine.job} could not be deleted "
+                           f"({exc}); delete it by hand") from None

@@ -49,7 +49,9 @@ def _parser() -> argparse.ArgumentParser:
     meter.add_parser("limit", help="set the daily limit, at once").add_argument(
         "--daily", required=True, help="dollars a day across everything the meter sees, or `none`")
     setup = meter.add_parser("install", help="run the meter from login and register it at the gateway; asks first")
-    setup.add_argument("--daily", type=float, help="set the daily limit, in dollars, while installing")
+    setup.add_argument("--daily", help="set the daily limit, in dollars (0 or more), or `none`, while installing")
+    setup.add_argument("--from-worktree", action="store_true",
+                       help="install even though this checkout is a linked git worktree that may be removed later")
     setup.add_argument("--yes", action="store_true", help="do not ask")
     meter.add_parser("uninstall", help="take the meter out of the gateway and stop it; asks first").add_argument(
         "--yes", action="store_true", help="do not ask")
@@ -157,14 +159,30 @@ def _meter(args: argparse.Namespace) -> int:
     if args.meter_command in ("install", "uninstall"):
         from .meter import install
         machine = install.Machine()
-        lines = install.plan(machine, args.daily) if args.meter_command == "install" else install.unplan(machine)
+        try:
+            if args.meter_command == "install":
+                daily = install.parse_daily(args.daily)      # before anything is shown, let alone changed
+                install.guard(machine, args.from_worktree)
+                lines = install.plan(machine, daily, args.from_worktree)
+            else:
+                lines = install.unplan(machine)
+        except install.InstallError as exc:
+            return _fail(str(exc))
         _say(f"airlock meter {args.meter_command} will:")
         for line in lines:
             _say(f"  - {line}")
-        if not args.yes and input("Go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
-            return _fail("nothing was changed")
+        if not args.yes:
+            try:
+                answer = input("Go ahead? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                return _fail("nothing was changed")
         try:
-            install.install(machine, daily=args.daily) if args.meter_command == "install" else install.uninstall(machine)
+            if args.meter_command == "install":
+                install.install(machine, daily=daily, from_worktree=args.from_worktree)
+            else:
+                install.uninstall(machine)
         except install.InstallError as exc:
             return _fail(str(exc))
         _say("done")
@@ -195,16 +213,21 @@ def _meter(args: argparse.Namespace) -> int:
             held.close()
         _say("daily limit: none" if usd is None else f"daily limit: ${usd:.2f}, from now")
         return 0
+    from .meter import install
+    stale = install.stale_program(install.Machine())
     try:
         said = client.status()
     except client.MeterDown:
-        return _fail(f"the meter is not answering at {client.address()}; start it with `airlock meter serve`")
+        return _fail(f"the meter is not answering at {client.address()}; start it with `airlock meter serve`",
+                     *([stale] if stale else []))
     daily = said.get("daily_usd")
     limit = "unreadable; every call is refused" if said.get("config_error") else "none" if daily is None else f"${daily:.2f}"
     _say(f"{said.get('day')}  today: ${said.get('today_usd') or 0:.2f}  daily limit: {limit}")
     for key, each in (said.get("runs") or {}).items():
         cap = each.get("hard_usd")
         _say(f"  {watch.one_line(key, 60)}  ${each.get('usd') or 0:.2f}" + (f"  hard cap ${cap:.2f}" if cap else ""))
+    if stale:
+        _say(stale)
     return 0
 
 
