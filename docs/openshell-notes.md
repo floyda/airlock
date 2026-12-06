@@ -43,14 +43,19 @@ Under `images/policies/worker.yaml` the read-only list names `/opt/python` and n
 
 ## Versions in the image
 
-| Tool | Version |
-|---|---|
-| Base | `nvcr.io/nvidia/base/ubuntu:24.04` |
-| Python | 3.14.7 (installed by uv 0.12.13) |
-| Node | 22.11.0 |
-| Claude Code | 2.1.314 |
-| git | 2.43.0 |
-| airlock-harness | 0.1.0 |
+| Tool | Version | Pinned by |
+|---|---|---|
+| Base | `nvcr.io/nvidia/base/ubuntu:24.04` | digest in the `FROM` line |
+| uv | 0.12.13 | digest in the `COPY --from` line |
+| Python | 3.14.7 | `uv python install 3.14.7` |
+| Node | 22.11.0 | the download URL, for the architecture being built (`arm64` or `x64`); the download is not checked against a checksum |
+| Claude Code | 2.1.314 | `npm install -g @anthropic-ai/claude-code@2.1.314`; its own npm dependencies are not pinned |
+| git | whatever apt serves (2.43.0 when checked) | not pinned: installed with `apt-get` |
+| airlock-harness | the checkout's | label `airlock.harness_hash` |
+
+To move the base or uv: `docker buildx imagetools inspect <image>:<tag> --format '{{json .Manifest.Digest}}'`, put the digest in the Dockerfile, rebuild, and run the sandbox tests. Packages installed with `apt-get` (git among them) are whatever the pinned base's package lists give on the day of the build; they are not pinned one by one. Two builds of the same checkout are therefore not guaranteed identical.
+
+The image carries the label `airlock.harness_hash`: a hash of the harness source it was built from. `airlock check` notes when it differs from the checkout's, and every run records the image's id and label in its `prepare` output. They are for telling which image a run used, not for rebuilding it exactly.
 
 ## Claude Code in a worker sandbox
 

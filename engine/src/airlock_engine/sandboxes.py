@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from airlock_sandbox import launcher, openshell, owners, session
+from airlock_sandbox import image, launcher, openshell, owners, session
 
 from . import lanes
 from .faults import Fault
@@ -33,6 +33,10 @@ class Real:
 
     def delete(self, name: str) -> None:
         openshell.delete(name)
+
+    def image(self) -> dict:
+        """The image sandboxes start from: its name, its id, and the harness hash it is labelled with."""
+        return image.inspect()
 
     def names(self) -> set[str]:
         return openshell.names()

@@ -4,7 +4,6 @@ from __future__ import annotations
 import shutil
 import json
 import re
-import subprocess
 import tempfile
 import threading
 from collections.abc import Callable, Iterator
@@ -12,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import guard, openshell, paths, session, transfer
+from . import guard, image, openshell, paths, session, transfer
 from .openshell import SandboxError
 
 HARNESS = ["airlock-harness", "run", "--holdouts", "/sandbox/holdouts", "--build", "/sandbox/built",
@@ -253,5 +252,4 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
 
 def build_image() -> str:
     """Build the local Docker image OpenShell starts sandboxes from."""
-    subprocess.run(["docker", "build", "-f", str(paths.HERE / "Dockerfile"), "-t", paths.IMAGE, str(paths.HERE.parent)], check=True)
-    return paths.IMAGE
+    return image.build()

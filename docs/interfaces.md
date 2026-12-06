@@ -90,7 +90,7 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 ```json
 {
   "schema_version": 1,
-  "harness_version": "0.1.0",
+  "harness_version": "sha256:...",
   "project": "toy-converter",
   "holdouts_hash": "sha256:...",
   "build_label": "abc123",
@@ -105,6 +105,7 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 }
 ```
 
+- `harness_version` is a hash of the harness's own source: the names and contents of the package's `.py` files. An image carries the same figure as a label, so a scorecard says which harness judged it.
 - A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
 - A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
 
@@ -287,6 +288,8 @@ The ticket's body and the spec folder; each gate criterion's id with `met` or `n
 | `session_close_failed` | `error` (an exception type name): the worker sandbox did not close cleanly |
 | `graph_result` | `result` (`passed`, `failed`, `stopped`), `reason`, `stopped_at` (`{stage, iteration}` or null) |
 | `run_closed` | `sandboxes_deleted`; `sandboxes_left` (names) when any remain; `list_failed` (an exception type name) when the live sandboxes could not be listed, and then `sandboxes_deleted` means "delete was attempted and did not fail"; `record_failed` when the run's recorded sandboxes could not be read |
+
+A `prepare` output holds `image`: the sandbox image's `name`, its `id`, and the `harness_hash` it is labelled with (the last two null when Docker could not say).
 
 A stage's output tokens are in its `output.output_tokens`, from Claude Code's closing line; the count on each model call in the stream is an early one. A stage's cost is Claude Code's running total for the conversation less the previous total, so it is right across resumes. A `filter` output holds `verdicts` (each gate criterion's id and `met` or `not met`) on every signal, built from the ticket's gate and never from a scorecard's own words.
 

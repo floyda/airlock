@@ -84,3 +84,15 @@ def test_the_gateway_accepts_both_provider_profiles_as_written(tmp_path):
         copy = tmp_path / profile.name
         copy.write_text(json.dumps(json.loads(profile.read_text()) | {"id": f"{profile.stem}-lint"}))
         openshell._checked("profile", "lint", "-f", str(copy))
+
+
+def test_the_built_image_says_which_harness_it_holds_and_the_harness_in_it_agrees():
+    from airlock_sandbox import image
+    assert image.stale() is None, "rebuild the image first: uv run airlock-sandbox build-image"
+    code = "from airlock_harness import scorecard; print(scorecard.source_hash())"
+    with openshell.sandbox("airlock-img", image=paths.IMAGE, policy=paths.POLICIES / "validator.yaml") as sb:
+        inside = openshell.exec(sb, ["/opt/airlock/venv/bin/python", "-c", code]).stdout.decode().strip()
+        tools = openshell.exec(sb, ["sh", "-c", "python3 --version; node --version; claude --version; uv --version"])
+    assert inside == image.inspect()["harness_hash"] == image.harness_hash()
+    said = tools.stdout.decode()
+    assert "Python 3.14.7" in said and "v22.11.0" in said and "2.1.314" in said and "uv 0.12.13" in said

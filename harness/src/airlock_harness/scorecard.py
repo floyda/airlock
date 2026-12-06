@@ -7,7 +7,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__, generators, runner, sealed
+from . import generators, runner, sealed
 from .loader import Holdouts
 from .models import ScenarioResult, Scorecard
 
@@ -17,6 +17,17 @@ def holdouts_hash(root: Path) -> str:
     files = (p for p in Path(root).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
     for path in sorted(files):
         digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(path.read_bytes() + b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def source_hash(package: Path | None = None) -> str:
+    """Identifies the harness's own source: every .py file of the package, by name and content. The same files
+    are in a checkout and in an image built from it, so each side can work the figure out for itself."""
+    package = Path(__file__).parent if package is None else Path(package)
+    digest = hashlib.sha256()
+    for path in sorted(package.rglob("*.py")):
+        digest.update(path.relative_to(package).as_posix().encode() + b"\0")
         digest.update(path.read_bytes() + b"\0")
     return "sha256:" + digest.hexdigest()
 
@@ -65,7 +76,7 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, s
         results = [r.model_copy(update=changed) for r in results]
 
     return Scorecard(
-        harness_version=__version__, project=holdouts.manifest.project, holdouts_hash=before,
+        harness_version=source_hash(), project=holdouts.manifest.project, holdouts_hash=before,
         build_label=build_label, seed=seed, started_at=started.isoformat(timespec="seconds"),
         duration_s=round(time.monotonic() - clock, 3), scenarios=results,
         criteria=roll_up(holdouts.manifest.criteria, results),
