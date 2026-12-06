@@ -451,3 +451,51 @@ def test_a_worker_that_ends_normally_is_not_blamed_on_a_stale_marker(ctx, box):
     box.stale = True
     box.rounds.append(commits("thing.py"))
     assert drive(ctx, "implement", 1, **IMPLEMENT)[0] == "done"
+
+
+def adds_workflow(**said):
+    def act(repo: Path, command: list[str]):
+        (repo / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        (repo / ".github" / "workflows" / "run.yml").write_text("on: push\n")
+        git(repo, "add", ".github")                 # commits() stages only its own file
+        return commits("thing.py", **said)(repo, command)
+    return act
+
+
+def test_a_commit_that_adds_a_workflow_is_refused_and_the_worker_is_told_why(ctx, box, project):
+    box.rounds.append(adds_workflow())
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    before = git(project / "origin.git", "for-each-ref", "--format=%(refname)")
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output == {"before": output["before"], "after": output["before"],
+                                                "pushed": False, "refused": "workflows"}
+    assert git(project / "origin.git", "for-each-ref", "--format=%(refname)") == before        # nothing was pushed
+    (refused,) = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "repo_refused"]
+    assert refused == {"reason": "the commit changes CI workflows"}
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    told = box.commands[1][2]
+    assert ".github/workflows/" in told and "No new commit was found" not in told
+
+
+def test_the_worker_can_take_the_workflow_out_and_be_collected(ctx, box, project):
+    box.rounds.append(adds_workflow())
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    drive(ctx, "collect", 1)
+
+    def removes(repo, command):
+        git(repo, "rm", "-q", "-r", ".github")
+        git(repo, "commit", "-q", "-m", "leave CI alone")
+        return says(message="m-2"), Ran(0, b"", b"")
+
+    box.rounds.append(removes)
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 2)
+    assert signal == "new_commit" and output["pushed"] is True
+
+
+def test_a_lane_can_allow_workflows(ctx, box):
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"allow_workflows": True})})
+    box.rounds.append(adds_workflow())
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert drive(ctx, "collect", 1)[0] == "new_commit"

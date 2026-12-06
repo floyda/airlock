@@ -132,3 +132,12 @@ def test_no_other_module_reads_the_prompts_or_builds_one():
             continue
         text = file.read_text()
         assert not re.search(r"prompts['\"/]|@TICKET@|@RESULT@", text), file.name
+
+
+def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_workers():
+    signals = {("collect", 1): "no_commit"}
+    refused = crossing.from_run(signals, {("collect", 1): {"refused": "workflows", "detail": "src/secret.py"}}, 1)
+    assert refused == crossing.Refused()
+    assert crossing.from_run(signals, {("collect", 1): {}}, 1) == NoCommit()
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", refused)
+    assert ".github/workflows/" in prompt and "secret" not in prompt and "No new commit" not in prompt

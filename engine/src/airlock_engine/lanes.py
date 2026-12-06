@@ -39,6 +39,7 @@ class Repo(_Strict):
     forge: Literal["github", "local"]
     name: str = Field(min_length=1)   # github: owner/name; local: the path of a bare repository
     base: str = Field(min_length=1)
+    allow_workflows: bool = False     # let a worker's commit change .github/workflows/ (Actions should then be off)
 
     @model_validator(mode="after")
     def _name_fits_forge(self) -> Repo:

@@ -63,6 +63,24 @@ def is_ancestor(clone: Path, old: str, new: str) -> bool:
     return proc.returncode == 0
 
 
+WORKFLOWS = ".github/workflows/"
+
+
+def touched(clone: Path, base: str, tip: str) -> list[str]:
+    """Every path that differs between two commits, read whole. A rename counts as both of its names."""
+    proc = subprocess.run(["git", *SAFE, "diff", "--name-only", "-z", "--no-renames", base, tip], cwd=clone,
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT)
+    if proc.returncode != 0:
+        raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+    return [each.decode(errors="replace") for each in proc.stdout.split(b"\0") if each]
+
+
+def changes_workflows(clone: Path, base: str, tip: str) -> bool:
+    """Whether anything under .github/workflows/ differs: added, changed, removed or moved. Compared without
+    regard to case, which refuses a little more than GitHub would run."""
+    return any(path.casefold().startswith(WORKFLOWS) for path in touched(clone, base, tip))
+
+
 def bundle(clone: Path, commit: str, branch: str, dest: Path) -> None:
     """One file holding a commit and its history, as the branch `branch`. It is how a commit travels to a
     sandbox: the host never writes the commit's files out, so nothing in them (a link, two names that differ
@@ -95,11 +113,12 @@ def _refusal(source: Path) -> str | None:
             return f"borrows from elsewhere: .git/{borrowed}"
     config = store / "config"
     if config.is_file():
-        proc = subprocess.run(["git", "config", "--file", str(config), "--list", "--name-only"],
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=LIMIT)
+        # -z: each key ends with a NUL, so a key whose subsection holds a space or a line break is one key.
+        proc = subprocess.run(["git", "config", "--file", str(config), "--list", "--name-only", "-z"],
+                              capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT)
         if proc.returncode != 0:
             return "unreadable .git/config"
-        for key in proc.stdout.split():
+        for key in filter(None, proc.stdout.decode(errors="replace").split("\0")):
             section, last = key.partition(".")[0], key.rsplit(".", 1)[-1]
             if key not in PLAIN_SETTINGS and last not in PLAIN_SUFFIXES.get(section, ()):
                 return f"setting not in a plain repository: {key}"

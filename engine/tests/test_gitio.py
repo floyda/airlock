@@ -243,3 +243,76 @@ def test_a_bundle_holds_only_its_own_commits_history(clone, tmp_path):
 def test_a_bundle_of_something_that_is_not_a_commit_is_an_error(clone, tmp_path):
     with pytest.raises(gitio.GitError):
         gitio.bundle(clone, "0" * 40, "airlock-build", tmp_path / "c.bundle")
+
+
+def committed(copy, message="change"):
+    git(copy, "add", "-A")
+    git(copy, "commit", "-q", "-m", message)
+    return git(copy, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def with_ci(clone, tmp_path):
+    """A base branch, `ci`, that already holds two workflows. Returns its commit."""
+    base = work(clone, tmp_path, "base")
+    (base / ".github" / "workflows").mkdir(parents=True)
+    (base / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+    (base / ".github" / "workflows" / "old name.yml").write_text("on: push\n")
+    committed(base, "the owner's own workflows")
+    tip = gitio.fetch_head(clone, base)
+    gitio.set_branch(clone, "ci", tip)
+    return tip
+
+
+def taken(clone, copy):
+    return gitio.fetch_head(clone, copy)
+
+
+def test_work_that_leaves_the_base_branchs_workflows_alone_changes_none(clone, tmp_path, with_ci):
+    copy = work(clone, tmp_path, "a", "ci")
+    (copy / "thing.py").write_text("x\n")
+    (copy / "github-workflows-notes.md").write_text("not a workflow\n")
+    tip = taken(clone, copy) if committed(copy) else None
+    assert gitio.touched(clone, with_ci, tip) == ["github-workflows-notes.md", "thing.py"]
+    assert gitio.changes_workflows(clone, with_ci, tip) is False
+
+
+@pytest.mark.parametrize("change", ["edit", "delete", "rename", "add"])
+def test_any_change_under_the_workflows_folder_is_seen(clone, tmp_path, with_ci, change):
+    copy = work(clone, tmp_path, "a", "ci")
+    if change == "edit":
+        (copy / ".github" / "workflows" / "ci.yml").write_text("on: pull_request\n")
+    elif change == "delete":
+        git(copy, "rm", "-q", ".github/workflows/old name.yml")
+    elif change == "rename":
+        (copy / "docs").mkdir()
+        git(copy, "mv", ".github/workflows/ci.yml", "docs/ci.yml")
+    else:
+        (copy / ".github" / "workflows" / "new.yml").write_text("on: push\n")
+    committed(copy)
+    assert gitio.changes_workflows(clone, with_ci, taken(clone, copy)) is True
+
+
+def test_a_workflow_path_with_a_space_or_a_newline_in_it_is_read_whole(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / ".github" / "workflows").mkdir(parents=True)
+    (copy / ".github" / "workflows" / "a b\nc.yml").write_text("on: push\n")
+    (copy / "x y.txt").write_text("x\n")
+    committed(copy)
+    base, tip = gitio.rev(clone, "main"), taken(clone, copy)
+    assert gitio.touched(clone, base, tip) == [".github/workflows/a b\nc.yml", "x y.txt"]
+    assert gitio.changes_workflows(clone, base, tip) is True
+
+
+def test_a_setting_whose_subsection_has_a_space_is_judged_as_one_key(clone, tmp_path):
+    copy = work(clone, tmp_path)
+    (copy / "thing.py").write_text("x\n")
+    committed(copy)
+    with open(copy / ".git" / "config", "a") as config:
+        config.write('[branch "a b"]\n\tmerge = refs/heads/main\n\tremote = .\n')
+    assert gitio.fetch_head(clone, copy) is not None            # every key ends in a plain branch setting
+    with open(copy / ".git" / "config", "a") as config:
+        config.write('[branch "x core.fsmonitor"]\n\tpushRemote = y\n')
+    reasons: list[str] = []
+    assert gitio.fetch_head(clone, copy, on_refused=reasons.append) is None
+    assert reasons == ["setting not in a plain repository: branch.x core.fsmonitor.pushremote"]

@@ -215,7 +215,7 @@ A worker cannot make a line look like a ledger line: whatever it prints comes af
 version: 1
 lanes:
   NAME:
-    repo:       {forge: github, name: owner/repo, base: main}   # forge: github, or local (name: path of a bare repo)
+    repo:       {forge: github, name: owner/repo, base: main}   # forge: github, or local (name: path of a bare repo); allow_workflows: true lets a worker change .github/workflows/
     commit:     {name: ..., email: ...}      # the identity the worker commits with
     spec:       spec                         # folder in the repo, handed to the worker
     holdouts:   holdouts                     # the hidden-tests folder, on the host only
@@ -229,6 +229,8 @@ graphs:
 ```
 
 `holdouts`, `tickets`, the credential file and a local `repo.name` are relative to the lane file unless absolute or starting with `~/`; `spec` and `build.built_dir` are relative paths inside the repository with no `..`. A github `repo.name` is `owner/name`. The credential file holds the secret and is read only when a worker sandbox is started; its contents go to an OpenShell provider and nowhere else. A lane file names the file, never the secret.
+
+A commit that adds, changes, removes or moves anything under `.github/workflows/`, compared with the base commit, is not taken and not pushed: the forge would run it outside any sandbox. The worker is told and can commit again without it. `allow_workflows: true` on the lane's `repo` turns the check off; `airlock check` then notes it when Actions is on for the repo.
 
 ### A ticket
 
@@ -257,7 +259,7 @@ A list of these parts:
 
 ### What may cross to a worker
 
-The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it). Nothing else. `airlock_engine/crossing.py` is the only module that builds text for a worker.
+The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the commit was not taken because it changes CI workflows"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it). Nothing else. `airlock_engine/crossing.py` is the only module that builds text for a worker.
 
 ### The ledger
 
@@ -273,7 +275,7 @@ The ticket's body and the spec folder; each gate criterion's id with `met` or `n
 | `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd`; for a worker stage also `searches` (the web searches its worker made: those its stream reports, and one for each call of Claude Code's WebSearch tool), and, when it did not end normally, `ended_by` (`time`, `budget`, `health`, `heartbeat`, `denied`, `crash` or `error`). A worker stage that ended with no signal has `signal: null` and an empty `output`: it records what was spent and is not a finished stage, so a resume runs it again |
 | `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`) |
 | `iteration_restarted` | `iteration`, `reason` (the fault kind); written straight after a `fresh_worker` fault |
-| `repo_refused` | `reason`: the worker's repo was refused as unsafe, and counts as no commit |
+| `repo_refused` | `reason`: the worker's repo was refused as unsafe, or its commit changes CI workflows (and the lane does not allow that); either counts as no commit |
 | `session_close_failed` | `error` (an exception type name): the worker sandbox did not close cleanly |
 | `graph_result` | `result` (`passed`, `failed`, `stopped`), `reason`, `stopped_at` (`{stage, iteration}` or null) |
 | `run_closed` | `sandboxes_deleted`; `sandboxes_left` (names) when any remain; `list_failed` (an exception type name) when the live sandboxes could not be listed, and then `sandboxes_deleted` means "delete was attempted and did not fail"; `record_failed` when the run's recorded sandboxes could not be read |

@@ -10,6 +10,8 @@ from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
 
+WORKFLOWS_REFUSED = "the commit changes CI workflows"
+
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     prepared = ctx.out("prepare")
@@ -37,6 +39,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # Only a commit that builds on the branch counts: nothing uncommitted, nothing that rewrites what was pushed.
     if after is None or after == before or not gitio.is_ancestor(clone, before, after):
         return "no_commit", {"before": before, "after": before, "pushed": False}
+    # What is pushed is run by the forge if it is a workflow: worker code outside any sandbox. The whole branch
+    # is compared with the base, since the push publishes the branch's tip.
+    if not ctx.lane.repo.allow_workflows and gitio.changes_workflows(clone, prepared["base_commit"], after):
+        ctx.event("repo_refused", {"reason": WORKFLOWS_REFUSED})
+        return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "workflows"}
     # The branch moves before the push. A failed push is safe only because forge_unreachable stops the run and
     # a resume, with no session, takes the recovery path above, which pushes the branch tip. If that fault is
     # ever retried in the same process, this stage would find after == before and wrongly say no_commit.
