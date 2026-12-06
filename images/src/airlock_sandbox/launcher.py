@@ -38,6 +38,7 @@ PACKED = re.compile(r"(/sandbox/\.airlock-out-[A-Za-z0-9]{8}) ([0-9]+) ([0-9]+)"
 UNPACK = 'mkdir -p /sandbox/built && tar -xf "$1" -C /sandbox/built --no-same-owner && rm -f "$1"'
 BEAT_EVERY_S = 30   # the supervisor in a worker sandbox ends a command after 120 s without a beat
 LOG_KEEP = 4 << 20  # the most of the build's output build.log holds: its first and its last 2 MB, around a [cut] line
+HARNESS_LOG_KEEP = 1 << 20   # the most of the harness's standard error harness.log holds: the end of it
 
 
 class BuildFailed(Exception):
@@ -46,7 +47,25 @@ class BuildFailed(Exception):
 
 class NoResults(SandboxError):
     """The test stage ended without a result file that can be read. Its message can quote the harness,
-    which ran beside the hidden tests, so it is for the operator only."""
+    which ran beside the hidden tests, so it is for the operator only. kind says which fault it was:
+    "seal_unavailable" (the harness would not run the program unsealed), "seal_unknown" (the image's harness
+    is older than --seal) or "no_results" (anything else)."""
+
+    def __init__(self, message: str, kind: str = "no_results") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def _fault_kind(said: bytes) -> str:
+    """Which fault the harness's standard error shows. Only fixed forms are matched: the harness's own line for a
+    seal it could not make, and argparse's for an option it does not know."""
+    lines = said.decode(errors="replace").splitlines()
+    if any(line.startswith("airlock-harness: seal_unavailable:") for line in lines):
+        return "seal_unavailable"
+    if any(line.startswith("airlock-harness") and "unrecognized arguments:" in line and "--seal" in line.split()
+           for line in lines):
+        return "seal_unknown"
+    return "no_results"
 
 
 @dataclass(frozen=True)
@@ -73,7 +92,7 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
         raise ValueError("give a source folder or a bundle, and not both")
     policy = paths.POLICIES / "validator.yaml"
     out.mkdir(parents=True, exist_ok=True)
-    for name in (*RESULT_FILES, "build.log"):
+    for name in (*RESULT_FILES, "build.log", "harness.log"):
         (out / name).unlink(missing_ok=True)
     log = out / "build.log"
     cap = max_mb * 1024 * 1024
@@ -158,9 +177,13 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
         try:
             _keep_results(pulled, out, mutants)
         except SandboxError as exc:
-            # The harness's own last words are the only clue to why it wrote nothing.
-            said = [line for run in runs for line in run.stderr.decode(errors="replace").splitlines() if line.strip()]
-            raise NoResults(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc)) from None
+            # The harness's own words are the only clue to why it wrote nothing. They are kept for the operator
+            # beside the build log, through a cap, and never go to a worker: the harness ran beside the hidden tests.
+            words = b"".join(run.stderr for run in runs)[-HARNESS_LOG_KEEP:]
+            (out / "harness.log").write_bytes(words)
+            said = [line for line in words.decode(errors="replace").splitlines() if line.strip()]
+            raise NoResults(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc),
+                            _fault_kind(words)) from None
     return max(run.returncode for run in runs)
 
 

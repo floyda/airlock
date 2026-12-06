@@ -475,6 +475,33 @@ def test_a_test_stage_that_ends_without_results_has_its_own_error_type(fake, tmp
         validate(tmp_path)
 
 
+@pytest.mark.parametrize("said, kind", [
+    (b"airlock-harness: seal_unavailable: Landlock is not available on this kernel\n", "seal_unavailable"),
+    (b"usage: airlock-harness run ...\nairlock-harness: error: unrecognized arguments: --seal\n", "seal_unknown"),
+    (b"airlock-harness: KeyError: 'x'\n", "no_results"),
+    (b"", "no_results"),
+])
+def test_a_test_stage_without_results_says_what_kind_of_fault_and_keeps_the_harness_s_words(fake, tmp_path, said, kind):
+    fake.results = {}
+    fake.stderr = said
+    with pytest.raises(launcher.NoResults) as caught:
+        validate(tmp_path)
+    assert caught.value.kind == kind
+    assert (tmp_path / "result" / "harness.log").read_bytes() == said
+
+
+def test_the_harness_s_words_are_kept_through_a_cap_and_gone_from_a_later_validation(fake, tmp_path):
+    fake.results = {}
+    fake.stderr = b"x" * (3 * launcher.HARNESS_LOG_KEEP) + b"the end\n"
+    with pytest.raises(launcher.NoResults):
+        validate(tmp_path)
+    kept = (tmp_path / "result" / "harness.log").read_bytes()
+    assert len(kept) == launcher.HARNESS_LOG_KEEP and kept.endswith(b"the end\n")
+    fake.results = {"scorecard.json": b"{}"}
+    validate(tmp_path)
+    assert not (tmp_path / "result" / "harness.log").exists()
+
+
 def test_other_failures_of_validation_are_not_taken_for_missing_results(fake, tmp_path):
     fake.raise_on_pull = SandboxError("not ready (phase: Error)")
     with pytest.raises(SandboxError) as caught:

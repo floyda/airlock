@@ -427,8 +427,26 @@ def test_a_test_stage_with_no_results_is_a_fault_in_the_hidden_tests_that_quotes
     drive(ctx, "collect", 1)
     with pytest.raises(Fault) as caught:
         drive(ctx, "validate", 1)
-    assert caught.value.kind == "holdouts_faulty" and caught.value.detail == "the test stage produced no results"
+    assert caught.value.kind == "holdouts_faulty" and caught.value.detail.startswith("the test stage produced no results")
     assert "SCN-MARKER-7" not in str(caught.value)
+    assert all("SCN-MARKER-7" not in json.dumps(e.body) for e in ctx.ledger.events(ctx.run_id))
+
+
+@pytest.mark.parametrize("kind, detail", [
+    ("seal_unavailable", "the harness refused to run: it could not seal the program under test (seal_unavailable); "
+                         "its words are in harness.log beside the build log"),
+    ("seal_unknown", "the sandbox image's harness does not know --seal: the image is older than this checkout; "
+                     "run `airlock-sandbox build-image`"),
+    ("no_results", "the test stage produced no results; the harness's words are in harness.log beside the build log"),
+])
+def test_a_test_stage_with_no_results_says_which_fault_it_was_and_quotes_nothing(ctx, box, kind, detail):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(NoResults("the harness said: SCN-MARKER-7", kind=kind))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    drive(ctx, "collect", 1)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "validate", 1)
+    assert caught.value.kind == "holdouts_faulty" and caught.value.detail == detail
     assert all("SCN-MARKER-7" not in json.dumps(e.body) for e in ctx.ledger.events(ctx.run_id))
 
 
