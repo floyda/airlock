@@ -878,3 +878,23 @@ def test_a_worker_whose_sandbox_supervisor_is_dead_is_stopped_on_the_tick_as_a_c
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert (caught.value.kind, caught.value.ended_by) == ("worker_crashed", "supervisor")
     assert "supervisor" in caught.value.detail and ctx.stage_cost() is not None
+
+
+def test_an_end_that_came_before_the_run_had_started_is_caught_by_the_next_tick(ctx, box, tick):
+    """WorkerSession.end() before run() has its process only runs STOP: a later tick's stop must end the run."""
+    from airlock_engine.stages.implement import KILL_DELETE_S
+
+    def raced(repo, command):
+        box.no_supervisor, box.end_misses, box.undeletable = True, 1, 1
+        tick()                                          # trips; the end cancels nothing and the delete fails
+        assert box.ended == [] and box.killed == ["airlock-worker-0"]
+        tick()                                          # tried again: this time both work
+        assert box.ended == ["airlock-worker-0"] and "airlock-worker-0" not in box.alive
+        return spends(0.25, lines=200)(repo, command)
+
+    box.rounds.append(raced)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("worker_crashed", "supervisor")
+    assert ctx.stage_cost() < 0.30 and "still there" not in caught.value.detail   # its output stopped there
+    assert box.names_timeouts[-2:] == [KILL_DELETE_S, KILL_DELETE_S]

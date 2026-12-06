@@ -47,8 +47,8 @@ class Real:
         """The image sandboxes start from: its name, its id, and the harness hash it is labelled with."""
         return image.inspect()
 
-    def names(self) -> set[str]:
-        return openshell.names()
+    def names(self, *, timeout: int = 300) -> set[str]:
+        return openshell.names(timeout=timeout)
 
     def strays(self) -> list[str]:
         """Airlock sandboxes on this machine that no live process owns: left by a killed engine, here or elsewhere."""

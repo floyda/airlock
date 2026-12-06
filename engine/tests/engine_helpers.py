@@ -188,7 +188,11 @@ class FakeSession:
         self.box.kill(self.name)
 
     def end(self, timeout: int = 10) -> None:
-        """Ends the local exec and the command in the sandbox, as the real session's end() does."""
+        """Ends the local exec and the command in the sandbox, as the real session's end() does. One that comes
+        before the run's own process has started cancels nothing (box.end_misses)."""
+        if self.box.end_misses:
+            self.box.end_misses -= 1
+            return
         self.box.ended.append(self.name)
 
     def state(self) -> str:
@@ -224,6 +228,8 @@ class FakeSandboxes:
         self.no_supervisor = False    # the supervisor in the worker sandbox is not running: beat() says False
         self.ended: list[str] = []    # worker sessions the engine ended (session.end)
         self.kill_timeouts: list[int] = []
+        self.end_misses = 0           # session.end() calls still to come before the run's process has started
+        self.names_timeouts: list[int | None] = []
 
     def strays(self) -> list[str]:
         return sorted(self.stray)
@@ -284,7 +290,8 @@ class FakeSandboxes:
             return
         self.alive.discard(name)
 
-    def names(self) -> set[str]:
+    def names(self, *, timeout: int | None = None) -> set[str]:
+        self.names_timeouts.append(timeout)
         return set(self.alive)
 
 

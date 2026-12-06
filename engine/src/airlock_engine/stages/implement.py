@@ -34,7 +34,7 @@ def _clean(ctx: Context, value: object) -> object:
     return ctx.session.redact(value.encode()).decode() if isinstance(value, str) else value
 
 
-KILL_DELETE_S = 20   # the watchdog's delete of a worker sandbox, the list ask and the delete each, is bounded by this
+KILL_DELETE_S = 20   # each step of the watchdog's stop that asks the gateway (list, delete, list again) is bounded by this
 
 
 class StillThere(Exception):
@@ -50,7 +50,7 @@ def _stopper(ctx: Context, session):
     def stop() -> None:
         session.end()
         box.kill(session.name, timeout=KILL_DELETE_S)
-        if session.name in box.names():
+        if session.name in box.names(timeout=KILL_DELETE_S):
             raise StillThere(f"sandbox {session.name} is still listed")
 
     return stop
