@@ -268,15 +268,22 @@ class FakeMeter:
         self.usd = 0.0                 # what the meter has counted for the run, whoever spent it
         self.today, self.daily = 0.0, None
         self.down = False
+        self.misses = 0                # asks still to go unanswered, as by a meter that is slow for a moment
         self.beats: list[tuple[str, str]] = []
+        self.stopped: dict[str, str] = {}   # run key -> the reason the meter has stopped that run
 
     def _up(self) -> None:
         if self.down:
             raise meter_client.MeterDown("ConnectionRefusedError")
+        if self.misses:
+            self.misses -= 1
+            raise meter_client.MeterDown("TimeoutError")
 
     def status(self) -> dict:
         self._up()
-        return {"day": "2026-12-05", "today_usd": self.today, "daily_usd": self.daily, "config_error": False, "runs": {}}
+        runs = {key: {"usd": self.usd, "hard_usd": None, "stopped": code} for key, code in self.stopped.items()}
+        return {"day": "2026-12-05", "today_usd": self.today, "daily_usd": self.daily, "config_error": False,
+                "runs": runs}
 
     def total(self, run_key: str) -> float:
         self._up()

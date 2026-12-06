@@ -8,6 +8,10 @@ import urllib.parse
 import urllib.request
 
 LIMIT_S = 5
+# What to do about a run the meter has stopped (reply_not_countable, meter_fault): said to the owner wherever it shows.
+STOPPED = ("look at `airlock meter status` and the meter's log, ~/.local/state/airlock/meter.err.log; the stop lasts "
+           "until the meter is restarted, with `launchctl kickstart -k gui/$(id -u)/dev.airlock.meter`, "
+           "and the run can then be resumed")
 
 
 class MeterDown(Exception):

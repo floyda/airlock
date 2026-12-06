@@ -99,6 +99,17 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 owed.pop(0)
         return True
 
+    def stopped(self, run_key: str) -> str | None:
+        """Why the meter refuses every call of a run, or None. Asking is a chance to book what the run owes."""
+        if not self._settle(run_key):
+            return "meter_fault"
+        return "reply_not_countable" if run_key in self._unknown else None
+
+    def held(self) -> set[str]:
+        """The runs the meter holds something about in memory: spend owed, or a reply it could not count."""
+        with self._lock:
+            return set(self._owed) | self._unknown
+
     def _uncounted(self, run_key: str, sandbox: str, status: int, why: str = "could not be counted") -> bool:
         """A reply the API has billed could not be counted, so what the run has spent is no longer known: it is
         stopped for as long as the meter runs. Error replies are not billed and stop nothing. True when this
@@ -291,7 +302,12 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
                     daily, config_error = store.daily_usd(), False
                 except ConfigError:
                     daily, config_error = None, True
-                runs = {key: {"usd": usd, "hard_usd": hooks.caps.get(key)} for key, usd in store.today().items()}
+                stops = {key: hooks.stopped(key) for key in hooks.held()}   # first: it books what it can
+                totals = store.today()
+                for key in set(stops) - set(totals):         # a stopped run may have nothing booked today
+                    totals[key] = store.run_total(key)
+                runs = {key: {"usd": usd, "hard_usd": hooks.caps.get(key), "stopped": stops.get(key)}
+                        for key, usd in totals.items()}
                 return {"day": store.day(), "today_usd": store.day_total(), "daily_usd": daily,
                         "config_error": config_error, "runs": runs}
 

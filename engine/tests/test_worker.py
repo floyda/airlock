@@ -177,10 +177,17 @@ def refusal(error="middleware_denied", **more):
     (closing(403, None), "login_rejected", False),
 ])
 def test_a_refusal_at_the_gateway_is_told_from_a_rejected_login_by_its_members_not_its_wording(tmp_path, line, kind, denied):
-    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None)
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None, gateway=True)
     reader.feed(line)
     reader.close()
     assert (reader.fault(), reader.denied) == (kind, denied)
+
+
+def test_a_lane_with_no_meter_reads_a_refusal_shaped_403_as_a_rejected_login(tmp_path):
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None)
+    reader.feed(closing(403, refusal(reason_code="spend_cap_exceeded")))
+    reader.close()
+    assert (reader.fault(), reader.denied, reader.reason) == ("login_rejected", False, None)
 
 
 @pytest.mark.parametrize("line, reason", [
@@ -191,7 +198,7 @@ def test_a_refusal_at_the_gateway_is_told_from_a_rejected_login_by_its_members_n
     (closing(403, "Failed to authenticate. API Error: 403 Forbidden"), None),
 ])
 def test_the_reason_a_gateway_refusal_gives_is_kept_only_when_it_is_a_code(tmp_path, line, reason):
-    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None)
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None, gateway=True)
     reader.feed(line)
     reader.close()
     reader.fault()

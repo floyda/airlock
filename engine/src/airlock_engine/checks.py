@@ -47,7 +47,8 @@ def problems(path: Path, *, meter: object | None = None) -> list[str]:
             try:
                 (meter or meter_client).status()
             except meter_client.MeterDown:
-                found.append(f"lane {name}: cap is meter and the meter is not answering; see docs/meter.md")
+                found.append(f"lane {name}: cap is meter and the meter is not answering; "
+                             "start it with `airlock meter serve`, or see docs/meter.md")
         # A lane with no credential has no route to a model, so there is nothing to price.
         if lane.credential is None or lane.graph not in config.graphs:
             continue

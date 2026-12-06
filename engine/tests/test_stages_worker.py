@@ -531,6 +531,7 @@ def metered(ctx, monkeypatch):
     from engine_helpers import FakeMeter
     ctx.lane = ctx.lane.model_copy(update={"budgets": ctx.lane.budgets.model_copy(update={"cap": "meter"})})
     ctx.services.meter = FakeMeter()
+    ctx.meter_key = "0123456789abcdef"            # made by control when the run starts, and kept in the ledger
     monkeypatch.setattr(watchdog, "TICK_S", 0.05)
     return ctx.services.meter
 
@@ -540,7 +541,7 @@ def test_a_metered_worker_is_named_to_the_meter_before_it_exists_and_its_policy_
     drive(ctx, "implement", 1, **IMPLEMENT)
     (opened,) = box.opened
     assert opened["meter"] == {"run_key": ctx.run_key, "hard_usd": 3.00, "web_search": True}
-    assert ctx.run_key.endswith(":T-001-1") and len(ctx.run_key.split(":")[0]) == 12
+    assert ctx.run_key == "0123456789abcdef:T-001-1"
     assert metered.beats[0] == ("airlock-worker-0", ctx.run_key) and len(metered.beats) >= 2
     kinds_ = kinds(ctx)
     assert kinds_.index("sandbox_started") < kinds_.index("model_call")
@@ -600,7 +601,8 @@ def test_a_run_the_meter_cannot_count_ends_the_stage_as_a_meter_fault_that_names
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert (caught.value.kind, caught.value.ended_by) == ("meter_fault", "denied")
-    assert caught.value.detail == f"refused at the gateway: {reason}"
+    assert caught.value.detail.startswith(f"refused at the gateway: {reason}; look at `airlock meter status`")
+    assert "launchctl kickstart -k gui/$(id -u)/dev.airlock.meter" in caught.value.detail
 
 
 def test_a_meter_that_stops_answering_before_the_worker_starts_is_meter_unreachable(ctx, box, metered):
@@ -608,3 +610,53 @@ def test_a_meter_that_stops_answering_before_the_worker_starts_is_meter_unreacha
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert caught.value.kind == "meter_unreachable" and box.alive == set() and box.commands == []
+
+
+def test_a_meter_that_stops_answering_while_the_worker_runs_stops_the_worker_on_the_second_unanswered_tick(ctx, box, metered):
+    import time
+
+    def going_quiet(repo, command):
+        metered.usd = 0.30
+        time.sleep(0.2)                                 # a tick or two hears $0.30
+        metered.down = True
+        time.sleep(0.5)
+        return says()[:1], Ran(137, b"", b"")
+
+    box.rounds.append(going_quiet)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("meter_unreachable", "meter")
+    assert box.killed == ["airlock-worker-0"] and ctx.stage_cost() == pytest.approx(0.30)    # the last figure heard
+
+
+def test_one_unanswered_tick_is_tolerated_and_the_next_answer_clears_it(ctx, box, metered):
+    import time
+
+    def a_slow_moment(repo, command):
+        metered.misses = 1
+        time.sleep(0.3)
+        metered.misses = 1
+        time.sleep(0.3)
+        return commits("thing.py")(repo, command)
+
+    box.rounds.append(a_slow_moment)
+    assert drive(ctx, "implement", 1, **IMPLEMENT)[0] == "done" and box.killed == []
+
+
+@pytest.mark.parametrize("reported, recorded", [(0.10, 0.75), (0.90, 0.90)])
+def test_a_meter_gone_quiet_when_the_worker_has_finished_records_the_larger_figure_and_stops(ctx, box, metered,
+                                                                                          reported, recorded):
+    import time
+
+    def finishing(repo, command):
+        metered.usd = 0.75
+        time.sleep(0.2)                                 # heard by a tick
+        done = commits("thing.py", cost=reported)(repo, command)
+        metered.down = True                             # and the meter is gone when the stage ends
+        return done
+
+    box.rounds.append(finishing)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("meter_unreachable", "meter")
+    assert ctx.stage_cost() == pytest.approx(recorded)

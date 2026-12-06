@@ -63,12 +63,13 @@ class Reader:
 
     def __init__(self, trajectory: Path, on_call: Callable[[dict], None],
                  on_printed: Callable[[str | None, int], None] | None = None,
-                 on_search: Callable[[], None] | None = None) -> None:
+                 on_search: Callable[[], None] | None = None, *, gateway: bool = False) -> None:
         trajectory.parent.mkdir(parents=True, exist_ok=True)
         self._file = open(trajectory, "ab")
         self._on_call = on_call
         self._on_printed = on_printed
         self._on_search = on_search
+        self._gateway = gateway   # a middleware at the gateway may refuse this worker's calls: a lane with cap: meter
         self._seen: set[str] = set()
         self._errors: set[str] = set()
         self.session_id: str | None = None
@@ -133,7 +134,7 @@ class Reader:
     def fault(self) -> str | None:
         """A fault the worker's own output reports, from its fields and never from its wording."""
         status = self.result.get("api_error_status") if self.result else None
-        if status == 403 and (refused := _refusal(self.result)) is not None:
+        if self._gateway and status == 403 and (refused := _refusal(self.result)) is not None:
             # The gateway answers 403 for its middleware too. Its body says which, in members with fixed values.
             error, code = refused
             self.denied = True

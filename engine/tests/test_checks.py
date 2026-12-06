@@ -141,4 +141,4 @@ def test_check_says_each_lanes_cap_mode_in_words_and_a_metered_lane_with_no_mete
     assert checks.problems(project / "lanes.yaml", meter=meter) == []
     meter.down = True
     assert checks.problems(project / "lanes.yaml", meter=meter) == [
-        "lane toy: cap is meter and the meter is not answering; see docs/meter.md"]
+        "lane toy: cap is meter and the meter is not answering; start it with `airlock meter serve`, or see docs/meter.md"]

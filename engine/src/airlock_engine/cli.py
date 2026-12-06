@@ -225,7 +225,9 @@ def _meter(args: argparse.Namespace) -> int:
     _say(f"{said.get('day')}  today: ${said.get('today_usd') or 0:.2f}  daily limit: {limit}")
     for key, each in (said.get("runs") or {}).items():
         cap = each.get("hard_usd")
-        _say(f"  {watch.one_line(key, 60)}  ${each.get('usd') or 0:.2f}" + (f"  hard cap ${cap:.2f}" if cap else ""))
+        stopped = each.get("stopped")
+        _say(f"  {watch.one_line(key, 60)}  ${each.get('usd') or 0:.2f}" + (f"  hard cap ${cap:.2f}" if cap else "")
+             + (f"  stopped: {watch.one_line(str(stopped), 40)}" if stopped else ""))
     if stale:
         _say(stale)
     return 0

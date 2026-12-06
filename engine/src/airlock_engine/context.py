@@ -1,7 +1,6 @@
 """What a stage is given: the run so far, and the outside world it may use."""
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,11 +42,15 @@ class Context:
         self.stage_cost: Callable[[], float] | None = None   # a worker stage's spend so far, while its worker runs
         self.stage_searches: Callable[[], int] | None = None   # and the web searches it has made
         self.metered: float | None = None   # what the meter counted for the worker stage that just ran
+        self.meter_key: str | None = None   # a metered run's own random part of its key, kept in the ledger
 
     @property
     def run_key(self) -> str:
-        """Names this run to the meter, across projects: the project's run folder, hashed, and the run id."""
-        return hashlib.sha256(str(self.folder.resolve().parent).encode()).hexdigest()[:12] + ":" + self.run_id
+        """Names this run to the meter, for all time: a random part made when the run first ran on a metered lane,
+        and the run id. A project made again counts its runs from 1 again; the meter keeps its totals."""
+        if self.meter_key is None:
+            raise RuntimeError(f"run {self.run_id} has no meter key")
+        return self.meter_key + ":" + self.run_id
 
     def ticket(self) -> tickets.Ticket:
         return tickets.load(self.ticket_path)

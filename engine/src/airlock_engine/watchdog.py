@@ -33,6 +33,10 @@ class Watchdog:
         if self._spent() >= self._limit:
             self._trip("budget")
 
+    def trip(self, why: str) -> None:
+        """Stop the worker for a reason of the caller's own, as a check would. Only the first trip counts."""
+        self._trip(why)
+
     def _loop(self) -> None:
         while not self._over.wait(self._tick_s):
             self._tick()

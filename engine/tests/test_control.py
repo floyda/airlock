@@ -611,6 +611,12 @@ def test_a_worker_ended_for_want_of_a_heartbeat_is_replaced_and_the_run_goes_on(
     assert len(box.opened) == 2
 
 
+def meter_key(project, run_id="T-001-1"):
+    (key,) = {event.body["meter_key"] for event in events(project, run_id)
+              if event.kind == "run_started" and "meter_key" in event.body}
+    return key
+
+
 def metered_lane(project):
     (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter}"))
 
@@ -663,6 +669,8 @@ def test_a_run_the_daily_limit_stops_is_stopped_not_failed_and_resumes_once_ther
         control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter))
     meter.today = 0.0                                          # the day has turned
     assert control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter)) == ("passed", "")
+    keys = {opened["meter"]["run_key"] for opened in box.opened}
+    assert len(box.opened) == 2 and keys == {meter_key(project, run_id) + ":" + run_id}   # one run, one key
 
 
 @pytest.mark.parametrize("code", ["reply_not_countable", "meter_fault"])
@@ -675,8 +683,59 @@ def test_a_run_the_meter_cannot_count_is_stopped_with_the_reason_and_no_fresh_wo
         Ran(1, b"", b""))
     box.rounds += [refused, commits("thing.py", session="s-2", message="m-2")]
     run_id, result, reason = control.start(project / "lanes.yaml", "toy", services=with_meter(box, FakeMeter()))
-    assert (result, reason) == ("stopped", f"meter_fault: refused at the gateway: {code}")
+    assert result == "stopped" and reason.startswith(f"meter_fault: refused at the gateway: {code}; ")
     (fault,) = [event.body for event in events(project, run_id) if event.kind == "fault"]
-    assert (fault["kind"], fault["response"], fault["detail"]) == ("meter_fault", "stop", f"refused at the gateway: {code}")
+    assert (fault["kind"], fault["response"]) == ("meter_fault", "stop") and f"gateway: {code}" in fault["detail"]
     assert stage_ends(project, run_id)[0][:2] == (None, "denied")
     assert len(box.opened) == 1 and len(box.rounds) == 1        # the second worker was never started
+
+
+def test_a_metered_runs_key_is_its_own_even_in_a_project_made_again_with_the_same_run_ids(project, box, tmp_path):
+    import shutil
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    shutil.copytree(project, tmp_path / "pristine", symlinks=True)
+    keys = []
+    for _ in range(2):
+        box.rounds.append(commits("thing.py"))
+        box.cards.append(MET)
+        assert control.start(project / "lanes.yaml", "toy", services=with_meter(box, FakeMeter()))[:2] == ("T-001-1", "passed")
+        keys.append(box.opened[-1]["meter"]["run_key"])
+        assert keys[-1] == meter_key(project) + ":T-001-1" and len(meter_key(project)) == 16
+        shutil.rmtree(project)
+        shutil.copytree(tmp_path / "pristine", project, symlinks=True)    # the same folder, a new ledger
+    assert keys[0] != keys[1]
+
+
+def test_a_run_from_before_meter_keys_is_given_one_when_it_resumes_on_a_metered_lane(project, box):
+    from engine_helpers import FakeMeter
+    limited = [json.dumps({"type": "result", "is_error": True, "api_error_status": 429}).encode() + b"\n"]
+    box.rounds += [lambda repo, command: (limited, Ran(1, b"", b"")), commits("thing.py", session="s-2", message="m-2")]
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "stopped"
+    assert box.opened[0]["meter"] is None and "meter_key" not in events(project)[0].body
+    metered_lane(project)
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=with_meter(box, FakeMeter())) == ("passed", "")
+    assert box.opened[1]["meter"]["run_key"] == meter_key(project) + ":T-001-1"
+
+
+def test_a_run_the_meter_has_stopped_is_not_resumed_until_the_meter_lets_it_go(project, box):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    meter = FakeMeter()
+    said = "API Error: 403 " + json.dumps({"error": "middleware_denied", "reason_code": "reply_not_countable"})
+    refused = lambda repo, command: (  # noqa: E731
+        [json.dumps({"type": "result", "is_error": True, "api_error_status": 403, "result": said}).encode() + b"\n"],
+        Ran(1, b"", b""))
+    box.rounds += [refused, commits("thing.py", session="s-2", message="m-2")]
+    box.cards.append(MET)
+    run_id, result, _ = control.start(project / "lanes.yaml", "toy", services=with_meter(box, meter))
+    meter.stopped[f"{meter_key(project)}:{run_id}"] = "reply_not_countable"
+    meter.stopped["someone-else:T-001-1"] = "meter_fault"
+    with pytest.raises(control.CannotStart) as caught:
+        control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter))
+    (problem,) = caught.value.problems
+    assert problem.startswith(f"the meter has stopped run {run_id} (reply_not_countable); look at `airlock meter status`")
+    assert "launchctl kickstart -k gui/$(id -u)/dev.airlock.meter" in problem and len(box.opened) == 1
+    meter.stopped.pop(f"{meter_key(project)}:{run_id}")                 # the meter was restarted
+    assert control.resume(project / "lanes.yaml", run_id, services=with_meter(box, meter)) == ("passed", "")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import secrets
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -133,8 +134,17 @@ def _checked(config_path: Path, services: Services | None) -> lanes.Config:
     return lanes.load(config_path)
 
 
-def _meter_ready(lane: lanes.Lane, services: Services | None) -> None:
-    """A lane whose hard cap is at the gateway starts nothing while the meter is down or its daily limit is reached."""
+def _meter_key(events: list[Event]) -> str | None:
+    """The random part of a run's key to the meter, as the run's first start on a metered lane recorded it."""
+    for event in events:
+        if event.kind == "run_started" and isinstance(event.body.get("meter_key"), str):
+            return event.body["meter_key"]
+    return None
+
+
+def _meter_ready(lane: lanes.Lane, services: Services | None, run: str | None = None) -> None:
+    """A lane whose hard cap is at the gateway starts nothing while the meter is down or its daily limit is reached,
+    and resumes nothing the meter has stopped. `run` is a resumed run's key to the meter, when it has one."""
     if lane.budgets.cap != "meter":
         return
     meter = (services.meter if services is not None else None) or meter_client
@@ -147,9 +157,16 @@ def _meter_ready(lane: lanes.Lane, services: Services | None) -> None:
         raise CannotStart(["the meter cannot read its own config file, so it refuses every call; "
                            "set the limit again with `airlock meter limit --daily N`"])
     today, daily = said.get("today_usd") or 0.0, said.get("daily_usd")
+    if not isinstance(today, (int, float)) or not isinstance(daily, (int, float, type(None))):
+        raise CannotStart(["the meter answered with figures that are not numbers; see docs/meter.md"])
     if daily is not None and today >= daily:
         raise CannotStart([f"the meter's daily limit is reached: ${today:.2f} of ${daily:.2f} today; "
                            "raise it with `airlock meter limit --daily N`, or resume tomorrow"])
+    runs = said.get("runs") if isinstance(said.get("runs"), dict) else {}
+    held = runs.get(run) if run is not None else None
+    if isinstance(held, dict) and held.get("stopped"):
+        code = held["stopped"] if isinstance(held["stopped"], str) else "stopped"
+        raise CannotStart([f"the meter has stopped run {run.split(':', 1)[-1]} ({code}); {meter_client.STOPPED}"])
 
 
 def _lane(config: lanes.Config, name: str) -> lanes.Lane:
@@ -189,11 +206,15 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     """Run the graph from where the events say the run got to. The caller holds the run's lock."""
     lane = config.lanes[lane_name]
     ctx = _context(config, lane_name, run_id, file, ledger, services)
+    if lane.budgets.cap == "meter":
+        # Random, and kept with the run: run ids start again in a project made again, and the meter's books do not.
+        ctx.meter_key = _meter_key(before or []) or secrets.token_hex(8)
     # Sandboxes the run left behind when it was interrupted, and what became of them.
     swept = {"swept": _clean_up(ctx)} if before is not None else {}
+    keyed = {"meter_key": ctx.meter_key} if ctx.meter_key is not None else {}
     ctx.event("run_started", {"ticket": tickets.load(file).id, "lane": lane_name,
                               "graph_hash": config.graph_hash(lane_name), "budgets": lane.budgets.model_dump(),
-                              "resumed": before is not None, **swept})
+                              "resumed": before is not None, **keyed, **swept})
     # Then whatever any other run on this machine left and will never come back for.
     _sweep(ctx)
     before = before or []
@@ -255,7 +276,8 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
                     ctx.event("run_closed", _clean_up(ctx))
                 raise CannotStart([f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
             config = _checked(config_path, services)
-            _meter_ready(_lane(config, run.lane), services)
+            key = _meter_key(events)
+            _meter_ready(_lane(config, run.lane), services, f"{key}:{run_id}" if key is not None else None)
             file = _ticket_file(_lane(config, run.lane), run.lane, run.ticket, None)
             return _go(config, run.lane, run_id, file, ledger, services, events)
     finally:

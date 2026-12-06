@@ -164,7 +164,7 @@ def test_a_reply_is_counted_as_it_passes_and_the_tickets_cap_then_refuses(meter)
     assert meter.request(body=ask(), hard_usd=3.0) == ("pass", ask())
     said = client.status()
     assert said["today_usd"] == pytest.approx(EXPECTED) and said["daily_usd"] is None
-    assert said["runs"] == {KEY: {"usd": pytest.approx(EXPECTED), "hard_usd": 3.0}}     # the cap its policy last carried
+    assert said["runs"] == {KEY: {"usd": pytest.approx(EXPECTED), "hard_usd": 3.0, "stopped": None}}   # the cap its policy last carried
 
 
 def test_a_reply_that_cannot_be_read_is_not_delivered_and_other_paths_pass_uncounted(meter):
@@ -443,3 +443,27 @@ def test_a_metered_worker_policy_names_the_meter_and_carries_a_config_it_accepts
         text = policies.worker(meter={"run_key": "0123456789ab:T-001-1", "hard_usd": 3.0, "web_search": search})
         config = yaml.safe_load(text)["network_middlewares"][service.MIDDLEWARE]["config"]
         assert rules.config_problem(config) is None and rules.searching(config) is search
+
+
+def test_status_says_which_runs_the_meter_has_stopped_and_why(meter, monkeypatch, capsys):
+    from airlock_engine import cli
+    client.beat(SANDBOX, KEY)
+    written = store.Store.add
+
+    def broken(self, run_key, sandbox, usd):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store.Store, "add", broken)
+    assert meter.response(STOPPED) == ("deny", "meter_fault")
+    # Nothing booked yet, and no request seen to carry a cap.
+    assert client.status()["runs"] == {KEY: {"usd": 0.0, "hard_usd": None, "stopped": "meter_fault"}}
+    monkeypatch.setattr(store.Store, "add", written)
+    # Asking is a chance to book what is owed: once the books can be written, the run is no longer stopped.
+    assert client.status()["runs"] == {KEY: {"usd": pytest.approx(EXPECTED), "hard_usd": None, "stopped": None}}
+    meter.request(body=ask())
+    assert meter.response(STOPPED, modes=[]) == ("deny", "reply_not_countable")
+    assert client.status()["runs"][KEY]["stopped"] == "reply_not_countable"
+    capsys.readouterr()
+    assert cli.main(["meter", "status"]) == 0
+    (line,) = [each for each in capsys.readouterr().out.splitlines() if KEY in each]
+    assert line.endswith("hard cap $3.00  stopped: reply_not_countable")
