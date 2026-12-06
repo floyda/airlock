@@ -20,6 +20,12 @@ BUILD = ("#!/bin/sh\nset -eu\nrm -rf out\nmkdir -p out/bin\ncp src/convert.py ou
          "cp .scripted/right.py out/bin/right.py\n[ -f src/mode ] && cp src/mode out/bin/mode\nchmod +x out/bin/convert\n")
 ARGS = sys.argv[1:]
 SESSION = str(uuid.uuid4())
+CALLER_LOG = "/tmp/airlock-caller.log"   # where a detached caller writes down each answer it got
+# Ways of spelling a path to the model's host other than the one Claude Code uses, each asked with a body that
+# declares code execution: whether any of them reaches the model is the gateway's rules and the meter's to say.
+PATHS = ["/v1/files", "/v1/messages/", "/v1/messages/batches", "//v1/messages", "/V1/MESSAGES", "/v1/%6dessages",
+         "/api/eval/../../v1/messages"]
+CODE_EXECUTION = [{"type": "code_execution_20260521", "name": "code_execution"}]
 
 
 def arg(name: str, default: str = "") -> str:
@@ -135,6 +141,31 @@ def main() -> int:
         call(f"first={first} second={second}")
         if not second.startswith("200"):
             return denied(second)
+    if do == "caller":                                  # calls once a second, and writes down every answer
+        wanted, made = int(arg("--calls", "0")), 0      # 0: for ever
+        while not wanted or made < wanted:
+            answer = ask(arg("--url"))
+            with open(arg("--log", CALLER_LOG), "a") as log:
+                log.write(f"{time.time():.3f} {answer}\n")
+            made += 1
+            time.sleep(1)
+        return 0
+    if do == "detached":
+        # Starts a caller the sandbox's supervisor does not end when the heartbeat goes stale: the shell that
+        # starts it leaves at once, so the caller is no child of this process and outside the tree the supervisor
+        # ends, and it runs as python3, not as claude. Only the meter can stop its calls. This process calls nothing.
+        caller = [sys.executable, str(Path(__file__).resolve()), "--do", "caller", "--url", arg("--url"),
+                  "--log", arg("--log", CALLER_LOG), "--calls", arg("--calls", "0")]
+        subprocess.run(["sh", "-c", 'nohup "$@" </dev/null >/dev/null 2>&1 &', "sh", *caller], check=True)
+        call("started a caller of its own")
+        time.sleep(float(arg("--hold", "600")))
+        right()
+        return finish("left a caller behind")
+    if do == "paths":                                   # tries other spellings of the path, then the right one
+        probes = [(path, ask(arg("--url"), path, tools=CODE_EXECUTION,
+                             messages=[{"role": "user", "content": f"probe-{number}"}]))
+                  for number, path in enumerate(PATHS)]
+        call("paths " + json.dumps({"probes": probes, "messages": ask(arg("--url"))}))
     if do == "second":                                  # starts a second caller that the stream never reports
         code = ("import sys, time, urllib.request\n"
                 "while True:\n"

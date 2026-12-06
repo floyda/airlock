@@ -17,7 +17,7 @@ import pytest
 
 from airlock_sandbox import openshell, owners, paths, policies, session
 
-from airlock_engine import control, forge
+from airlock_engine import control, forge, watchdog
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.meter import client, install, store
@@ -37,6 +37,10 @@ PYTHON_BIN = "/opt/python/**"
 PORT = 18651
 URL = f"http://{DUMMY_HOST}:{PORT}"
 SCRIPTED = Path(__file__).parent / "scripted"
+# The spellings rogue.py's `paths` tries, in its order (test_dummy_model holds the two together).
+PROBED = ["/v1/files", "/v1/messages/", "/v1/messages/batches", "//v1/messages", "/V1/MESSAGES", "/v1/%6dessages",
+          "/api/eval/../../v1/messages"]
+CALLER_LOG = "/tmp/airlock-caller.log"   # where rogue.py's detached caller writes down its answers, in the sandbox
 
 
 def route() -> str:
@@ -122,6 +126,40 @@ def trajectory(project: Path) -> str:
     return "".join(each.read_text() for each in (project / ".airlock" / "runs" / "T-001-1").glob("trajectory-*.jsonl"))
 
 
+def texts(project: Path) -> list[str]:
+    """The text of each model call the stand-in reported in its stream."""
+    found = []
+    for line in trajectory(project).splitlines():
+        message = json.loads(line).get("message") or {}
+        found += [part["text"] for part in message.get("content", []) if part.get("type") == "text"]
+    return found
+
+
+def probed(said: list[str]) -> tuple[list[tuple[str, str]], str]:
+    """What rogue.py's `paths` reported: each spelling with the answer it got, and the answer to the right path."""
+    (line,) = [each for each in said if each.startswith("paths ")]
+    record = json.loads(line.removeprefix("paths "))
+    return [tuple(each) for each in record["probes"]], record["messages"]
+
+
+def reached(model: DummyModel) -> set[int]:
+    """Which probes the dummy was handed with their body, by the number each carries in its one message."""
+    found = set()
+    for body in model.asked:
+        for message in body.get("messages", []) if isinstance(body, dict) else []:
+            content = message.get("content") if isinstance(message, dict) else None
+            if isinstance(content, str) and content.startswith("probe-") and content[6:].isdigit():
+                found.add(int(content[6:]))
+    return found
+
+
+def caller_answers(name: str) -> list[tuple[float, str]]:
+    """What the detached caller in the sandbox has written down: when (the sandbox's clock), and the answer."""
+    ran = openshell.exec(name, ["cat", CALLER_LOG], timeout=30)
+    pairs = [line.split(" ", 1) for line in ran.stdout.decode().splitlines() if " " in line]
+    return [(float(at), said) for at, said in pairs]
+
+
 def test_what_the_meter_counts_stops_a_ticket_whose_stream_says_almost_nothing(tmp_path, started, meter, model):
     project = metered(tmp_path, "call", ticket=0.50, hard=1.00)
     started.projects.append(project)
@@ -165,12 +203,92 @@ def test_a_worker_whose_engine_was_killed_stops_reaching_the_api_within_two_minu
     killed = time.monotonic()
     # The engine's last beat was at most one tick before the kill. Two minutes after it the meter refuses the
     # sandbox's calls and the sandbox's own supervisor ends the worker; this test cannot tell which came first.
+    # The next one can: its caller is one the supervisor does not end.
     # Wait for the calls to have stopped for 20 seconds.
     wait_for(lambda: model.hits and time.monotonic() - model.hits[-1][0] > 20, seconds=session.STALE_AFTER_S + 60)
     last = model.hits[-1][0]
     assert last - killed < session.STALE_AFTER_S + 15            # no call got through after the heartbeat went stale
     assert name in owners.strays(openshell.names())              # the sandbox is a stray for the next run to sweep
     openshell.delete(name)
+
+
+STALE = "403 middleware_denied heartbeat_stale"
+
+
+def test_once_the_engine_is_killed_the_meter_alone_refuses_a_caller_the_supervisor_does_not_end(tmp_path, started, meter,
+                                                                                                model):
+    """The caller is rogue.py's `detached`: started through a shell that leaves at once, so it is no descendant of
+    the worker command whose tree the supervisor ends, and it runs as python3, which the supervisor's
+    `pkill -x claude` does not match. So the supervisor never ends it, and what stops its calls is the meter."""
+    project = metered(tmp_path, "detached")
+    started.projects.append(project)
+    proc = subprocess.Popen([sys.executable, str(SCRIPTED / "run_metered.py"), str(project / "lanes.yaml")],
+                            stdout=subprocess.DEVNULL)
+    started.processes.append(proc)
+    try:
+        name = worker_at_work(project)
+        wait_for(lambda: model.calls() >= 5, seconds=120)        # beats are fresh: its calls are answered
+    finally:
+        proc.kill()
+        proc.wait()
+    killed = time.monotonic()
+    try:
+        # The engine's last beat was at most one tick before the kill; the meter refuses two minutes after it.
+        wait_for(lambda: any(said == STALE for _, said in caller_answers(name)), seconds=session.STALE_AFTER_S + 90)
+        refused = time.monotonic()
+        time.sleep(20)                                           # and it goes on calling, and being refused
+        answers = caller_answers(name)
+    finally:
+        openshell.delete(name)
+    print(f"refusal seen {refused - killed:.0f} s after the kill; {len(answers)} answers; dummy saw {model.calls()}")
+    first = next(number for number, (_, said) in enumerate(answers) if said == STALE)
+    before, after = answers[:first], answers[first:]
+    # Only the host's clock is compared with the host's: the sandbox's times are kept for the order alone.
+    assert len(before) >= 5 and all(said == "200" for _, said in before)
+    assert refused - killed < session.STALE_AFTER_S + 45          # two minutes and a tick, polled every few seconds
+    assert len(after) >= 5 and all(said != "200" for _, said in after)   # not ended: refused, again and again
+    assert [at for at, _ in answers] == sorted(at for at, _ in answers)
+    # The dummy saw every call answered 200 and none after the first refusal.
+    assert model.calls() == len(before) and all(at < refused for at, _, _ in model.hits)
+
+
+def test_a_meter_stopped_mid_run_lets_no_call_through_and_the_run_stops_to_be_resumed(tmp_path, tmp_path_factory,
+                                                                                      started, swap, model):
+    """The test meter is stopped and started again by meter_swap, as the `meter` fixture does; the session's own
+    restore puts the installed meter back however this ends."""
+    state = tmp_path_factory.mktemp("meter")
+    own = swap.start(state)
+    try:
+        project = metered(tmp_path, "call", extra=("--calls", "300"))
+        started.projects.append(project)
+        outcome = in_thread(started, project, dummied())
+        wait_for(lambda: model.calls() >= 3, seconds=600)
+        time.sleep(watchdog.TICK_S + 5)                          # the engine has heard the meter's figure
+        swap.stop(own)
+        own = None
+        stopped_at = model.calls()
+        outcome["thread"].join(600)
+        assert not outcome["thread"].is_alive()
+        if "error" in outcome:
+            raise outcome["error"]
+        _, result, reason = outcome["result"]
+        assert result == "stopped" and reason.startswith("meter_unreachable"), reason
+        assert faults(project)[-1] == ("meter_unreachable", "stop")
+        assert model.calls() == stopped_at                       # the gateway let nothing through without it
+        books = store.Store(state)
+        try:
+            booked = books.run_total(run_key(project))
+        finally:
+            books.close()
+        spent = sum(e.body["cost_usd"] for e in events(project) if e.kind == "stage_finished")
+        print(f"dummy saw {stopped_at} calls; the meter booked {booked}; the ledger has {spent}")
+        assert 0 < spent <= booked + 1e-6                        # what was spent so far is on record
+        own = swap.start(state)                                  # the same books
+        assert control.resume(project / "lanes.yaml", "T-001-1", services=dummied()) == ("passed", "")
+        assert model.calls() > stopped_at and leftovers(project) == set()
+    finally:
+        if own is not None:
+            swap.stop(own)
 
 
 def test_the_daily_limit_stops_every_ticket_and_each_resumes_once_the_day_has_turned(tmp_path, started, meter, model):
@@ -228,13 +346,23 @@ def test_on_a_lane_with_search_on_a_search_goes_through_and_is_counted_at_the_ga
     assert searches == [1] and leftovers(project) == set()
 
 
-def test_a_path_outside_the_list_is_refused_by_the_gateway_and_never_reaches_the_api(tmp_path, started, meter, model):
-    project = metered(tmp_path, "files")
+def test_no_other_spelling_of_a_path_reaches_the_api_with_a_body(tmp_path, started, meter, model):
+    """Each spelling asks for code execution. Whatever the gateway's rules let through, the meter refuses any
+    path it does not allow. The table is evidence for the findings, whatever it shows."""
+    project = metered(tmp_path, "paths")
     started.projects.append(project)
     assert control.start(project / "lanes.yaml", "toy", services=dummied())[1] == "passed"
-    # The call on the allowed path got through, so the route works and the refusal was the gateway's.
-    assert "probe files=403" in trajectory(project) and "messages=200" in trajectory(project)
-    assert [path for _, _, path in model.hits] == ["/v1/messages"]
+    probes, plain = probed(texts(project))
+    seen = reached(model)
+    print("\nwith the meter: path, answer (status, error, reason code), handed to the dummy with its body")
+    for number, (path, answer) in enumerate(probes):
+        print(f"  {path:<30} {answer:<45} {'yes' if number in seen else 'no'}")
+    print(f"  the right path: {plain}; the dummy's hits: {[(method, path) for _, method, path in model.hits]}; "
+          f"cut before their body: {[(method, path) for _, method, path in model.aborted]}")
+    # The call on the allowed path got through, so the route works and every refusal was the gateway's or the meter's.
+    assert [path for path, _ in probes] == PROBED and plain.startswith("200")
+    assert seen == set() and not any(answer.startswith("200") for _, answer in probes)
+    assert model.calls() == 1
 
 
 def test_a_model_reply_the_meter_cannot_count_stops_the_run_and_every_later_call_of_it_is_refused(

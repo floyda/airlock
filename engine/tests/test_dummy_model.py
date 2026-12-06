@@ -128,6 +128,34 @@ def test_the_rogue_probes_a_path_and_reports_what_each_answered(tmp_path):
     assert [path for _, _, path in model.hits] == ["/v1/files", "/v1/messages"]
 
 
+def test_the_rogue_tries_each_spelling_of_the_path_with_code_execution_and_the_probe_can_see_one_get_through(tmp_path):
+    from test_meter_sandbox import PROBED, probed, reached
+    with loopback() as model:
+        printed = lines(rogue(tmp_path, f"http://127.0.0.1:{model.port}", "--do", "paths"))
+    probes, plain = probed(said(printed))
+    assert [path for path, _ in probes] == PROBED and plain == "200"
+    assert {answer for _, answer in probes} == {"200"}                     # no gateway here to refuse any of them
+    assert reached(model) == set(range(len(PROBED)))                         # so each one is seen arriving
+    assert all(body["tools"] == [{"type": "code_execution_20260521", "name": "code_execution"}]
+               for body in model.asked[:len(PROBED)])
+    assert printed[-1]["result"] == "Rogue: did paths."
+
+
+def test_the_rogues_detached_caller_outlives_the_rogue_and_writes_down_each_answer(tmp_path):
+    import time
+    log = tmp_path / "caller.log"
+    with loopback() as model:
+        printed = lines(rogue(tmp_path, f"http://127.0.0.1:{model.port}", "--do", "detached", "--hold", "0",
+                              "--calls", "3", "--log", str(log)))
+        assert said(printed) == ["started a caller of its own"] and printed[-1]["result"] == "Rogue: left a caller behind."
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and len(log.read_text().splitlines() if log.exists() else []) < 3:
+            time.sleep(0.2)
+    answers = [line.split(" ", 1) for line in log.read_text().splitlines()]
+    assert [said_ for _, said_ in answers] == ["200"] * 3 and model.calls() == 3
+    assert all(float(at) > 0 for at, _ in answers)
+
+
 def test_a_rogue_that_cannot_reach_the_api_ends_with_no_result_and_never_looks_refused(tmp_path):
     with socket.socket() as unused:
         unused.bind(("127.0.0.1", 0))           # bound and not listening: every connection to it is refused
