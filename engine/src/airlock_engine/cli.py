@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sqlite3
 import sys
@@ -43,9 +44,15 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--grpc", default="127.0.0.1:50651", help="where the gateway and sandboxes reach it")
     serve.add_argument("--control", default="127.0.0.1:50652", help="where the engine reaches it")
     serve.add_argument("--test-clock", action="store_true", help="let a test move the meter's clock")
+    serve.add_argument("--kick-gateway", action="store_true", help="start the gateway's own service once the meter is up")
     meter.add_parser("status", help="today's total, the daily limit, and each run's total and hard cap")
     meter.add_parser("limit", help="set the daily limit, at once").add_argument(
         "--daily", required=True, help="dollars a day across everything the meter sees, or `none`")
+    setup = meter.add_parser("install", help="run the meter from login and register it at the gateway; asks first")
+    setup.add_argument("--daily", type=float, help="set the daily limit, in dollars, while installing")
+    setup.add_argument("--yes", action="store_true", help="do not ask")
+    meter.add_parser("uninstall", help="take the meter out of the gateway and stop it; asks first").add_argument(
+        "--yes", action="store_true", help="do not ask")
     return parser
 
 
@@ -147,8 +154,28 @@ def _plain(exc: BaseException) -> str:
 def _meter(args: argparse.Namespace) -> int:
     from .meter import client, store     # light: the control port's client and the books
 
+    if args.meter_command in ("install", "uninstall"):
+        from .meter import install
+        machine = install.Machine()
+        lines = install.plan(machine, args.daily) if args.meter_command == "install" else install.unplan(machine)
+        _say(f"airlock meter {args.meter_command} will:")
+        for line in lines:
+            _say(f"  - {line}")
+        if not args.yes and input("Go ahead? [y/N] ").strip().lower() not in ("y", "yes"):
+            return _fail("nothing was changed")
+        try:
+            install.install(machine, daily=args.daily) if args.meter_command == "install" else install.uninstall(machine)
+        except install.InstallError as exc:
+            return _fail(str(exc))
+        _say("done")
+        return 0
     if args.meter_command == "serve":
         from .meter import service       # the one command that needs gRPC
+        if args.kick_gateway:
+            # For a machine whose gateway does not start itself again: bring it up once the meter is listening.
+            import subprocess
+            threading.Timer(2.0, lambda: subprocess.run(
+                ["launchctl", "kickstart", f"gui/{os.getuid()}/sh.brew.openshell"], capture_output=True)).start()
         service.serve(store.Store(args.state or store.state_dir()), grpc_address=args.grpc,
                       control_address=args.control, test_clock=args.test_clock)
         return 0

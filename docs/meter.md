@@ -26,8 +26,11 @@ The engine stops a ticket in an orderly way at `ticket_usd`; the meter is the wa
     airlock meter serve      run the meter (the installed service does this)
     airlock meter status     today's total and the limits
     airlock meter limit --daily 40
-    airlock meter install    register it at the gateway and start it at login; asks first
-    airlock meter uninstall  the reverse
+    airlock meter install [--daily N] [--yes]
+                             register it at the gateway and start it at login; prints what it will change and asks first
+    airlock meter uninstall [--yes]
+                             the reverse; keeps the gateway's config as it found it in
+                             gateway.toml.before-uninstall-<date and time>, and keeps the meter's books
 
 A lane uses it with `budgets: {..., cap: meter}`. `airlock check` says which lanes do.
 
