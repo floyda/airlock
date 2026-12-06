@@ -22,6 +22,15 @@ RESULT_FILES = ("scorecard.json", "mutants.json")
 RESULTS = "/sandbox/results"
 COLLECT = ('rm -rf "$1" && mkdir -p "$1" && for f in scorecard.json mutants.json; do '
            'if [ -f "/sandbox/out/$f" ]; then cp "/sandbox/out/$f" "$1/$f"; fi; done')
+BUILD_BRANCH = "airlock-build"                       # the branch a commit's bundle names
+SOURCE_BUNDLE = "/tmp/airlock-src.bundle"
+BUILT_TAR = "/sandbox/.airlock-out/built.tar"        # download reads only from under /sandbox
+BUILT_IN = "/tmp/airlock-built.tar"
+# $1 the bundle, $2 its branch. The build sees the commit's files and no git data, as it always has.
+CHECK_OUT = 'git clone -q -b "$2" "$1" /sandbox/src && rm -rf /sandbox/src/.git "$1"'
+MEASURE = 'du -sk "$1" | cut -f1'
+PACK = 'mkdir -p "$(dirname "$2")" && tar -cf "$2" -C "$1" .'
+UNPACK = 'mkdir -p /sandbox/built && tar -xf "$1" -C /sandbox/built --no-same-owner && rm -f "$1"'
 BEAT_EVERY_S = 30   # the supervisor in a worker sandbox ends a command after 120 s without a beat
 
 
@@ -41,42 +50,73 @@ class WorkerResult:
     withheld: str | None = None  # why the repo was not delivered, if it was not
 
 
-def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path,
-             image: str = paths.IMAGE, label: str = "unlabelled", seed: int = 0, mutants: bool = False,
-             on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600) -> int:
+def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, source: Path | None = None,
+             bundle: Path | None = None, branch: str = BUILD_BRANCH, image: str = paths.IMAGE,
+             label: str = "unlabelled", seed: int = 0, mutants: bool = False,
+             on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600, max_mb: int = 200) -> int:
     """Build in one sandbox, test in another. Returns the harness's exit status.
 
-    on_start(role, name) is called as each sandbox is named, before it is created; role is "build" or "test".
+    The source is a folder on the host, uploaded as it is, or a git bundle, cloned inside the build sandbox.
+    The built folder goes from the build sandbox to the test sandbox as one archive that is never opened on
+    the host. on_start(role, name) is called before each sandbox is created; role is "build" or "test".
     """
     rel = PurePosixPath(built_dir)
     if not built_dir or rel.is_absolute() or ".." in rel.parts:
         raise ValueError(f"built_dir must be a relative path inside the source: {built_dir!r}")
+    if (source is None) == (bundle is None):
+        raise ValueError("give a source folder or a bundle, and not both")
     policy = paths.POLICIES / "validator.yaml"
     out.mkdir(parents=True, exist_ok=True)
     for name in (*RESULT_FILES, "build.log"):
         (out / name).unlink(missing_ok=True)
+    log = out / "build.log"
+
+    def failed(why: str, said: bytes = b"") -> BuildFailed:
+        """The build's own output, then one line of ours saying why it counts as failed."""
+        log.write_bytes((log.read_bytes() if log.exists() else b"") + said + f"\n{why}\n".encode())
+        return BuildFailed(why)
+
     with tempfile.TemporaryDirectory() as tmp:
-        built = Path(tmp) / "built"
+        built = Path(tmp) / "built.tar"
         pulled = Path(tmp) / "results"
         # Stage 1: the hidden tests are not here, so a hostile build has nothing to find.
         with openshell.sandbox("airlock-build", image=image, policy=policy,
                                on_name=(lambda name: on_start("build", name)) if on_start else None) as sb:
-            transfer.push_dir(sb, source, "/sandbox/src")
+            if bundle is not None:
+                transfer.push_file(sb, bundle, SOURCE_BUNDLE)
+                cloned = openshell.exec(sb, ["sh", "-c", CHECK_OUT, "sh", SOURCE_BUNDLE, branch], timeout=600)
+                if cloned.returncode != 0:
+                    # The work's own fault: a commit git cannot write out, even here.
+                    raise failed("the commit could not be checked out in the build sandbox", cloned.stdout + cloned.stderr)
+            else:
+                transfer.push_dir(sb, source, "/sandbox/src")
             try:
                 proc = openshell.exec(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], timeout=1800)
             except openshell.SandboxTimeout as exc:
-                (out / "build.log").write_bytes(exc.stdout + exc.stderr + b"\nthe build command timed out\n")
-                raise BuildFailed("the build command timed out") from None
-            (out / "build.log").write_bytes(proc.stdout + proc.stderr)
+                raise failed("the build command timed out", exc.stdout + exc.stderr) from None
+            log.write_bytes(proc.stdout + proc.stderr)
             if proc.returncode != 0:
                 raise BuildFailed(f"the build command ended with exit status {proc.returncode}")
             if openshell.exec(sb, ["test", "-d", f"/sandbox/src/{built_dir}"]).returncode != 0:
                 raise BuildFailed(f"the build left no folder at {built_dir}")
-            transfer.pull_dir(sb, f"/sandbox/src/{built_dir}", built)
+            # Measured before it leaves; the archive's own size is checked again once it is here.
+            measured = openshell.exec(sb, ["sh", "-c", MEASURE, "sh", f"/sandbox/src/{built_dir}"], timeout=600)
+            kilobytes = measured.stdout.decode(errors="replace").strip()
+            if measured.returncode != 0 or not kilobytes.isdigit() or int(kilobytes) > max_mb * 1024:
+                raise failed(f"the build output is larger than {max_mb} MB")
+            packed = openshell.exec(sb, ["sh", "-c", PACK, "sh", f"/sandbox/src/{built_dir}", BUILT_TAR], timeout=600)
+            if packed.returncode != 0:
+                raise failed("the build output could not be packed")
+            transfer.pull_file(sb, BUILT_TAR, built)
+        if built.stat().st_size > (max_mb + 1) * 1024 * 1024:
+            raise failed(f"the build output is larger than {max_mb} MB")
         # Stage 2: a fresh sandbox with the built folder and the hidden tests.
         with openshell.sandbox("airlock-test", image=image, policy=policy,
                                on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
-            transfer.push_dir(sb, built, "/sandbox/built")
+            # The archive is opened first, while there is nothing else in the sandbox for it to land on.
+            transfer.push_file(sb, built, BUILT_IN)
+            if openshell.exec(sb, ["sh", "-c", UNPACK, "sh", BUILT_IN], timeout=600).returncode != 0:
+                raise failed("the build output could not be unpacked in the test sandbox")
             transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
             openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
             runs = [openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=test_limit)]

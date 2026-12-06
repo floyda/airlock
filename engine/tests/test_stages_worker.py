@@ -239,7 +239,9 @@ def test_validate_is_given_exactly_the_collected_commit_without_its_git_data(ctx
         "scorecard": str(folder / "validation" / "scorecard.json"), "harness_exit": 1}
     (seen,) = box.validated
     assert seen == {"files": ["build.sh", "spec", "thing.py"], "label": collected["after"][:12], "build_cmd": "sh build.sh",
-                    "built_dir": "out", "holdouts": project.resolve() / "holdouts", "test_limit": 30 * 60}
+                    "built_dir": "out", "holdouts": project.resolve() / "holdouts", "test_limit": 30 * 60,
+                    "max_mb": 200}
+    assert (folder / "source.bundle").is_file() and not (folder / "source").exists()
     started = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "sandbox_started"][1:]
     assert started == [{"name": "airlock-build-0", "role": "build"}, {"name": "airlock-test-0", "role": "test"}]
 
@@ -276,17 +278,16 @@ def test_a_failed_build_is_what_the_next_round_is_told(ctx, box):
     assert "The build failed" in box.commands[1][2] and "cc: error: no input files" in box.commands[1][2]
 
 
-def test_a_commit_holding_a_link_out_of_the_repo_is_a_failed_build_the_next_round_is_told(ctx, box):
+def test_a_commit_holding_a_link_out_of_the_repo_goes_to_the_build_as_committed_and_never_onto_the_host(ctx, box):
     box.rounds.append(links_out(commit=True))
+    box.cards.append(HALF)
     drive(ctx, "implement", 1, **IMPLEMENT)
     assert drive(ctx, "collect", 1)[0] == "new_commit"
-    signal, output = drive(ctx, "validate", 1)
-    line = ".venv/bin/python3 is a link to a path outside the repository"
-    assert signal == "build_failed" and output["reason"] == line and box.validated == []
-    assert Path(output["build_log"]).read_text() == line + "\n"
-    box.rounds.append(idle(message="m-2"))
-    drive(ctx, "implement", 2, **IMPLEMENT)
-    assert "The build failed" in box.commands[1][2] and line in box.commands[1][2]
+    signal, _ = drive(ctx, "validate", 1)
+    assert signal == "scored" and ".venv" in box.validated[0]["files"]
+    # Under the run's folder: bundles, logs, the owner's spec and the worker's .git as data. No link, no .venv.
+    assert not any(path.is_symlink() for path in ctx.folder.rglob("*"))
+    assert not any(path.name == ".venv" for path in ctx.folder.rglob("*"))
 
 
 def test_links_out_of_the_repo_left_in_the_worker_s_tree_do_not_stop_its_commit_being_taken(ctx, box):

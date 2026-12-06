@@ -1,9 +1,9 @@
-"""Exports exactly the collected commit and has it built and tested in sandboxes."""
+"""Has exactly the collected commit built and tested in sandboxes. The commit travels as one file."""
 from __future__ import annotations
 
 from pathlib import Path
 
-from airlock_sandbox.launcher import BuildFailed, NoResults
+from airlock_sandbox.launcher import BUILD_BRANCH, BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 
 from .. import gitio
@@ -16,18 +16,13 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     commit = ctx.out("collect")["after"]
     folder = ctx.stage_dir()
     out = folder / "validation"
-    try:
-        gitio.export(Path(ctx.out("prepare")["clone"]), commit, "", folder / "source")
-    except gitio.Unexportable as exc:
-        # The work's own fault, so the worker is told as it is of any failed build. The line names a path in the
-        # commit and nothing else.
-        out.mkdir(parents=True)
-        (out / "build.log").write_text(f"{exc}\n")
-        return "build_failed", {"commit": commit, "build_log": str(out / "build.log"), "reason": str(exc)}
+    # A bundle, not an export: the commit's files are written out only inside the build sandbox.
+    gitio.bundle(Path(ctx.out("prepare")["clone"]), commit, BUILD_BRANCH, folder / "source.bundle")
     try:
         status = ctx.services.sandboxes.validate(
-            source=folder / "source", build_cmd=ctx.lane.build.command, built_dir=ctx.lane.build.built_dir,
+            bundle=folder / "source.bundle", build_cmd=ctx.lane.build.command, built_dir=ctx.lane.build.built_dir,
             holdouts=ctx.lane.holdouts, out=out, label=commit[:12], test_limit=ctx.lane.budgets.stage_minutes * 60,
+            max_mb=ctx.lane.build.max_mb,
             on_start=lambda role, name: ctx.event("sandbox_started", {"name": name, "role": role}))
     except BuildFailed as exc:
         # The work's own fault. build.log holds only the build sandbox's output, which never held the hidden

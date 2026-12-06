@@ -50,7 +50,7 @@ def test_several_commands_run_in_the_same_sandbox(fake, tmp_path):
     assert len(execs) == 2 and execs[0].endswith("sh agent one") and execs[1].endswith("sh agent two")
     assert len([e for e in fake.log if e[0] == "exec" and "nohup" in e[1]]) == 1
     assert "/tmp/airlock-run.pid" in execs[0] and "cd /sandbox/repo" in execs[0]
-    assert first == session.Ran(0, b"out", b"err") and second.exit_code == 0
+    assert first == session.Ran(0, fake.stdout, b"err") and second.exit_code == 0
     assert len([e for e in fake.log if e[0] == "create"]) == 1
     sb.close()
 

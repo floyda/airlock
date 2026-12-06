@@ -26,10 +26,10 @@ class Real:
         return session.open_worker(bundle=bundle, branch=branch, identity=identity, spec=spec, credential=held,
                                    on_start=on_start)
 
-    def validate(self, *, source: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path, label: str,
-                 test_limit: int, on_start: Callable[[str, str], None]) -> int:
-        return launcher.validate(source=source, build_cmd=build_cmd, built_dir=built_dir, holdouts=holdouts,
-                                 out=out, label=label, test_limit=test_limit, on_start=on_start)
+    def validate(self, *, bundle: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path, label: str,
+                 test_limit: int, max_mb: int, on_start: Callable[[str, str], None]) -> int:
+        return launcher.validate(bundle=bundle, build_cmd=build_cmd, built_dir=built_dir, holdouts=holdouts,
+                                 out=out, label=label, test_limit=test_limit, max_mb=max_mb, on_start=on_start)
 
     def delete(self, name: str) -> None:
         openshell.delete(name)

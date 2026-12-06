@@ -29,6 +29,7 @@ class FakeSandboxes:
         self.raise_on_pull: BaseException | None = None
         self.repo_tree: Path | None = None   # copied out of the sandbox as /sandbox/repo
         self.state = ""                      # what state_note reports
+        self.built_bytes = 10                # the size of the archive pull_file brings back
 
     def provider(self, name, *, profile, credential):
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
@@ -76,6 +77,11 @@ class FakeSandboxes:
     def push_file(self, name, local, dest):
         self.log.append(("file", dest))
 
+    def pull_file(self, name, remote, local):
+        self.log.append(("pull-file", remote))
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(b"x" * self.built_bytes)
+
     def pull_dir(self, name, remote, local):
         self.log.append(("pull", remote))
         if self.raise_on_pull is not None:
@@ -93,8 +99,9 @@ def fake(monkeypatch):
     fake = FakeSandboxes()
     for name in ("sandbox", "exec", "stream", "state_note", "provider", "delete"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
-    for name in ("push_dir", "pull_dir", "push_file"):
+    for name in ("push_dir", "pull_dir", "push_file", "pull_file"):
         monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))
+    fake.stdout = b"10\n"                      # what `du -sk` prints: the build output's size check stays quiet
     return fake
 
 
@@ -112,9 +119,10 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
         ("create", "airlock-build", "validator.yaml", [], []), ("delete", "airlock-build"),
         ("create", "airlock-test", "validator.yaml", [], []), ("delete", "airlock-test"),
     ]
-    assert ("pull", "/sandbox/src/out") in fake.log and ("pull", "/sandbox/results") in fake.log
+    assert ("pull-file", launcher.BUILT_TAR) in fake.log and ("file", launcher.BUILT_IN) in fake.log
+    assert ("pull", "/sandbox/src/out") not in fake.log and ("pull", "/sandbox/results") in fake.log
     assert (tmp_path / "result" / "scorecard.json").is_file()
-    assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
+    assert (tmp_path / "result" / "build.log").read_bytes() == b"10\nerr"
     assert fake.alive == set()
 
 
@@ -159,7 +167,7 @@ def test_only_the_result_files_come_back_from_the_test_stage(fake, tmp_path):
     fake.results = {"scorecard.json": b"{}", "build.log": b"forged", "junk.txt": b"x"}
     assert validate(tmp_path) == 0
     assert sorted(p.name for p in (tmp_path / "result").iterdir()) == ["build.log", "scorecard.json"]
-    assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
+    assert (tmp_path / "result" / "build.log").read_bytes() == b"10\nerr"
 
 
 @pytest.mark.parametrize("payload", [b"not json", b"[1, 2]"], ids=["not-json", "not-an-object"])
@@ -179,7 +187,7 @@ def test_stale_results_are_removed_before_a_new_validation(fake, tmp_path):
     with pytest.raises(launcher.BuildFailed):
         validate(tmp_path, mutants=True)
     assert not (out / "scorecard.json").exists() and not (out / "mutants.json").exists()
-    assert (out / "build.log").read_bytes() == b"outerr"
+    assert (out / "build.log").read_bytes() == b"10\nerr"
 
 
 def test_the_label_is_one_argument_in_the_equals_form(fake, tmp_path):
@@ -493,3 +501,41 @@ def test_a_supervisor_that_cannot_be_started_is_an_error_and_the_sandbox_is_dele
     with pytest.raises(SandboxError, match="supervisor"):
         session.open_worker(repo=tmp_path / "repo", spec=tmp_path / "spec")
     assert fake.alive == set()
+
+
+def test_a_bundle_is_cloned_in_the_build_sandbox(fake, tmp_path):
+    assert validate(tmp_path, source=None, bundle=tmp_path / "c.bundle") == 0
+    assert ("file", launcher.SOURCE_BUNDLE) in fake.log and ("push", "/sandbox/src") not in fake.log
+    (cloned,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "git clone" in text]
+    assert launcher.BUILD_BRANCH in cloned
+
+
+def test_a_commit_that_cannot_be_checked_out_in_the_sandbox_is_a_failed_build_with_a_log(fake, tmp_path):
+    fake.codes["git clone"] = 128
+    with pytest.raises(launcher.BuildFailed, match="could not be checked out"):
+        validate(tmp_path, source=None, bundle=tmp_path / "c.bundle")
+    said = (tmp_path / "result" / "build.log").read_bytes()
+    assert said.startswith(b"10\nerr") and b"could not be checked out" in said
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+@pytest.mark.parametrize("over", [{"source": None}, {"bundle": "x"}])
+def test_validation_needs_a_folder_or_a_bundle_and_not_both(fake, tmp_path, over):
+    with pytest.raises(ValueError):
+        validate(tmp_path, **{key: (tmp_path / value if value else None) for key, value in over.items()})
+
+
+def test_output_measured_as_too_large_in_the_sandbox_is_a_failed_build_that_never_leaves_it(fake, tmp_path):
+    fake.stdout = b"300000\n"                     # what `du -sk` printed: about 293 MB
+    with pytest.raises(launcher.BuildFailed, match="larger than 200 MB"):
+        validate(tmp_path)
+    assert not any(e[0] == "pull-file" for e in fake.log)
+    assert b"larger than 200 MB" in (tmp_path / "result" / "build.log").read_bytes()
+
+
+def test_an_archive_that_arrives_larger_than_was_measured_is_a_failed_build_too(fake, tmp_path):
+    fake.stdout = b"10\n"
+    fake.built_bytes = 3 * 1024 * 1024
+    with pytest.raises(launcher.BuildFailed, match="larger than 1 MB"):
+        validate(tmp_path, max_mb=1)
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)

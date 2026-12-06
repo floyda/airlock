@@ -99,3 +99,12 @@ def test_an_unknown_user_in_a_path_is_a_problem_not_a_crash(project):
     with pytest.raises(lanes.LaneError) as caught:
         lanes.load(project / "lanes.yaml")
     assert any("lanes.toy.credential.file" in problem for problem in caught.value.problems)
+
+
+def test_a_build_has_a_size_cap_with_a_default(project):
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].build.max_mb == 200
+    (project / "lanes.yaml").write_text(LANES.replace("built_dir: out}", "built_dir: out, max_mb: 5}"))
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].build.max_mb == 5
+    (project / "lanes.yaml").write_text(LANES.replace("built_dir: out}", "built_dir: out, max_mb: 0}"))
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")

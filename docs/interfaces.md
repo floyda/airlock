@@ -143,7 +143,7 @@ airlock-sandbox validate --source <dir> --build-cmd <shell command> --built-dir 
 airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE] -- <command...>
 ```
 
-`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes `on_start(role, name)`, called as the build and the test sandbox are named, before each is created, and `test_limit`, the harness run's time limit in seconds.
+`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes a `source` folder or a git `bundle` (cloned inside the build sandbox), `on_start(role, name)`, called before the build and the test sandbox are created, `test_limit`, the harness run's time limit in seconds, and `max_mb`, the most the build may leave in its output folder (200 by default; more is a failed build). The built folder passes from the build sandbox to the test sandbox as one archive that the host stores and never opens.
 
 `worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. Five things a caller must know:
 
@@ -197,7 +197,7 @@ airlock list    [--lanes FILE]
 
 Exit statuses: `run` and `resume` exit 0 when the run passed, 1 when it failed, and 2 when it stopped for a person or could not start. `check` exits 0, or 2 with the problems on standard error. The other commands exit 0, or 2 when there is no such run (or no run at all). Whatever stops a command from doing its job (a lane file or ticket that cannot be used, an unknown lane, ticket or run, a run that another runner is working on, a ledger that cannot be read) is one plain message on standard error with status 2, never a traceback. Ctrl-C ends `watch` quietly with status 0, since stopping a viewer is not a failure; it ends `run` and `resume` with status 2 and the advice to carry on with `airlock resume` (the runner closes its sandboxes on the way out), and any other command with status 2. SIGTERM ends a command with status 143 and SIGHUP (a closed terminal) with status 129, both closing the worker sandbox on the way out. A ledger that cannot be written by `run` or `resume`, or read by a viewer, is reported as such. If the live view of a run fails, it prints one `~` note saying so and the run goes on. These messages are shown on the terminal only and are not recorded in the ledger. `status`, `watch`, `report` and `list` open the ledger for reading only; asked about a project where nothing has run, they say so and create nothing.
 
-Run files live beside the lane file in `.airlock/`: `ledger.db`, and `runs/<run id>/` with `lock` (held while a runner works on the run), `clone.git` (the host's clone), a `trajectory-<seq>.jsonl` for each worker stage (what the worker printed), and a `stage-<seq>/` folder for each stage's other files (a worker stage's `work.bundle` (the ticket branch as one file), spec copy, `stderr.txt` and `summary.md`, the worker's closing summary; the copied-out `repo/`, which holds only the worker's `.git`; the `source/` and `validation/` folders with `build.log` and `scorecard.json`). `<seq>` is the number of the stage's `stage_started` event. Scorecards never leave the host.
+Run files live beside the lane file in `.airlock/`: `ledger.db`, and `runs/<run id>/` with `lock` (held while a runner works on the run), `clone.git` (the host's clone), a `trajectory-<seq>.jsonl` for each worker stage (what the worker printed), and a `stage-<seq>/` folder for each stage's other files (a worker stage's `work.bundle` (the ticket branch as one file), spec copy, `stderr.txt` and `summary.md`, the worker's closing summary; the copied-out `repo/`, which holds only the worker's `.git`; `source.bundle` (the commit as one file) and the `validation/` folder with `build.log` and `scorecard.json`). `<seq>` is the number of the stage's `stage_started` event. Scorecards never leave the host.
 
 ### The live view
 
@@ -219,7 +219,7 @@ lanes:
     commit:     {name: ..., email: ...}      # the identity the worker commits with
     spec:       spec                         # folder in the repo, handed to the worker
     holdouts:   holdouts                     # the hidden-tests folder, on the host only
-    build:      {command: "sh build.sh", built_dir: out}
+    build:      {command: "sh build.sh", built_dir: out, max_mb: 200}   # max_mb: optional
     tickets:    tickets
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; leave out for no model
     budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}

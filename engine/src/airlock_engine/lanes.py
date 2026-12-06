@@ -57,6 +57,7 @@ class Commit(_Strict):
 class Build(_Strict):
     command: str = Field(min_length=1)
     built_dir: str = Field(min_length=1)
+    max_mb: int = Field(default=200, ge=1)   # the most a build may write into built_dir, in megabytes
 
     _checked = field_validator("built_dir")(lambda value: _inside_repo(value))
 
