@@ -149,8 +149,8 @@ class FakeSession:
             raise SandboxError("sandbox is not ready (phase: Error)")
         lines, ran = self.box.rounds.pop(0)(self.repo, command)
         for line in lines:
-            if self.name in self.box.ended_local:
-                return Ran(-9, b"", b"")        # the local exec was ended: its output stops there
+            if self.name in self.box.ended:
+                return Ran(-9, b"", b"")        # the session was ended: its output stops there
             on_line(line)
         return ran
 
@@ -178,11 +178,11 @@ class FakeSession:
         return self.box.stale
 
     def kill(self) -> None:
-        self.box.killed.append(self.name)
-        if self.box.undeletable:
-            self.box.undeletable -= 1         # the delete did not work this time; the sandbox is still listed
-            return
-        self.box.alive.discard(self.name)
+        self.box.kill(self.name)
+
+    def end(self, timeout: int = 10) -> None:
+        """Ends the local exec and the command in the sandbox, as the real session's end() does."""
+        self.box.ended.append(self.name)
 
     def state(self) -> str:
         return "phase Error, exit code 143" if self.box.lost else ""
@@ -214,8 +214,8 @@ class FakeSandboxes:
         self.secret = ""              # what the worker session redacts, as the real one does the credential
         self.undeletable = 0          # deletes still to fail, as on a gateway that does not answer for a while
         self.no_supervisor = False    # the supervisor in the worker sandbox is not running: beat() says False
-        self.ended_local: list[str] = []      # sandboxes whose local exec the engine ended
-        self.ended_commands: list[str] = []   # sandboxes the engine ran the end-command in
+        self.ended: list[str] = []    # worker sessions the engine ended (session.end)
+        self.kill_timeouts: list[int] = []
 
     def strays(self) -> list[str]:
         return sorted(self.stray)
@@ -267,11 +267,14 @@ class FakeSandboxes:
         self.deleted.append(name)
         self.alive.discard(name)
 
-    def end_command(self, name: str) -> None:
-        self.ended_commands.append(name)
-
-    def end_local(self, name: str) -> None:
-        self.ended_local.append(name)
+    def kill(self, name: str, *, timeout: int = 120) -> None:
+        """The watchdog's delete of a worker sandbox, bounded by timeout."""
+        self.killed.append(name)
+        self.kill_timeouts.append(timeout)
+        if self.undeletable:
+            self.undeletable -= 1             # the delete did not work this time; the sandbox is still listed
+            return
+        self.alive.discard(name)
 
     def names(self) -> set[str]:
         return set(self.alive)

@@ -1,9 +1,6 @@
 """The sandbox package, as the engine uses it. The only engine module that reads a credential file."""
 from __future__ import annotations
 
-import os
-import signal
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -42,25 +39,9 @@ class Real:
     def delete(self, name: str) -> None:
         openshell.delete(name)
 
-    def end_command(self, name: str) -> None:
-        """End the command running in the worker sandbox, and its whole tree, as the session does at a timeout."""
-        try:
-            openshell.exec(name, ["sh", "-c", session.STOP], timeout=20)
-        except openshell.SandboxError:
-            pass   # gone, or not answering: the delete, or the sandbox's supervisor, ends it
-
-    def end_local(self, name: str) -> None:
-        """End this process's own `openshell sandbox exec` into the sandbox, so a worker's run returns now. Only a
-        child of this process with exactly that command line is ended."""
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True, text=True, timeout=20)
-        for line in listed.stdout.splitlines():
-            words = line.split()
-            if (len(words) >= 7 and words[1] == str(os.getpid()) and Path(words[2]).name == "openshell"
-                    and words[3:7] == ["sandbox", "exec", "-n", name]):
-                try:
-                    os.kill(int(words[0]), signal.SIGKILL)
-                except (ProcessLookupError, ValueError):
-                    pass
+    def kill(self, name: str, *, timeout: int) -> None:
+        """The watchdog's delete of a worker sandbox: the list ask and the delete each bounded by timeout."""
+        openshell.delete(name, timeout=timeout)
 
     def image(self) -> dict:
         """The image sandboxes start from: its name, its id, and the harness hash it is labelled with."""

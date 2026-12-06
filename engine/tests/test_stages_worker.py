@@ -432,16 +432,20 @@ def test_a_trip_whose_delete_never_works_still_ends_the_workers_output_and_recor
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert (caught.value.kind, caught.value.ended_by) == ("over_budget", "budget")
     assert 2.00 <= ctx.stage_cost() <= 2.25                    # one line past the limit, not $50
-    assert box.ended_local == ["airlock-worker-0"] and box.ended_commands == ["airlock-worker-0"]
-    assert "airlock-worker-0" in box.alive                      # left for the run's close and the next sweep
+    assert box.ended == ["airlock-worker-0"] and "airlock-worker-0" in box.alive   # deleted when the run closes
+    # The owner is told: the fault's detail says the stop did not work, and how many times it was tried.
+    assert caught.value.detail.endswith("; the worker sandbox was still there after 1 attempt to stop it, "
+                                        "and is deleted when the run closes")
 
 
-def test_a_trip_ends_the_command_in_the_sandbox_and_the_local_exec_and_deletes_it(ctx, box):
+def test_a_trip_ends_the_session_and_deletes_the_sandbox_with_a_short_limit(ctx, box):
+    from airlock_engine.stages.implement import KILL_DELETE_S
     box.rounds.append(spends(0.25, lines=200))
-    with pytest.raises(Fault):
+    with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
-    assert box.ended_commands == box.ended_local == box.killed == ["airlock-worker-0"]
+    assert box.ended == box.killed == ["airlock-worker-0"] and box.kill_timeouts == [KILL_DELETE_S]
     assert "airlock-worker-0" not in box.alive and ctx.stage_cost() <= 2.25
+    assert caught.value.detail.startswith("ticket_usd:") and "still there" not in caught.value.detail
 
 
 def test_a_worker_under_budget_is_left_alone_and_gets_a_heartbeat(ctx, box):
@@ -726,22 +730,14 @@ def test_a_lane_with_the_engines_own_cap_keeps_no_meter_figure(ctx, box):
     assert ctx.meter_last is None
 
 
-def test_ending_the_local_exec_ends_only_this_processs_exec_into_that_sandbox(tmp_path):
-    import subprocess
+def test_the_watchdogs_delete_is_openshells_with_the_short_limit(monkeypatch):
+    from airlock_sandbox import openshell
     from airlock_engine.sandboxes import Real
-    # Shells whose command line reads as openshell's: each runs the script ./sandbox, which waits.
-    (tmp_path / "sandbox").write_text("while :; do sleep 1; done\n")
-    mine, other = (subprocess.Popen(["openshell", "sandbox", "exec", "-n", name, "--no-tty", "--", "sh"],
-                                    executable="/bin/sh", cwd=tmp_path)
-                   for name in ("airlock-a", "airlock-ab"))
-    try:
-        Real().end_local("airlock-a")
-        assert mine.wait(10) == -9
-        assert other.poll() is None
-    finally:
-        for each in (mine, other):
-            each.kill()
-            each.wait()
+    from airlock_engine.stages.implement import KILL_DELETE_S
+    asked: list = []
+    monkeypatch.setattr(openshell, "delete", lambda name, *, timeout=120: asked.append((name, timeout)))
+    Real().kill("airlock-a", timeout=KILL_DELETE_S)
+    assert asked == [("airlock-a", KILL_DELETE_S)] and KILL_DELETE_S <= 30
 
 
 def test_a_prompt_holding_a_nul_is_a_named_fault_not_a_traceback(ctx, box, monkeypatch):

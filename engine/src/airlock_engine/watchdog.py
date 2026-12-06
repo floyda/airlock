@@ -21,6 +21,7 @@ class Watchdog:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self.tripped: str | None = None   # budget or health, once a check has stopped the worker
         self.stopped = False              # the stop has worked: the worker is gone
+        self.attempts = 0                 # stops tried, the one that worked included
         self._stopping = threading.Lock()   # held by the one stop in flight
 
     def __enter__(self) -> Watchdog:
@@ -75,6 +76,7 @@ class Watchdog:
         if not self._stopping.acquire(blocking=False):
             return
         try:
+            self.attempts += 1
             self._stop()
             self.stopped = True
         except Exception as exc:
