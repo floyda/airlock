@@ -135,7 +135,9 @@ def _row(row: StageRow, *, active: bool = False) -> str:
                  f"{row.cache_read:>12,}{row.cache_write:>12,}{f'${row.cost_usd:.2f}':>9}")
         if row.cold:
             text += "   cold" + (f" after {clock(row.gap_s)}" if row.gap_s is not None else "")
-    if row.ended_by:
+    if row.ended_by == "killed":
+        text += "   the engine was killed; counted from its trajectory"
+    elif row.ended_by:
         text += f"   ended by {one_line(row.ended_by, 12)}"
     return text.rstrip()
 

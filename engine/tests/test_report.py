@@ -235,3 +235,12 @@ def test_the_report_of_a_metered_run_writes_nothing_even_with_the_meter_down(pro
 
     report.report_text(reader.run(run), reader.events(run), meter_total=down)
     assert len(ledger.events(run)) == before
+
+
+def test_a_stage_the_engine_was_killed_in_says_so_and_shows_what_its_trajectory_counted():
+    log = [Event(1, at(0), "run_started", {"ticket": "T-001", "lane": "toy", "budgets": {"iterations": 3}, "resumed": False}),
+           Event(2, at(0), "stage_started", {"stage": "implement", "iteration": 1, "mode": "fresh", "trajectory": "t.jsonl"}),
+           Event(3, at(2), "stage_finished", {"stage": "implement", "iteration": 1, "signal": None, "output": {},
+                                              "duration_s": 95.0, "cost_usd": 2.5, "ended_by": "killed", "searches": 0})]
+    row = next(line for line in report.report_text(RUN, log).splitlines() if "implement (fresh)" in line)
+    assert "cut short" in row and "$2.50" in row and row.endswith("the engine was killed; counted from its trajectory")

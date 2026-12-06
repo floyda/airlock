@@ -3,6 +3,7 @@ import subprocess
 import sys
 import threading
 import fcntl
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +13,7 @@ from airlock_engine import control, forge, lanes
 from airlock_engine.context import Context, Services
 from airlock_engine.ledger import Event, Ledger
 from engine_helpers import LANES, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, links_out, searched, says
+from test_stages_worker import spends
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -174,6 +176,131 @@ def test_money_spent_before_the_kill_still_counts_after_resume(project, box):
     with pytest.raises(RuntimeError):
         control.start(project / "lanes.yaml", "toy", services=services(box))
     assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("failed", "budget_spent: ticket_usd")
+
+
+KILLED_MID_STAGE = """\
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+from airlock_engine import control, forge
+from airlock_engine.context import Services
+from engine_helpers import FakeSandboxes, FakeSession
+from test_stages_worker import spends
+
+
+class Spending(FakeSession):
+    def run(self, command, *, timeout=3600, on_line=None):
+        lines, _ = spends(0.50, lines=5)(self.repo, command)      # $2.50 on the stream, and then nothing
+        for line in lines:
+            on_line(line)
+        print("spent", flush=True)
+        time.sleep(600)
+
+
+class Box(FakeSandboxes):
+    def open_worker(self, **kwargs):
+        made = super().open_worker(**kwargs)
+        made.__class__ = Spending
+        return made
+
+
+services = Services(sandboxes=Box(Path(sys.argv[3])), forge=forge.Local(sleep=lambda seconds: None))
+control.start(Path(sys.argv[1]) / "lanes.yaml", "toy", services=services)
+"""
+
+
+def killed_mid_stage(project, tmp_path):
+    """An engine in a process of its own, killed with SIGKILL while its worker stage is spending: no handler runs."""
+    (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", "ticket_usd: 4.00"))
+    child = subprocess.Popen([sys.executable, "-c", KILLED_MID_STAGE, str(project), str(Path(__file__).parent),
+                              str(tmp_path / "child-sandboxes")], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().strip() == "spent"
+    finally:
+        child.kill()
+        child.wait()
+        child.stdout.close()
+    assert [e.kind for e in events(project)].count("stage_finished") == 2     # intake and prepare only
+
+
+def test_an_engine_killed_mid_stage_has_that_stages_spend_recorded_on_resume_and_the_budget_counts_it(project, box,
+                                                                                                      tmp_path):
+    killed_mid_stage(project, tmp_path)
+    box.rounds.append(spends(0.50, lines=4))                   # the next worker reaches $4.00 with what went before
+    run_id, (result, reason) = "T-001-1", control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    assert (result, reason) == ("failed", "over_budget: ticket_usd")
+    log = events(project, run_id)
+    killed = [e for e in log if e.kind == "stage_finished" and e.body.get("ended_by") == "killed"]
+    assert len(killed) == 1 and killed[0].body["stage"] == "implement" and killed[0].body["signal"] is None
+    assert killed[0].body["cost_usd"] >= 2.50 and killed[0].body["searches"] == 0
+    resumed = next(e.seq for e in log if e.kind == "run_started" and e.body["resumed"])
+    assert killed[0].seq < resumed                             # written before anything else is decided
+    (fault,) = [e.body for e in log if e.kind == "fault"]
+    assert fault["kind"] == "over_budget" and len(box.commands) == 1
+
+
+def test_an_engine_killed_mid_stage_over_the_budget_is_not_given_another_worker(project, box, tmp_path):
+    killed_mid_stage(project, tmp_path)
+    (project / "lanes.yaml").write_text(LANES)                 # $2.00: the killed stage alone is past it
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == (
+        "failed", "budget_spent: ticket_usd")
+    assert box.commands == []
+
+
+def killed_in_process(project, box, monkeypatch, held=None, *, lines=3):
+    """As if the engine were killed mid-stage: the stage's end is never written."""
+    from airlock_engine import runner as runner_module
+
+    def dies(repo, command):
+        made, _ = spends(0.50, lines=lines)(repo, command)
+        return made + [b"\0KILL"], Ran(0, b"", b"")
+
+    class Killed(BaseException):
+        pass
+
+    def feed(self, line, real=__import__("airlock_engine.worker", fromlist=["Reader"]).Reader.feed):
+        if line == b"\0KILL":
+            raise Killed()
+        real(self, line)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(runner_module.Runner, "_cut_short", lambda *args: None)
+        patched.setattr("airlock_engine.worker.Reader.feed", feed)
+        box.rounds.append(dies)
+        with pytest.raises(Killed):
+            control.start(project / "lanes.yaml", "toy", services=held or services(box))
+
+
+def test_a_killed_stage_whose_trajectory_is_gone_is_recorded_at_zero_with_a_note(project, box, monkeypatch):
+    killed_in_process(project, box, monkeypatch)
+    for each in (project / ".airlock" / "runs" / "T-001-1").glob("trajectory-*.jsonl"):
+        each.unlink()
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
+    (killed,) = [e.body for e in events(project) if e.kind == "stage_finished" and e.body.get("ended_by") == "killed"]
+    assert killed["cost_usd"] == 0 and "trajectory" in killed["note"] and "FileNotFoundError" in killed["note"]
+
+
+def test_on_a_metered_lane_a_killed_stage_records_the_larger_of_its_trajectory_and_the_meter_and_counts_it_once(
+        project, box, monkeypatch):
+    from engine_helpers import FakeMeter
+    metered_lane(project)
+    meter = FakeMeter()
+    killed_in_process(project, box, monkeypatch, with_meter(box, meter))   # $1.50 on the stream
+    meter.usd = 1.80                                                       # and the meter saw more
+
+    def again(repo, command):
+        meter.usd += 0.30
+        return commits("thing.py", cost=0.01)(repo, command)
+
+    box.rounds.append(again)
+    box.cards.append(MET)
+    assert control.resume(project / "lanes.yaml", "T-001-1", services=with_meter(box, meter)) == ("passed", "")
+    ends = [(e.body.get("ended_by"), e.body["cost_usd"]) for e in events(project)
+            if e.kind == "stage_finished" and e.body["stage"] == "implement"]
+    assert ends == [("killed", pytest.approx(1.80)), (None, pytest.approx(0.30))]
+    assert sum(e.body["cost_usd"] for e in events(project) if e.kind == "stage_finished") == pytest.approx(meter.usd)
 
 
 def test_what_cannot_be_resumed(project, box):
