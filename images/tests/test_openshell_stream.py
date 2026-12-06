@@ -107,3 +107,33 @@ def test_a_child_holding_stdout_does_not_delay_the_exit_status(fake_openshell):
     started = time.monotonic()
     result = openshell.stream("sb", ["x"], on_line=seen.append)
     assert result.returncode == 0 and seen == [b"one\n", b"two\n"] and time.monotonic() - started < 10
+
+
+def test_output_written_to_a_file_arrives_whole_and_the_exit_status_is_returned(fake_openshell, tmp_path):
+    fake_openshell('printf "a\\000b"; echo oops >&2; exit 3\n')
+    with open(tmp_path / "got", "wb") as dest:
+        ran = openshell.exec_to("sb", ["anything"], dest, limit=100)
+    assert (tmp_path / "got").read_bytes() == b"a\0b" and ran.returncode == 3 and ran.stderr == b"oops\n"
+
+
+def test_output_past_the_limit_is_cut_off_and_never_written(fake_openshell, tmp_path):
+    fake_openshell("exec yes\n")                                     # never ends by itself
+    started = time.monotonic()
+    with open(tmp_path / "got", "wb") as dest, pytest.raises(openshell.OverLimit):
+        openshell.exec_to("sb", ["anything"], dest, limit=1_000_000)
+    assert (tmp_path / "got").stat().st_size <= 1_000_000 and time.monotonic() - started < 10
+
+
+def test_output_exactly_at_the_limit_is_taken(fake_openshell, tmp_path):
+    fake_openshell("head -c 1000 /dev/zero\n")
+    with open(tmp_path / "got", "wb") as dest:
+        assert openshell.exec_to("sb", ["anything"], dest, limit=1000).returncode == 0
+    assert (tmp_path / "got").stat().st_size == 1000
+
+
+def test_a_command_writing_to_a_file_that_runs_too_long_is_a_timeout(fake_openshell, tmp_path):
+    fake_openshell("echo started; exec sleep 30\n")
+    started = time.monotonic()
+    with open(tmp_path / "got", "wb") as dest, pytest.raises(SandboxTimeout):
+        openshell.exec_to("sb", ["anything"], dest, limit=100, timeout=1)
+    assert time.monotonic() - started < 10

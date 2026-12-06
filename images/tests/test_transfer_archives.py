@@ -129,3 +129,34 @@ def test_pull_file_refuses_anything_that_is_not_one_regular_file(tmp_path, monke
     with pytest.raises(SandboxError, match="one file"):
         transfer.pull_file("sb", "/sandbox/x", tmp_path / "got")
     assert not (tmp_path / "got").exists()
+
+
+def test_a_capped_pull_reads_one_regular_file_through_a_byte_limit(tmp_path, monkeypatch):
+    seen = {}
+
+    def exec_to(name, argv, dest, *, limit, timeout=600):
+        seen.update(argv=argv, limit=limit)
+        dest.write(b"tar bytes")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(transfer.openshell, "exec_to", exec_to)
+    transfer.pull_capped("sb", "/sandbox/.airlock-out-Ab12Cd34/built.tar", tmp_path / "got" / "built.tar", limit=50)
+    assert (tmp_path / "got" / "built.tar").read_bytes() == b"tar bytes" and seen["limit"] == 50
+    # In the sandbox: a regular file, not a link, read through head -c one byte past the limit.
+    assert seen["argv"][:3] == ["sh", "-c", transfer.STREAM] and seen["argv"][4:] == ["/sandbox/.airlock-out-Ab12Cd34/built.tar", "51"]
+
+
+@pytest.mark.parametrize("ends", ["status", "over"])
+def test_a_capped_pull_that_fails_or_overflows_leaves_nothing_on_the_host(tmp_path, monkeypatch, ends):
+    from airlock_sandbox import openshell
+
+    def exec_to(name, argv, dest, *, limit, timeout=600):
+        dest.write(b"part")
+        if ends == "over":
+            raise openshell.OverLimit("too much")
+        return subprocess.CompletedProcess(argv, 1, b"", b"not a regular file")
+
+    monkeypatch.setattr(transfer.openshell, "exec_to", exec_to)
+    with pytest.raises(openshell.OverLimit if ends == "over" else SandboxError):
+        transfer.pull_capped("sb", "/sandbox/x", tmp_path / "got", limit=50)
+    assert not (tmp_path / "got").exists()

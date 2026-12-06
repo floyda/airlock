@@ -101,3 +101,20 @@ def test_a_build_that_writes_too_much_is_a_failed_build(tmp_path):
         # Written by yes, not read from /dev/zero: the validator's policy does not let a build open that device.
         validate(tmp_path, build_cmd="sh build.sh && yes | head -c 20000000 > out/blob", max_mb=5, mutants=False)
     assert no_sandboxes_left()
+
+
+def test_a_sparse_file_too_large_in_bytes_is_a_failed_build_and_nothing_reaches_the_host(tmp_path):
+    # A sparse file takes no blocks, so counting blocks would pass it; it is 2 GB of archive all the same.
+    roles: list[str] = []
+    with pytest.raises(launcher.BuildFailed, match="larger than 5 MB"):
+        validate(tmp_path, build_cmd="sh build.sh && truncate -s 2G out/blob", max_mb=5, mutants=False,
+                 on_start=lambda role, name: roles.append(role))
+    assert roles == ["build"] and sorted(p.name for p in (tmp_path / "result").iterdir()) == ["build.log"]
+    assert no_sandboxes_left()
+
+
+@pytest.mark.parametrize("planted", ["ln -s /etc/passwd", "mkdir -p"])
+def test_something_planted_where_the_archive_used_to_go_changes_nothing(tmp_path, planted):
+    prepare = f"mkdir -p /sandbox/.airlock-out && {planted} /sandbox/.airlock-out/built.tar"
+    assert validate(tmp_path, build_cmd=f"sh build.sh && {prepare}", mutants=False) == 0
+    assert no_sandboxes_left()

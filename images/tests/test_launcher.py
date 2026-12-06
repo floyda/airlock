@@ -29,7 +29,10 @@ class FakeSandboxes:
         self.raise_on_pull: BaseException | None = None
         self.repo_tree: Path | None = None   # copied out of the sandbox as /sandbox/repo
         self.state = ""                      # what state_note reports
-        self.built_bytes = 10                # the size of the archive pull_file brings back
+        self.built_bytes = 10                # the size of the archive pull_capped brings back
+        self.outputs: dict[str, bytes] = {}  # text found in a command -> its standard output, in place of stdout
+        self.ready = True                    # what openshell.ready says of every sandbox
+        self.raise_on_pull_capped: BaseException | None = None
 
     def provider(self, name, *, profile, credential):
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
@@ -60,7 +63,11 @@ class FakeSandboxes:
         if self.timeout_on and self.timeout_on in text:
             raise SandboxTimeout("timed out", stdout=b"partial", stderr=b"")
         code = next((c for key, c in self.codes.items() if key in text), 0)
-        return subprocess.CompletedProcess(argv, code, self.stdout, self.stderr)
+        out = next((o for key, o in self.outputs.items() if key in text), self.stdout)
+        return subprocess.CompletedProcess(argv, code, out, self.stderr)
+
+    def is_ready(self, name):
+        return self.ready
 
     def stream(self, name, argv, *, on_line, timeout=600):
         proc = self.exec(name, argv, timeout=timeout)
@@ -82,6 +89,13 @@ class FakeSandboxes:
         local.parent.mkdir(parents=True, exist_ok=True)
         local.write_bytes(b"x" * self.built_bytes)
 
+    def pull_capped(self, name, remote, local, *, limit):
+        self.log.append(("pull-capped", remote, limit))
+        if self.raise_on_pull_capped is not None:
+            raise self.raise_on_pull_capped
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(b"x" * self.built_bytes)
+
     def pull_dir(self, name, remote, local):
         self.log.append(("pull", remote))
         if self.raise_on_pull is not None:
@@ -99,10 +113,15 @@ def fake(monkeypatch):
     fake = FakeSandboxes()
     for name in ("sandbox", "exec", "stream", "state_note", "provider", "delete"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
-    for name in ("push_dir", "pull_dir", "push_file", "pull_file"):
+    monkeypatch.setattr(launcher.openshell, "ready", fake.is_ready)
+    for name in ("push_dir", "pull_dir", "push_file", "pull_file", "pull_capped"):
         monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))
-    fake.stdout = b"10\n"                      # what `du -sk` prints: the build output's size check stays quiet
+    fake.outputs["mktemp"] = PACKED % b"0 10"   # what packing prints: the fresh folder, tar's status, the size
     return fake
+
+
+OUT = "/sandbox/.airlock-out-Ab12Cd34"
+PACKED = OUT.encode() + b" %s\n"
 
 
 def validate(tmp_path, **over):
@@ -119,10 +138,10 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
         ("create", "airlock-build", "validator.yaml", [], []), ("delete", "airlock-build"),
         ("create", "airlock-test", "validator.yaml", [], []), ("delete", "airlock-test"),
     ]
-    assert ("pull-file", launcher.BUILT_TAR) in fake.log and ("file", launcher.BUILT_IN) in fake.log
+    assert ("pull-capped", f"{OUT}/built.tar", 200 * 1024 * 1024) in fake.log and ("file", launcher.BUILT_IN) in fake.log
     assert ("pull", "/sandbox/src/out") not in fake.log and ("pull", "/sandbox/results") in fake.log
     assert (tmp_path / "result" / "scorecard.json").is_file()
-    assert (tmp_path / "result" / "build.log").read_bytes() == b"10\nerr"
+    assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
     assert fake.alive == set()
 
 
@@ -167,7 +186,7 @@ def test_only_the_result_files_come_back_from_the_test_stage(fake, tmp_path):
     fake.results = {"scorecard.json": b"{}", "build.log": b"forged", "junk.txt": b"x"}
     assert validate(tmp_path) == 0
     assert sorted(p.name for p in (tmp_path / "result").iterdir()) == ["build.log", "scorecard.json"]
-    assert (tmp_path / "result" / "build.log").read_bytes() == b"10\nerr"
+    assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
 
 
 @pytest.mark.parametrize("payload", [b"not json", b"[1, 2]"], ids=["not-json", "not-an-object"])
@@ -187,7 +206,7 @@ def test_stale_results_are_removed_before_a_new_validation(fake, tmp_path):
     with pytest.raises(launcher.BuildFailed):
         validate(tmp_path, mutants=True)
     assert not (out / "scorecard.json").exists() and not (out / "mutants.json").exists()
-    assert (out / "build.log").read_bytes() == b"10\nerr"
+    assert (out / "build.log").read_bytes() == b"outerr"
 
 
 def test_the_label_is_one_argument_in_the_equals_form(fake, tmp_path):
@@ -515,7 +534,7 @@ def test_a_commit_that_cannot_be_checked_out_in_the_sandbox_is_a_failed_build_wi
     with pytest.raises(launcher.BuildFailed, match="could not be checked out"):
         validate(tmp_path, source=None, bundle=tmp_path / "c.bundle")
     said = (tmp_path / "result" / "build.log").read_bytes()
-    assert said.startswith(b"10\nerr") and b"could not be checked out" in said
+    assert said.startswith(b"outerr") and b"could not be checked out" in said
     assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
 
 
@@ -525,17 +544,65 @@ def test_validation_needs_a_folder_or_a_bundle_and_not_both(fake, tmp_path, over
         validate(tmp_path, **{key: (tmp_path / value if value else None) for key, value in over.items()})
 
 
-def test_output_measured_as_too_large_in_the_sandbox_is_a_failed_build_that_never_leaves_it(fake, tmp_path):
-    fake.stdout = b"300000\n"                     # what `du -sk` printed: about 293 MB
+def test_an_archive_packed_larger_than_the_cap_in_bytes_is_a_failed_build_that_never_leaves_it(fake, tmp_path):
+    fake.outputs["mktemp"] = PACKED % b"141 209715201"    # cut off by head -c at cap + 1, so tar saw a broken pipe
     with pytest.raises(launcher.BuildFailed, match="larger than 200 MB"):
         validate(tmp_path)
-    assert not any(e[0] == "pull-file" for e in fake.log)
+    assert not any(e[0] == "pull-capped" for e in fake.log)
     assert b"larger than 200 MB" in (tmp_path / "result" / "build.log").read_bytes()
+    (packing,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "mktemp" in text]
+    assert packing.endswith(" 209715201")               # the byte limit the archive is written through: cap + 1
 
 
-def test_an_archive_that_arrives_larger_than_was_measured_is_a_failed_build_too(fake, tmp_path):
-    fake.stdout = b"10\n"
-    fake.built_bytes = 3 * 1024 * 1024
-    with pytest.raises(launcher.BuildFailed, match="larger than 1 MB"):
+def test_an_archive_at_exactly_the_cap_is_taken(fake, tmp_path):
+    fake.outputs["mktemp"] = PACKED % b"0 1048576"
+    assert validate(tmp_path, max_mb=1) == 0
+
+
+def test_an_archive_that_grows_while_it_is_taken_out_is_a_failed_build(fake, tmp_path):
+    fake.raise_on_pull_capped = launcher.openshell.OverLimit("more than 1048576 bytes")
+    with pytest.raises(launcher.BuildFailed, match="grew past 1 MB"):
         validate(tmp_path, max_mb=1)
     assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+def test_an_archive_that_arrives_larger_than_the_cap_anyway_is_a_failed_build(fake, tmp_path):
+    fake.built_bytes = 1024 * 1024 + 1
+    with pytest.raises(launcher.BuildFailed, match="grew past 1 MB"):
+        validate(tmp_path, max_mb=1)
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+def test_output_tar_could_not_read_is_a_failed_build(fake, tmp_path):
+    fake.outputs["mktemp"] = PACKED % b"2 10"
+    with pytest.raises(launcher.BuildFailed, match="could not be packed"):
+        validate(tmp_path)
+    assert not any(e[0] == "pull-capped" for e in fake.log)
+
+
+@pytest.mark.parametrize("printed", [b"/sandbox/.airlock-out 0 10\n", b"/tmp/x 0 10\n", b"", b"0 10\n"])
+def test_packing_that_does_not_name_a_fresh_folder_is_not_trusted(fake, tmp_path, printed):
+    fake.outputs["mktemp"] = printed
+    with pytest.raises(launcher.BuildFailed, match="could not be packed"):
+        validate(tmp_path)
+    assert not any(e[0] == "pull-capped" for e in fake.log)
+
+
+@pytest.mark.parametrize("step", ["pack", "pull"])
+@pytest.mark.parametrize("ready", [True, False])
+def test_a_failure_to_take_the_output_out_is_the_builds_while_the_sandbox_is_ready(fake, tmp_path, step, ready):
+    fake.ready = ready
+    if step == "pack":
+        fake.codes["mktemp"] = 1
+    else:
+        fake.raise_on_pull_capped = SandboxError("expected one file")
+    if ready:
+        with pytest.raises(launcher.BuildFailed, match="could not be"):
+            validate(tmp_path)
+        assert b"could not be" in (tmp_path / "result" / "build.log").read_bytes()
+    else:
+        with pytest.raises(SandboxError, match="no longer Ready") as caught:
+            validate(tmp_path)
+        assert not isinstance(caught.value, launcher.BuildFailed)
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+

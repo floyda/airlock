@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 import json
+import re
 import subprocess
 import tempfile
 import threading
@@ -24,12 +25,15 @@ COLLECT = ('rm -rf "$1" && mkdir -p "$1" && for f in scorecard.json mutants.json
            'if [ -f "/sandbox/out/$f" ]; then cp "/sandbox/out/$f" "$1/$f"; fi; done')
 BUILD_BRANCH = "airlock-build"                       # the branch a commit's bundle names
 SOURCE_BUNDLE = "/tmp/airlock-src.bundle"
-BUILT_TAR = "/sandbox/.airlock-out/built.tar"        # download reads only from under /sandbox
 BUILT_IN = "/tmp/airlock-built.tar"
 # $1 the bundle, $2 its branch. The build sees the commit's files and no git data, as it always has.
 CHECK_OUT = 'git clone -q -b "$2" "$1" /sandbox/src && rm -rf /sandbox/src/.git "$1"'
-MEASURE = 'du -sk "$1" | cut -f1'
-PACK = 'mkdir -p "$(dirname "$2")" && tar -cf "$2" -C "$1" .'
+# $1 the built folder, $2 the most bytes to write. The archive goes into a folder made now, whose name the build
+# could not know, and is written through head -c, so it is never more than $2 bytes however large or sparse the
+# output. Prints the folder, tar's exit status and the archive's size in bytes.
+PACK = ('d=$(mktemp -d /sandbox/.airlock-out-XXXXXXXX) && { tar -cf - -C "$1" . ; echo "$?" > "$d/status"; } '
+        '| head -c "$2" > "$d/built.tar" && echo "$d $(cat "$d/status") $(stat -c %s "$d/built.tar")"')
+PACKED = re.compile(r"(/sandbox/\.airlock-out-[A-Za-z0-9]{8}) ([0-9]+) ([0-9]+)")
 UNPACK = 'mkdir -p /sandbox/built && tar -xf "$1" -C /sandbox/built --no-same-owner && rm -f "$1"'
 BEAT_EVERY_S = 30   # the supervisor in a worker sandbox ends a command after 120 s without a beat
 
@@ -70,11 +74,18 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
     for name in (*RESULT_FILES, "build.log"):
         (out / name).unlink(missing_ok=True)
     log = out / "build.log"
+    cap = max_mb * 1024 * 1024
 
     def failed(why: str, said: bytes = b"") -> BuildFailed:
         """The build's own output, then one line of ours saying why it counts as failed."""
         log.write_bytes((log.read_bytes() if log.exists() else b"") + said + f"\n{why}\n".encode())
         return BuildFailed(why)
+
+    def whose(sb: str, why: str) -> Exception:
+        """A step on the build's output failed. While the sandbox is Ready, only the build can have caused it."""
+        if openshell.ready(sb):
+            return failed(why)
+        return SandboxError(f"{why}: sandbox {sb} is no longer Ready ({openshell.state_note(sb) or 'state unknown'})")
 
     with tempfile.TemporaryDirectory() as tmp:
         built = Path(tmp) / "built.tar"
@@ -99,17 +110,29 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
                 raise BuildFailed(f"the build command ended with exit status {proc.returncode}")
             if openshell.exec(sb, ["test", "-d", f"/sandbox/src/{built_dir}"]).returncode != 0:
                 raise BuildFailed(f"the build left no folder at {built_dir}")
-            # Measured before it leaves; the archive's own size is checked again once it is here.
-            measured = openshell.exec(sb, ["sh", "-c", MEASURE, "sh", f"/sandbox/src/{built_dir}"], timeout=600)
-            kilobytes = measured.stdout.decode(errors="replace").strip()
-            if measured.returncode != 0 or not kilobytes.isdigit() or int(kilobytes) > max_mb * 1024:
+            # The cap is on the archive, in bytes, and holds inside the sandbox: nothing over it is taken out.
+            try:
+                packed = openshell.exec(sb, ["sh", "-c", PACK, "sh", f"/sandbox/src/{built_dir}", str(cap + 1)],
+                                        timeout=600)
+            except SandboxError:
+                raise whose(sb, "the build output could not be packed") from None
+            found = PACKED.fullmatch(packed.stdout.decode(errors="replace").strip())
+            if packed.returncode != 0 or found is None:
+                raise whose(sb, "the build output could not be packed")
+            folder, status, size = found.group(1), found.group(2), int(found.group(3))
+            if size > cap:
                 raise failed(f"the build output is larger than {max_mb} MB")
-            packed = openshell.exec(sb, ["sh", "-c", PACK, "sh", f"/sandbox/src/{built_dir}", BUILT_TAR], timeout=600)
-            if packed.returncode != 0:
+            if status != "0":
                 raise failed("the build output could not be packed")
-            transfer.pull_file(sb, BUILT_TAR, built)
-        if built.stat().st_size > (max_mb + 1) * 1024 * 1024:
-            raise failed(f"the build output is larger than {max_mb} MB")
+            # A process the build left running may still change the file: the host takes no more than cap bytes.
+            try:
+                transfer.pull_capped(sb, f"{folder}/built.tar", built, limit=cap)
+            except openshell.OverLimit:
+                raise failed(f"the build output grew past {max_mb} MB while it was taken out") from None
+            except SandboxError:
+                raise whose(sb, "the build output could not be taken out of the build sandbox") from None
+        if built.stat().st_size > cap:
+            raise failed(f"the build output grew past {max_mb} MB while it was taken out")
         # Stage 2: a fresh sandbox with the built folder and the hidden tests.
         with openshell.sandbox("airlock-test", image=image, policy=policy,
                                on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
