@@ -147,23 +147,50 @@ def crafted_archive(path: Path) -> None:
         member("dev", tarfile.CHRTYPE, devmajor=1, devminor=3)
 
 
+def through_planted_link(path: Path) -> None:
+    """One plain relative member, pre/x.txt. GNU tar, by default, writes it through a link named pre that is
+    already in the target folder: tar's own checks look at the member's name, which is harmless."""
+    import io
+    import tarfile
+    with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo("pre/x.txt")
+        info.size = len(b"through the planted link\n")
+        tar.addfile(info, io.BytesIO(b"through the planted link\n"))
+
+
 # What the test sandbox's unpack leaves: each line one check, for a crafted archive.
-LOOK = ('for f in /sandbox/escape.txt /tmp/escape.txt /sandbox/through.txt /sandbox/near.txt /sandbox/abs.txt; do '
-        '[ -e "$f" ] && echo "landed $f"; done; '
+LOOK = ('for f in /sandbox/escape.txt /tmp/escape.txt /sandbox/through.txt /sandbox/near.txt /sandbox/abs.txt '
+        '/tmp/x.txt; do [ -e "$f" ] && echo "landed $f"; done; '
         'echo "outside $(cat /tmp/outside.txt)"; [ -c /sandbox/built/dev ] && echo "device made"; '
-        'echo "good $(cat /sandbox/built/good.txt 2>/dev/null)"; echo "status $(cat /tmp/status)"')
+        'echo "good $(cat /sandbox/built/good.txt 2>/dev/null)"; echo "control $(cat /tmp/control/x.txt 2>/dev/null)"')
+# The control: plain tar, unsealed, on the same member through the same kind of link, writes outside.
+CONTROL = ('mkdir -p /tmp/control /tmp/plain && ln -s /tmp/control /tmp/plain/pre && '
+           'tar -xf "$1" -C /tmp/plain --no-same-owner --no-same-permissions')
 
 
 def test_a_crafted_archive_lands_nothing_outside_the_built_folder(tmp_path):
-    archive = tmp_path / "built.tar"
+    """The planted link is the case that proves the seal: GNU tar's defaults write pre/x.txt through it (the
+    control shows that, unsealed), so the only thing that can keep /tmp/x.txt from existing is the kernel."""
+    archive, planted = tmp_path / "built.tar", tmp_path / "planted.tar"
     crafted_archive(archive)
+    through_planted_link(planted)
     with openshell.sandbox("airlock-test", image=launcher.paths.IMAGE,
                            policy=launcher.paths.POLICIES / "validator.yaml") as sb:
         assert openshell.exec(sb, ["sh", "-c", "echo original > /tmp/outside.txt"]).returncode == 0
+        launcher.transfer.push_file(sb, planted, "/tmp/planted.tar")
+        control = openshell.exec(sb, ["sh", "-c", CONTROL, "sh", "/tmp/planted.tar"])
         launcher.transfer.push_file(sb, archive, launcher.BUILT_IN)
-        unpacked = openshell.exec(sb, ["sh", "-c", launcher.UNPACK + "; echo $? > /tmp/status", "sh",
-                                       launcher.BUILT_IN, str(200 * 1024 * 1024)], timeout=600)
+        unpacked = openshell.exec(sb, ["sh", "-c", launcher.UNPACK, "sh", launcher.BUILT_IN, str(200 * 1024 * 1024),
+                                       launcher.UNPACK_STATUS], timeout=600)
+        # The same member, sealed, through a link planted where the built folder is.
+        assert openshell.exec(sb, ["sh", "-c", "ln -s /tmp /sandbox/built/pre"]).returncode == 0
+        launcher.transfer.push_file(sb, planted, launcher.BUILT_IN)
+        sealed = openshell.exec(sb, ["sh", "-c", launcher.UNPACK, "sh", launcher.BUILT_IN, str(200 * 1024 * 1024),
+                                     launcher.UNPACK_STATUS], timeout=600)
         said = openshell.exec(sb, ["sh", "-c", LOOK]).stdout.decode().splitlines()
+    assert "control through the planted link" in said, (said, control.stderr)   # tar alone would have written it
+    assert unpacked.stdout == b"" and sealed.stdout == b"", (unpacked, sealed)    # the launcher sealed both times
+    assert sealed.returncode != 0 and b"Permission denied" in sealed.stderr, sealed.stderr
     assert not [line for line in said if line.startswith(("landed", "device"))], (said, unpacked.stderr)
     assert "outside original" in said and "good good" in said, (said, unpacked.stderr)
     assert no_sandboxes_left()

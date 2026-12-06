@@ -18,6 +18,9 @@ GIT = ["git", "--no-lazy-fetch", "-c", "core.hooksPath=/dev/null", "-c", "core.f
        "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "gc.auto=0"]
 CHUNK = 1 << 16
 SCAN_LIMIT = 600   # seconds a scan of git objects may take; one that takes longer counts as a hit
+# The most git may allocate at once, as on the engine's side (gitio.ALLOC_LIMIT): a delta's result is built whole
+# in memory, so an object a few bytes long in the pack can ask for gigabytes. Past it git fails, which is a hit.
+ALLOC_LIMIT = "600m"
 
 
 def redact(data: bytes, secret: str) -> bytes:
@@ -67,7 +70,7 @@ def _objects_hold(commands: list[list[str]], secret: str, *, cwd: Path, env: dic
     procs: list[subprocess.Popen[bytes]] = []
     try:
         for command in commands:
-            procs.append(subprocess.Popen(command, cwd=cwd, env={**os.environ, **(env or {})},
+            procs.append(subprocess.Popen(command, cwd=cwd, env={**os.environ, "GIT_ALLOC_LIMIT": ALLOC_LIMIT, **(env or {})},
                                           stdin=procs[-1].stdout if procs else subprocess.DEVNULL,
                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
             if len(procs) > 1:
