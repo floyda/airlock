@@ -149,6 +149,8 @@ class FakeSession:
             raise SandboxError("sandbox is not ready (phase: Error)")
         lines, ran = self.box.rounds.pop(0)(self.repo, command)
         for line in lines:
+            if self.name in self.box.ended_local:
+                return Ran(-9, b"", b"")        # the local exec was ended: its output stops there
             on_line(line)
         return ran
 
@@ -176,6 +178,9 @@ class FakeSession:
 
     def kill(self) -> None:
         self.box.killed.append(self.name)
+        if self.box.undeletable:
+            self.box.undeletable -= 1         # the delete did not work this time; the sandbox is still listed
+            return
         self.box.alive.discard(self.name)
 
     def state(self) -> str:
@@ -206,6 +211,9 @@ class FakeSandboxes:
         self.withheld: str | None = None
         self.fail_open = False
         self.secret = ""              # what the worker session redacts, as the real one does the credential
+        self.undeletable = 0          # deletes still to fail, as on a gateway that does not answer for a while
+        self.ended_local: list[str] = []      # sandboxes whose local exec the engine ended
+        self.ended_commands: list[str] = []   # sandboxes the engine ran the end-command in
 
     def strays(self) -> list[str]:
         return sorted(self.stray)
@@ -256,6 +264,12 @@ class FakeSandboxes:
     def delete(self, name: str) -> None:
         self.deleted.append(name)
         self.alive.discard(name)
+
+    def end_command(self, name: str) -> None:
+        self.ended_commands.append(name)
+
+    def end_local(self, name: str) -> None:
+        self.ended_local.append(name)
 
     def names(self) -> set[str]:
         return set(self.alive)

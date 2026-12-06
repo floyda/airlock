@@ -80,21 +80,51 @@ def test_a_check_that_cannot_be_made_trips_nothing():
     assert dog.tripped is None and world.stops == 0
 
 
-def test_a_stop_that_fails_is_still_a_trip_and_leaving_the_block_never_hangs():
+def test_a_stop_that_fails_is_tried_again_on_the_next_tick_and_not_after_it_works(capsys):
     world = World()
-    world.stop = lambda: (_ for _ in ()).throw(RuntimeError("delete failed"))
-    slow = threading.Event()
-    world.beat = lambda: slow.wait(30)             # a tick stuck in a slow call
-    started = time.monotonic()
-    dog = world.dog(limit=1.0, tick=0.05)
-    dog._tick = lambda: None                       # the first tick, made inline, must not block this test
-    with dog:
-        dog._tick = Watchdog._tick.__get__(dog)
+    failures = [RuntimeError("still listed")]
+
+    def stop():
+        world.stops += 1
+        if failures:
+            raise failures.pop()
+
+    world.stop = stop
+    with world.dog(limit=1.0, tick=0.05) as dog:
         world.spent = 2.0
         dog.spending()
-        time.sleep(0.2)
+        assert dog.tripped == "budget" and world.stops == 1
+        assert wait_until(lambda: world.stops == 2)
+        time.sleep(0.3)
+    assert world.stops == 2                         # gone: nothing more to do
+    (line,) = capsys.readouterr().err.splitlines()
+    assert "could not be stopped yet" in line and "RuntimeError" in line
+
+
+def test_a_stop_that_never_works_is_tried_on_every_tick_and_no_heartbeat_follows_a_trip(capsys):
+    world = World()
+    world.stop = lambda: (_ for _ in ()).throw(RuntimeError("still listed"))
+    with world.dog(limit=1.0, tick=0.05) as dog:
+        world.spent = 2.0
+        dog.spending()
+        beats, said = world.beats, []
+        assert wait_until(lambda: said.extend(capsys.readouterr().err.splitlines()) or len(said) >= 3)
+    assert all("could not be stopped yet (budget: RuntimeError: still listed)" in line for line in said)
+    assert dog.tripped == "budget" and world.beats == beats   # the supervisor ends what is left two minutes on
+
+
+def test_a_stop_in_flight_is_not_started_twice_and_leaving_the_block_never_hangs():
+    world = World()
+    slow, calls = threading.Event(), []
+    world.stop = lambda: (calls.append(1), slow.wait(30))
+    started = time.monotonic()
+    dog = world.dog(limit=1.0, tick=0.02)
+    with dog:
+        world.spent = 2.0
+        threading.Thread(target=dog.spending, daemon=True).start()   # the stop is stuck in a slow call
+        time.sleep(0.3)
     slow.set()
-    assert dog.tripped == "budget" and time.monotonic() - started < 10
+    assert dog.tripped == "budget" and len(calls) == 1 and time.monotonic() - started < 10
 
 
 def test_nothing_trips_once_the_block_is_left():

@@ -424,6 +424,26 @@ def test_a_worker_that_reaches_the_tickets_budget_is_stopped_and_the_fault_says_
     assert ctx.stage_cost() >= 0.50                            # 1.50 + 0.50 reached 2.00
 
 
+def test_a_trip_whose_delete_never_works_still_ends_the_workers_output_and_records_spend_near_the_limit(ctx, box):
+    """The reviewer's probe: a stop that fails, and a worker that would print $50 more."""
+    box.undeletable = 10**6
+    box.rounds.append(spends(0.25, lines=200))
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.ended_by) == ("over_budget", "budget")
+    assert 2.00 <= ctx.stage_cost() <= 2.25                    # one line past the limit, not $50
+    assert box.ended_local == ["airlock-worker-0"] and box.ended_commands == ["airlock-worker-0"]
+    assert "airlock-worker-0" in box.alive                      # left for the run's close and the next sweep
+
+
+def test_a_trip_ends_the_command_in_the_sandbox_and_the_local_exec_and_deletes_it(ctx, box):
+    box.rounds.append(spends(0.25, lines=200))
+    with pytest.raises(Fault):
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert box.ended_commands == box.ended_local == box.killed == ["airlock-worker-0"]
+    assert "airlock-worker-0" not in box.alive and ctx.stage_cost() <= 2.25
+
+
 def test_a_worker_under_budget_is_left_alone_and_gets_a_heartbeat(ctx, box):
     box.rounds.append(commits("thing.py"))
     signal, _ = drive(ctx, "implement", 1, **IMPLEMENT)
@@ -704,3 +724,21 @@ def test_a_lane_with_the_engines_own_cap_keeps_no_meter_figure(ctx, box):
     box.rounds.append(commits("thing.py", cost=0.10))
     assert drive(ctx, "implement", 1, **IMPLEMENT)[1]["cost_usd"] == pytest.approx(0.10)
     assert ctx.meter_last is None
+
+
+def test_ending_the_local_exec_ends_only_this_processs_exec_into_that_sandbox(tmp_path):
+    import subprocess
+    from airlock_engine.sandboxes import Real
+    # Shells whose command line reads as openshell's: each runs the script ./sandbox, which waits.
+    (tmp_path / "sandbox").write_text("while :; do sleep 1; done\n")
+    mine, other = (subprocess.Popen(["openshell", "sandbox", "exec", "-n", name, "--no-tty", "--", "sh"],
+                                    executable="/bin/sh", cwd=tmp_path)
+                   for name in ("airlock-a", "airlock-ab"))
+    try:
+        Real().end_local("airlock-a")
+        assert mine.wait(10) == -9
+        assert other.poll() is None
+    finally:
+        for each in (mine, other):
+            each.kill()
+            each.wait()

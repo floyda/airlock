@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import threading
 from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
@@ -32,6 +33,52 @@ def _clean(ctx: Context, value: object) -> object:
     """Text decoded from the worker's output, with the credential gone. The lines were redacted as they came,
     but an escape in the JSON can spell the credential so that only the decoded text holds it."""
     return ctx.session.redact(value.encode()).decode() if isinstance(value, str) else value
+
+
+STOP_STEP_S = 20   # the longest the watchdog's stop waits on any one step of it; a step still going carries on
+
+
+class StillThere(Exception):
+    """The worker's sandbox is still listed after a stop."""
+
+
+def _within(seconds: float, step):
+    """step(), or TimeoutError when it has not returned in time; it is left to finish in the background."""
+    said: list = []
+
+    def go() -> None:
+        try:
+            said.append(("ok", step()))
+        except BaseException as exc:
+            said.append(("raised", exc))
+
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if not said:
+        raise TimeoutError(f"no answer in {seconds:.0f} s")
+    if said[0][0] == "raised":
+        raise said[0][1]
+    return said[0][1]
+
+
+def _stopper(ctx: Context, session):
+    """What the watchdog calls to stop a worker. Ends the command in the sandbox and the local exec, so the stage's
+    run returns, then deletes the sandbox; raises unless the sandbox is no longer listed, and the watchdog tries
+    again on its next tick. No step may hold the trip for more than STOP_STEP_S."""
+    box = ctx.services.sandboxes
+
+    def stop() -> None:
+        try:
+            _within(STOP_STEP_S, lambda: box.end_command(session.name))
+        except Exception:
+            pass   # a sandbox that cannot be reached is deleted below, or its supervisor ends the command
+        box.end_local(session.name)
+        _within(STOP_STEP_S, session.kill)
+        if _within(STOP_STEP_S, lambda: session.name in box.names()):
+            raise StillThere(f"sandbox {session.name} is still listed")
+
+    return stop
 
 
 def _meter(ctx: Context):
@@ -134,7 +181,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
 
     ctx.stage_cost = running
     dog = watchdog.Watchdog(limit_usd=budget - ctx.spent, spent=running, healthy=lambda: not session.state(),
-                            beat=beat, stop=session.kill, tick_s=watchdog.TICK_S)
+                            beat=beat, stop=_stopper(ctx, session), tick_s=watchdog.TICK_S)
 
     def on_line(line: bytes) -> None:
         reader.feed(line)
