@@ -66,6 +66,16 @@ class FakeSandboxes:
         out = next((o for key, o in self.outputs.items() if key in text), self.stdout)
         return subprocess.CompletedProcess(argv, code, out, self.stderr)
 
+    def exec_log(self, name, argv, log, *, keep, timeout=600):
+        self.log.append(("keep", keep))
+        try:
+            proc = self.exec(name, argv, timeout=timeout)
+        except SandboxTimeout as exc:
+            log.write(exc.stdout + exc.stderr)
+            raise
+        log.write(proc.stdout + proc.stderr)
+        return subprocess.CompletedProcess(argv, proc.returncode, b"", b"")
+
     def is_ready(self, name):
         return self.ready
 
@@ -111,7 +121,7 @@ class FakeSandboxes:
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeSandboxes()
-    for name in ("sandbox", "exec", "stream", "state_note", "provider", "delete"):
+    for name in ("sandbox", "exec", "exec_log", "stream", "state_note", "provider", "delete"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
     monkeypatch.setattr(launcher.openshell, "ready", fake.is_ready)
     for name in ("push_dir", "pull_dir", "push_file", "pull_file", "pull_capped"):
@@ -142,6 +152,7 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
     assert ("pull", "/sandbox/src/out") not in fake.log and ("pull", "/sandbox/results") in fake.log
     assert (tmp_path / "result" / "scorecard.json").is_file()
     assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
+    assert ("keep", launcher.LOG_KEEP) in fake.log   # the build's output reaches the log through the cap
     assert fake.alive == set()
 
 

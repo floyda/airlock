@@ -37,6 +37,7 @@ PACK = ('d=$(mktemp -d /sandbox/.airlock-out-XXXXXXXX) && { tar -cf - -C "$1" . 
 PACKED = re.compile(r"(/sandbox/\.airlock-out-[A-Za-z0-9]{8}) ([0-9]+) ([0-9]+)")
 UNPACK = 'mkdir -p /sandbox/built && tar -xf "$1" -C /sandbox/built --no-same-owner && rm -f "$1"'
 BEAT_EVERY_S = 30   # the supervisor in a worker sandbox ends a command after 120 s without a beat
+LOG_KEEP = 4 << 20  # the most of the build's output build.log holds: its first and its last 2 MB, around a [cut] line
 
 
 class BuildFailed(Exception):
@@ -79,7 +80,8 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
 
     def failed(why: str, said: bytes = b"") -> BuildFailed:
         """The build's own output, then one line of ours saying why it counts as failed."""
-        log.write_bytes((log.read_bytes() if log.exists() else b"") + said + f"\n{why}\n".encode())
+        with open(log, "ab") as written:
+            written.write(said + f"\n{why}\n".encode())
         return BuildFailed(why)
 
     def whose(sb: str, why: str) -> Exception:
@@ -102,11 +104,13 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
                     raise failed("the commit could not be checked out in the build sandbox", cloned.stdout + cloned.stderr)
             else:
                 transfer.push_dir(sb, source, "/sandbox/src")
+            # The build's output goes to the log as it comes, through a cap: its head and its tail are kept.
             try:
-                proc = openshell.exec(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], timeout=1800)
-            except openshell.SandboxTimeout as exc:
-                raise failed("the build command timed out", exc.stdout + exc.stderr) from None
-            log.write_bytes(proc.stdout + proc.stderr)
+                with open(log, "wb") as written:
+                    proc = openshell.exec_log(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], written,
+                                              keep=LOG_KEEP, timeout=1800)
+            except openshell.SandboxTimeout:
+                raise failed("the build command timed out") from None
             if proc.returncode != 0:
                 raise BuildFailed(f"the build command ended with exit status {proc.returncode}")
             if openshell.exec(sb, ["test", "-d", f"/sandbox/src/{built_dir}"]).returncode != 0:
