@@ -105,4 +105,4 @@ What happens to a command already running when the main process dies (checked on
 
 ## A process left running by `sandbox exec`
 
-A process started in the background by one `sandbox exec` (`nohup sh -c … &`) goes on running after that exec returns, until the sandbox is deleted. The worker session relies on this for its supervisor (checked on 6 December 2026 by `images/tests/test_sandbox_session.py`). Deleting a sandbox ends a `sandbox exec` that is still running in it: the local `openshell` command returns within seconds (the third sandbox test, `kill` under a running `sleep 300`, finished well inside its 60-second bound).
+A process started in the background by one `sandbox exec` (`nohup sh -c … &`) goes on running after that exec returns, until the sandbox is deleted. The worker session relies on this for its supervisor (checked on 6 December 2026 by `images/tests/test_sandbox_session.py`). Deleting a sandbox ends a `sandbox exec` that is still running in it: the third sandbox test (`kill` under a running `sleep 300`) saw the command end and the sandbox gone within its 60-second bound, counted from five seconds before the kill.

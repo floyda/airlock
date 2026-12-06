@@ -97,3 +97,14 @@ def test_kill_takes_the_sandbox_away_under_a_running_command(project):
         assert sb.name not in openshell.names()
     finally:
         sb.close()
+
+
+def test_a_worker_idle_past_the_limit_is_neither_stale_nor_killed_by_its_next_command(project):
+    import time
+    repo, spec = project
+    with session.open_worker(repo=repo, spec=spec, stale_after=15) as sb:
+        time.sleep(30)                                   # idle: the supervisor goes stale and leaves its marker
+        assert sb.stale() is True
+        ran = sb.run(["sh", "-c", "sleep 12; echo finished"], timeout=120)
+        assert sb.stale() is False
+    assert ran.exit_code == 0 and ran.stdout == b"finished\n"

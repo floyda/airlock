@@ -14,15 +14,18 @@ from .openshell import SandboxError, SandboxTimeout
 
 PID_FILE = "/tmp/airlock-run.pid"
 GIT = "/sandbox/repo/.git"
-# Says whether the repo's .git is a real folder, which is all a plain repository's can be.
-IS_FOLDER = '[ -d "$1" ] && [ ! -L "$1" ] && echo folder || echo other'
-# Claude Code needs a home folder it can write; the image's own is read-only.
-RUN = f'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && echo $$ > {PID_FILE} && exec "$@"'
 BEAT = "/tmp/airlock-beat"      # touched by the engine while it is alive and watching
 STALE = "/tmp/airlock-stale"    # left by the supervisor when it ended the worker for want of a heartbeat
 STALE_AFTER_S = 120
+# Says whether the repo's .git is a real folder, which is all a plain repository's can be.
+IS_FOLDER = '[ -d "$1" ] && [ ! -L "$1" ] && echo folder || echo other'
+# Claude Code needs a home folder it can write; the image's own is read-only. A command starts with a fresh beat
+# (the supervisor cannot end it for a beat that is old) and with the stale marker cleared (stale() speaks of this
+# command only).
+RUN = (f'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && touch {BEAT} && rm -f {STALE} '
+       f'&& echo $$ > {PID_FILE} && exec "$@"')
 # A sandbox refuses a signal to a process group, so a command's tree is ended one process at a time.
-TREE = ('tree() { kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1"); do tree "$c"; done; '
+TREE = ('tree() { case $1 in ""|0|*[!0-9]*) return;; esac; kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1"); do tree "$c"; done; '
         'kill -KILL "$1" 2>/dev/null; }')
 STOP = f'p=$(cat {PID_FILE} 2>/dev/null) || exit 0; {TREE}; tree "$p"; rm -f {PID_FILE}; exit 0'
 # The supervisor. $1 is the heartbeat file and $2 the seconds it may go untouched. It ends the running command's
@@ -30,7 +33,7 @@ STOP = f'p=$(cat {PID_FILE} 2>/dev/null) || exit 0; {TREE}; tree "$p"; rm -f {PI
 # user, so a worker that means harm can kill it: it guards against a dead or sleeping engine, not a hostile worker.
 WATCH = (f'{TREE}; while :; do sleep 5; now=$(date +%s); beat=$(stat -c %Y "$1" 2>/dev/null || echo 0); '
          f'[ $((now - beat)) -le "$2" ] && continue; : > {STALE}; '
-         f'p=$(cat {PID_FILE} 2>/dev/null) && tree "$p"; pkill -KILL -x claude; pkill -KILL -x claude.exe; done')
+         f'p=$(cat {PID_FILE} 2>/dev/null) && tree "$p"; rm -f {PID_FILE}; pkill -KILL -x claude; pkill -KILL -x claude.exe; done')
 SUPERVISE = 'touch "$1" && (nohup sh -c "$3" sh "$1" "$2" >/dev/null 2>&1 &)'
 
 
@@ -180,8 +183,8 @@ class WorkerSession:
 
 def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None, image: str = paths.IMAGE,
                 on_start: Callable[[str], None] | None = None, stale_after: int = STALE_AFTER_S) -> WorkerSession:
-    """Start a worker sandbox holding one repo and its spec. The caller must close it, and must call beat()
-    at least every stale_after seconds while a command runs, or the supervisor in the sandbox ends the command."""
+    """Start a worker sandbox holding one repo and its spec. The caller must close it, and must call beat() at
+    least every stale_after seconds from the opening on, or the supervisor in the sandbox ends the next command."""
     secret = credential.secret if credential is not None else ""
     providers: list[str] = []
     if credential is not None:

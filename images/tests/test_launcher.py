@@ -245,7 +245,7 @@ def test_a_worker_gets_the_repo_and_spec_and_only_the_repo_comes_back(fake, tmp_
     assert fake.log[1] == ("create", "airlock-worker", "worker.yaml", [], ["airlock-model"])
     assert [e[1] for e in fake.log if e[0] == "push"] == ["/sandbox/repo", "/sandbox/spec"]
     assert [e[1] for e in fake.log if e[0] == "pull"] == ["/sandbox/repo"]
-    run = next(e[1] for e in fake.log if e[0] == "exec" and "nohup" not in e[1])   # leave out the supervisor's start
+    run = next(e[1] for e in fake.log if e[0] == "exec" and e[1].endswith("agent --go"))   # not the supervisor or a beat
     assert "cd /sandbox/repo" in run and run.endswith("agent --go")
     assert fake.log[-1] == ("delete", "airlock-worker")
 
@@ -448,3 +448,45 @@ def test_each_validation_sandbox_is_reported_before_it_is_created(fake, tmp_path
     order = [entry[:2] for entry in fake.log if entry[0] in ("named", "create")]
     assert order == [("named", "airlock-build"), ("create", "airlock-build"),
                      ("named", "airlock-test"), ("create", "airlock-test")]
+
+
+def test_the_worker_command_keeps_the_heartbeat_going_while_it_runs_and_stops_it_after(fake, tmp_path, monkeypatch):
+    import threading
+    import time
+    monkeypatch.setattr(launcher, "BEAT_EVERY_S", 0.01)
+
+    def beats():
+        return len([e for e in fake.log if e == ("exec", f"touch {launcher.session.BEAT}")])
+
+    seen: dict[str, int] = {}
+    real_run = launcher.session.WorkerSession.run
+
+    def slow_run(self, command, **kw):
+        seen["before"] = beats()                       # the first beat lands before the command starts
+        deadline = time.monotonic() + 10
+        while beats() < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        seen["during"] = beats()
+        return real_run(self, command, **kw)
+
+    monkeypatch.setattr(launcher.session.WorkerSession, "run", slow_run)
+    worker(tmp_path)
+    assert seen["before"] >= 1 and seen["during"] >= 4
+    after = beats()
+    threading.Event().wait(0.1)
+    assert beats() == after                            # nothing beats once the command is over
+
+
+def test_a_command_starts_with_the_stale_marker_cleared_and_a_fresh_beat_before_its_pid_is_written():
+    from airlock_sandbox import session
+    run = session.RUN
+    assert f"rm -f {session.STALE}" in run and f"touch {session.BEAT}" in run
+    assert run.index(f"touch {session.BEAT}") < run.index(f"rm -f {session.STALE}") < run.index("echo $$")
+
+
+def test_a_supervisor_that_cannot_be_started_is_an_error_and_the_sandbox_is_deleted(fake, tmp_path):
+    from airlock_sandbox import session
+    fake.codes["nohup"] = 1
+    with pytest.raises(SandboxError, match="supervisor"):
+        session.open_worker(repo=tmp_path / "repo", spec=tmp_path / "spec")
+    assert fake.alive == set()

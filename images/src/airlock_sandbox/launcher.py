@@ -5,7 +5,9 @@ import shutil
 import json
 import subprocess
 import tempfile
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -20,6 +22,7 @@ RESULT_FILES = ("scorecard.json", "mutants.json")
 RESULTS = "/sandbox/results"
 COLLECT = ('rm -rf "$1" && mkdir -p "$1" && for f in scorecard.json mutants.json; do '
            'if [ -f "/sandbox/out/$f" ]; then cp "/sandbox/out/$f" "$1/$f"; fi; done')
+BEAT_EVERY_S = 30   # the supervisor in a worker sandbox ends a command after 120 s without a beat
 
 
 class BuildFailed(Exception):
@@ -125,6 +128,28 @@ def _keep_output(out: Path, ran: session.Ran) -> None:
     (out / "stderr.txt").write_bytes(ran.stderr)
 
 
+@contextmanager
+def _beating(sb: session.WorkerSession) -> Iterator[None]:
+    """Beat once now and then every BEAT_EVERY_S until the block ends, so the supervisor leaves the command alone."""
+    sb.beat()
+    done = threading.Event()
+
+    def keep_beating() -> None:
+        while not done.wait(BEAT_EVERY_S):
+            try:
+                sb.beat()
+            except SandboxError:
+                pass   # the command finds out for itself that the sandbox is gone
+
+    beater = threading.Thread(target=keep_beating, daemon=True)
+    beater.start()
+    try:
+        yield
+    finally:
+        done.set()
+        beater.join(30)
+
+
 def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str = paths.IMAGE,
            token_file: Path | None = paths.TOKEN_FILE, timeout: int = 3600) -> WorkerResult:
     """Run a command in a worker sandbox holding one repo and its spec.
@@ -143,7 +168,8 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
     ran: session.Ran | None = None
     try:
         with session.open_worker(repo=repo, spec=spec, credential=credential, image=image) as sb:
-            ran = sb.run(command, timeout=timeout)
+            with _beating(sb):
+                ran = sb.run(command, timeout=timeout)
             if ran.timed_out:
                 raise openshell.SandboxTimeout(f"the command timed out after {timeout}s")
             withheld = sb.pull_repo(out / "repo")
