@@ -285,3 +285,29 @@ def test_kill_deletes_the_sandbox_now_and_closing_afterwards_is_harmless(fake, t
     sb.kill()
     assert ("kill", sb.name) in fake.log and sb.name not in fake.alive
     sb.close()
+
+
+def test_a_bundle_is_cloned_inside_the_sandbox_and_nothing_is_unpacked_from_the_host(fake, tmp_path):
+    sb = session.open_worker(bundle=tmp_path / "work.bundle", branch="ticket/T-001-1",
+                             identity=("airlock worker", "w@example.invalid"), spec=tmp_path / "spec")
+    moved = [e for e in fake.log if e[0] in ("file", "push")]
+    assert moved == [("file", session.BUNDLE), ("push", "/sandbox/spec")]
+    (cloned,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "git clone" in text]
+    assert "ticket/T-001-1" in cloned and "airlock worker" in cloned and "w@example.invalid" in cloned
+    sb.close()
+
+
+@pytest.mark.parametrize("given", [{}, {"repo": "r", "bundle": "b", "branch": "x", "identity": ("n", "e")},
+                                   {"bundle": "b"}, {"bundle": "b", "branch": "x"}])
+def test_a_worker_needs_a_folder_or_a_whole_bundle_and_not_both(fake, tmp_path, given):
+    with pytest.raises(ValueError):
+        session.open_worker(spec=tmp_path / "spec", **{key: (tmp_path / value if key in ("repo", "bundle") else value)
+                                                       for key, value in given.items()})
+    assert fake.alive == set() and not any(e[0] == "create" for e in fake.log)
+
+
+def test_a_clone_that_fails_in_the_sandbox_deletes_it(fake, tmp_path):
+    fake.codes["git clone"] = 128
+    with pytest.raises(SandboxError, match="could not be cloned"):
+        session.open_worker(bundle=tmp_path / "b", branch="x", identity=("n", "e"), spec=tmp_path / "spec")
+    assert fake.alive == set()

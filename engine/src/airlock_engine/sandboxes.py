@@ -11,8 +11,8 @@ from .faults import Fault
 
 
 class Real:
-    def open_worker(self, *, repo: Path, spec: Path, credential: lanes.Credential | None,
-                    on_start: Callable[[str], None]) -> session.WorkerSession:
+    def open_worker(self, *, bundle: Path, branch: str, identity: tuple[str, str], spec: Path,
+                    credential: lanes.Credential | None, on_start: Callable[[str], None]) -> session.WorkerSession:
         held = None
         if credential is not None:
             try:
@@ -23,7 +23,8 @@ class Real:
                 raise Fault("misconfigured", f"the credential file is empty: {credential.file}")
             # The value goes to the session and nowhere else; the session hands it to a provider, not the sandbox.
             held = session.Credential(credential.kind, secret)
-        return session.open_worker(repo=repo, spec=spec, credential=held, on_start=on_start)
+        return session.open_worker(bundle=bundle, branch=branch, identity=identity, spec=spec, credential=held,
+                                   on_start=on_start)
 
     def validate(self, *, source: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path, label: str,
                  test_limit: int, on_start: Callable[[str, str], None]) -> int:

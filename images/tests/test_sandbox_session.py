@@ -108,3 +108,16 @@ def test_a_worker_idle_past_the_limit_is_neither_stale_nor_killed_by_its_next_co
         ran = sb.run(["sh", "-c", "sleep 12; echo finished"], timeout=120)
         assert sb.stale() is False
     assert ran.exit_code == 0 and ran.stdout == b"finished\n"
+
+
+def test_a_worker_gets_its_repo_by_cloning_a_bundle_in_the_sandbox(project, tmp_path):
+    repo, spec = project
+    subprocess.run(["git", "-C", str(repo), "branch", "ticket/T-9"], check=True)
+    subprocess.run(["git", "-C", str(repo), "bundle", "create", "-q", str(tmp_path / "w.bundle"), "refs/heads/ticket/T-9"], check=True)
+    with session.open_worker(bundle=tmp_path / "w.bundle", branch="ticket/T-9", identity=("a worker", "w@example.invalid"),
+                             spec=spec) as sb:
+        ran = sb.run(["sh", "-c", "git branch --show-current; git remote; git config user.email; git log --format=%s; "
+                                  "echo x > f && git add f && git commit -q -m more && git log --format=%an -1; ls /tmp/*.bundle 2>/dev/null | wc -l"])
+        assert sb.pull_git(tmp_path / "got") is None
+    assert ran.stdout.decode().split("\n")[:5] == ["ticket/T-9", "w@example.invalid", "start", "a worker", "0"]
+    assert (tmp_path / "got" / ".git").is_dir()

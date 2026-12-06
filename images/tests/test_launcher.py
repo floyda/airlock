@@ -73,6 +73,9 @@ class FakeSandboxes:
     def push_dir(self, name, local, dest):
         self.log.append(("push", dest))
 
+    def push_file(self, name, local, dest):
+        self.log.append(("file", dest))
+
     def pull_dir(self, name, remote, local):
         self.log.append(("pull", remote))
         if self.raise_on_pull is not None:
@@ -90,7 +93,7 @@ def fake(monkeypatch):
     fake = FakeSandboxes()
     for name in ("sandbox", "exec", "stream", "state_note", "provider", "delete"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
-    for name in ("push_dir", "pull_dir"):
+    for name in ("push_dir", "pull_dir", "push_file"):
         monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))
     return fake
 

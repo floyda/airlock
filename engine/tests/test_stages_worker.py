@@ -42,19 +42,44 @@ def one_round(ctx, box, iteration, round_, card):
     return drive(ctx, "filter", iteration)
 
 
-def test_the_first_round_starts_a_worker_on_the_tickets_branch(ctx, box):
+def test_the_first_round_starts_a_worker_from_a_bundle_of_the_tickets_branch(ctx, box):
     box.rounds.append(commits("thing.py"))
     signal, output = drive(ctx, "implement", 1, **IMPLEMENT)
     assert signal == "done"
     (opened,) = box.opened
     assert opened["spec"] == ["SPEC.md"] and ".git" in opened["files"] and opened["credential"] is None
-    work = ctx.folder / "stage-5" / "work"
+    assert opened["branch"] == "ticket/T-001-1"
+    work = box.tmp / "airlock-worker-0"
     assert git(work, "branch", "--show-current") == "ticket/T-001-1" and git(work, "remote") == ""
     assert git(work, "config", "user.email") == "worker@example.invalid"
+    stage = ctx.folder / "stage-5"
+    # On the host: one bundle file and the owner's spec. No working copy of the branch.
+    assert sorted(p.name for p in stage.iterdir()) == ["spec", "stderr.txt", "summary.md", "work.bundle"]
+    assert (stage / "work.bundle").is_file()
     command = box.commands[0]
     assert command[:2] == ["claude", "-p"] and "Write the thing described" in command[2] and "--resume" not in command
     assert command[command.index("--model") + 1] == "test-model" and command[command.index("--max-turns") + 1] == "5"
     assert box.timeouts == [30 * 60]
+
+
+def test_a_link_out_of_the_repo_in_the_base_branchs_spec_folder_is_misconfigured_not_a_traceback(ctx, box, project, tmp_path):
+    seed = tmp_path / "again"
+    git(tmp_path, "clone", "-q", str(project / "origin.git"), str(seed))
+    (seed / "spec" / "outside").symlink_to("/etc/hostname")
+    for args in (["config", "user.email", "seed@example.invalid"], ["config", "user.name", "seed"],
+                 ["add", "-A"], ["commit", "-q", "-m", "a link in the spec"], ["push", "-q", "origin", "main"]):
+        git(seed, *args)
+    drive(ctx, "prepare")                       # the clone again, with the new base commit
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "misconfigured" and "spec" in caught.value.detail and box.opened == []
+
+
+def test_a_spec_folder_the_base_branch_does_not_have_is_misconfigured(ctx, box, project):
+    ctx.lane = ctx.lane.model_copy(update={"spec": "no-such-folder"})
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "misconfigured" and box.opened == []
 
 
 def test_what_a_worker_stage_records(ctx, box):
@@ -319,12 +344,13 @@ def test_real_sandboxes_hand_the_credential_only_to_the_session(tmp_path, monkey
     monkeypatch.setattr(sandboxes.session, "open_worker", lambda **kw: seen.append(kw["credential"]) or "session")
     (tmp_path / "token").write_text("tok-fake\n")
     held = lanes.Credential(kind="api_key", file=tmp_path / "token")
-    assert sandboxes.Real().open_worker(repo=tmp_path, spec=tmp_path, credential=held, on_start=print) == "session"
+    assert sandboxes.Real().open_worker(bundle=tmp_path, branch="x", identity=("n", "e"), spec=tmp_path,
+                                     credential=held, on_start=print) == "session"
     assert seen[0].kind == "api_key" and seen[0].secret == "tok-fake"
     (tmp_path / "empty").write_text("\n")
     for path in (tmp_path / "missing", tmp_path / "empty"):
         with pytest.raises(Fault) as caught:
-            sandboxes.Real().open_worker(repo=tmp_path, spec=tmp_path, on_start=print,
+            sandboxes.Real().open_worker(bundle=tmp_path, branch="x", identity=("n", "e"), spec=tmp_path, on_start=print,
                                          credential=lanes.Credential(kind="subscription", file=path))
         assert caught.value.kind == "misconfigured" and "tok-fake" not in str(caught.value)
     assert len(seen) == 1

@@ -130,7 +130,8 @@ def fetch_head(clone: Path, source: Path, *, on_refused: Callable[[str], None] |
 
 
 def export(clone: Path, commit: str, subdir: str, dest: Path) -> None:
-    """The files of a commit, or of one folder of it, with no git data. Unexportable when a link in it points
+    """The files of one folder of a commit, with no git data. Used only for the base branch's spec folder, which is
+    the project owner's; a worker's commit is never written out on the host. Unexportable when a link in it points
     outside the repository (a virtualenv's python, say): written out, it would reach into the host."""
     tree = f"{commit}:{subdir}" if subdir else commit
     proc = subprocess.run(["git", "archive", "--format=tar", tree], cwd=clone, capture_output=True)
@@ -143,15 +144,3 @@ def export(clone: Path, commit: str, subdir: str, dest: Path) -> None:
     except tarfile.FilterError as exc:
         # git archive writes only files, folders and links under the tree, so what the filter refuses is a link.
         raise Unexportable(f"{exc.tarinfo.name} is a link to a path outside the repository") from None
-
-
-def checkout(clone: Path, branch: str, dest: Path, name: str, email: str) -> None:
-    """A working copy on the branch, for a worker: the commit identity set, and no remote.
-
-    It holds that branch's history and nothing else. A plain local clone would share the whole object store,
-    other runs' branches included, and removing the remote removes only their names.
-    """
-    git("clone", "--quiet", "--no-local", "--single-branch", "--branch", branch, str(clone), str(dest))
-    git("remote", "remove", "origin", cwd=dest)
-    git("config", "user.name", name, cwd=dest)
-    git("config", "user.email", email, cwd=dest)

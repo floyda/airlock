@@ -53,14 +53,24 @@ def given(ctx: Context, node: StageNode) -> dict:
 
 
 def _open(ctx: Context, folder: Path, prepared: dict) -> None:
-    """Start a fresh worker: the branch as it was last pushed, and the spec as it is on the base branch."""
+    """Start a fresh worker: the branch as it was last pushed, and the spec as it is on the base branch.
+
+    The branch travels as a bundle and is cloned inside the sandbox; the host keeps no working copy of it.
+    The spec folder is the project owner's, from the base branch, and is the one thing still written out here."""
     ctx.drop_session()
     clone = Path(prepared["clone"])
-    gitio.checkout(clone, prepared["branch"], folder / "work", ctx.lane.commit.name, ctx.lane.commit.email)
-    gitio.export(clone, prepared["base_commit"], ctx.lane.spec, folder / "spec")
+    try:
+        gitio.export(clone, prepared["base_commit"], ctx.lane.spec, folder / "spec")
+    except gitio.GitError as exc:
+        # A link out of the repo in the spec folder, or no such folder: the lane's own fault, for a person.
+        raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} on the base branch cannot be handed to "
+                                     f"a worker: {_line(exc)}") from None
+    gitio.bundle(clone, gitio.rev(clone, prepared["branch"]), prepared["branch"], folder / "work.bundle")
     try:
         ctx.session = ctx.services.sandboxes.open_worker(
-            repo=folder / "work", spec=folder / "spec", credential=ctx.lane.credential,
+            bundle=folder / "work.bundle", branch=prepared["branch"],
+            identity=(ctx.lane.commit.name, ctx.lane.commit.email), spec=folder / "spec",
+            credential=ctx.lane.credential,
             on_start=lambda name: ctx.event("sandbox_started", {"name": name, "role": "worker"}))
     except SandboxError as exc:
         raise Fault("sandbox_failed", _line(exc)) from None
