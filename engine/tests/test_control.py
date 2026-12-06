@@ -493,3 +493,52 @@ def test_a_runner_waits_out_a_viewer_that_is_looking_at_the_lock(tmp_path):
     threading.Timer(0.01, viewer.close).start()
     with control.locked(folder):
         pass
+
+
+def test_a_run_starts_by_deleting_sandboxes_nobody_owns_and_says_so(project, box):
+    box.stray = ["airlock-test-dead", "airlock-worker-dead"]
+    box.alive |= set(box.stray)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "passed"
+    log = events(project)
+    assert [e.kind for e in log[:2]] == ["run_started", "swept"]
+    assert log[1].body == {"deleted": ["airlock-test-dead", "airlock-worker-dead"]}
+    assert box.deleted[:2] == ["airlock-test-dead", "airlock-worker-dead"]
+
+
+def test_a_run_with_nothing_to_sweep_writes_no_swept_event_and_one_that_cannot_list_says_so(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert "swept" not in [e.kind for e in events(project)]
+
+    def cannot():
+        raise RuntimeError("gateway down: secret detail")
+
+    box.strays = cannot
+    box.rounds.append(commits("other.py"))
+    box.cards.append(MET)
+    run_id, result, _ = control.start(project / "lanes.yaml", "toy", "T-001", services=services(box))
+    assert result == "passed"
+    (swept,) = [e.body for e in events(project, run_id) if e.kind == "swept"]
+    assert swept == {"deleted": [], "list_failed": "RuntimeError"}
+
+
+def test_a_live_run_in_another_project_keeps_its_sandboxes(monkeypatch):
+    """Review Focus 3, with real lock files: owned by a live process, not a stray; its owner dead, a stray."""
+    import airlock_sandbox.openshell as real_openshell
+    from airlock_engine.sandboxes import Real
+    hold = ("import sys, time\nfrom airlock_sandbox import owners\n"
+            "with owners.owned(sys.argv[1]):\n    print('held', flush=True)\n    time.sleep(60)\n")
+    monkeypatch.setattr(real_openshell, "names", lambda: {"airlock-worker-live", "airlock-build-gone", "not-airlocks"})
+    other = subprocess.Popen([sys.executable, "-c", hold, "airlock-worker-live"], stdout=subprocess.PIPE, text=True)
+    try:
+        assert other.stdout.readline() == "held\n"
+        assert Real().strays() == ["airlock-build-gone"]
+        other.kill()
+        other.wait()
+        assert Real().strays() == ["airlock-build-gone", "airlock-worker-live"]
+    finally:
+        other.kill()
+        other.wait()

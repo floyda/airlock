@@ -160,10 +160,10 @@ def open_worker(*, repo: Path, spec: Path, credential: Credential | None = None,
         providers = [provider]
     stack = ExitStack()
     try:
+        # on_start hears the name before the sandbox exists: a kill during the boot leaves a name on record.
         name = stack.enter_context(openshell.sandbox("airlock-worker", image=image,
-                                                     policy=paths.POLICIES / "worker.yaml", providers=providers))
-        if on_start is not None:
-            on_start(name)
+                                                     policy=paths.POLICIES / "worker.yaml", providers=providers,
+                                                     on_name=on_start))
         transfer.push_dir(name, repo, "/sandbox/repo")
         transfer.push_dir(name, spec, "/sandbox/spec")
     except BaseException as exc:

@@ -123,6 +123,10 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
         return f"{at}    repo refused: {one_line(body.get('reason'), LONG)}"
     if event.kind == "session_close_failed":
         return f"{at}    worker sandbox did not close cleanly ({one_line(body.get('error'))})"
+    if event.kind == "swept":
+        left = body.get("deleted") if isinstance(body.get("deleted"), list) else []
+        said = ", ".join(one_line(name) for name in left[:10]) or "nothing"
+        return f"{at}    swept stray sandboxes: {said}" + (f" ({one_line(body['list_failed'])})" if body.get("list_failed") else "")
     if event.kind == "graph_result":
         return f"{at}  result: {one_line(body.get('result'))}" + (f": {one_line(body['reason'], LONG)}" if body.get("reason") else "")
     return None

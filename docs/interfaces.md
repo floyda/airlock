@@ -143,7 +143,7 @@ airlock-sandbox validate --source <dir> --build-cmd <shell command> --built-dir 
 airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE] -- <command...>
 ```
 
-`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes `on_start(role, name)`, called as the build and the test sandbox start, and `test_limit`, the harness run's time limit in seconds.
+`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes `on_start(role, name)`, called as the build and the test sandbox are named, before each is created, and `test_limit`, the harness run's time limit in seconds.
 
 `worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. Five things a caller must know:
 
@@ -165,7 +165,7 @@ Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current di
 - `pull_repo(dest)` copies the repo out and scans it. It returns `None`, or the reason the repo was withheld.
 - `pull_git(dest)` copies out only the repo's git data, `/sandbox/repo/.git`, into `dest/.git`, and scans it the same way. The working tree, and any link in it to a path outside the repo (a virtualenv's, say), stays behind. A `.git` that is not a real folder brings nothing back: `dest` is left empty. The engine takes a worker's commit this way.
 - `state()` returns why the sandbox is not Ready, or `""`.
-- `on_start` is called with the sandbox's name as soon as it exists, so a caller can record it before anything else can fail.
+- `on_start` is called with the sandbox's name before the sandbox is created, so a caller can record it while there is nothing to lose. A name whose sandbox never came up is harmless to delete.
 - Errors a session raises are redacted for the credential too, as its output is.
 
 ## The engine
@@ -192,7 +192,7 @@ airlock list    [--lanes FILE]
 | `resume` | Carries on a run that stopped or was cut short. Prints only what is new since it began, and the result line. `--quiet` prints only the result line. |
 | `list` | Each ticket in each lane and the state of its latest run. |
 
-Exit statuses: `run` and `resume` exit 0 when the run passed, 1 when it failed, and 2 when it stopped for a person or could not start. `check` exits 0, or 2 with the problems on standard error. The other commands exit 0, or 2 when there is no such run (or no run at all). Whatever stops a command from doing its job (a lane file or ticket that cannot be used, an unknown lane, ticket or run, a run that another runner is working on, a ledger that cannot be read) is one plain message on standard error with status 2, never a traceback. Ctrl-C ends `watch` quietly with status 0, since stopping a viewer is not a failure; it ends `run` and `resume` with status 2 and the advice to carry on with `airlock resume` (the runner closes its sandboxes on the way out), and any other command with status 2. SIGTERM ends a command with status 143, closing the worker sandbox on the way out. A ledger that cannot be written by `run` or `resume`, or read by a viewer, is reported as such. If the live view of a run fails, it prints one `~` note saying so and the run goes on. These messages are shown on the terminal only and are not recorded in the ledger. `status`, `watch`, `report` and `list` open the ledger for reading only; asked about a project where nothing has run, they say so and create nothing.
+Exit statuses: `run` and `resume` exit 0 when the run passed, 1 when it failed, and 2 when it stopped for a person or could not start. `check` exits 0, or 2 with the problems on standard error. The other commands exit 0, or 2 when there is no such run (or no run at all). Whatever stops a command from doing its job (a lane file or ticket that cannot be used, an unknown lane, ticket or run, a run that another runner is working on, a ledger that cannot be read) is one plain message on standard error with status 2, never a traceback. Ctrl-C ends `watch` quietly with status 0, since stopping a viewer is not a failure; it ends `run` and `resume` with status 2 and the advice to carry on with `airlock resume` (the runner closes its sandboxes on the way out), and any other command with status 2. SIGTERM ends a command with status 143 and SIGHUP (a closed terminal) with status 129, both closing the worker sandbox on the way out. A ledger that cannot be written by `run` or `resume`, or read by a viewer, is reported as such. If the live view of a run fails, it prints one `~` note saying so and the run goes on. These messages are shown on the terminal only and are not recorded in the ledger. `status`, `watch`, `report` and `list` open the ledger for reading only; asked about a project where nothing has run, they say so and create nothing.
 
 Run files live beside the lane file in `.airlock/`: `ledger.db`, and `runs/<run id>/` with `lock` (held while a runner works on the run), `clone.git` (the host's clone), a `trajectory-<seq>.jsonl` for each worker stage (what the worker printed), and a `stage-<seq>/` folder for each stage's other files (a worker stage's checkout, spec copy, `stderr.txt` and `summary.md`, the worker's closing summary; the copied-out `repo/`, which holds only the worker's `.git`; the `source/` and `validation/` folders with `build.log` and `scorecard.json`). `<seq>` is the number of the stage's `stage_started` event. Scorecards never leave the host.
 
@@ -264,7 +264,8 @@ The ticket's body and the spec folder; each gate criterion's id with `met` or `n
 |---|---|
 | `run_started` | `ticket`, `lane`, `graph_hash`, `budgets`, `resumed`; on a resume also `swept` (what the sweep of sandboxes left behind did, in the shape of a `run_closed` body) |
 | `stage_started` | `stage`, `iteration` (0 outside a loop); for a worker: `mode` (`fresh` or `resumed`), `prompt_hash`, `trajectory` (a file name in the run's folder) |
-| `sandbox_started` | `name`, `role` (`worker`, `build` or `test`) |
+| `sandbox_started` | `name`, `role` (`worker`, `build` or `test`); written before the sandbox is created |
+| `swept` | `deleted` (names): airlock sandboxes on this machine that no live process owned, deleted as the run started; `list_failed` (an exception type name) when they could not be listed. Written only when there is something to say |
 | `model_call` | `stage`, `iteration`, `session`, `message`, `model`, `input`, `cache_read`, `cache_write`, `cache_write_1h` (tokens) |
 | `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd` |
 | `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`) |
@@ -309,3 +310,7 @@ A fault is something other than the work failing. Each kind has one fixed respon
 - Sandboxes the run left behind are deleted first, and the `run_started` event of the resume says what was done.
 - A run that passed or failed cannot be resumed: its ticket is named to `run` to run it again. When it was killed after its result and before its clean-up, `resume` does the clean-up and then refuses.
 - Another runner holding the run's lock gives `Busy`; a viewer looking at the lock does not stop a resume.
+
+### Stray sandboxes
+
+Every sandbox airlock creates has an owner file in `~/.local/state/airlock/owners/` (or `$AIRLOCK_STATE/owners/`), locked by the process that created it. `run` and `resume` begin by deleting every sandbox named `airlock-…` whose owner file is missing or unlocked: a sandbox left by an engine that was killed, in this project or any other. A sandbox whose creator is alive is never touched.

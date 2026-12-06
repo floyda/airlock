@@ -14,6 +14,8 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import owners
+
 _PIPE_GRACE = 2  # seconds to wait for a pipe to end after openshell has exited
 
 
@@ -150,7 +152,13 @@ def _explained(exc: SandboxError, name: str) -> SandboxError:
 
 
 def delete(name: str) -> None:
-    """Best effort: never raises, so it is safe in a finally block. A failure is reported on stderr."""
+    """Best effort: never raises, so it is safe in a finally block. A failure is reported on stderr.
+    A sandbox that is already gone, or that never came up, is not a failure."""
+    try:
+        if name not in names():
+            return
+    except SandboxError:
+        pass   # could not list: try the delete anyway
     try:
         proc = _openshell("sandbox", "delete", name, timeout=120)
     except SandboxError as exc:
@@ -163,23 +171,28 @@ def delete(name: str) -> None:
 
 @contextmanager
 def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None = None,
-            providers: Sequence[str] = ()) -> Iterator[str]:
+            providers: Sequence[str] = (), on_name: Callable[[str], None] | None = None) -> Iterator[str]:
     """A fresh sandbox that stays up until the block ends, then is deleted whatever happened.
 
-    A SandboxError that leaves the block says, in its message, why the sandbox is not Ready (if it is not).
+    The name is chosen, its owner lock taken and on_name called before the sandbox is created, so a caller can
+    record the name while there is still nothing to lose. A SandboxError that leaves the block says, in its
+    message, why the sandbox is not Ready (if it is not).
     """
     # OpenShell refuses names longer than 19 characters, so the prefix must leave room for "-" and four hex digits.
     name = f"{prefix}-{uuid.uuid4().hex[:4]}"
     if len(name) > 19:
         raise ValueError(f"sandbox name {name!r} is longer than OpenShell's 19-character limit")
-    try:
-        _create(name, image, policy, env or {}, providers)
-        yield name
-    except SandboxError as exc:
-        # The state is gone once the sandbox is deleted, so it is read here.
-        raise _explained(exc, name) from None
-    finally:
-        delete(name)
+    with owners.owned(name):
+        if on_name is not None:
+            on_name(name)
+        try:
+            _create(name, image, policy, env or {}, providers)
+            yield name
+        except SandboxError as exc:
+            # The state is gone once the sandbox is deleted, so it is read here.
+            raise _explained(exc, name) from None
+        finally:
+            delete(name)
 
 
 def exec(name: str, argv: list[str], *, timeout: int = 600) -> subprocess.CompletedProcess[bytes]:

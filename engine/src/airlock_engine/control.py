@@ -144,6 +144,25 @@ def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledg
                    services=services or Services(sandboxes=Real(), forge=forge.for_repo(lane.repo.forge)))
 
 
+def _sweep(ctx: Context) -> None:
+    """Delete every airlock sandbox on this machine that no live process owns. Never raises; says what it did
+    only when there was something to say."""
+    try:
+        names = list(ctx.services.sandboxes.strays())
+    except Exception as exc:
+        ctx.event("swept", {"deleted": [], "list_failed": type(exc).__name__})   # the type only
+        return
+    deleted: list[str] = []
+    for name in names:
+        try:
+            ctx.services.sandboxes.delete(name)
+            deleted.append(name)
+        except Exception:
+            pass   # the next start tries again
+    if deleted:
+        ctx.event("swept", {"deleted": deleted})
+
+
 def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: Ledger, services: Services | None,
         before: list[Event] | None) -> tuple[str, str]:
     """Run the graph from where the events say the run got to. The caller holds the run's lock."""
@@ -154,6 +173,8 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     ctx.event("run_started", {"ticket": tickets.load(file).id, "lane": lane_name,
                               "graph_hash": config.graph_hash(lane_name), "budgets": lane.budgets.model_dump(),
                               "resumed": before is not None, **swept})
+    # Then whatever any other run on this machine left and will never come back for.
+    _sweep(ctx)
     before = before or []
     done = recorded(before)
     _untaken(done)

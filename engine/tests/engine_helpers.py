@@ -173,10 +173,14 @@ class FakeSandboxes:
         self.validated: list[dict] = []
         self.alive: set[str] = set()
         self.deleted: list[str] = []
+        self.stray: list[str] = []      # sandboxes nobody owns
         self.lost = False             # the worker sandbox has died
         self.withheld: str | None = None
         self.fail_open = False
         self.secret = ""              # what the worker session redacts, as the real one does the credential
+
+    def strays(self) -> list[str]:
+        return sorted(self.stray)
 
     def open_worker(self, *, repo, spec, credential, on_start):
         if self.fail_open:

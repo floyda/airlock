@@ -27,3 +27,11 @@ def project(tmp_path) -> Path:
     git(seed, "commit", "-q", "-m", "skeleton")
     subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(root / "origin.git")], check=True)
     return root
+
+
+@pytest.fixture(autouse=True)
+def owner_files_in_a_temporary_folder(request, monkeypatch, tmp_path_factory):
+    """Owner locks go to a temporary folder, except in tests that use real sandboxes: those must share the
+    machine's own folder, or their sweep would take another live run's sandboxes for strays."""
+    if "sandbox" not in request.keywords and "meter" not in request.keywords:
+        monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path_factory.mktemp("state")))

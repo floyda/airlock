@@ -34,8 +34,11 @@ class FakeSandboxes:
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
 
     @contextmanager
-    def sandbox(self, prefix, *, image, policy, env=None, providers=()):
+    def sandbox(self, prefix, *, image, policy, env=None, providers=(), on_name=None):
         name = f"{prefix}-{len(self.log)}"
+        if on_name is not None:
+            on_name(name)
+            self.log.append(("named", prefix))
         self.log.append(("create", prefix, Path(policy).name, sorted(env or {}), list(providers)))
         self.alive.add(name)
         try:
@@ -432,3 +435,12 @@ def test_other_failures_of_validation_are_not_taken_for_missing_results(fake, tm
     with pytest.raises(SandboxError) as caught:
         validate(tmp_path)
     assert not isinstance(caught.value, launcher.NoResults)
+
+
+def test_each_validation_sandbox_is_reported_before_it_is_created(fake, tmp_path):
+    told: list[tuple] = []
+    assert validate(tmp_path, on_start=lambda role, name: told.append((role, name.rsplit("-", 1)[0]))) == 0
+    assert told == [("build", "airlock-build"), ("test", "airlock-test")]
+    order = [entry[:2] for entry in fake.log if entry[0] in ("named", "create")]
+    assert order == [("named", "airlock-build"), ("create", "airlock-build"),
+                     ("named", "airlock-test"), ("create", "airlock-test")]

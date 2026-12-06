@@ -102,13 +102,13 @@ def _ended(run_id: str, result: str, reason: str) -> int:
 
 
 def _terminate(signum: int, frame: object) -> None:
-    """Turn SIGTERM into an exit, so that the worker sandbox is closed on the way out."""
+    """Turn SIGTERM, and SIGHUP from a closed terminal, into an exit, so that the worker sandbox is closed on the way out."""
     raise SystemExit(128 + signum)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    previous = signal.signal(signal.SIGTERM, _terminate)
+    previous = {each: signal.signal(each, _terminate) for each in (signal.SIGTERM, signal.SIGHUP)}
     try:
         return _main(args)
     except (control.CannotStart, lanes.LaneError) as exc:
@@ -126,7 +126,8 @@ def main(argv: list[str] | None = None) -> int:
             return _fail("interrupted; carry on with `airlock resume`")
         return _fail("interrupted")
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for each, handler in previous.items():
+            signal.signal(each, handler)
 
 
 def _plain(exc: BaseException) -> str:

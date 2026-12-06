@@ -43,7 +43,7 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
              on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600) -> int:
     """Build in one sandbox, test in another. Returns the harness's exit status.
 
-    on_start(role, name) is called as each sandbox starts; role is "build" or "test".
+    on_start(role, name) is called as each sandbox is named, before it is created; role is "build" or "test".
     """
     rel = PurePosixPath(built_dir)
     if not built_dir or rel.is_absolute() or ".." in rel.parts:
@@ -56,9 +56,8 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
         built = Path(tmp) / "built"
         pulled = Path(tmp) / "results"
         # Stage 1: the hidden tests are not here, so a hostile build has nothing to find.
-        with openshell.sandbox("airlock-build", image=image, policy=policy) as sb:
-            if on_start is not None:
-                on_start("build", sb)
+        with openshell.sandbox("airlock-build", image=image, policy=policy,
+                               on_name=(lambda name: on_start("build", name)) if on_start else None) as sb:
             transfer.push_dir(sb, source, "/sandbox/src")
             try:
                 proc = openshell.exec(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], timeout=1800)
@@ -72,9 +71,8 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
                 raise BuildFailed(f"the build left no folder at {built_dir}")
             transfer.pull_dir(sb, f"/sandbox/src/{built_dir}", built)
         # Stage 2: a fresh sandbox with the built folder and the hidden tests.
-        with openshell.sandbox("airlock-test", image=image, policy=policy) as sb:
-            if on_start is not None:
-                on_start("test", sb)
+        with openshell.sandbox("airlock-test", image=image, policy=policy,
+                               on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
             transfer.push_dir(sb, built, "/sandbox/built")
             transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
             openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])

@@ -1,6 +1,9 @@
 from pathlib import Path
 
+import signal
 import sqlite3
+import subprocess
+import sys
 import time
 
 import pytest
@@ -232,3 +235,17 @@ def test_a_refused_resume_returns_promptly_with_the_live_view_on(airlock, box):
     code, out, err = airlock("resume", "T-001-1")
     assert code == 2 and out == "" and "has ended" in err
     assert time.monotonic() - started < 3
+
+
+def test_closing_the_terminal_ends_a_run_like_sigterm(tmp_path):
+    """SIGHUP becomes an exit, so the runner's own clean-up closes the worker sandbox on the way out."""
+    script = ("import signal, sys, os\nfrom airlock_engine import cli\n"
+              "def held(args):\n"
+              "    try:\n"
+              "        os.kill(os.getpid(), signal.SIGHUP)\n"
+              "    finally:\n"
+              "        print('cleaned up', flush=True)\n"
+              "cli._main = held\n"
+              "raise SystemExit(cli.main(['list']))\n")
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 128 + signal.SIGHUP and done.stdout == "cleaned up\n"

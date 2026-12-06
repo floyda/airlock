@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from airlock_sandbox import launcher, openshell, session
+from airlock_sandbox import launcher, openshell, owners, session
 
 from . import lanes
 from .faults import Fault
@@ -35,3 +35,7 @@ class Real:
 
     def names(self) -> set[str]:
         return openshell.names()
+
+    def strays(self) -> list[str]:
+        """Airlock sandboxes on this machine that no live process owns: left by a killed engine, here or elsewhere."""
+        return owners.strays(openshell.names())
