@@ -63,7 +63,11 @@ def is_ancestor(clone: Path, old: str, new: str) -> bool:
     return proc.returncode == 0
 
 
-WORKFLOWS = ".github/workflows/"
+# What GitHub runs from a branch: its workflows, and the local actions they use. A link or a submodule in
+# place of one of these folders would make GitHub read them from somewhere else.
+CI_FOLDERS = (".github/workflows/", ".github/actions/")
+CI_PLACES = (".github", ".github/workflows", ".github/actions")
+LINK_MODES = {b"120000", b"160000"}   # a symbolic link; a gitlink, which is what a submodule is in a tree
 
 
 def touched(clone: Path, base: str, tip: str) -> list[str]:
@@ -76,9 +80,43 @@ def touched(clone: Path, base: str, tip: str) -> list[str]:
 
 
 def changes_workflows(clone: Path, base: str, tip: str) -> bool:
-    """Whether anything under .github/workflows/ differs: added, changed, removed or moved. Compared without
-    regard to case, which refuses a little more than GitHub would run."""
-    return any(path.casefold().startswith(WORKFLOWS) for path in touched(clone, base, tip))
+    """Whether the range could change what GitHub runs: anything under .github/workflows/ or .github/actions/
+    that differs (added, changed, removed or moved), or a link or a submodule at .github, .github/workflows or
+    .github/actions in the tip. A base branch's own workflows and actions, left alone, are not a change; a link
+    there is judged all the same, since it decides what is read. Compared without regard to case, which refuses
+    a little more than GitHub would run."""
+    for path in touched(clone, base, tip):
+        folded = path.casefold()
+        if folded.startswith(CI_FOLDERS) or folded in CI_PLACES:
+            return True
+    return _linked(clone, tip)
+
+
+def _entries(clone: Path, tree: str) -> list[tuple[bytes, bytes, str]]:
+    """The mode, object id and name of each entry at the top of a tree, names read whole."""
+    proc = subprocess.run(["git", *SAFE, "ls-tree", "-z", tree], cwd=clone, capture_output=True,
+                          stdin=subprocess.DEVNULL, timeout=LIMIT)
+    if proc.returncode != 0:
+        raise GitError(f"git ls-tree failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+    found = []
+    for each in filter(None, proc.stdout.split(b"\0")):
+        head, _, name = each.partition(b"\t")
+        mode, _, oid = head.split(b" ")
+        found.append((mode, oid, name.decode(errors="replace")))
+    return found
+
+
+def _linked(clone: Path, tip: str) -> bool:
+    """Whether .github, or the workflows or actions folder in it, is a link or a submodule in the commit."""
+    for mode, oid, name in _entries(clone, tip):
+        if name.casefold() != ".github":
+            continue
+        if mode in LINK_MODES:
+            return True
+        if mode == b"040000" and any(inner.casefold() in ("workflows", "actions") and inner_mode in LINK_MODES
+                                     for inner_mode, _, inner in _entries(clone, oid.decode())):
+            return True
+    return False
 
 
 def bundle(clone: Path, commit: str, branch: str, dest: Path) -> None:

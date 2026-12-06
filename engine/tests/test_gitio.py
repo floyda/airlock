@@ -316,3 +316,55 @@ def test_a_setting_whose_subsection_has_a_space_is_judged_as_one_key(clone, tmp_
     reasons: list[str] = []
     assert gitio.fetch_head(clone, copy, on_refused=reasons.append) is None
     assert reasons == ["setting not in a plain repository: branch.x core.fsmonitor.pushremote"]
+
+
+def test_a_change_to_a_local_action_is_seen_and_the_bases_own_actions_are_left_alone(clone, tmp_path):
+    base = work(clone, tmp_path, "base")
+    (base / ".github" / "actions" / "setup").mkdir(parents=True)
+    (base / ".github" / "actions" / "setup" / "action.yml").write_text("runs: {using: composite, steps: []}\n")
+    committed(base, "the owner's own action")
+    gitio.set_branch(clone, "acts", gitio.fetch_head(clone, base))
+    start = gitio.rev(clone, "acts")
+    untouched = work(clone, tmp_path, "a", "acts")
+    (untouched / "thing.py").write_text("x\n")
+    committed(untouched)
+    assert gitio.changes_workflows(clone, start, taken(clone, untouched)) is False
+    changed = work(clone, tmp_path, "b", "acts")
+    (changed / ".github" / "actions" / "setup" / "action.yml").write_text("runs: {using: node20, main: x.js}\n")
+    committed(changed)
+    assert gitio.changes_workflows(clone, start, taken(clone, changed)) is True
+
+
+@pytest.mark.parametrize("where", [".github", ".github/workflows", ".github/actions"])
+def test_a_link_where_github_looks_for_workflows_is_seen(clone, tmp_path, where):
+    copy = work(clone, tmp_path, "a")
+    (copy / "ci" / "workflows").mkdir(parents=True)
+    (copy / "ci" / "workflows" / "x.yml").write_text("on: push\n")
+    (copy / where).parent.mkdir(parents=True, exist_ok=True)
+    (copy / where).symlink_to("../" * where.count("/") + "ci")
+    committed(copy)
+    assert gitio.changes_workflows(clone, gitio.rev(clone, "main"), taken(clone, copy)) is True
+
+
+@pytest.mark.parametrize("where", [".github", ".github/workflows", ".github/actions"])
+def test_a_submodule_where_github_looks_for_workflows_is_seen(clone, tmp_path, where):
+    copy = work(clone, tmp_path, "a")
+    elsewhere = gitio.rev(clone, "main")
+    git(copy, "update-index", "--add", "--cacheinfo", f"160000,{elsewhere},{where}")
+    git(copy, "commit", "-q", "-m", "a submodule")
+    assert gitio.changes_workflows(clone, elsewhere, taken(clone, copy)) is True
+
+
+def test_a_base_whose_github_folder_is_a_link_has_every_commit_refused(clone, tmp_path):
+    # The link decides what GitHub runs, wherever it points; it is judged at the tip, touched or not.
+    base = work(clone, tmp_path, "base")
+    (base / "ci").mkdir()
+    (base / "ci" / "notes.txt").write_text("x\n")
+    (base / ".github").symlink_to("ci")
+    committed(base, "the owner's link")
+    gitio.set_branch(clone, "linked", gitio.fetch_head(clone, base))
+    start = gitio.rev(clone, "linked")
+    copy = work(clone, tmp_path, "a", "linked")
+    (copy / "thing.py").write_text("x\n")
+    committed(copy)
+    assert gitio.changes_workflows(clone, start, taken(clone, copy)) is True

@@ -4,7 +4,7 @@
 - the verdict list: each gate criterion's id and "met" or "not met";
 - "no new commit was found";
 - "the build failed", with the end of the build log. The build sandbox never holds the hidden tests;
-- "the commit was not taken because it changes CI workflows", in fixed words.
+- "the commit was not taken because it changes CI workflows or actions", in fixed words.
 """
 from __future__ import annotations
 
@@ -84,8 +84,9 @@ def _said(crossed: Crossed) -> str:
     if isinstance(crossed, NoCommit):
         return "No new commit was found on the branch. Only committed work is tested.\n"
     if isinstance(crossed, Refused):
-        return ("Your last commit was not taken, because it changes files under `.github/workflows/`. A worker "
-                "may not change CI workflows. Undo those changes and commit again.\n")
+        return ("Your last commit was not taken, because it changes files under `.github/workflows/` or "
+                "`.github/actions/`. A worker may not change CI workflows or actions. Undo those changes and "
+                "commit again.\n")
     return f"The build failed. The last lines of the build log:\n\n```\n{crossed.log_tail.rstrip()}\n```\n"
 
 

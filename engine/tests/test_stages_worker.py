@@ -509,3 +509,16 @@ def test_the_lanes_search_setting_reaches_the_workers_command_line(ctx, box, sea
     (argv,) = box.commands
     flags = worker.NO_FETCH if search else worker.NO_WEB
     assert tuple(argv[-len(flags):]) == flags and ("WebSearch" in argv) is not search
+
+
+def test_a_commit_that_changes_a_local_action_is_refused_like_a_workflow(ctx, box):
+    def adds_action(repo, command):
+        (repo / ".github" / "actions" / "x").mkdir(parents=True)
+        (repo / ".github" / "actions" / "x" / "action.yml").write_text("runs: {using: composite, steps: []}\n")
+        git(repo, "add", ".github")
+        return commits("thing.py")(repo, command)
+
+    box.rounds.append(adds_action)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output["refused"] == "workflows" and output["pushed"] is False
