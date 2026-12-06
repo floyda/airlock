@@ -33,7 +33,7 @@ CONTRACT = "openshell.supervisor-middleware.contract"
 HTTP_HOOKS = "openshell.supervisor-middleware.http-hooks"
 PAYLOAD = 4 * 1024 * 1024               # the largest piece of a body the protocol hands over
 CHUNK = 64 * 1024
-MESSAGES = "/v1/messages"
+MESSAGES = rules.MESSAGES
 IN_FLIGHT = 16          # the most calls to the model one run may have in flight; the next is refused calls_in_flight
 AWAIT_S = 15 * 60       # a call let through whose reply has not begun by then is taken to have failed upstream
 HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook never gave back is not held for ever
@@ -119,12 +119,12 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         with self._lock:
             return sum(call.run_key == run_key for call in self._calls.values())
 
-    def _finished(self, usage: rules.Usage, call: _Call | None, began: float) -> None:
+    def _finished(self, usage: rules.Usage, call: _Call | None, began: float, model_call: bool) -> None:
         """A reply has ended. A stream that ended without its message_stop, cut or cancelled, is booked for at least
         what its model could have written in the time it ran; one cut before its message_start, whose input count
         was not read, for as much input as the size of the body that was sent could be."""
         usage.end()
-        if usage.unfinished:
+        if usage.unfinished and (model_call or usage.reported):
             usage.floor = rules.cut_output(call.max_tokens if call else None, self._ticks() - began)
             if not usage.started and call is not None:
                 usage.input_floor = -(-call.body_bytes // prices.BYTES_PER_TOKEN)
@@ -223,7 +223,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             return                  # read is booked by `_reply` on its way out, and the run goes on
         except Exception as exc:
             # A model reply that met it was billed, perhaps, and not counted: its run is stopped, in one line.
-            if not (seen.get("path") == MESSAGES and self._uncounted(
+            if not (seen.get("path") == MESSAGES and 200 <= seen["status"] < 300 and self._uncounted(
                     seen["run_key"], seen["sandbox"], seen["status"], f"met {type(exc).__name__}, meter_fault")):
                 _log(f"reply hook, {seen.get('sandbox', '?')} (run {seen.get('run_key', '?')}): "
                      f"{type(exc).__name__}; meter_fault")
@@ -257,7 +257,11 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     reason = self._refusal(config, head.context.sandbox)
                     if rules.config_problem(config) is None:
                         self.caps[config["run_key"]] = float(config["hard_usd"])
-                    to_model = head.request.target.method == "POST" and head.request.target.path == MESSAGES
+                    target = head.request.target
+                    where = rules.route(target.method, target.path, target.query)
+                    if reason is None and where is None:
+                        reason = "path_refused"
+                    to_model = where == "model"
                     if reason is None and to_model and pb.HTTP_BODY_MODE_DUPLEX not in head.permitted_body_modes:
                         reason = "body_not_inspectable"    # compressed, for one: the caller chose that
                     if reason is None and to_model:
@@ -308,13 +312,16 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         """As a reply passes: read its token counts and web searches and add what they cost to the sandbox's run.
         The bytes go on unchanged, as they arrive. A reply from the model that cannot be read, or whose search
         count cannot be, is cut off where that shows: what had passed has reached the worker, the rest is
-        withheld, what was read is booked, and its run is stopped."""
+        withheld, what was read is booked, and its run is stopped. Every 2xx reply is read, on any path, and one
+        that reports a usage is booked and held to the same rules: a call to the model on a path that got past
+        the wall is never free. An error reply is not billed, and is passed on unread."""
         usage: rules.Usage | None = None
         sandbox = run_key = ""
         status = 0
         call_id: tuple[str, str] | None = None
         call: _Call | None = None
         began = self._ticks()
+        model_call = False
         try:
             for event in request_iterator:
                 kind = event.WhichOneof("event")
@@ -326,10 +333,14 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     seen.update(path=shown.response.target.path, run_key=run_key, sandbox=sandbox, status=status)
                     call_id = (sandbox, shown.context.request_id)
                     call, began = self._claim(call_id), self._ticks()
-                    if shown.response.target.path != MESSAGES:
+                    model_call = shown.response.target.path == MESSAGES
+                    if not 200 <= status < 300:
                         yield pb.HttpResponseHookResult(preflight_result=_unread())
                         return
                     if pb.HTTP_BODY_MODE_DUPLEX not in shown.permitted_body_modes:
+                        if not model_call:     # it cannot be read; nothing on another path was asked of the model
+                            yield pb.HttpResponseHookResult(preflight_result=_unread())
+                            return
                         self._uncounted(run_key, sandbox, status)
                         yield _block("reply_not_countable")
                         return
@@ -340,8 +351,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     yield pb.HttpResponseHookResult(output_start=pb.HttpOutputStart())
                 elif kind == "input_chunk":
                     usage.feed(event.input_chunk.data)
-                    if not usage.countable:     # this piece, and everything after it, is withheld
-                        self._finished(usage, call, began)
+                    # On another path a body that is not JSON is not a model's reply: it goes on, uncounted.
+                    if not usage.countable and (model_call or usage.reported):     # withheld from here on
+                        self._finished(usage, call, began, model_call)
                         reply, usage = usage, None
                         booked = self._book(run_key, sandbox, reply)
                         self._uncounted(run_key, sandbox, status)
@@ -349,12 +361,12 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                         return
                     yield pb.HttpResponseHookResult(output_chunk=pb.HttpOutputChunk(data=event.input_chunk.data))
                 elif kind == "input_end":
-                    self._finished(usage, call, began)
+                    self._finished(usage, call, began, model_call)
                     reply, usage = usage, None
                     if not self._book(run_key, sandbox, reply):
                         yield _block("meter_fault")     # not counted, so not completed
                         return
-                    if not reply.countable:
+                    if not reply.countable and (model_call or reply.reported):
                         self._uncounted(run_key, sandbox, status)
                         yield _block("reply_not_countable")   # what could be read is counted; the rest could not be
                         return
@@ -365,7 +377,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         finally:
             # The exchange ended, or was cancelled, before the reply's end: what passed is counted all the same.
             if usage is not None:
-                self._finished(usage, call, began)
+                self._finished(usage, call, began, model_call)
                 self._book(run_key, sandbox, usage)
             if call_id is not None:
                 self._let_go(call_id)      # however the reply ended: the call is no longer in flight

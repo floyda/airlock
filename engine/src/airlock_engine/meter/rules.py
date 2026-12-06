@@ -12,6 +12,13 @@ ALLOWED_TOOL_TYPES = (None, "custom")    # a tool the caller runs itself; anythi
 SEARCH_TYPE = "web_search_"              # web search, the one server-side tool, for a lane that has it on
 MAX_BODY = 32 * 1024 * 1024              # the most of a request body that is held to be checked
 TOKENS_PER_S = 400                       # a ceiling on how fast a model writes, thinking included, for a cut stream
+MESSAGES = "/v1/messages"
+# Every method and path a worker's Claude Code may use at the model API's host, exactly as the provider profiles
+# (images/providers/*.json) list them. The first is the call to the model; a final `*` is one path segment.
+ROUTES = (("POST", MESSAGES), ("HEAD", "/api/hello"), ("GET", "/api/hello"), ("GET", "/api/claude_code/settings"),
+          ("GET", "/api/claude_code/policy_limits"), ("GET", "/api/claude_cli/bootstrap"),
+          ("POST", "/api/event_logging/v2/batch"), ("POST", "/api/eval/*"), ("GET", "/mcp-registry/v0/servers"))
+MESSAGES_QUERIES = ("", "beta=true")     # Claude Code's SDK asks for the model with `?beta=true`
 
 
 def _finite(number: float) -> bool:
@@ -61,6 +68,28 @@ def decide(store: Store, config: object, sandbox: str) -> str | None:
             return "spend_cap_exceeded"
     except Exception:
         return "meter_fault"
+    return None
+
+
+def _segment(text: str) -> bool:
+    """One path segment, spelt plainly: not empty, no slash, no escape, not a step up or a step nowhere."""
+    return text not in ("", ".", "..") and "/" not in text and "%" not in text
+
+
+def route(method: str, path: str, query: str) -> str | None:
+    """"model" for a call to the model, "other" for another of the ROUTES, or None: refused, `path_refused`. The
+    meter is the wall here too, so it does not rest on how the gateway's own rules match a path: the method and
+    path must be one of the ROUTES exactly, as spelt, with no trailing slash, case change, escape or extra segment.
+    A call to the model may carry no query but Claude Code's own; another route's query is passed on unread."""
+    for allowed, pattern in ROUTES:
+        if method != allowed:
+            continue
+        if pattern == MESSAGES and path == MESSAGES:
+            return "model" if query in MESSAGES_QUERIES else None
+        if pattern.endswith("/*") and path.startswith(pattern[:-1]) and _segment(path[len(pattern) - 1:]):
+            return "other"
+        if path == pattern:
+            return "other"
     return None
 
 
@@ -153,6 +182,7 @@ class Usage:
         self._cut = False       # a whole reply that went over MAX_BODY
         self._events = 0
         self._started = self._stopped = False
+        self.reported = False   # a usage object was seen: this reply says it was billed
         self._text = 0
         self.floor = 0          # output tokens it is booked at the least, whatever it reported
         self.input_floor = 0    # and input tokens, for a stream cut before its message_start could be read
@@ -169,6 +199,7 @@ class Usage:
     def _take(self, usage: object) -> None:
         if not isinstance(usage, dict):
             return
+        self.reported = True
         for name, key in (("input", "input_tokens"), ("output", "output_tokens"),
                           ("cache_read", "cache_read_input_tokens"), ("cache_write", "cache_creation_input_tokens")):
             self._more(name, usage.get(key))

@@ -36,14 +36,15 @@ class Gateway:
         return json_format.ParseDict(config, struct_pb2.Struct())
 
     def request(self, method="POST", path="/v1/messages", body=None, *, sandbox=SANDBOX, hard_usd=3.0, modes=DUPLEX,
-                search=None):
+                search=None, query=""):
         """What became of a request: ("deny", reason code), or ("pass", the bytes sent on upstream)."""
         def events():
             yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
                 context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=sandbox),
                 config=self._config(hard_usd, search),
                 permitted_body_modes=modes,
-                request=pb.HttpRequestPreflightHead(target=pb.HttpRequestTarget(method=method, path=path, host="api.anthropic.com"))))
+                request=pb.HttpRequestPreflightHead(target=pb.HttpRequestTarget(method=method, path=path, query=query,
+                                                                                 host="api.anthropic.com"))))
             if body is not None:
                 yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
                 for start in range(0, len(body), 65536):
@@ -175,7 +176,7 @@ def test_a_reply_is_counted_as_it_passes_and_the_tickets_cap_then_refuses(meter)
 def test_a_reply_that_cannot_be_read_is_not_delivered_and_other_paths_pass_uncounted(meter):
     client.beat(SANDBOX, KEY)
     assert meter.response(STREAM, modes=[]) == ("deny", "reply_not_countable")
-    assert meter.response(b'{"ok": true}', path="/api/hello", content_type="application/json") == ("pass", b"")
+    assert meter.response(b'{"ok": true}', path="/api/hello", content_type="application/json") == ("pass", b'{"ok": true}')
     assert client.total(KEY) == 0.0
     assert meter.response(b"not json", content_type="application/json") == ("deny", "reply_not_countable")
     assert meter.response(b"", content_type="application/json") == ("deny", "reply_not_countable")
@@ -213,16 +214,6 @@ def test_a_stream_found_unreadable_is_cut_off_there_and_its_run_is_stopped(meter
     assert meter.request(body=ask()) == ("deny", "reply_not_countable")
     assert meter.response(STOPPED) == ("pass", STOPPED)  # a reply to a call let through earlier is still counted
     assert client.total(KEY) == pytest.approx(2 * EXPECTED)
-
-
-@pytest.mark.parametrize("status", [429, 529])
-def test_an_error_reply_from_the_api_costs_nothing_and_stops_nothing(meter, status):
-    client.beat(SANDBOX, KEY)
-    error = json.dumps({"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}).encode()
-    assert meter.response(error, content_type="application/json", status=status) == ("pass", error)
-    assert meter.response(b"<html>busy</html>", content_type="text/html", status=status) == ("deny", "reply_not_countable")
-    assert meter.response(error, content_type="application/json", status=status, modes=[]) == ("deny", "reply_not_countable")
-    assert meter.request(body=ask()) == ("pass", ask()) and client.total(KEY) == 0.0
 
 
 def test_the_daily_limit_and_the_clock(meter, tmp_path):
@@ -395,7 +386,7 @@ def test_a_reply_hook_that_meets_the_unexpected_stops_a_model_reply_and_its_run(
 def test_a_reply_hook_that_meets_the_unexpected_on_another_path_refuses_that_reply_only(meter, monkeypatch, capsys):
     client.beat(SANDBOX, KEY)
     capsys.readouterr()
-    monkeypatch.setattr(service, "_unread", surprise)
+    monkeypatch.setattr(rules.Usage, "feed", surprise)
     assert meter.response(b'{"ok": true}', path="/api/hello", content_type="application/json") == ("deny", "meter_fault")
     said = capsys.readouterr().err
     assert said.count("\n") == 1 and "Surprise" in said
@@ -715,7 +706,8 @@ def test_every_way_a_call_ends_gives_its_slot_back(direct, monkeypatch, ending):
             assert direct.reply(STOPPED, request_id="x") == ("deny", "meter_fault")
             monkeypatch.undo()
         else:
-            direct.reply(b"<html>bad gateway</html>", request_id="x", status=502, content_type="text/html")
+            assert direct.reply(b"<html>bad gateway</html>", request_id="x", status=502, content_type="text/html") \
+                == ("pass", "preflight_result")
     assert direct.hooks.in_flight(KEY) == service.IN_FLIGHT - 1
 
 
@@ -749,3 +741,51 @@ def test_only_calls_to_the_model_count_as_in_flight(direct):
     for each in range(service.IN_FLIGHT):
         direct.request(ask(), request_id=f"c{each}")
     assert direct.request(method="GET", path="/api/hello", request_id="h") == ("pass", "preflight_result")
+
+
+SPELLINGS = ["/v1/messages/", "/v1/messages/batches", "//v1/messages", "/V1/MESSAGES", "/v1/%6dessages",
+             "/api/eval/../../v1/messages", "/v1/files", "/api/eval/a/b"]
+MILLION = json.dumps({"model": "claude-sonnet-5-5", "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}).encode()
+
+
+@pytest.mark.parametrize("path", SPELLINGS)
+def test_a_request_to_any_path_but_the_allowed_ones_is_refused_by_the_meter_too(meter, path):
+    """Review I3: the wall does not rest on how the gateway's globs match."""
+    client.beat(SANDBOX, KEY)
+    assert meter.request(path=path, body=ask(tools=[{"type": "code_execution_20260521", "name": "x"}])) == \
+        ("deny", "path_refused")
+    assert meter.request("GET", path) == ("deny", "path_refused")
+
+
+def test_a_call_to_the_model_with_a_query_other_than_claude_codes_own_is_refused(meter):
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask(), query="beta=true") == ("pass", ask())
+    assert meter.request(body=ask(), query="beta=true&stream=1") == ("deny", "path_refused")
+
+
+@pytest.mark.parametrize("path", [*SPELLINGS, "/api/hello", "/api/eval/x"])
+def test_a_2xx_reply_that_reports_usage_is_booked_on_any_path(meter, path):
+    client.beat(SANDBOX, KEY)
+    assert meter.response(MILLION, path=path, content_type="application/json") == ("pass", MILLION)
+    assert client.total(KEY) == pytest.approx(prices.cost("claude-sonnet-5-5", input=1_000_000))
+
+
+def test_a_reply_on_another_path_that_carries_no_usage_is_passed_and_costs_nothing(meter):
+    client.beat(SANDBOX, KEY)
+    for body in (b'{"ok": true}', b"<html>hello</html>", b""):
+        assert meter.response(body, path="/api/hello", content_type="application/json") == ("pass", body)
+    assert meter.response(b"x", path="/api/hello", modes=[]) == ("pass", b"")       # not offered whole: unread
+    assert client.total(KEY) == 0.0 and meter.request(body=ask()) == ("pass", ask())
+
+
+@pytest.mark.parametrize("status, body, content_type", [
+    (502, b"<html>bad gateway</html>", "text/html"), (529, b"overloaded", "text/plain"),
+    (429, b'{"type":"error","error":{"type":"rate_limit_error"}}', "application/json"),
+    (500, b"data: {cut", "text/event-stream")])
+def test_an_error_reply_is_passed_on_unread_on_every_path_and_stops_nothing(meter, status, body, content_type):
+    """Review Minor 1: an error reply is not billed, and one that is not JSON is not cut as uncountable."""
+    client.beat(SANDBOX, KEY)
+    for path in ("/v1/messages", "/api/hello"):
+        assert meter.response(body, path=path, content_type=content_type, status=status) == ("pass", b"")
+        assert meter.response(body, path=path, content_type=content_type, status=status, modes=[]) == ("pass", b"")
+    assert meter.request(body=ask()) == ("pass", ask()) and client.total(KEY) == 0.0

@@ -324,3 +324,54 @@ def test_spend_of_an_infinite_cost_trips_both_caps(books):
 
 def test_two_messages_in_one_stream_are_not_countable():
     assert run(STREAM + STOP + STREAM + STOP).countable is False
+
+
+def test_the_meters_list_of_allowed_routes_is_the_provider_profiles_list():
+    """One list in code; both profiles must say the same, or the gateway and the meter disagree about the wall."""
+    from pathlib import Path
+    folder = Path(__file__).resolve().parents[2] / "images" / "providers"
+    for name in ("airlock-model.json", "airlock-model-key.json"):
+        (endpoint,) = json.loads((folder / name).read_text())["endpoints"]
+        assert tuple((rule["allow"]["method"], rule["allow"]["path"]) for rule in endpoint["rules"]) == rules.ROUTES
+
+
+@pytest.mark.parametrize("method, path, query, where", [
+    ("POST", "/v1/messages", "", "model"),
+    ("POST", "/v1/messages", "beta=true", "model"),        # Claude Code's own spelling of a call to the model
+    ("HEAD", "/api/hello", "", "other"),
+    ("GET", "/api/hello", "", "other"),
+    ("GET", "/api/claude_code/settings", "", "other"),
+    ("GET", "/api/claude_code/policy_limits", "", "other"),
+    ("GET", "/api/claude_cli/bootstrap", "", "other"),
+    ("POST", "/api/event_logging/v2/batch", "", "other"),
+    ("POST", "/api/eval/sdk-abc_123", "", "other"),
+    ("GET", "/mcp-registry/v0/servers", "version=latest&limit=100", "other"),   # a query there is read by no one
+    # Every spelling the review probed, and more: none of them is a route.
+    ("POST", "/v1/messages/", "", None),
+    ("POST", "/v1/messages/batches", "", None),
+    ("POST", "//v1/messages", "", None),
+    ("POST", "/V1/MESSAGES", "", None),
+    ("POST", "/v1/%6dessages", "", None),
+    ("POST", "/api/eval/../../v1/messages", "", None),
+    ("POST", "/v1/messages", "beta=true&x=1", None),
+    ("POST", "/v1/messages", "x=1", None),
+    ("post", "/v1/messages", "", None),
+    ("GET", "/v1/messages", "", None),
+    ("PUT", "/api/hello", "", None),
+    ("GET", "/api/hello/", "", None),
+    ("POST", "/api/eval/", "", None),
+    ("POST", "/api/eval/a/b", "", None),
+    ("POST", "/api/eval/..", "", None),
+    ("POST", "/api/eval/.", "", None),
+    ("POST", "/api/eval/%2e%2e", "", None),
+    ("POST", "/api/eval//", "", None),
+    ("POST", "/v1/files", "", None),
+    ("POST", "", "", None),
+])
+def test_only_the_allowed_method_and_path_pairs_are_routes(method, path, query, where):
+    assert rules.route(method, path, query) == where
+
+
+def test_a_usage_object_in_a_reply_is_noticed_even_when_it_is_empty():
+    assert run(b'{"usage": {}}', stream=False).reported is True
+    assert run(b'{"ok": true}', stream=False).reported is False
