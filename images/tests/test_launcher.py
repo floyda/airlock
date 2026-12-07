@@ -722,3 +722,11 @@ def test_the_harness_is_always_told_to_seal_the_program_under_test(fake, tmp_pat
     assert validate(tmp_path, mutants=True) == 0
     runs = [entry[1] for entry in fake.log if entry[0] == "exec" and "airlock-harness" in entry[1]]
     assert len(runs) == 2 and all(" --seal" in text for text in runs)
+
+
+def test_the_test_sandbox_starts_from_its_own_image_when_one_is_given(fake, tmp_path):
+    validate(tmp_path, image="airlock-layer:dev0", test_image="airlock-layer:run0")
+    assert [each["image"] for each in fake.created] == ["airlock-layer:dev0", "airlock-layer:run0"]
+    fake.created.clear()
+    validate(tmp_path, image="airlock-layer:dev0")
+    assert [each["image"] for each in fake.created] == ["airlock-layer:dev0", "airlock-layer:dev0"]

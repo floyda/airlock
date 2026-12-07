@@ -91,14 +91,15 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
              bundle: Path | None = None, branch: str = BUILD_BRANCH, image: str = paths.IMAGE,
              label: str = "unlabelled", seed: int = 0, mutants: bool = False,
              on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600, max_mb: int = 200,
-             build_policy: str | None = None, build_limit: int = 1800) -> int:
+             build_policy: str | None = None, build_limit: int = 1800, test_image: str | None = None) -> int:
     """Build in one sandbox, test in another. Returns the harness's exit status.
 
     The source is a folder on the host, uploaded as it is, or a git bundle, cloned inside the build sandbox.
     The built folder goes from the build sandbox to the test sandbox as one archive that is never opened on
     the host. on_start(role, name) is called before each sandbox is created; role is "build" or "test".
     build_policy is the text of the policy the build sandbox is created with, in place of the validator's; the
-    test sandbox's never changes. build_limit is the build command's time limit in seconds.
+    test sandbox's never changes. build_limit is the build command's time limit in seconds. image is the build
+    sandbox's; the test sandbox starts from test_image when one is given.
     """
     rel = PurePosixPath(built_dir)
     if not built_dir or rel.is_absolute() or ".." in rel.parts:
@@ -181,7 +182,7 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
             # Cut short on the way, or changed by a process the build left running: either way it is not what was packed.
             raise failed("the build output changed while it was taken out")
         # Stage 2: a fresh sandbox with the built folder and the hidden tests.
-        with openshell.sandbox("airlock-test", image=image, policy=policy,
+        with openshell.sandbox("airlock-test", image=test_image or image, policy=policy,
                                on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
             # The archive is opened first, while there is nothing else in the sandbox for it to land on.
             transfer.push_file(sb, built, BUILT_IN)
