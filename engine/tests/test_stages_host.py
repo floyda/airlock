@@ -7,7 +7,8 @@ from airlock_engine import gitio
 from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.stages import STAGES
-from engine_helpers import TICKET, FakeSandboxes, git, make_context, with_images
+from engine_helpers import (TICKET, FakeSandboxes, committed_on_the_ticket_branch, git, make_context,
+                            with_images)
 
 
 def run(ctx, stage, iteration=0):
@@ -286,3 +287,40 @@ def test_validate_takes_the_images_from_the_base_branch_whatever_the_ticket_bran
     run(ctx, "validate", iteration=1)
     assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (
         "airlock-layer:dev", "airlock-layer:run")
+
+
+def pull_request_body(project) -> str:
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    return made["body"]
+
+
+def with_lock_file(project) -> None:
+    (project / "lanes.yaml").write_text((project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n", "    lock:       deps.lock\n    graph:      default\n", 1))
+
+
+def test_the_pull_request_flags_a_changed_image_definition_and_counts_the_lock_file_s_lines(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch)
+    with_lock_file(project)
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"deps.lock": "a 1\nb 1\n",
+                                         "images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo more\n"})
+    run(ctx, "deliver")
+    body = pull_request_body(project)
+    assert "## For the reviewer" in body
+    assert "**This pull request changes the dev image definition, `images/dev.Dockerfile`.**" in body
+    assert "run image definition" not in body
+    assert "The lock file `deps.lock` changed: 2 lines added, 0 removed." in body
+
+
+def test_the_pull_request_says_when_a_lock_file_the_lane_names_did_not_change(project, tmp_path):
+    with_lock_file(project)
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    assert "The lock file `deps.lock` did not change." in pull_request_body(project)
+
+
+def test_the_pull_request_has_no_reviewer_section_on_a_lane_with_neither_images_nor_a_lock_file(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    assert "## For the reviewer" not in pull_request_body(project)

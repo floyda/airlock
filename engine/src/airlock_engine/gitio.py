@@ -109,6 +109,19 @@ def touched(clone: Path, base: str, tip: str) -> list[str]:
     return [each.decode(errors="replace") for each in proc.stdout.split(b"\0") if each]
 
 
+def line_counts(clone: Path, base: str, tip: str, path: str) -> tuple[int, int] | None:
+    """Lines added to and removed from one path between two commits. None for a file git does not take for text."""
+    proc = subprocess.run(["git", *SAFE, "diff", "--numstat", "--no-renames", base, tip, "--", path], cwd=clone,
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
+    if proc.returncode != 0:
+        raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+    line = proc.stdout.decode(errors="replace").strip()
+    if not line:
+        return 0, 0
+    added, removed = line.split("\t")[:2]
+    return (int(added), int(removed)) if added.isdigit() and removed.isdigit() else None
+
+
 def changes_workflows(clone: Path, base: str, tip: str) -> bool:
     """Whether the range could change what GitHub runs: anything under .github/workflows/ or .github/actions/
     that differs (added, changed, removed or moved), or a link or a submodule at .github, .github/workflows or

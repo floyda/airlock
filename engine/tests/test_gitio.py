@@ -449,3 +449,23 @@ def test_show_gives_none_for_a_link(project):
     git(seed, "push", "-q", str(project / "origin.git"), "main")
     clone = project / "origin.git"
     assert gitio.show(clone, gitio.rev(clone, "main"), "link.txt") is None
+
+
+def test_line_counts_gives_lines_added_and_removed_for_one_path_and_none_for_a_file_that_is_not_text(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    git(work, "config", "user.email", "a@example.invalid")
+    git(work, "config", "user.name", "a")
+    (work / "deps.lock").write_text("a 1\nb 1\n")
+    (work / "blob.bin").write_bytes(b"\0\1\2")
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "one")
+    base = git(work, "rev-parse", "HEAD")
+    (work / "deps.lock").write_text("a 1\nb 2\nc 1\n")
+    (work / "blob.bin").write_bytes(b"\0\1\2\3")
+    git(work, "commit", "-q", "-am", "two")
+    tip = git(work, "rev-parse", "HEAD")
+    assert gitio.line_counts(work, base, tip, "deps.lock") == (2, 1)
+    assert gitio.line_counts(work, base, tip, "blob.bin") is None
+    assert gitio.line_counts(work, base, tip, "absent") == (0, 0)
