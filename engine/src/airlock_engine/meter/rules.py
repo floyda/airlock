@@ -162,6 +162,13 @@ def body_refusal(body: bytes, *, search: bool = False) -> str | None:
     return read_body(body, search=search)[0]
 
 
+def priced_name(model: object) -> str | None:
+    """The name of the price row a model id is priced by, or None when it has none: a name from the table, never
+    the caller's spelling."""
+    row = prices.find(model)
+    return next((name for name, each in prices.TABLE.items() if each is row and str(model).startswith(name)), None)
+
+
 def max_tokens(asked: dict) -> int | None:
     """The most output a request asked for, or None when it named no whole number from 0 up."""
     most = asked.get("max_tokens")
