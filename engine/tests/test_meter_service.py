@@ -118,12 +118,13 @@ def installed(tmp_path_factory, monkeypatch):
 def meter(tmp_path, monkeypatch):
     books = store.Store(tmp_path)
     # Ticks that stand still: a stream cut here is booked for what it showed, not for the time the test took.
+    ticks = [0.0]
     running = service.start(books, grpc_address="127.0.0.1:0", control_address="127.0.0.1:0", test_clock=True,
-                            ticks=lambda: 0.0)
+                            ticks=lambda: ticks[0])
     monkeypatch.setenv("AIRLOCK_METER_CONTROL", f"http://127.0.0.1:{running.control_port}")
     try:
         gateway = Gateway(running.grpc_port)
-        gateway.meter = running.hooks
+        gateway.meter, gateway.ticks = running.hooks, ticks
         yield gateway
     finally:
         running.stop()
@@ -562,7 +563,7 @@ class Direct:
         return json_format.ParseDict({"run_key": run_key, "hard_usd": hard_usd}, struct_pb2.Struct())
 
     def requesting(self, body=None, *, request_id=None, method="POST", path="/v1/messages", query="", hard_usd=3.0,
-                   run_key=KEY, between=None, ended=None, after=0.0):
+                   run_key=KEY, between=None, ended=None, after=0.0, sandbox=SANDBOX):
         """The request hook's results, as a generator not yet started; `between(self)` runs before input_end. With
         `ended`, a session_end with that reason follows input_end, `after` seconds of ticks later; without, the
         exchange closes there, as a stream does that is not told why."""
@@ -570,7 +571,7 @@ class Direct:
 
         def events():
             yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
-                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=sandbox),
                 config=self._config(hard_usd, run_key), permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
                     target=pb.HttpRequestTarget(method=method, path=path, query=query, host="api.anthropic.com"))))
             if body is None:
@@ -589,12 +590,12 @@ class Direct:
         return self._last(list(self.requesting(body, **given)), "deny")
 
     def replying(self, data=b"", *, request_id="r", status=200, path="/v1/messages", took=0.0, run_key=KEY,
-                 content_type="text/event-stream", end=True):
+                 content_type="text/event-stream", end=True, sandbox=SANDBOX):
         """The reply hook's results, as a generator not yet started; the ticks move `took` seconds once the reply's
         head has been seen, and `end` False leaves out its input_end, as a cut connection would."""
         def events():
             yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
-                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=sandbox),
                 config=self._config(3.0, run_key), permitted_body_modes=DUPLEX,
                 response=pb.HttpResponsePreflightHead(status_code=status, target=pb.HttpRequestTarget(method="POST", path=path),
                                                       headers=[pb.HttpHeader(name="Content-Type", value=content_type)])))
@@ -747,6 +748,7 @@ def test_every_way_a_call_ends_gives_its_slot_back(direct, monkeypatch, ending):
             assert direct.reply(b"<html>bad gateway</html>", request_id="x", status=502, content_type="text/html") \
                 == ("pass", "preflight_result")
     assert direct.hooks.in_flight(KEY) == service.IN_FLIGHT - 1
+    assert direct.hooks.open_exchanges(SANDBOX) == 0           # and every exchange, ended, gave its count back
 
 
 def test_a_slot_whose_reply_never_comes_is_given_back_in_time(direct):
@@ -997,3 +999,193 @@ def test_a_meter_that_stops_books_the_calls_whose_reply_had_not_begun(direct):
     direct.ticks[0] += 10.0
     direct.hooks.abandon_all()
     assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 4_000)) and direct.hooks.in_flight(KEY) == 0
+
+
+
+def test_an_upstream_failure_soon_after_the_body_went_on_books_nothing_and_a_later_one_the_input(direct):
+    """F1: a connection that failed at once did not reach the model; one that failed later may have, and keeps the
+    input-only floor."""
+    assert service.UPSTREAM_GRACE_S == 10
+    failed = pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE
+    for each in range(service.IN_FLIGHT + 2):           # Claude Code retries a failed connection up to ten times
+        assert direct.request(ABANDONED, request_id=f"c{each}", ended=failed, after=service.UPSTREAM_GRACE_S) \
+            == ("pass", "finish")
+    assert direct.books.run_total(KEY) == 0.0 and direct.hooks.in_flight(KEY) == 0
+    assert direct.request(ABANDONED, request_id="late", ended=failed, after=service.UPSTREAM_GRACE_S + 1) == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 0)) and direct.hooks.in_flight(KEY) == 0
+    assert direct.request(ask(), request_id="after") == ("pass", "finish")
+
+
+
+OTHER = "airlock-worker-bb22"
+REGISTRY = "/mcp-registry/v0/servers"
+
+
+def _opened(call):
+    """The first result of an exchange, which is left open after it."""
+    return Direct._last([next(call)], "block_delivery")
+
+
+def test_one_sandbox_may_hold_only_so_many_exchanges_open_and_another_is_still_answered(direct):
+    """F2: a reply on a start-up route lasts as long as the sandbox takes to read it. One sandbox holding them all
+    open must not leave the meter's threads to nobody else."""
+    assert service.OPEN_EXCHANGES == 32
+    held = [direct.replying(b'{"servers": []}', request_id=f"o{each}", path=REGISTRY, content_type="application/json",
+                            end=False) for each in range(service.OPEN_EXCHANGES)]
+    assert all(_opened(call) == ("pass", "preflight_result") for call in held)
+    assert direct.hooks.open_exchanges(SANDBOX) == service.OPEN_EXCHANGES
+    assert _opened(direct.replying(b"{}", request_id="more", path=REGISTRY, content_type="application/json")) \
+        == ("deny", "calls_in_flight")
+    assert direct.request(method="GET", path="/api/hello") == ("deny", "calls_in_flight")
+    assert direct.request(ask()) == ("deny", "calls_in_flight")
+    direct.books.beat(OTHER, KEY)
+    assert direct.request(ask(), sandbox=OTHER) == ("pass", "finish")          # another sandbox is answered
+    for call in held:
+        call.close()
+    assert direct.hooks.open_exchanges(SANDBOX) == 0
+    assert direct.request(ask()) == ("pass", "finish")
+
+
+@pytest.mark.parametrize("ending", ["request_unread", "request_refused_at_head", "request_session_end",
+                                    "request_closed_after_finish", "reply_unread", "reply_other_route",
+                                    "reply_other_route_cancelled", "reply_refused_when_full"])
+def test_every_way_an_exchange_ends_gives_its_count_back(direct, ending):
+    if ending == "request_unread":
+        assert direct.request(method="GET", path="/api/hello") == ("pass", "preflight_result")
+    elif ending == "request_refused_at_head":
+        assert direct.request(ask(), path="/v1/files") == ("deny", "path_refused")
+    elif ending == "request_session_end":
+        assert direct.request(ask(), ended=pb.MIDDLEWARE_SESSION_END_REASON_NORMAL) == ("pass", "finish")
+    elif ending == "request_closed_after_finish":
+        assert direct.request(ask()) == ("pass", "finish")
+    elif ending == "reply_unread":
+        assert direct.reply(b"busy", status=529, content_type="text/plain") == ("pass", "preflight_result")
+    elif ending == "reply_other_route":
+        assert direct.reply(b"{}", path=REGISTRY, content_type="application/json") == ("pass", "finish")
+    elif ending == "reply_other_route_cancelled":
+        call = direct.replying(b"{}" * 100, path=REGISTRY, content_type="application/json", end=False)
+        _close_after_output(call)
+    else:
+        held = [direct.replying(b"{}", request_id=f"o{each}", path=REGISTRY, content_type="application/json", end=False)
+                for each in range(service.OPEN_EXCHANGES)]
+        for call in held:
+            next(call)
+        assert _opened(direct.replying(b"{}", request_id="more", path=REGISTRY)) == ("deny", "calls_in_flight")
+        for call in held:
+            call.close()
+    assert direct.hooks.open_exchanges(SANDBOX) == 0
+
+
+def test_a_reply_from_the_model_that_meets_a_full_sandbox_is_ended_and_booked_high_not_passed_free(direct):
+    assert direct.request(ABANDONED, request_id="call", hard_usd=1000.0) == ("pass", "finish")
+    held = [direct.replying(b"{}", request_id=f"o{each}", path=REGISTRY, content_type="application/json", end=False)
+            for each in range(service.OPEN_EXCHANGES)]
+    for call in held:
+        next(call)
+    direct.ticks[0] += 30.0
+    assert direct.reply(STOPPED, request_id="call") == ("deny", "calls_in_flight")
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 12_000))     # what it could have cost
+    assert direct.hooks.in_flight(KEY) == 0
+    for call in held:
+        call.close()
+
+
+def test_a_sandbox_holding_every_thread_it_can_does_not_stop_the_meter_answering_another(meter):
+    """F2, the reviewer's probe through gRPC: 256 replies on a start-up route left open by one sandbox."""
+    client.beat(SANDBOX, KEY)
+    client.beat(OTHER, KEY)
+    let_go = threading.Event()
+
+    def events(each):
+        yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+            context=pb.RequestContext(request_id=f"o{each}", sandbox_id="id", sandbox=SANDBOX), config=Gateway._config(3.0),
+            permitted_body_modes=DUPLEX,
+            response=pb.HttpResponsePreflightHead(status_code=200, target=pb.HttpRequestTarget(method="GET", path=REGISTRY),
+                                                  headers=[pb.HttpHeader(name="Content-Type", value="application/json")])))
+        let_go.wait(30)
+
+    calls = [meter.hooks.EvaluateHttpResponseHook(events(each)) for each in range(256)]
+    try:
+        firsts = [next(call).WhichOneof("result") for call in calls]
+        assert firsts.count("preflight_result") == service.OPEN_EXCHANGES
+        answered = meter.hooks.EvaluateHttpRequestHook(iter([pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+            context=pb.RequestContext(request_id="b", sandbox_id="id2", sandbox=OTHER), config=Gateway._config(3.0),
+            permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
+                target=pb.HttpRequestTarget(method="GET", path="/api/hello", host="api.anthropic.com"))))]), timeout=2)
+        assert next(answered).WhichOneof("result") == "preflight_result"
+    finally:
+        let_go.set()
+        for call in calls:
+            call.cancel()
+
+
+def test_the_refused_key_line_names_at_most_five_keys_however_many_were_sent(direct, capsys):
+    """F3: a body of 20,000 extra keys wrote a line of 789 KB."""
+    import itertools
+    names = ["".join(each) for each in itertools.islice(itertools.product("abcdefghij", repeat=5), 20_000)]
+    capsys.readouterr()
+    assert direct.request(ask(**{name: 0 for name in names})) == ("deny", "body_field_refused")
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and len(said) < 400 and "19995 more not shown" in said
+    assert sum(name in said for name in names[:10]) == 5
+
+
+@pytest.mark.parametrize("kind", ["body_field_refused", "cut", "unseen"])
+def test_a_line_a_caller_can_repeat_is_logged_once_a_minute_for_its_run(direct, capsys, kind):
+    """F3: the refusal, the booking and the cut are unchanged; only the log is held to one line a minute a run,
+    and the next line says how many were not written."""
+    def once(each):
+        if kind == "body_field_refused":
+            assert direct.request(ask(speed="fast")) == ("deny", "body_field_refused")
+        elif kind == "cut":
+            assert direct.request(ask(), request_id=f"c{each}") == ("pass", "finish")
+            assert direct.reply(STREAM, request_id=f"c{each}") == ("pass", "finish")
+        else:
+            assert direct.request(ask(), request_id=f"u{each}", hard_usd=1000.0,
+                                  ended=pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT) == ("pass", "finish")
+    capsys.readouterr()
+    for each in range(50):
+        once(each)
+    assert capsys.readouterr().err.count("\n") == 1
+    direct.ticks[0] += service.LOG_EVERY_S + 1
+    direct.now[0] += service.LOG_EVERY_S + 1
+    direct.books.beat(SANDBOX, KEY)
+    once(99)
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "49 more like it not logged" in said
+
+
+def test_a_booking_that_keeps_failing_is_logged_once_a_minute_however_often_the_run_asks(direct, monkeypatch, capsys):
+    def broken(self, run_key, sandbox, usd):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(store.Store, "add", broken)
+    assert direct.request(ask(), request_id="a") == ("pass", "finish")
+    capsys.readouterr()
+    assert direct.reply(STOPPED, request_id="a") == ("deny", "meter_fault")
+    for each in range(50):
+        assert direct.request(ask()) == ("deny", "meter_fault")             # each tries to book what is owed
+    assert capsys.readouterr().err.count("\n") == 1
+
+
+
+def test_asking_for_a_total_books_the_calls_abandoned_meanwhile_first(meter):
+    """The engine's last ask for a stage's total must see calls a worker abandoned before it went quiet."""
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask(), request_id="gone") == ("pass", ask())
+    meter.ticks[0] += service.AWAIT_S + 1
+    assert client.total(KEY) == pytest.approx(_floor(ask(), 16, "claude-sonnet-5-5"))
+    assert meter.request(body=ask(), request_id="gone2") == ("pass", ask())
+    meter.ticks[0] += service.AWAIT_S + 1
+    assert client.status()["runs"][KEY]["total_usd"] == pytest.approx(2 * _floor(ask(), 16, "claude-sonnet-5-5"))
+
+
+@pytest.mark.parametrize("reason, said", [
+    (pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE, "(upstream_failure), booked nothing"),
+    (pb.MIDDLEWARE_SESSION_END_REASON_NORMAL, "ended normally before its reply began"),
+    (pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT, "the request exchange ended: downstream_disconnect")])
+def test_how_the_gateway_ended_a_call_with_no_reply_yet_is_in_the_log(direct, capsys, reason, said):
+    """Which session_end the real gateway sends when a call gets no reply is not known; the log says, so that a
+    metered sandbox test, and the owner, can see it."""
+    capsys.readouterr()
+    assert direct.request(ask(), request_id="x", ended=reason, after=1.0) == ("pass", "finish")
+    assert said in capsys.readouterr().err
