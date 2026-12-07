@@ -45,7 +45,9 @@ def body(ticket: Ticket, run_id: str, verdicts: list[dict], summary: Summary, sa
     if changes:
         parts += ["## For the reviewer", "\n\n".join(changes)]
     if said.strip():
-        parts += ["## Worker's summary", said.strip()]
+        # Quoted, line by line, so that no heading of the worker's can pass for one of airlock's own.
+        quoted = "\n".join(f"> {line}".rstrip() for line in said.strip().splitlines())
+        parts += ["## Worker's summary (the worker's own words, not checked)", quoted]
     parts.append(f"Opened by airlock, run {run_id}. Review before merging.")
     return "\n\n".join(parts) + "\n"
 

@@ -308,7 +308,7 @@ A list of these parts:
 
 `gather`, `assemble` and `verdict` are the stages of a joint lane's fixed graph (see "A joint lane"); `airlock check` refuses a lane's graph that names one.
 
-The pull request `deliver` opens has the ticket's body, the verdict table, the cost and the worker's summary. Under `## For the reviewer` it says, in fixed words, when the commit changes the lane's dev or run image definition, and, on a lane that names a `lock` file, whether that file changed and by how many lines. Nothing from a scorecard is in it.
+The pull request `deliver` opens has the ticket's body, the verdict table, the cost and the worker's summary, quoted line by line under a heading that says it is the worker's own words, not checked. Under `## For the reviewer` it says, in fixed words, when the commit changes the lane's dev or run image definition, and, on a lane that names a `lock` file, whether that file changed and by how many lines. Nothing from a scorecard is in it.
 
 `program` is the worker's command, by default `["claude"]`. Anything put there is run in the worker sandbox with Claude Code's arguments and must print what Claude Code prints in streaming JSON mode. A signal that is neither continuing nor named in `repeat_on` or `stop_on` stops the run outside a loop.
 

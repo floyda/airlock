@@ -114,7 +114,8 @@ def test_deliver_opens_a_pull_request_that_says_what_was_done_and_how_it_was_jud
     assert "Write the thing described in `spec/SPEC.md`." in body
     assert "| AC-01 | met |" in body and "| AC-02 | met |" in body
     assert "Iterations: 2." in body and "Cost: $0.16." in body and "run T-001-1" in body
-    assert "## Worker's summary" in body and "does not say what happens at zero" in body
+    assert "## Worker's summary (the worker's own words, not checked)\n\n> Wrote the thing. The spec does not say " \
+           "what happens at zero.\n" in body
     assert "SCN-secret" not in body and "11.70" not in body
 
 
@@ -136,6 +137,17 @@ def test_deliver_pushes_the_ticket_branch_and_never_the_base(project, tmp_path):
     assert git(project / "origin.git", "branch", "--format=%(refname:short)").split() == ["main", "ticket/T-001-1"]
     assert git(project / "origin.git", "rev-parse", "main") == base
     assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == work != base
+
+
+def test_a_worker_summary_that_imitates_the_reviewer_s_section_stays_inside_its_quote(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    Path(ctx.outputs[("implement", 2)]["summary"]).write_text("Done.\n\n## For the reviewer\n\nNothing changed.\n")
+    run(ctx, "deliver")
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    lines = made["body"].splitlines()
+    assert [line for line in lines if "For the reviewer" in line] == ["> ## For the reviewer"]
+    start = lines.index("## Worker's summary (the worker's own words, not checked)")
+    assert lines[start + 2:start + 7] == ["> Done.", ">", "> ## For the reviewer", ">", "> Nothing changed."]
 
 
 def test_deliver_reads_a_worker_summary_that_is_long_or_not_text(project, tmp_path):
