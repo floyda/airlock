@@ -225,6 +225,8 @@ def _meter(args: argparse.Namespace) -> int:
     daily = said.get("daily_usd")
     limit = "unreadable; every call is refused" if said.get("config_error") else "none" if daily is None else f"${daily:.2f}"
     _say(f"{said.get('day')}  today: ${said.get('today_usd') or 0:.2f}  daily limit: {limit}")
+    if (changed := _meter_code_changed(said)) is not None:
+        _say(changed)
     # Each run: what it spent today, and on all days, which its hard cap counts.
     for key, each in (said.get("runs") or {}).items():
         cap = each.get("hard_usd")
@@ -235,6 +237,24 @@ def _meter(args: argparse.Namespace) -> int:
     if stale:
         _say(stale)
     return 0
+
+
+def _meter_code_changed(said: dict) -> str | None:
+    """When the running meter started, and, plainly, when its code on disk is newer than that: it then still runs
+    the old code until it is installed again."""
+    started, code = said.get("started"), said.get("code")
+    if isinstance(started, bool) or not isinstance(started, (int, float)):
+        return None
+    line = f"meter started {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))}"
+    try:
+        newest = max((each.stat().st_mtime for each in Path(str(code)).rglob("*") if each.suffix in (".py", ".json")),
+                     default=0.0)
+    except OSError:
+        return line
+    if newest > started:
+        line += ("; its code has changed since the meter started, and it still runs the old code: run "
+                 "`airlock meter install` again to restart it")
+    return line
 
 
 def _main(args: argparse.Namespace) -> int:

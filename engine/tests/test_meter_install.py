@@ -1,6 +1,7 @@
 import json
 import plistlib
 import sys
+import time
 
 import pytest
 
@@ -45,7 +46,7 @@ def machine(tmp_path, monkeypatch):
     held = install.Machine(gateway_config=tmp_path / "gateway.toml", agents=tmp_path / "LaunchAgents",
                            program=["/venv/bin/airlock", "meter", "serve"], run=Launchd(ran),
                            meter_up=lambda: True, gateway_up=lambda: True, wait_s=0.2, checkout=tmp_path / "checkout",
-                           ports_free=lambda: True)
+                           ports_free=lambda: True, meter_started=lambda: time.time())
     held.ran = ran
     return held
 
@@ -212,12 +213,26 @@ def test_a_reinstall_that_cannot_start_the_new_meter_puts_the_old_service_back(m
     assert machine.ran[-1][:2] == ["launchctl", "bootstrap"]        # the old one was started again
 
 
-def test_a_reinstall_over_a_healthy_install_changes_only_the_daily_limit(machine, tmp_path):
+def test_a_reinstall_over_a_healthy_install_restarts_the_service_and_leaves_the_gateway_alone(machine, tmp_path):
+    """Found on the real machine: an install over a working one changed nothing, and the old code kept running.
+    Install always ends with the service running the code now on disk; a gateway already set up is not touched."""
     install.install(machine, daily=None)
+    assert machine.run.loaded
     _fresh(machine, tmp_path)
     install.install(machine, daily=25.0)
-    assert machine.ran == []
+    did = [argv[:2] for argv in machine.ran]
+    assert ["launchctl", "bootout"] in did and did.index(["launchctl", "bootout"]) < did.index(["launchctl", "bootstrap"])
+    assert machine.run.loaded and ["brew", "services"] not in did
     assert json.loads((tmp_path / "state" / "meter.json").read_text()) == {"daily_usd": 25.0}
+    assert "restart the meter's login service" in "\n".join(install.plan(machine, None))
+
+
+def test_an_install_that_finds_an_older_meter_still_answering_is_a_failure(machine, tmp_path):
+    """The meter that answers must have started after the install began, or the old code is still running."""
+    install.install(machine, daily=None)
+    _fresh(machine, tmp_path, meter_started=lambda: time.time() - 3600)
+    with pytest.raises(install.InstallError, match="started before this install"):
+        install.install(machine, daily=None)
 
 
 def test_a_registration_with_no_service_file_is_not_repaired_by_guessing(machine, tmp_path):
@@ -442,3 +457,23 @@ def test_an_interpreter_that_hangs_is_given_up_on_in_bounded_time(machine, tmp_p
     machine.program = [str(slow)]
     install.install(machine, daily=None)
     assert "did not load the meter within" in install.stale_program(machine)
+
+
+def _status_with(monkeypatch, machine, started, code):
+    monkeypatch.setattr(install, "Machine", lambda: machine)
+    monkeypatch.setattr("airlock_engine.meter.client.status",
+                        lambda: {"day": "2026-12-07", "runs": {}, "started": started, "code": str(code)})
+
+
+def test_status_says_when_the_meters_code_changed_after_it_started(machine, tmp_path, monkeypatch, capsys):
+    code = tmp_path / "airlock_engine"
+    (code / "meter").mkdir(parents=True)
+    (code / "meter" / "service.py").write_text("# new\n")
+    _status_with(monkeypatch, machine, time.time() - 3600, code)
+    assert cli.main(["meter", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "started " in out and "changed since the meter started" in out and "airlock meter install" in out
+    _status_with(monkeypatch, machine, time.time() + 5, code)
+    assert cli.main(["meter", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "started " in out and "changed since" not in out

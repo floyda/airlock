@@ -1,5 +1,6 @@
 """The meter's service, driven as the gateway and a sandbox's supervisor drive it, in one process."""
 import json
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -1345,3 +1346,10 @@ def test_a_model_name_that_is_not_plain_is_not_written_into_the_log(direct, caps
     assert direct.request(ask(model="claude-sonnet-5-5[x\nforged line]")) == ("pass", "finish")     # priced by its stem
     said = capsys.readouterr().err
     assert said.count("\n") == 1 and "forged" not in said and "(a model not plainly named)" in said
+
+
+
+def test_status_says_when_the_meter_started_and_where_its_code_is(meter):
+    said = client.status()
+    assert abs(said["started"] - time.time()) < 120
+    assert Path(said["code"]) == Path(service.__file__).resolve().parents[1]

@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent import futures
 from dataclasses import dataclass, field
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -50,6 +51,7 @@ HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook
 WORKERS = 256           # hook exchanges at once; a request's stays open to its session_end, a reply's to its end
 OPEN_EXCHANGES = 32     # the most of those one sandbox may hold open, on any route; the next is refused calls_in_flight
 END = pb.MiddlewareSessionEndReason
+CODE = str(Path(__file__).resolve().parents[1])     # the airlock_engine package this meter runs
 LOG_EVERY_S = 60        # a log line a caller can make again at will is written at most this often for its run
 
 
@@ -629,7 +631,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 self._leave(entered)
 
 
-def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPRequestHandler]:
+def _control(store: Store, hooks: Hooks, test_clock: bool, started: float) -> type[BaseHTTPRequestHandler]:
     class Control(BaseHTTPRequestHandler):
         timeout = 5                         # a caller that stalls does not keep a thread
 
@@ -671,8 +673,9 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
                               "stopped": stops.get(key)}
                         for key in sorted(set(today) | set(stops) | set(caps))}
                 # The folder tells a test's own meter from the installed one, which keeps its books in the real one.
+                # When it started, and where its code is: `meter status` says when that code changed since.
                 return {"day": store.day(), "state": str(store.folder), "today_usd": store.day_total(), "daily_usd": daily,
-                        "config_error": config_error, "runs": runs}
+                        "config_error": config_error, "runs": runs, "started": started, "code": CODE}
 
             self._answer(act)
 
@@ -714,7 +717,7 @@ def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
     rpc.add_HttpHooksServicer_to_server(hooks, server)
     grpc_port = server.add_insecure_port(grpc_address)
     host, _, port = control_address.rpartition(":")
-    control = ThreadingHTTPServer((host, int(port)), _control(store, hooks, test_clock))
+    control = ThreadingHTTPServer((host, int(port)), _control(store, hooks, test_clock, time.time()))
     server.start()
     threading.Thread(target=control.serve_forever, daemon=True).start()
 
