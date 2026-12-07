@@ -93,6 +93,29 @@ def test_a_spec_folder_that_is_not_there_is_misconfigured_and_opens_nothing(ctx,
                                    "it cannot be read")
 
 
+def test_a_spec_folder_holding_this_run_s_records_is_misconfigured_and_opens_nothing(ctx, box, project):
+    ctx.lane = ctx.lane.model_copy(update={"spec": project})
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.detail) == (
+        "misconfigured", "the spec folder holds this run's records; nothing was handed to a worker")
+    assert box.opened == [] and not (ctx.folder / "stage-5" / "spec").exists()
+
+
+@pytest.mark.parametrize("limit, value, says", [("SPEC_MAX_FILES", 1, "over 1 files"),
+                                                ("SPEC_MAX_BYTES", 40, "over 0 MB")])
+def test_a_spec_folder_past_its_size_limits_is_misconfigured_and_nothing_is_copied(ctx, box, project, monkeypatch,
+                                                                                  limit, value, says):
+    from airlock_engine.stages import implement
+    (project / "spec" / "more.md").write_text("x" * 30)
+    monkeypatch.setattr(implement, limit, value)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.detail) == (
+        "misconfigured", f"the spec folder {project.resolve() / 'spec'} is too large to hand to a worker: {says}")
+    assert box.opened == [] and not any((ctx.folder / "stage-5" / "spec").glob("*"))
+
+
 def test_the_spec_s_hash_changes_with_a_file_s_content_or_name(tmp_path):
     from airlock_engine.stages import implement
     folder = tmp_path / "spec"
@@ -128,6 +151,12 @@ def test_the_spec_s_commit_is_recorded_only_for_a_clean_checkout(tmp_path):
     git(repo, "checkout", "-q", "--", "spec")
     (repo / "spec" / "new.md").write_text("not committed\n")
     assert implement.spec_commit(repo / "spec") is None
+    (repo / "spec" / "new.md").unlink()
+    (repo / ".git" / "info" / "exclude").write_text("*.tmp\n")
+    (repo / "spec" / "scratch.tmp").write_text("ignored by git, handed over all the same\n")
+    assert implement.spec_commit(repo / "spec") is None
+    (repo / "spec" / "scratch.tmp").unlink()
+    assert implement.spec_commit(repo / "spec") == head
 
 
 def test_a_resumed_worker_stage_records_the_spec_its_conversation_was_given(ctx, box, project):

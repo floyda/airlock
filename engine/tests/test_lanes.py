@@ -73,11 +73,64 @@ def test_a_spec_that_is_not_a_folder_is_a_problem(project):
         f"lane toy: spec is not a folder: {project.resolve() / 'nowhere'}"]
 
 
-@pytest.mark.parametrize("spec", [".", "holdouts"])
-def test_a_spec_folder_that_holds_the_hidden_tests_is_a_problem(project, spec):
-    (project / "lanes.yaml").write_text(LANES.replace("    spec:       spec\n", f"    spec:       {spec}\n"))
-    assert lanes.problems(lanes.load(project / "lanes.yaml")) == [
-        "lane toy: spec holds the hidden tests; a worker would be handed them"]
+LANE_FOLDER = "lane toy: spec holds the lane file's folder; the run records and the lane file would be handed to a worker"
+HIDDEN = "lane toy: spec is inside, or holds, hidden tests; a worker would be handed them"
+CREDENTIAL = "lane toy: spec holds a credential file"
+TICKETS = "lane toy: spec holds a tickets folder"
+
+
+def spec_problems(project, spec: str, text: str = LANES) -> list[str]:
+    (project / "lanes.yaml").write_text(text.replace("    spec:       spec\n", f"    spec:       {spec}\n"))
+    return lanes.problems(lanes.load(project / "lanes.yaml"))
+
+
+@pytest.mark.parametrize("spec", [".", ".."])
+def test_a_spec_folder_that_is_or_holds_the_lane_file_s_folder_is_a_problem(project, spec):
+    assert spec_problems(project, spec) == [LANE_FOLDER, HIDDEN, TICKETS]
+
+
+def test_a_spec_folder_that_is_the_hidden_tests_folder_is_a_problem(project):
+    assert spec_problems(project, "holdouts") == [HIDDEN]
+
+
+def test_a_spec_folder_inside_the_hidden_tests_is_a_problem(project, tmp_path):
+    (tmp_path / "hold" / "scenarios").mkdir(parents=True)
+    (tmp_path / "hold" / "airlock.yaml").write_text((project / "holdouts" / "airlock.yaml").read_text())
+    text = LANES.replace("holdouts:   holdouts", "holdouts:   ../hold")
+    assert spec_problems(project, "../hold/scenarios", text) == [HIDDEN]
+
+
+def test_a_spec_folder_that_holds_another_lane_s_hidden_tests_is_a_problem(project):
+    (project / "spec" / "joint-tests").mkdir()
+    (project / "spec" / "joint-tests" / "airlock.yaml").write_text("project: x\ncriteria: [AC-01]\n")
+    text = LANES.replace("graphs:\n", "  together:\n    inputs:\n"
+                         "      first: {repo: {forge: local, name: origin.git, base: main}, "
+                         "build: {command: \"sh build.sh\", built_dir: out}}\n"
+                         "    holdouts: spec/joint-tests\ngraphs:\n", 1)
+    assert spec_problems(project, "spec", text) == [HIDDEN]
+
+
+def test_a_spec_folder_that_holds_a_credential_file_is_a_problem(project):
+    (project / "spec" / "token").write_text("x")
+    text = LANES.replace("    budgets:", "    credential: {kind: subscription, file: spec/token}\n    budgets:")
+    assert spec_problems(project, "spec", text) == [CREDENTIAL]
+
+
+def test_a_spec_folder_that_holds_a_tickets_folder_is_a_problem(project):
+    (project / "tickets").rename(project / "spec" / "tickets")
+    text = LANES.replace("tickets:    tickets", "tickets:    spec/tickets")
+    assert spec_problems(project, "spec", text) == [TICKETS]
+
+
+@pytest.mark.parametrize("target, found", [("holdouts", [HIDDEN]), (".", [LANE_FOLDER, HIDDEN, TICKETS])])
+def test_a_spec_folder_reached_through_a_symbolic_link_is_checked_where_it_leads(project, target, found):
+    (project / "look").symlink_to(project / target)
+    assert spec_problems(project, "look") == found
+
+
+def test_the_toy_example_s_spec_holds_nothing_a_worker_may_not_see():
+    toy = Path(__file__).resolve().parents[2] / "examples" / "toy" / "lanes.yaml"
+    assert [each for each in lanes.problems(lanes.load(toy)) if "spec" in each] == []
 
 
 def test_the_hash_changes_with_the_lane_or_its_graph_and_not_with_layout(project):

@@ -283,6 +283,26 @@ def load(path: Path) -> Config:
     return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw)
 
 
+def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
+    """The whole spec folder goes into a worker's sandbox, so it may hold nothing a worker may not see: not the
+    lane file's folder (the run records are there), nor any lane's hidden tests, credential or tickets. Every
+    path is resolved first, so a link or a `..` cannot hide one inside another."""
+    spec = lane.spec.resolve()
+    holdouts = [each.holdouts.resolve() for each in (*config.lanes.values(), *config.joint.values())]
+    found: list[str] = []
+    if config.dir.resolve().is_relative_to(spec):
+        found.append(f"lane {name}: spec holds the lane file's folder; the run records and the lane file would be "
+                     "handed to a worker")
+    if any(each.is_relative_to(spec) or spec.is_relative_to(each) for each in holdouts):
+        found.append(f"lane {name}: spec is inside, or holds, hidden tests; a worker would be handed them")
+    if any(each.credential is not None and each.credential.file.resolve().is_relative_to(spec)
+           for each in config.lanes.values()):
+        found.append(f"lane {name}: spec holds a credential file")
+    if any(each.tickets.resolve().is_relative_to(spec) for each in config.lanes.values()):
+        found.append(f"lane {name}: spec holds a tickets folder")
+    return found
+
+
 def problems(config: Config) -> list[str]:
     """What is wrong with the lanes' settings beyond their shape: paths and graph names."""
     found: list[str] = []
@@ -295,9 +315,8 @@ def problems(config: Config) -> list[str]:
             found.append(f"lane {name}: tickets is not a folder: {lane.tickets}")
         if not lane.spec.is_dir():
             found.append(f"lane {name}: spec is not a folder: {lane.spec}")
-        elif lane.holdouts.resolve().is_relative_to(lane.spec.resolve()):
-            # The whole spec folder goes into the worker's sandbox.
-            found.append(f"lane {name}: spec holds the hidden tests; a worker would be handed them")
+        else:
+            found += _spec_problems(config, name, lane)
         if lane.credential is not None and not lane.credential.file.is_file():
             found.append(f"lane {name}: credential file not found: {lane.credential.file}")
     for name, lane in config.joint.items():

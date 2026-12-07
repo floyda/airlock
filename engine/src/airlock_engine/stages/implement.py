@@ -98,25 +98,41 @@ def given(ctx: Context, node: StageNode) -> dict:
             "trajectory": f"trajectory-{ctx.seq}.jsonl"}
 
 
+SPEC_MAX_FILES = 10_000        # a spec folder is read whole at each fresh worker: `spec: ~` must not be
+SPEC_MAX_BYTES = 64 * 2 ** 20
+
+
 class _Unfit(Exception):
     """The spec folder cannot be handed over; the message is the fixed reason."""
+
+
+class _TooLarge(_Unfit):
+    """The spec folder is past a limit; the message says which."""
 
 
 def _spec_files(source: Path) -> list[tuple[str, Path]]:
     """Every file in the spec folder, by relative path, sorted. A link anywhere is refused, not followed: it
     could reach anything on the host. So is anything that is neither a file nor a folder."""
     found: list[tuple[str, Path]] = []
+    total = 0
     try:
         if not stat.S_ISDIR(os.stat(source).st_mode):
             raise _Unfit("it cannot be read")
         for top, folders, files in os.walk(source, onerror=_raise):
             for name in (*folders, *files):
-                mode = os.lstat(Path(top) / name).st_mode
-                if stat.S_ISLNK(mode):
+                held = os.lstat(Path(top) / name)
+                if stat.S_ISLNK(held.st_mode):
                     raise _Unfit("it holds a link")
-                if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                if not (stat.S_ISDIR(held.st_mode) or stat.S_ISREG(held.st_mode)):
                     raise _Unfit("it cannot be read")
+                if stat.S_ISREG(held.st_mode):
+                    total += held.st_size
             found += [((Path(top) / name).relative_to(source).as_posix(), Path(top) / name) for name in files]
+            # Counted as the walk goes, so a folder far past a limit is not walked to its end.
+            if len(found) > SPEC_MAX_FILES:
+                raise _TooLarge(f"over {SPEC_MAX_FILES} files")
+            if total > SPEC_MAX_BYTES:
+                raise _TooLarge(f"over {SPEC_MAX_BYTES // 2 ** 20} MB")
     except OSError:
         raise _Unfit("it cannot be read") from None
     return sorted(found)
@@ -138,7 +154,8 @@ def spec_hash(source: Path) -> str:
 def spec_commit(source: Path) -> str | None:
     """The commit of the checkout the spec folder is in, when nothing in the folder differs from it; else None."""
     try:
-        if gitio.git("status", "--porcelain", "--", ".", cwd=source):
+        # Ignored files are handed over too, so they count against the commit; asking writes nothing to the index.
+        if gitio.git("--no-optional-locks", "status", "--porcelain", "--ignored", "--", ".", cwd=source):
             return None
         return gitio.git("rev-parse", "HEAD", cwd=source)
     except gitio.GitError:
@@ -170,8 +187,13 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
     On a metered lane the sandbox is named to the meter before it exists, and its policy carries the run's cap."""
     ctx.drop_session()
     clone, meter = Path(prepared["clone"]), _meter(ctx)
+    if ctx.folder.resolve().is_relative_to(ctx.lane.spec.resolve()):
+        # `airlock check` refuses this; a lane file changed since, or a run folder kept elsewhere, is caught here.
+        raise Fault("misconfigured", "the spec folder holds this run's records; nothing was handed to a worker")
     try:
         given = _copy_spec(ctx.lane.spec, folder / "spec")
+    except _TooLarge as exc:
+        raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} is too large to hand to a worker: {exc}") from None
     except _Unfit as exc:
         # The lane's own fault, for a person.
         raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} cannot be handed to a worker: {exc}") from None
