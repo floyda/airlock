@@ -34,6 +34,17 @@ def _inside_repo(value: str) -> str:
 
 GITHUB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 
+# A package host: a DNS name of two or more labels, lower case, no port, no path, no wildcard, not a bare number.
+HOST = re.compile(r"(?=.{1,253}$)(?!.*\.[0-9]+$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
+
+
+class Images(_Strict):
+    """The lane's two image definitions, as paths in the repository. The host builds them from the base branch."""
+    dev: str = Field(min_length=1)   # for the worker sandbox and the build sandbox
+    run: str = Field(min_length=1)   # for the test sandbox
+
+    _checked = field_validator("dev", "run")(lambda value: _inside_repo(value))
+
 
 class Repo(_Strict):
     forge: Literal["github", "local"]
@@ -98,6 +109,25 @@ class Lane(_Strict):
     tickets: Path
     credential: Credential | None = None   # none: the worker has no route to a model
     web_search: bool = True   # Claude Code's web search, which runs at the provider; web fetch is off for every worker
+    images: Images | None = None      # none: every sandbox starts from the airlock base image
+    packages: tuple[str, ...] = ()    # hosts the worker and build sandboxes may download from; the test sandbox never
+    lock: str | None = None           # the lock file's path in the repo, so a pull request can say it changed
+
+    @field_validator("lock")
+    @classmethod
+    def _lock_inside(cls, value: str | None) -> str | None:
+        return None if value is None else _inside_repo(value)
+
+    @field_validator("packages")
+    @classmethod
+    def _hosts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        for host in value:
+            if not HOST.fullmatch(host):
+                raise ValueError(f"{host!r} is not a host name: lower case, dots, no scheme, port, path or wildcard")
+        if len(set(value)) != len(value):
+            raise ValueError("a host is named more than once")
+        return value
+
     budgets: Budgets
     graph: str
 

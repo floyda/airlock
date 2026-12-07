@@ -235,13 +235,16 @@ lanes:
     tickets:    tickets
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; leave out for no model
     web_search: true                         # optional; false switches Claude Code's web search off for this lane's workers
+    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}   # optional; see docs/project-contract.md
+    packages:   [packages.example]           # optional; hosts the worker and build sandboxes may download from
+    lock:       deps.lock                    # optional; the lock file's path in the repo
     budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30, cap: engine}   # cap: meter puts the hard cap at the gateway; then hard_usd (default 1.5 x ticket_usd)
     graph:      default
 graphs:
   default: [...]
 ```
 
-`holdouts`, `tickets`, the credential file and a local `repo.name` are relative to the lane file unless absolute or starting with `~/`; `spec` and `build.built_dir` are relative paths inside the repository with no `..`. A github `repo.name` is `owner/name`. The credential file holds the secret and is read only when a worker sandbox is started; its contents go to an OpenShell provider and nowhere else. A lane file names the file, never the secret.
+`holdouts`, `tickets`, the credential file and a local `repo.name` are relative to the lane file unless absolute or starting with `~/`; `spec` and `build.built_dir` are relative paths inside the repository with no `..`. A github `repo.name` is `owner/name`. `images.dev`, `images.run` and `lock` are relative paths inside the repository with no `..`. A package host is a lower-case DNS name with no scheme, port, path or wildcard. The credential file holds the secret and is read only when a worker sandbox is started; its contents go to an OpenShell provider and nowhere else. A lane file names the file, never the secret.
 
 A commit that adds, changes, removes or moves anything under `.github/workflows/` or `.github/actions/` (local actions are workflow code), compared with the base commit, is not taken and not pushed: the forge would run it outside any sandbox. So is a commit whose tip has a link or a submodule at `.github`, `.github/workflows` or `.github/actions`, which would have GitHub read workflows from somewhere else. Workflows and actions the base branch already holds, left alone, are not a reason to refuse. The worker is told and can commit again without the change. `allow_workflows: true` on the lane's `repo` turns all of this off; `airlock check` then notes it when Actions is on for the repo.
 
