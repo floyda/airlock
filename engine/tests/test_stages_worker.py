@@ -823,7 +823,7 @@ def test_the_watchdogs_delete_is_openshells_with_the_short_limit(monkeypatch):
 
 def test_a_prompt_holding_a_nul_is_a_named_fault_not_a_traceback(ctx, box, monkeypatch):
     from airlock_engine import crossing
-    monkeypatch.setattr(crossing, "first_prompt", lambda body, build: "do it\0now")
+    monkeypatch.setattr(crossing, "first_prompt", lambda body, build, brief: "do it\0now")
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert caught.value.kind == "misconfigured" and "NUL" in caught.value.detail and box.commands == []
@@ -966,3 +966,11 @@ def test_the_next_worker_still_takes_its_image_from_the_base_branch_after_the_ti
     renamed_layers(monkeypatch, {"worker-dev": "airlock-layer:worker-dev"})
     drive(ctx, "implement", 2)
     assert boxes.opened[0]["image"] == "airlock-layer:dev"
+
+
+def test_the_worker_is_told_the_contract_for_its_lane_and_the_entry_points_by_name_and_path_only(ctx, box):
+    box.rounds.append(commits("a.txt"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    told = box.commands[0][2]           # the prompt, as this file's other tests read it
+    assert "- `thing`: `out/bin/thing`" in told and "There is no network" in told
+    assert "AC-03" not in told           # a criterion outside the gate is not named

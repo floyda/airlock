@@ -13,7 +13,7 @@ from pathlib import Path
 
 from airlock_sandbox import layers
 
-from . import checks, control, forge, lanes, report, tickets, watch
+from . import checks, contract, control, forge, lanes, report, tickets, watch
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
@@ -31,6 +31,9 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("check", parents=[common], help="check the lane file, its graphs and its tickets; start nothing")
     images = commands.add_parser("images", parents=[common], help="build a lane's images from its base branch")
     images.add_argument("--lane", required=True)
+    init = commands.add_parser("init", help="write a new project's skeleton: lane file, image definitions, contract")
+    init.add_argument("dir", type=Path)
+    init.add_argument("--lane", default="main", help="the lane's name (default: main)")
     run = commands.add_parser("run", parents=[common], help="run the named ticket, or the next one")
     run.add_argument("--lane", required=True)
     run.add_argument("ticket", nargs="?")
@@ -92,6 +95,29 @@ def _images(config: lanes.Config, name: str) -> int:
             _say(f"{role}: {layers.build(text)}")
         except layers.LayerError as exc:
             return _fail(f"lane {name}: images.{role}: {watch.one_line(exc, watch.LONG)}")
+    return 0
+
+
+TEMPLATES = Path(__file__).parent / "templates"
+
+
+def _init(target: Path, lane: str) -> int:
+    """Write a project's skeleton into target. Nothing that is already there is written over."""
+    if not tickets.NAME.fullmatch(lane):
+        return _fail("a lane's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
+    image = (TEMPLATES / "image.Dockerfile").read_text()
+    files = {"lanes.yaml": (TEMPLATES / "lanes.yaml").read_text().replace("@LANE@", lane),
+             "images/dev.Dockerfile": image, "images/run.Dockerfile": image,
+             "build.sh": (TEMPLATES / "build.sh").read_text(),
+             "tickets/.gitkeep": "", "spec/.gitkeep": "", "PROJECT-CONTRACT.md": contract.document()}
+    if there := sorted(name for name in files if (target / name).exists()):
+        return _fail(*(f"{target / name} is already there; nothing was written" for name in there))
+    for name, text in files.items():
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        (target / name).write_text(text)
+    _say(f"wrote {len(files)} files into {target}")
+    _say("next: fill in lanes.yaml, add what the project needs to the two image definitions, commit and push, "
+         f"then `airlock images --lane {lane}` and `airlock check`")
     return 0
 
 
@@ -297,6 +323,8 @@ def _main(args: argparse.Namespace) -> int:
         for note in checks.notes(args.lanes):
             _say(f"note: {note}")
         return 0
+    if args.command == "init":
+        return _init(args.dir, args.lane)
     config = lanes.load(args.lanes)
     if args.command == "images":
         return _images(config, args.lane)

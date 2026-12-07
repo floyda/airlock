@@ -13,6 +13,11 @@ BANNED = re.compile(r"licen[cs]e|issuer|verifier|entitlement", re.I)
 # The two vendored protocol files carry their owner's SPDX line, which must stay as it is.
 SKIP = {"tools/check_generic.py", "tools/test_check_generic.py", "uv.lock",
         "engine/proto/supervisor_middleware.proto", "engine/proto/extension.proto"}
+# The project contract is for any project: these files must not name a language, a package manager or a toolchain.
+LANGUAGE = re.compile(r"\b(python|pip|pypi|uv|rust|cargo|crates?|npm|node|nodejs|java|maven|gradle|golang|ruby|gems?|"
+                      r"dotnet|nuget|php|composer)\b", re.I)
+GENERIC_ONLY = ("engine/src/airlock_engine/contract.py", "engine/src/airlock_engine/templates/",
+                "engine/src/airlock_engine/prompts/", "docs/project-contract.md")
 
 
 def find(root: Path) -> list[str]:
@@ -34,6 +39,8 @@ def find(root: Path) -> list[str]:
             match = BANNED.search(line)
             if match:
                 hits.append(f"{rel}:{number}: mentions '{match.group(0)}'")
+            if rel.startswith(GENERIC_ONLY) and (named := LANGUAGE.search(line)):
+                hits.append(f"{rel}:{number}: names '{named.group(0)}': the project contract must not name a language")
     return hits
 
 

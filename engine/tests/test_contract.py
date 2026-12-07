@@ -1,0 +1,45 @@
+"""The project contract: the document, the worker's brief and the committed copy all come from one place."""
+from pathlib import Path
+
+from airlock_engine import contract, lanes
+from engine_helpers import LANES
+
+DOC = Path(__file__).resolve().parents[2] / "docs" / "project-contract.md"
+
+
+def lane(project, extra: str = "") -> lanes.Lane:
+    (project / "lanes.yaml").write_text(LANES.replace("    graph:      default\n", f"{extra}    graph:      default\n", 1))
+    return lanes.load(project / "lanes.yaml").lanes["toy"]
+
+
+def test_the_committed_document_is_what_the_contract_renders():
+    assert DOC.read_text() == contract.document(), "run: uv run python -m airlock_engine.contract > docs/project-contract.md"
+
+
+def test_the_document_has_a_section_for_every_rule_and_every_rule_speaks_to_people():
+    text = contract.document()
+    for rule in contract.RULES:
+        assert f"## {rule.title}\n" in text and rule.people.strip() in text
+
+
+def test_the_brief_for_a_bare_lane_gives_the_build_the_built_folder_and_that_there_is_no_network(project):
+    said = contract.brief(lane(project), [("thing", "bin/thing")])
+    assert "`sh build.sh`" in said and "`out`" in said and "200 MB" in said
+    assert "- `thing`: `out/bin/thing`" in said
+    assert "There is no network" in said and "image definition" not in said and "lock file" not in said
+
+
+def test_the_brief_names_the_package_hosts_the_lock_file_and_the_image_definitions_when_the_lane_has_them(project):
+    said = contract.brief(lane(project, "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n"
+                                        "    packages:   [packages.example, files.packages.example]\n"
+                                        "    lock:       deps.lock\n"), [])
+    assert "`packages.example`, `files.packages.example`" in said and "downloads only" in said
+    assert "`deps.lock`" in said and "There is no network" not in said
+    assert "`images/dev.Dockerfile`" in said and "`images/run.Dockerfile`" in said
+    assert "only after a person has merged it" in said
+    assert "tests start these programs" not in said      # no entry points were given
+
+
+def test_the_brief_leaves_no_placeholder_unfilled_and_every_line_is_a_rule_s(project):
+    said = contract.brief(lane(project, "    packages:   [packages.example]\n"), [("thing", "bin/thing")])
+    assert "{" not in said and "}" not in said and said.endswith("\n")

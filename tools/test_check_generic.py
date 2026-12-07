@@ -2,6 +2,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).with_name("check_generic.py")
 
 
@@ -38,3 +40,18 @@ def test_banned_word_in_a_file_name_is_reported(tmp_path):
 
 def test_the_real_repo_is_clean():
     assert run(SCRIPT.parents[1]).returncode == 0
+
+
+@pytest.mark.parametrize("path", ["engine/src/airlock_engine/contract.py", "engine/src/airlock_engine/templates/build.sh",
+                                  "engine/src/airlock_engine/prompts/implement.md", "docs/project-contract.md"])
+@pytest.mark.parametrize("word", ["Python", "pip", "uv", "Rust", "cargo", "crates", "npm", "Node", "Maven", "golang"])
+def test_the_contract_the_templates_and_the_prompts_name_no_language_or_package_manager(tmp_path, path, word):
+    proc = run(repo(tmp_path, {path: f"install it with {word} first\n"}))
+    assert proc.returncode == 1
+    assert proc.stdout.splitlines() == [f"{path}:1: names '{word}': the project contract must not name a language"]
+
+
+def test_a_language_s_name_elsewhere_is_no_business_of_the_check(tmp_path):
+    proc = run(repo(tmp_path, {"images/Dockerfile": "RUN uv python install 3.14\n",
+                               "engine/src/airlock_engine/contract.py": "# the groups of rules, uvula, nodes\n"}))
+    assert proc.returncode == 0

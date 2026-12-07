@@ -188,6 +188,7 @@ Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current di
 ```
 airlock check   [--lanes FILE]
 airlock images  [--lanes FILE] --lane NAME
+airlock init    DIR [--lane NAME]
 airlock run     [--lanes FILE] --lane NAME [TICKET] [--quiet]
 airlock status  [--lanes FILE] [RUN]
 airlock watch   [--lanes FILE] [RUN]
@@ -202,6 +203,7 @@ airlock list    [--lanes FILE]
 |---|---|
 | `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. A sandbox image that is missing, has no harness label, holds a harness other than this checkout's, or that Docker cannot be asked about is a problem: the line says to run `airlock-sandbox build-image`, and `run` and `resume` start nothing until it is fixed. A lane whose dev or run image is not built for the definition now on its base branch is a problem: the line says to run `airlock images`. After `nothing wrong` it prints notes, each starting `note:`; a note never changes the exit status. |
 | `images` | Builds the lane's dev and run images from the definitions on its base branch, checks the harness inside each, and prints their names. A lane with no `images` has nothing to build. |
+| `init` | Writes a new project's skeleton into `DIR`: a lane file, two image definitions that start from the airlock base, a build command that fails with `no build yet`, empty `tickets/` and `spec/` folders, and a copy of `docs/project-contract.md`. Writes over nothing: if any of those files is already there it writes none of them. |
 | `run` | Runs the named ticket, or the first one with no run yet, and prints the live view (below) while it goes. `--quiet` prints only the result line, `RUN: passed`, or `RUN: failed: REASON`, or `RUN: stopped: REASON`. |
 | `status` | Where a run is: its state, stage, time and cost so far. |
 | `watch` | The status, then the live view of a run, until it closes. A run with no runner working on it is shown as far as it got, and `watch` returns. |
@@ -287,7 +289,7 @@ A list of these parts:
 
 ### What may cross to a worker
 
-The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the commit was not taken because it changes CI workflows or actions"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it), with every control character but newline and tab, and every byte that is not text, taken out. Nothing else. A conversation's id is kept for `--resume` only in the form Claude Code gives (letters, digits, `.`, `_` and `-`); a command line that would still hold a NUL byte is a `misconfigured` fault and nothing is started. `airlock_engine/crossing.py` is the only module that builds text for a worker.
+The ticket's body and the spec folder; the project contract's brief for the lane (`airlock_engine/contract.py`): its build command, built folder, size cap, package hosts, lock file path and image definition paths as the lane file gives them, and the names and paths of the hidden tests' entry points; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the commit was not taken because it changes CI workflows or actions"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it), with every control character but newline and tab, and every byte that is not text, taken out. Nothing else. A conversation's id is kept for `--resume` only in the form Claude Code gives (letters, digits, `.`, `_` and `-`); a command line that would still hold a NUL byte is a `misconfigured` fault and nothing is started. `airlock_engine/crossing.py` is the only module that builds text for a worker.
 
 ### The ledger
 

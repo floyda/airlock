@@ -325,3 +325,26 @@ def test_images_says_so_in_one_line_when_gh_is_missing(project, monkeypatch, cap
     assert capsys.readouterr().err.splitlines() == [
         "lane toy: images.dev: images/dev.Dockerfile could not be read from the base branch: "
         "misconfigured: gh is not installed"]
+
+
+def test_init_writes_a_skeleton_that_loads_and_names_no_product(tmp_path, capsys):
+    from airlock_engine import contract, lanes
+    target = tmp_path / "new"
+    assert cli.main(["init", str(target), "--lane", "thing"]) == 0
+    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()) == [
+        "PROJECT-CONTRACT.md", "build.sh", "images/dev.Dockerfile", "images/run.Dockerfile", "lanes.yaml",
+        "spec/.gitkeep", "tickets/.gitkeep"]
+    lane = lanes.load(target / "lanes.yaml").lanes["thing"]
+    assert lane.images.dev == "images/dev.Dockerfile" and lane.packages == () and lane.credential is None
+    assert (target / "PROJECT-CONTRACT.md").read_text() == contract.document()
+    assert (target / "images" / "dev.Dockerfile").read_text() == (target / "images" / "run.Dockerfile").read_text()
+    assert (target / "images" / "dev.Dockerfile").read_text().startswith("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n")
+    assert "no build yet" in (target / "build.sh").read_text()
+    assert "next:" in capsys.readouterr().out
+
+
+def test_init_never_writes_over_a_file_that_is_there(tmp_path, capsys):
+    (tmp_path / "lanes.yaml").write_text("mine\n")
+    assert cli.main(["init", str(tmp_path)]) == 2
+    assert (tmp_path / "lanes.yaml").read_text() == "mine\n" and not (tmp_path / "build.sh").exists()
+    assert "lanes.yaml is already there" in capsys.readouterr().err

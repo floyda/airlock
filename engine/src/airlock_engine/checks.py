@@ -130,6 +130,9 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
         else:
             found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
                          f"and request bodies are not checked; {_overshoot(config, lane)}")
+        if lane.packages and lane.lock is None:
+            found.append(f"lane {name}: package hosts are open and the lane names no lock file; a pull request "
+                         "cannot then say whether the dependencies changed (docs/project-contract.md)")
         if lane.repo.forge == "github":
             enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)
             if enabled is not False:

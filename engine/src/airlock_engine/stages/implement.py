@@ -7,7 +7,7 @@ from pathlib import Path
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from .. import crossing, gitio, lane_images, prices, watchdog, worker
+from .. import contract, crossing, gitio, lane_images, prices, tickets, watchdog, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -83,7 +83,13 @@ def given(ctx: Context, node: StageNode) -> dict:
         # A run whose last iteration cannot be read is broken; it must never look like a first round.
         raise Fault("misconfigured", f"what the last iteration found cannot be read: {type(exc).__name__}") from None
     body, build = ctx.ticket().body, ctx.lane.build.command
-    text = crossing.first_prompt(body, build) if crossed is None else crossing.repair_prompt(body, build, crossed)
+    try:
+        brief = contract.brief(ctx.lane, tickets.entry_points(ctx.lane.holdouts))
+    except tickets.TicketError:
+        # The manifest's own words are never kept: the fault is fixed text.
+        raise Fault("holdouts_faulty", "an entry point in the hidden tests' manifest cannot be told to a worker") from None
+    text = (crossing.first_prompt(body, build, brief) if crossed is None
+            else crossing.repair_prompt(body, build, crossed, brief))
     ctx.plan = {"fresh": fresh, "text": text}
     return {"mode": "fresh" if fresh else "resumed",
             "prompt_hash": "sha256:" + hashlib.sha256(text.encode()).hexdigest(),

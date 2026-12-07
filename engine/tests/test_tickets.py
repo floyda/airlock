@@ -80,3 +80,16 @@ def test_a_manifest_that_cannot_be_parsed_is_refused_with_its_place_and_none_of_
     with pytest.raises(tickets.TicketError) as caught:
         tickets.criteria(tmp_path)
     assert "hidden" not in str(caught.value) and "xff" not in str(caught.value)
+
+
+def test_entry_points_are_the_manifest_s_names_and_paths_in_name_order(tmp_path):
+    (tmp_path / "airlock.yaml").write_text("project: thing\ncriteria: [AC-01]\nentry_points:\n  zed: bin/zed\n  alpha: tools/alpha-1.0\n")
+    assert tickets.entry_points(tmp_path) == (("alpha", "tools/alpha-1.0"), ("zed", "bin/zed"))
+
+
+@pytest.mark.parametrize("entry", ["a b: bin/x", "x: ../bin/x", "x: /bin/x", "x: 'bin/x y'", "x: \"bin/`id`\"", "x: 5"])
+def test_an_entry_point_that_is_not_a_plain_name_and_path_is_refused_without_quoting_it(tmp_path, entry):
+    (tmp_path / "airlock.yaml").write_text(f"project: thing\ncriteria: [AC-01]\nentry_points:\n  {entry}\n")
+    with pytest.raises(tickets.TicketError) as caught:
+        tickets.entry_points(tmp_path)
+    assert str(caught.value).endswith("airlock.yaml: an entry point's name or path is not plain")
