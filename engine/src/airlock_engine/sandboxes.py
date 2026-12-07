@@ -43,6 +43,11 @@ class Real:
                                  build_policy=policies.build(packages) if packages else None,
                                  build_limit=build_limit)
 
+    def validate_joint(self, *, parts: Sequence[launcher.Part], holdouts: Path, out: Path, test_image: str, label: str,
+                       test_limit: int, on_start: Callable[[str, str], None]) -> int:
+        return launcher.validate_joint(parts=parts, holdouts=holdouts, out=out, test_image=test_image, label=label,
+                                       test_limit=test_limit, on_start=on_start)
+
     def delete(self, name: str) -> None:
         openshell.delete(name)
 

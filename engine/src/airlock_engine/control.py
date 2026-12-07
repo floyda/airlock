@@ -329,6 +329,11 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
           on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
     config = _checked(config_path)
+    if lane in config.joint:
+        if ticket is not None:
+            raise CannotStart([f"lane {lane} is a joint lane and has no tickets; run it without naming one"])
+        from . import joint      # here, not at the top: joint needs this module
+        return joint.start(config, lane, services=services, on_run=on_run)
     _lane(config, lane)
     _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"
@@ -364,6 +369,8 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
         run = ledger.run(run_id)
         if run is None:
             raise CannotStart([f"there is no run {run_id}"])
+        if run.lane in config.joint:
+            raise CannotStart([f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
         with locked(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)

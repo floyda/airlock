@@ -230,6 +230,7 @@ class FakeSandboxes:
         self.kill_timeouts: list[int] = []
         self.end_misses = 0           # session.end() calls still to come before the run's process has started
         self.names_timeouts: list[int | None] = []
+        self.joined: list[dict] = []
 
     def strays(self) -> list[str]:
         return sorted(self.stray)
@@ -273,6 +274,27 @@ class FakeSandboxes:
         if isinstance(card, BaseException):
             raise card
         on_start("test", f"airlock-test-{count}")
+        if isinstance(card, int):
+            return card
+        (out / "scorecard.json").write_text(json.dumps({"criteria": card, "holdouts_hash": "sha256:abc", "scenarios": [
+            {"id": "SCN-secret", "criteria": ["AC-01"], "result": "fail", "step": 2, "reason": "expected 11.70"}]}))
+        return 0 if all(value == "met" for value in card.values()) else 1
+
+    def validate_joint(self, *, parts, holdouts, out, test_image, label, test_limit, on_start):
+        self.joined.append({"parts": [(p.name, p.build_cmd, p.built_dir, p.image, p.policy, p.max_mb, p.build_limit)
+                                      for p in parts],
+                            "bundles": [p.bundle.is_file() for p in parts], "holdouts": holdouts,
+                            "test_image": test_image, "label": label, "test_limit": test_limit})
+        out.mkdir(parents=True, exist_ok=True)
+        card = self.cards.pop(0)
+        for index, part in enumerate(parts):
+            on_start("build", f"airlock-build-{index}")
+            (out / f"build-{part.name}.log").write_text("building\n")
+            if isinstance(card, BaseException) and getattr(card, "part", None) == part.name:
+                raise card
+        if isinstance(card, BaseException):
+            raise card
+        on_start("test", "airlock-test-0")
         if isinstance(card, int):
             return card
         (out / "scorecard.json").write_text(json.dumps({"criteria": card, "holdouts_hash": "sha256:abc", "scenarios": [

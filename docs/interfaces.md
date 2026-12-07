@@ -262,6 +262,24 @@ What this does not stop: workflows already on the base branch still run when the
 
 A model id with a bracket suffix, such as `claude-sonnet-5-5[1m]`, must be quoted in a lane file (`model: "claude-sonnet-5-5[1m]"`): left bare, YAML reads `[1m]` as a list.
 
+### A joint lane
+
+```yaml
+lanes:
+  together:
+    inputs:
+      first:  {repo: {forge: github, name: owner/first, base: main}, build: {command: "sh build.sh", built_dir: out},
+               images: {dev: images/dev.Dockerfile, run: images/run.Dockerfile}, packages: [packages.example]}
+      second: {repo: {forge: github, name: owner/second, base: main}, build: {command: "sh build.sh", built_dir: out}}
+    run_on:       first        # optional: the input whose run image the test sandbox starts from
+    holdouts:     together     # hidden tests whose entry points begin with an input's name: first/bin/tool
+    test_minutes: 30           # optional
+```
+
+A lane with `inputs` in place of `repo` is a joint lane. It has no worker, no tickets, no credential and no graph of its own. `airlock run --lane NAME` runs it once: `gather` clones each input at its base branch, `assemble` builds each in a build sandbox of its own (on that input's dev image, with its package hosts) and unpacks each built folder at `/sandbox/built/<input>` in one test sandbox with no network, and `verdict` reads each criterion of the hidden tests as met or not met. The run passes when every criterion is met, fails when one is not or an input does not build, and stops for a person when the tests could not judge one. A run is named after the lane (`together-1`). It is not resumed: run the lane again. The hidden tests' `entry_points` begin with an input's name.
+
+An input's name is lower-case letters, digits, `-` and `_`, at most 32 characters; every input is on the same kind of forge; `run_on` must name an input that has `images` (without it, the test sandbox starts from the airlock base). A lane file may hold joint lanes only, and then needs no `graphs`. `airlock images --lane NAME` builds the dev and run image of every input that names them, and `airlock check` checks each input's images as it does a ticket lane's.
+
 ### A ticket
 
 A Markdown file in the lane's tickets folder: a header between two lines of `---` with `id`, `title` and `gate` (the criteria it must meet, each named once), then a body that is given to the worker as written. Ids are unique in a folder, and every gate criterion must have hidden tests. The next ticket is the first file, in name order, with no run of that lane in the ledger. A run id is the ticket id and a counter (`T-001-1`); its branch is `ticket/<run id>`.
@@ -284,6 +302,11 @@ A list of these parts:
 | `validate` | `scored`, `build_failed` | |
 | `filter` | `passed`, `not_passed`, `untestable` | |
 | `deliver` | `delivered` | |
+| `gather` | `gathered` | |
+| `assemble` | `scored`, `build_failed` | |
+| `verdict` | `passed`, `not_passed`, `untestable` | |
+
+`gather`, `assemble` and `verdict` are the stages of a joint lane's fixed graph (see "A joint lane"); a ticket lane's graph has no use for them.
 
 The pull request `deliver` opens has the ticket's body, the verdict table, the cost and the worker's summary. Under `## For the reviewer` it says, in fixed words, when the commit changes the lane's dev or run image definition, and, on a lane that names a `lock` file, whether that file changed and by how many lines. Nothing from a scorecard is in it.
 

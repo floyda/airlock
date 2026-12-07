@@ -75,27 +75,37 @@ def _say(line: str) -> None:
 
 
 def _images(config: lanes.Config, name: str) -> int:
-    """Build the lane's dev and run images from the definitions on its base branch."""
-    if name not in config.lanes:
+    """Build the lane's dev and run images from the definitions on its base branch; on a joint lane, those of each
+    input that names images."""
+    if name in config.joint:
+        named = [(f"lane {name}: input {key}", f"{key} ", each.images, each.repo)
+                 for key, each in config.joint[name].inputs.items() if each.images is not None]
+        if not named:
+            _say(f"lane {name}: no input names images; its sandboxes start from the airlock base")
+            return 0
+    elif name in config.lanes:
+        lane = config.lanes[name]
+        if lane.images is None:
+            _say(f"lane {name} names no images; its sandboxes start from the airlock base")
+            return 0
+        named = [(f"lane {name}", "", lane.images, lane.repo)]
+    else:
         return _fail(f"there is no lane {name}")
-    lane = config.lanes[name]
-    if lane.images is None:
-        _say(f"lane {name} names no images; its sandboxes start from the airlock base")
-        return 0
-    source = forge.for_repo(lane.repo.forge)
-    for role in ("dev", "run"):
-        path = getattr(lane.images, role)
-        try:
-            text = source.read_file(lane.repo.name, lane.repo.base, path)
-        except (forge.Unreachable, Fault) as exc:
-            return _fail(f"lane {name}: images.{role}: {path} could not be read from the base branch: "
-                         f"{watch.one_line(exc, watch.LONG)}")
-        if text is None:
-            return _fail(f"lane {name}: images.{role}: {path} is not on the base branch")
-        try:
-            _say(f"{role}: {layers.build(text)}")
-        except layers.LayerError as exc:
-            return _fail(f"lane {name}: images.{role}: {watch.one_line(exc, watch.LONG)}")
+    for where, prefix, images, repo in named:
+        source = forge.for_repo(repo.forge)
+        for role in ("dev", "run"):
+            path = getattr(images, role)
+            try:
+                text = source.read_file(repo.name, repo.base, path)
+            except (forge.Unreachable, Fault) as exc:
+                return _fail(f"{where}: images.{role}: {path} could not be read from the base branch: "
+                             f"{watch.one_line(exc, watch.LONG)}")
+            if text is None:
+                return _fail(f"{where}: images.{role}: {path} is not on the base branch")
+            try:
+                _say(f"{prefix}{role}: {layers.build(text)}")
+            except layers.LayerError as exc:
+                return _fail(f"{where}: images.{role}: {watch.one_line(exc, watch.LONG)}")
     return 0
 
 

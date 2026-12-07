@@ -12,6 +12,9 @@ SPECS: dict[str, StageSpec] = {
     "validate": StageSpec(("scored", "build_failed")),
     "filter": StageSpec(("passed", "not_passed", "untestable")),
     "deliver": StageSpec(("delivered",)),
+    "gather": StageSpec(("gathered",)),
+    "assemble": StageSpec(("scored", "build_failed")),
+    "verdict": StageSpec(("passed", "not_passed", "untestable")),
 }
 
 

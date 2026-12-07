@@ -201,3 +201,60 @@ def test_an_image_or_lock_path_that_is_not_a_plain_file_path_is_refused_naming_t
         with_line(project, line.format(form=form))
     assert any(problem.startswith(says) and "plain relative path to a file" in problem
                for problem in caught.value.problems), caught.value.problems
+
+
+JOINT = """\
+  together:
+    inputs:
+      first:  {repo: {forge: local, name: first.git, base: main}, build: {command: "sh build.sh", built_dir: out},
+               images: {dev: images/dev.Dockerfile, run: images/run.Dockerfile}, packages: [packages.example]}
+      second: {repo: {forge: local, name: second.git, base: main}, build: {command: "sh build.sh", built_dir: out}}
+    run_on:   first
+    holdouts: together
+"""
+
+
+def with_joint(project, text: str = JOINT):
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", text + "graphs:\n", 1))
+    return lanes.load(project / "lanes.yaml")
+
+
+def test_a_lane_with_inputs_is_a_joint_lane_kept_apart_from_the_ticket_lanes(project):
+    config = with_joint(project)
+    assert list(config.lanes) == ["toy"] and list(config.joint) == ["together"]
+    lane = config.joint["together"]
+    assert list(lane.inputs) == ["first", "second"] and lane.run_on == "first" and lane.test_minutes == 30
+    assert lane.holdouts == project.resolve() / "together"
+    assert lane.inputs["first"].repo.name == str(project.resolve() / "first.git")
+    assert lane.inputs["first"].packages == ("packages.example",) and lane.inputs["second"].images is None
+    assert config.joint_hash("together").startswith("sha256:") and config.joint_hash("together") != config.graph_hash("toy")
+
+
+def test_a_lane_file_may_hold_only_a_joint_lane_and_no_graphs(tmp_path):
+    (tmp_path / "lanes.yaml").write_text("version: 1\nlanes:\n" + JOINT)
+    config = lanes.load(tmp_path / "lanes.yaml")
+    assert config.lanes == {} and list(config.joint) == ["together"] and config.graphs == {}
+
+
+@pytest.mark.parametrize("old, new, says", [
+    ("    run_on:   first\n", "    run_on:   third\n", "lanes.together: run_on names third, which is not an input"),
+    ("    run_on:   first\n", "    run_on:   second\n", "lanes.together: run_on names second, which has no images"),
+    ("      second:", "      Second One:", "lanes.together: an input's name is lower-case letters, digits, - and _"),
+    ("{forge: local, name: second.git, base: main}", "{forge: github, name: o/second, base: main}",
+     "lanes.together: every input must be on the same kind of forge"),
+    ("    holdouts: together\n", "", "lanes.together.holdouts"),
+    ("    holdouts: together\n", "    holdouts: together\n    tickets: tickets\n", "lanes.together.tickets"),
+    ("packages: [packages.example]", "packages: [\"https://x\"]", "lanes.together.inputs.first.packages"),
+])
+def test_a_bad_joint_lane_is_refused_naming_the_setting(project, old, new, says):
+    assert old in JOINT
+    with pytest.raises(lanes.LaneError) as caught:
+        with_joint(project, JOINT.replace(old, new))
+    assert any(problem.startswith(says) for problem in caught.value.problems), caught.value.problems
+
+
+def test_a_ticket_lane_s_errors_are_named_as_before_when_a_joint_lane_is_beside_it(project):
+    (project / "lanes.yaml").write_text(LANES.replace("iterations: 3", "iterations: 0").replace("graphs:\n", JOINT + "graphs:\n", 1))
+    with pytest.raises(lanes.LaneError) as caught:
+        lanes.load(project / "lanes.yaml")
+    assert any(problem.startswith("lanes.toy.budgets.iterations") for problem in caught.value.problems)

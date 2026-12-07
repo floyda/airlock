@@ -6,7 +6,7 @@ import json
 import re
 import tempfile
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -36,17 +36,18 @@ PACK = ('d=$(mktemp -d /sandbox/.airlock-out-XXXXXXXX) && { tar -cf - -C "$1" . 
         '| head -c "$2" > "$d/built.tar" && echo "$d $(cat "$d/status") $(stat -c %s "$d/built.tar")"')
 PACKED = re.compile(r"(/sandbox/\.airlock-out-[A-Za-z0-9]{8}) ([0-9]+) ([0-9]+)")
 HARNESS_PYTHON = "/opt/airlock/venv/bin/python"
-# $1 the archive, $2 the most bytes one file may grow to, $3 a file for the sealed launcher's own status. The
-# archive is the build's bytes, or a leftover process's: tar runs under the harness's own seal, which lets it read
-# the archive and the system folders and write under /sandbox/built and nowhere else, so the kernel refuses a
-# member that would land outside, through a link or as a hard link to a file outside. GNU tar's own defaults
-# (leading / stripped, .. refused, links made last) and the options here are a second line. Prints the launcher's
-# status, which is empty unless it failed: "s" it could not seal, "x" it could not start tar. Exits with tar's
-# status, or 127 from the launcher.
-UNPACK = ('mkdir -p /sandbox/built || exit 1; ' + HARNESS_PYTHON + ' -I -m airlock_harness.sealed --seal --read "$1" '
-          '--write /sandbox/built --fsize "$2" --status-fd 3 -- /usr/bin/tar -xf "$1" -C /sandbox/built '
+# $1 the archive, $2 the most bytes one file may grow to, $3 a file for the sealed launcher's own status, $4 the
+# folder to unpack into. The archive is the build's bytes, or a leftover process's: tar runs under the harness's
+# own seal, which lets it read the archive and the system folders and write under $4 and nowhere else, so the
+# kernel refuses a member that would land outside, through a link or as a hard link to a file outside. GNU tar's
+# own defaults (leading / stripped, .. refused, links made last) and the options here are a second line. Prints
+# the launcher's status, which is empty unless it failed: "s" it could not seal, "x" it could not start tar. Exits
+# with tar's status, or 127 from the launcher.
+UNPACK = ('mkdir -p "$4" || exit 1; ' + HARNESS_PYTHON + ' -I -m airlock_harness.sealed --seal --read "$1" '
+          '--write "$4" --fsize "$2" --status-fd 3 -- /usr/bin/tar -xf "$1" -C "$4" '
           '--no-same-owner --no-same-permissions 3>"$3"; s=$?; cat "$3" 2>/dev/null; '
           '[ "$s" = 0 ] && rm -f "$1"; exit "$s"')
+BUILT = "/sandbox/built"
 UNPACK_STATUS = "/tmp/airlock-unpack-status"
 BEAT_EVERY_S = 30   # the supervisor in a worker sandbox ends a command after 120 s without a beat
 LOG_KEEP = 4 << 20  # the most of the build's output build.log holds: its first and its last 2 MB, around a [cut] line
@@ -54,7 +55,11 @@ HARNESS_LOG_KEEP = 1 << 20   # the most of the harness's standard error harness.
 
 
 class BuildFailed(Exception):
-    """The project's build command did not succeed."""
+    """The project's build command did not succeed. part names the input, in a joint validation."""
+
+    def __init__(self, message: str, part: str | None = None) -> None:
+        super().__init__(message)
+        self.part = part
 
 
 class NoResults(SandboxError):
@@ -112,12 +117,34 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
         (out / name).unlink(missing_ok=True)
     log = out / "build.log"
     cap = max_mb * 1024 * 1024
+    with tempfile.TemporaryDirectory() as tmp:
+        build_file = policy
+        if build_policy is not None:
+            # A file only while the sandbox is created; it goes with the temporary folder.
+            build_file = Path(tmp) / "build-policy.yaml"
+            build_file.write_text(build_policy)
+        built = _build(Path(tmp), key="one", image=image, policy=build_file, source=source, bundle=bundle,
+                       branch=branch, build_cmd=build_cmd, built_dir=built_dir, max_mb=max_mb,
+                       build_limit=build_limit, log=log, on_start=on_start)
+        return _test([(built, BUILT, cap, None, log)], tmp=Path(tmp), image=test_image or image, policy=policy,
+                     holdouts=holdouts, out=out, label=label, seed=seed, mutants=mutants, test_limit=test_limit,
+                     on_start=on_start)
+
+
+def _build(tmp: Path, *, key: str, image: str, policy: Path, source: Path | None, bundle: Path | None, branch: str,
+           build_cmd: str, built_dir: str, max_mb: int, build_limit: int, log: Path,
+           on_start: Callable[[str, str], None] | None, part: str | None = None) -> Path:
+    """Build one source in a sandbox of its own and bring its built folder out as one archive, which is returned.
+    The hidden tests are not there, so a hostile build has nothing to find. Every failure that is the work's own is
+    a BuildFailed, with one line of ours added to the log."""
+    cap = max_mb * 1024 * 1024
+    built = tmp / f"built-{key}.tar"
 
     def failed(why: str, said: bytes = b"") -> BuildFailed:
         """The build's own output, then one line of ours saying why it counts as failed."""
         with open(log, "ab") as written:
             written.write(said + f"\n{why}\n".encode())
-        return BuildFailed(why)
+        return BuildFailed(why, part)
 
     def whose(sb: str, why: str) -> Exception:
         """A step on the build's output failed. While the sandbox is Ready, only the build can have caused it."""
@@ -125,68 +152,70 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
             return failed(why)
         return SandboxError(f"{why}: sandbox {sb} is no longer Ready ({openshell.state_note(sb) or 'state unknown'})")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        built = Path(tmp) / "built.tar"
-        pulled = Path(tmp) / "results"
-        build_file = policy
-        if build_policy is not None:
-            # A file only while the sandbox is created; it goes with the temporary folder.
-            build_file = Path(tmp) / "build-policy.yaml"
-            build_file.write_text(build_policy)
-        # Stage 1: the hidden tests are not here, so a hostile build has nothing to find.
-        with openshell.sandbox("airlock-build", image=image, policy=build_file,
-                               on_name=(lambda name: on_start("build", name)) if on_start else None) as sb:
-            if bundle is not None:
-                transfer.push_file(sb, bundle, SOURCE_BUNDLE)
-                cloned = openshell.exec(sb, ["sh", "-c", CHECK_OUT, "sh", SOURCE_BUNDLE, branch], timeout=600)
-                if cloned.returncode != 0:
-                    # The work's own fault: a commit git cannot write out, even here.
-                    raise failed("the commit could not be checked out in the build sandbox", cloned.stdout + cloned.stderr)
-            else:
-                transfer.push_dir(sb, source, "/sandbox/src")
-            # The build's output goes to the log as it comes, through a cap: its head and its tail are kept.
-            try:
-                with open(log, "wb") as written:
-                    proc = openshell.exec_log(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], written,
-                                              keep=LOG_KEEP, timeout=build_limit)
-            except openshell.SandboxTimeout:
-                raise failed("the build command timed out") from None
-            if proc.returncode != 0:
-                raise BuildFailed(f"the build command ended with exit status {proc.returncode}")
-            if openshell.exec(sb, ["test", "-d", f"/sandbox/src/{built_dir}"]).returncode != 0:
-                raise BuildFailed(f"the build left no folder at {built_dir}")
-            # The cap is on the archive, in bytes, and holds inside the sandbox: nothing over it is taken out.
-            try:
-                packed = openshell.exec(sb, ["sh", "-c", PACK, "sh", f"/sandbox/src/{built_dir}", str(cap + 1)],
-                                        timeout=600)
-            except SandboxError:
-                raise whose(sb, "the build output could not be packed") from None
-            found = PACKED.fullmatch(packed.stdout.decode(errors="replace").strip())
-            if packed.returncode != 0 or found is None:
-                raise whose(sb, "the build output could not be packed")
-            folder, status, size = found.group(1), found.group(2), int(found.group(3))
-            if size > cap:
-                raise failed(f"the build output is larger than {max_mb} MB")
-            if status != "0":
-                raise failed("the build output could not be packed")
-            # A process the build left running may still change the file: the host takes no more than cap bytes.
-            try:
-                transfer.pull_capped(sb, f"{folder}/built.tar", built, limit=cap)
-            except openshell.OverLimit:
-                raise failed(f"the build output grew past {max_mb} MB while it was taken out") from None
-            except SandboxError:
-                raise whose(sb, "the build output could not be taken out of the build sandbox") from None
-        if built.stat().st_size > cap:
-            raise failed(f"the build output grew past {max_mb} MB while it was taken out")
-        if built.stat().st_size != size:
-            # Cut short on the way, or changed by a process the build left running: either way it is not what was packed.
-            raise failed("the build output changed while it was taken out")
-        # Stage 2: a fresh sandbox with the built folder and the hidden tests.
-        with openshell.sandbox("airlock-test", image=test_image or image, policy=policy,
-                               on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
-            # The archive is opened first, while there is nothing else in the sandbox for it to land on.
+    with openshell.sandbox("airlock-build", image=image, policy=policy,
+                           on_name=(lambda name: on_start("build", name)) if on_start else None) as sb:
+        if bundle is not None:
+            transfer.push_file(sb, bundle, SOURCE_BUNDLE)
+            cloned = openshell.exec(sb, ["sh", "-c", CHECK_OUT, "sh", SOURCE_BUNDLE, branch], timeout=600)
+            if cloned.returncode != 0:
+                # The work's own fault: a commit git cannot write out, even here.
+                raise failed("the commit could not be checked out in the build sandbox", cloned.stdout + cloned.stderr)
+        else:
+            transfer.push_dir(sb, source, "/sandbox/src")
+        # The build's output goes to the log as it comes, through a cap: its head and its tail are kept.
+        try:
+            with open(log, "wb") as written:
+                proc = openshell.exec_log(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], written,
+                                          keep=LOG_KEEP, timeout=build_limit)
+        except openshell.SandboxTimeout:
+            raise failed("the build command timed out") from None
+        if proc.returncode != 0:
+            raise BuildFailed(f"the build command ended with exit status {proc.returncode}", part)
+        if openshell.exec(sb, ["test", "-d", f"/sandbox/src/{built_dir}"]).returncode != 0:
+            raise BuildFailed(f"the build left no folder at {built_dir}", part)
+        # The cap is on the archive, in bytes, and holds inside the sandbox: nothing over it is taken out.
+        try:
+            packed = openshell.exec(sb, ["sh", "-c", PACK, "sh", f"/sandbox/src/{built_dir}", str(cap + 1)],
+                                    timeout=600)
+        except SandboxError:
+            raise whose(sb, "the build output could not be packed") from None
+        found = PACKED.fullmatch(packed.stdout.decode(errors="replace").strip())
+        if packed.returncode != 0 or found is None:
+            raise whose(sb, "the build output could not be packed")
+        folder, status, size = found.group(1), found.group(2), int(found.group(3))
+        if size > cap:
+            raise failed(f"the build output is larger than {max_mb} MB")
+        if status != "0":
+            raise failed("the build output could not be packed")
+        # A process the build left running may still change the file: the host takes no more than cap bytes.
+        try:
+            transfer.pull_capped(sb, f"{folder}/built.tar", built, limit=cap)
+        except openshell.OverLimit:
+            raise failed(f"the build output grew past {max_mb} MB while it was taken out") from None
+        except SandboxError:
+            raise whose(sb, "the build output could not be taken out of the build sandbox") from None
+    if built.stat().st_size > cap:
+        raise failed(f"the build output grew past {max_mb} MB while it was taken out")
+    if built.stat().st_size != size:
+        # Cut short on the way, or changed by a process the build left running: either way it is not what was packed.
+        raise failed("the build output changed while it was taken out")
+    return built
+
+
+def _test(archives: Sequence[tuple[Path, str, int, str | None, Path]], *, tmp: Path, image: str, policy: Path,
+          holdouts: Path, out: Path, label: str, seed: int, mutants: bool, test_limit: int,
+          on_start: Callable[[str, str], None] | None) -> int:
+    """Unpack each archive (its path, the folder it goes to, its size cap in bytes, the part it came from and that
+    part's build log) in one fresh sandbox, under the harness's seal, then bring in the hidden tests and run them.
+    Every archive is opened before the hidden tests arrive, so there is nothing of theirs for a member to land on."""
+    pulled = tmp / "results"
+    with openshell.sandbox("airlock-test", image=image, policy=policy,
+                           on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
+        for built, folder, cap, part, log in archives:
+            # The script removes the archive after a clean unpack, so the next one can take its place.
             transfer.push_file(sb, built, BUILT_IN)
-            unpacked = openshell.exec(sb, ["sh", "-c", UNPACK, "sh", BUILT_IN, str(cap), UNPACK_STATUS], timeout=600)
+            unpacked = openshell.exec(sb, ["sh", "-c", UNPACK, "sh", BUILT_IN, str(cap), UNPACK_STATUS, folder],
+                                      timeout=600)
             if unpacked.returncode != 0:
                 if unpacked.stdout.strip() in (b"s", b"x"):
                     # The harness's launcher, not the build: it could not seal tar, or could not start it. The same
@@ -196,25 +225,80 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
                     raise NoResults("the harness's launcher could not unpack the build output "
                                     f"({'it could not seal tar' if kind == 'seal_unavailable' else 'tar did not start'})",
                                     kind)
-                raise failed("the build output could not be unpacked in the test sandbox")
-            transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
-            openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
-            runs = [openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=test_limit)]
-            if mutants:
-                runs.append(openshell.exec(sb, ["sh", "-c", MUTANTS.format(seed=seed)], timeout=3600))
-            openshell.exec(sb, ["sh", "-c", COLLECT, "sh", RESULTS])
-            transfer.pull_dir(sb, RESULTS, pulled)
-        try:
-            _keep_results(pulled, out, mutants)
-        except SandboxError as exc:
-            # The harness's own words are the only clue to why it wrote nothing. They are kept for the operator
-            # beside the build log, through a cap, and never go to a worker: the harness ran beside the hidden tests.
-            words = b"".join(run.stderr for run in runs)[-HARNESS_LOG_KEEP:]
-            (out / "harness.log").write_bytes(words)
-            said = [line for line in words.decode(errors="replace").splitlines() if line.strip()]
-            raise NoResults(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc),
-                            _fault_kind(words)) from None
+                why = "the build output could not be unpacked in the test sandbox"
+                with open(log, "ab") as written:
+                    written.write(f"\n{why}\n".encode())
+                raise BuildFailed(why, part)
+        transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
+        openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
+        runs = [openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=test_limit)]
+        if mutants:
+            runs.append(openshell.exec(sb, ["sh", "-c", MUTANTS.format(seed=seed)], timeout=3600))
+        openshell.exec(sb, ["sh", "-c", COLLECT, "sh", RESULTS])
+        transfer.pull_dir(sb, RESULTS, pulled)
+    try:
+        _keep_results(pulled, out, mutants)
+    except SandboxError as exc:
+        # The harness's own words are the only clue to why it wrote nothing. They are kept for the operator
+        # beside the build log, through a cap, and never go to a worker: the harness ran beside the hidden tests.
+        words = b"".join(run.stderr for run in runs)[-HARNESS_LOG_KEEP:]
+        (out / "harness.log").write_bytes(words)
+        said = [line for line in words.decode(errors="replace").splitlines() if line.strip()]
+        raise NoResults(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc),
+                        _fault_kind(words)) from None
     return max(run.returncode for run in runs)
+
+
+PART_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+
+
+@dataclass(frozen=True)
+class Part:
+    """One source of a joint validation: where its commit is, how it is built, and the sandbox it is built in."""
+    name: str                    # also its folder under /sandbox/built
+    bundle: Path
+    build_cmd: str
+    built_dir: str
+    image: str = paths.IMAGE
+    policy: str | None = None    # the build sandbox's policy text; none: the validator's
+    max_mb: int = 200
+    build_limit: int = 1800
+
+
+def validate_joint(*, parts: Sequence[Part], holdouts: Path, out: Path, test_image: str = paths.IMAGE,
+                   label: str = "unlabelled", seed: int = 0, on_start: Callable[[str, str], None] | None = None,
+                   test_limit: int = 3600) -> int:
+    """Build each part in a sandbox of its own, then test them all in one. Returns the harness's exit status.
+
+    Each built folder is unpacked at /sandbox/built/<part name>, under a seal that lets it write there and nowhere
+    else, so one part cannot write over another. The hidden tests' entry points name a part's folder first. A part
+    that does not build is a BuildFailed naming it; no test sandbox is then made."""
+    names = [part.name for part in parts]
+    if not parts or len(set(names)) != len(names) or not all(PART_NAME.fullmatch(name) for name in names):
+        raise ValueError("a joint validation needs parts with distinct names of lower-case letters, digits, - and _")
+    for part in parts:
+        rel = PurePosixPath(part.built_dir)
+        if not part.built_dir or rel.is_absolute() or ".." in rel.parts:
+            raise ValueError(f"built_dir must be a relative path inside the source: {part.built_dir!r}")
+    validator = paths.POLICIES / "validator.yaml"
+    out.mkdir(parents=True, exist_ok=True)
+    for name in (*RESULT_FILES, "harness.log", *(f"build-{each}.log" for each in names)):
+        (out / name).unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        archives: list[tuple[Path, str, int, str | None, Path]] = []
+        for part in parts:
+            policy = validator
+            if part.policy is not None:
+                policy = Path(tmp) / f"policy-{part.name}.yaml"
+                policy.write_text(part.policy)
+            log = out / f"build-{part.name}.log"
+            built = _build(Path(tmp), key=part.name, image=part.image, policy=policy, source=None,
+                           bundle=part.bundle, branch=BUILD_BRANCH, build_cmd=part.build_cmd,
+                           built_dir=part.built_dir, max_mb=part.max_mb, build_limit=part.build_limit,
+                           log=log, on_start=on_start, part=part.name)
+            archives.append((built, f"{BUILT}/{part.name}", part.max_mb * 1024 * 1024, part.name, log))
+        return _test(archives, tmp=Path(tmp), image=test_image, policy=validator, holdouts=holdouts, out=out,
+                     label=label, seed=seed, mutants=False, test_limit=test_limit, on_start=on_start)
 
 
 def _keep_results(pulled: Path, out: Path, mutants: bool) -> None:

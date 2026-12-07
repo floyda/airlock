@@ -103,6 +103,9 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
 
         for name, lane in config.lanes.items():
             found += lane_images.resolve(f"lane {name}", lane.images, read_from(lane.repo))[1]
+        for name, lane in config.joint.items():
+            for key, each in lane.inputs.items():
+                found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo))[1]
     if stale:
         found.append(stale)
     return found
@@ -157,4 +160,6 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
             found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "
                          "never the hidden tests or the credential) into search queries; set web_search: false to stop it")
+    for name, lane in config.joint.items():
+        found.append(f"lane {name}: a joint lane; it builds {', '.join(lane.inputs)} from their base branches and has no worker")
     return found

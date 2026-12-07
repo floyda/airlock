@@ -106,6 +106,15 @@ class Budgets(_Strict):
         return self.hard_usd if self.hard_usd is not None else self.ticket_usd * 1.5
 
 
+def _checked_hosts(value: tuple[str, ...]) -> tuple[str, ...]:
+    for host in value:
+        if not HOST.fullmatch(host):
+            raise ValueError(f"{host!r} is not a host name: lower case, dots, no scheme, port, path or wildcard")
+    if len(set(value)) != len(value):
+        raise ValueError("a host is named more than once")
+    return value
+
+
 class Lane(_Strict):
     repo: Repo
     commit: Commit
@@ -130,21 +139,53 @@ class Lane(_Strict):
     @field_validator("packages")
     @classmethod
     def _hosts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        for host in value:
-            if not HOST.fullmatch(host):
-                raise ValueError(f"{host!r} is not a host name: lower case, dots, no scheme, port, path or wildcard")
-        if len(set(value)) != len(value):
-            raise ValueError("a host is named more than once")
-        return value
+        return _checked_hosts(value)
 
     budgets: Budgets
     graph: str
 
 
+INPUT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")   # an input's name is also its folder in the test sandbox
+
+
+class Input(_Strict):
+    """One repository a joint lane builds, from its base branch."""
+    repo: Repo
+    build: Build
+    images: Images | None = None
+    packages: tuple[str, ...] = ()
+
+    @field_validator("packages")
+    @classmethod
+    def _hosts(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _checked_hosts(value)
+
+
+class Joint(_Strict):
+    """A lane with no worker and no tickets: it builds each input and runs one set of hidden tests on them all."""
+    inputs: dict[str, Input] = Field(min_length=1)
+    run_on: str | None = None          # the input whose run image the test sandbox starts from; none: the airlock base
+    holdouts: Path
+    test_minutes: int = Field(default=30, ge=1)
+
+    @model_validator(mode="after")
+    def _fits(self) -> Joint:
+        if not all(INPUT_NAME.fullmatch(name) for name in self.inputs):
+            raise ValueError("an input's name is lower-case letters, digits, - and _, at most 32 characters")
+        if len({each.repo.forge for each in self.inputs.values()}) > 1:
+            raise ValueError("every input must be on the same kind of forge")
+        if self.run_on is not None:
+            if self.run_on not in self.inputs:
+                raise ValueError(f"run_on names {self.run_on}, which is not an input")
+            if self.inputs[self.run_on].images is None:
+                raise ValueError(f"run_on names {self.run_on}, which has no images")
+        return self
+
+
 class _File(_Strict):
     version: Literal[1]
     lanes: dict[str, Lane]
-    graphs: dict[str, list]
+    graphs: dict[str, list] = {}
 
 
 @dataclass(frozen=True)
@@ -152,6 +193,7 @@ class Config:
     path: Path
     lanes: dict[str, Lane]
     graphs: dict[str, list]
+    joint: dict[str, Joint]
     raw: dict
 
     @property
@@ -160,8 +202,13 @@ class Config:
 
     def graph_hash(self, lane: str) -> str:
         """Identifies the lane's settings and the graph it runs, whatever the file's layout."""
-        said = {"lane": self.raw["lanes"][lane], "graph": self.raw["graphs"].get(self.lanes[lane].graph)}
+        said = {"lane": self.raw["lanes"][lane], "graph": (self.raw.get("graphs") or {}).get(self.lanes[lane].graph)}
         return "sha256:" + hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
+
+    def joint_hash(self, lane: str) -> str:
+        """Identifies a joint lane's settings, whatever the file's layout."""
+        return "sha256:" + hashlib.sha256(json.dumps({"joint": self.raw["lanes"][lane]}, sort_keys=True,
+                                                     default=str).encode()).hexdigest()
 
 
 def load(path: Path) -> Config:
@@ -170,10 +217,27 @@ def load(path: Path) -> Config:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise LaneError([f"{path}: {exc}"]) from None
+    # A lane with `inputs` is a joint lane. It is taken out before the rest is parsed, so that a ticket lane's
+    # faults are named exactly as they always were.
+    listed = raw.get("lanes") if isinstance(raw, dict) else None
+    joint_raw = {name: each for name, each in listed.items()
+                 if isinstance(each, dict) and "inputs" in each} if isinstance(listed, dict) else {}
+    plain = {**raw, "lanes": {name: each for name, each in listed.items() if name not in joint_raw}} if joint_raw else raw
+    faults: list[str] = []
+    parsed = None
     try:
-        parsed = _File.model_validate(raw)
+        parsed = _File.model_validate(plain)
     except ValidationError as exc:
-        raise LaneError([f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]) from None
+        faults += [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
+    joined: dict[str, Joint] = {}
+    for name, each in joint_raw.items():
+        try:
+            joined[name] = Joint.model_validate(each)
+        except ValidationError as exc:
+            faults += [".".join(["lanes", str(name), *map(str, e["loc"])]) + f": {e['msg'].removeprefix('Value error, ')}"
+                       for e in exc.errors()]
+    if faults or parsed is None:
+        raise LaneError(faults) from None
     base = path.resolve().parent
 
     unknown: list[str] = []
@@ -195,9 +259,18 @@ def load(path: Path) -> Config:
         if lane.repo.forge == "local":
             changes["repo"] = lane.repo.model_copy(update={"name": str(beside(Path(lane.repo.name), f"lanes.{name}.repo.name"))})
         found[name] = lane.model_copy(update=changes)
+    joint: dict[str, Joint] = {}
+    for name, lane in joined.items():
+        inputs = {}
+        for key, each in lane.inputs.items():
+            repo = each.repo
+            if repo.forge == "local":
+                repo = repo.model_copy(update={"name": str(beside(Path(repo.name), f"lanes.{name}.inputs.{key}.repo.name"))})
+            inputs[key] = each.model_copy(update={"repo": repo})
+        joint[name] = lane.model_copy(update={"inputs": inputs, "holdouts": beside(lane.holdouts, f"lanes.{name}.holdouts")})
     if unknown:
         raise LaneError(unknown)
-    return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, raw=raw)
+    return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw)
 
 
 def problems(config: Config) -> list[str]:
@@ -212,4 +285,7 @@ def problems(config: Config) -> list[str]:
             found.append(f"lane {name}: tickets is not a folder: {lane.tickets}")
         if lane.credential is not None and not lane.credential.file.is_file():
             found.append(f"lane {name}: credential file not found: {lane.credential.file}")
+    for name, lane in config.joint.items():
+        if not (lane.holdouts / "airlock.yaml").is_file():
+            found.append(f"lane {name}: holdouts has no airlock.yaml at {lane.holdouts}")
     return found
