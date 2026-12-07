@@ -136,3 +136,55 @@ def test_a_ticket_budget_that_is_not_a_finite_number_is_refused(project, bad):
     (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", f"ticket_usd: {bad}"))
     with pytest.raises(lanes.LaneError):
         lanes.load(project / "lanes.yaml")
+
+
+def with_line(project, line: str):
+    (project / "lanes.yaml").write_text(LANES.replace("    graph:      default\n", f"    {line}\n    graph:      default\n", 1))
+    return lanes.load(project / "lanes.yaml").lanes["toy"]
+
+
+def test_a_lane_without_images_packages_or_lock_has_none(project):
+    lane = lanes.load(project / "lanes.yaml").lanes["toy"]
+    assert lane.images is None and lane.packages == () and lane.lock is None
+
+
+def test_a_lane_names_its_two_image_definitions_its_package_hosts_and_its_lock_file(project):
+    lane = with_line(project, "images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n"
+                              "    packages:   [packages.example, files.packages.example]\n"
+                              "    lock:       deps.lock")
+    assert (lane.images.dev, lane.images.run) == ("images/dev.Dockerfile", "images/run.Dockerfile")
+    assert lane.packages == ("packages.example", "files.packages.example") and lane.lock == "deps.lock"
+
+
+@pytest.mark.parametrize("line, says", [
+    ("images:     {dev: images/dev.Dockerfile}", "lanes.toy.images.run"),
+    ("images:     {dev: ../dev.Dockerfile, run: run.Dockerfile}", "lanes.toy.images.dev"),
+    ("images:     {dev: /etc/dev.Dockerfile, run: run.Dockerfile}", "lanes.toy.images.dev"),
+    ("lock:       ../deps.lock", "lanes.toy.lock"),
+    ("packages:   [\"https://packages.example\"]", "lanes.toy.packages"),
+    ("packages:   [\"packages.example:443\"]", "lanes.toy.packages"),
+    ("packages:   [\"packages.example/simple\"]", "lanes.toy.packages"),
+    ("packages:   [\"*.example\"]", "lanes.toy.packages"),
+    ("packages:   [\"packages example\"]", "lanes.toy.packages"),
+    ("packages:   [\"localhost\"]", "lanes.toy.packages"),
+    ("packages:   [\"10.0.0.1\"]", "lanes.toy.packages"),
+    ("packages:   [PACKAGES.example, packages.example]", "lanes.toy.packages"),
+    ("packages:   [\"0x7f.0x0.0x0.0x1\"]", "lanes.toy.packages"),
+    ("packages:   [\"0177.0.0.0x1\"]", "lanes.toy.packages"),
+    ("packages:   [\"a.example.\"]", "lanes.toy.packages"),
+    ("packages:   [\"a..example\"]", "lanes.toy.packages"),
+    ("packages:   [\"-a.example\"]", "lanes.toy.packages"),
+    ("packages:   [\"a.example\\n\"]", "lanes.toy.packages"),
+    ("packages:   [1.5]", "lanes.toy.packages"),
+    ("packages:   [packages.example, packages.example]", "lanes.toy.packages"),
+])
+def test_a_bad_image_path_lock_path_or_package_host_is_refused_naming_the_setting(project, line, says):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_line(project, line)
+    assert any(problem.startswith(says) for problem in caught.value.problems), caught.value.problems
+
+
+def test_a_host_named_twice_in_a_lane_is_refused_as_named_more_than_once(project):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_line(project, "packages:   [packages.example, packages.example]")
+    assert any("a host is named more than once" in problem for problem in caught.value.problems), caught.value.problems
