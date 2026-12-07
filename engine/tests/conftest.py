@@ -27,3 +27,19 @@ def project(tmp_path) -> Path:
     git(seed, "commit", "-q", "-m", "skeleton")
     subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(root / "origin.git")], check=True)
     return root
+
+
+@pytest.fixture(autouse=True)
+def owner_files_in_a_temporary_folder(request, monkeypatch, tmp_path_factory):
+    """Owner locks go to a temporary folder, except in tests that use real sandboxes: those must share the
+    machine's own folder, or their sweep would take another live run's sandboxes for strays."""
+    if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
+        monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture(autouse=True)
+def the_image_is_not_asked_about(request, monkeypatch):
+    """No test asks Docker about the sandbox image, except those that use real sandboxes."""
+    if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
+        from airlock_sandbox import image
+        monkeypatch.setattr(image, "stale", lambda: None)

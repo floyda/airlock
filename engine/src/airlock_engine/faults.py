@@ -7,10 +7,11 @@ from dataclasses import dataclass
 class Fault(Exception):
     """Raised by a stage that could not do its job because something outside the work failed."""
 
-    def __init__(self, kind: str, detail: str = "") -> None:
+    def __init__(self, kind: str, detail: str = "", *, ended_by: str | None = None) -> None:
         super().__init__(f"{kind}: {detail}" if detail else kind)
         self.kind = kind
         self.detail = detail
+        self.ended_by = ended_by   # for a worker stage: budget, health, time, heartbeat, denied or crash
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,11 @@ class Response:
     action: str      # retry the stage | fresh_worker: restart the iteration with a new worker | stop | fail
     limit: int = 0   # how many times, for retry and fresh_worker
 
+
+# A worker ended for want of a heartbeat (ended_by: heartbeat) is most often a laptop that slept, not a worker
+# gone wrong: it has fresh workers of its own, this many a ticket, and does not draw on the two below. After them
+# the run stops for a person, and can be resumed; it never fails the ticket.
+SLEEPS = 5
 
 RESPONSES: dict[str, Response] = {
     # The two share one count: at most two fresh-worker restarts in a run.
@@ -31,4 +37,8 @@ RESPONSES: dict[str, Response] = {
     "secret_in_repo": Response("stop"),              # the credential was found in a repo copied out of a worker
     "misconfigured": Response("stop"),               # the lane names something that is not there
     "budget_spent": Response("fail"),
+    "over_budget": Response("fail"),                 # the watchdog or the meter stopped a worker for spend
+    "meter_unreachable": Response("stop"),           # the meter is registered at the gateway but not answering
+    "daily_limit": Response("stop"),                 # the meter's daily limit is reached; resumable
+    "meter_fault": Response("stop"),                 # the meter could not count or book a call; it refuses the run until restarted
 }

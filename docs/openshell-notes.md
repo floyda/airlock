@@ -29,6 +29,8 @@ Under `images/policies/validator.yaml`:
 
 The policy has to name three paths beyond the obvious folders. Without `/dev/null` (read-write), git stops with "could not open '/dev/null' for reading and writing" and Python cannot open it. Without `/proc` (read-only), Python cannot read `/proc/self/status`. `/dev/urandom` is listed read-only for the same reason.
 
+Under `images/policies/worker.yaml` the read-only list names `/opt/python` and not `/opt`. In a worker sandbox `/opt/airlock` (the harness source and its virtualenv) can then be neither listed nor read, and `airlock-harness` does not run; `python3`, which lives under `/opt/python`, does. With `/opt` taken off the list altogether Python stops working.
+
 ## Exit statuses
 
 `openshell sandbox exec -n NAME --no-tty -- sh -c 'exit 7'` exits with status 7 on the host. The launcher relies on this.
@@ -41,14 +43,19 @@ The policy has to name three paths beyond the obvious folders. Without `/dev/nul
 
 ## Versions in the image
 
-| Tool | Version |
-|---|---|
-| Base | `nvcr.io/nvidia/base/ubuntu:24.04` |
-| Python | 3.14.7 (installed by uv 0.12.13) |
-| Node | 22.11.0 |
-| Claude Code | 2.1.314 |
-| git | 2.43.0 |
-| airlock-harness | 0.1.0 |
+| Tool | Version | Pinned by |
+|---|---|---|
+| Base | `nvcr.io/nvidia/base/ubuntu:24.04` | digest in the `FROM` line |
+| uv | 0.12.13 | digest in the `COPY --from` line |
+| Python | 3.14.7 | `uv python install 3.14.7` |
+| Node | 22.11.0 | the download URL, for the architecture being built (`arm64` or `x64`); the download is not checked against a checksum |
+| Claude Code | 2.1.314 | `npm install -g @anthropic-ai/claude-code@2.1.314`; its own npm dependencies are not pinned |
+| git | whatever apt serves (2.43.0 when checked) | not pinned: installed with `apt-get` |
+| airlock-harness | the checkout's | label `airlock.harness_hash` |
+
+To move the base or uv: `docker buildx imagetools inspect <image>:<tag> --format '{{json .Manifest.Digest}}'`, put the digest in the Dockerfile, rebuild, and run the sandbox tests. Packages installed with `apt-get` (git among them) are whatever the pinned base's package lists give on the day of the build; they are not pinned one by one. Two builds of the same checkout are therefore not guaranteed identical.
+
+The image carries the label `airlock.harness_hash`: a hash of the harness source it was built from. `airlock check` notes when it differs from the checkout's, and every run records the image's id and label in its `prepare` output. They are for telling which image a run used, not for rebuilding it exactly.
 
 ## Claude Code in a worker sandbox
 
@@ -83,7 +90,7 @@ What was checked:
 - The real token is not in the environment of any process in the sandbox (`images/tests/test_sandbox_escape.py`).
 - The provider brings the network rule for `api.anthropic.com:443`. A policy file that lists the same host is refused as a conflict, so `worker.yaml` has no network section.
 - Only Claude Code gets through: `curl` and `node` are refused the model API, and every other host is refused to everything.
-- The endpoint's enforcement is set to `enforce`. The other value, `audit`, is the default; the difference was not explored, since nothing is allowed beyond the one host.
+- The endpoint's enforcement is `enforce`, and it carries a list of allowed method and path pairs in place of `access: full`: `POST /v1/messages` and the handful of `/api/` and `/mcp-registry/` paths Claude Code 2.1.314 calls when it starts. The Files and Batches APIs are not on it. Claude Code is started with web fetch disallowed, always: it fetches from inside the sandbox, which can reach only this host. Web search is disallowed only on a lane with `web_search: false`; it runs at the provider, inside `POST /v1/messages`, and needs no path of its own. These flags stop an accident, a well-behaved Claude Code, and not a hostile worker that starts a Claude Code of its own; the provider's path list and, with the meter, its body check are what stand against that.
 - A longer real run works through the proxy: 21 turns, 157 seconds, writing and running tests in the toy repo.
 - On the host, the gateway keeps the token encrypted in `~/.local/state/openshell/gateway/openshell.db`, with the key in `credentials/key-encryption-key.bin` beside it. Both are mode 600. No plain, base64 or hex copy of the token was found there. This protects it about as well as the token file does: the same user can read both.
 
@@ -102,3 +109,7 @@ What happens to a command already running when the main process dies (checked on
 ## A second provider, for an API key
 
 `images/providers/airlock-model-key.json` holds a Console API key in the same way the first holds the subscription token. The key travels in the `x-api-key` header, so the profile's credential has `auth_style: header` and `header_name: x-api-key`; Claude Code reads the placeholder from `ANTHROPIC_API_KEY`. The profile passes `openshell profile lint`. A real run passed through it on 5 December 2026: the toy ticket on the `toy-key` lane, 6 turns, 6 of 6 criteria met, $0.07, a pull request opened. The report showed the cache written with a five-minute life; the same ticket on the subscription the same day wrote it with a one-hour life ($0.09).
+
+## A process left running by `sandbox exec`
+
+A process started in the background by one `sandbox exec` (`nohup sh -c … &`) goes on running after that exec returns, until the sandbox is deleted. The worker session relies on this for its supervisor (checked on 6 December 2026 by `images/tests/test_sandbox_session.py`). Deleting a sandbox ends a `sandbox exec` that is still running in it: the third sandbox test (`kill` under a running `sleep 300`) saw the command end and the sandbox gone within its 60-second bound, counted from five seconds before the kill.

@@ -132,3 +132,43 @@ def test_no_other_module_reads_the_prompts_or_builds_one():
             continue
         text = file.read_text()
         assert not re.search(r"prompts['\"/]|@TICKET@|@RESULT@", text), file.name
+
+
+def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_workers():
+    signals = {("collect", 1): "no_commit"}
+    refused = crossing.from_run(signals, {("collect", 1): {"refused": "workflows", "detail": "src/secret.py"}}, 1)
+    assert refused == crossing.Refused()
+    assert crossing.from_run(signals, {("collect", 1): {}}, 1) == NoCommit()
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", refused)
+    assert ".github/workflows/" in prompt and "secret" not in prompt and "No new commit" not in prompt
+
+
+def test_the_list_of_what_may_cross_to_a_worker_is_exactly_four_things():
+    # A fifth thing a worker may be told must change this test. The two fixed texts carry no fields at all.
+    import dataclasses
+    import typing
+    assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed", "Refused"]
+    assert dataclasses.fields(crossing.NoCommit) == () and dataclasses.fields(crossing.Refused) == ()
+    assert [field.name for field in dataclasses.fields(crossing.BuildFailed)] == ["log_tail"]
+    assert [field.name for field in dataclasses.fields(crossing.Verdicts)] == ["items"]
+
+
+def test_the_refusal_sentence_names_workflows_and_actions_and_nothing_else():
+    said = crossing._said(crossing.Refused())
+    assert ".github/workflows/" in said and ".github/actions/" in said and "{" not in said
+
+
+def test_the_logs_tail_keeps_newlines_and_tabs_and_drops_other_control_characters_and_bytes_that_are_not_text(tmp_path):
+    log = tmp_path / "build.log"
+    log.write_bytes(b"ok\tfine\r\n\x00dump\x00\x1b[31mred\x1b[0m\x07\x7f\xc2\x85\xff end\n")
+    assert crossing.tail(log) == "ok\tfine\ndump[31mred[0m end\n"
+
+
+def test_a_build_log_holding_nul_never_puts_one_on_the_workers_command_line(tmp_path):
+    """The reviewer's probe: the repair prompt built from such a log, and the command made of it."""
+    from airlock_engine import worker
+    log = tmp_path / "build.log"
+    log.write_bytes(b"test output: \x00\x00\x01binary\x00\n")
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", BuildFailed(crossing.tail(log)))
+    argv = worker.command(prompt)
+    assert not any("\0" in arg for arg in argv) and "binary" in prompt

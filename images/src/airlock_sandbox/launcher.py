@@ -3,23 +3,54 @@ from __future__ import annotations
 
 import shutil
 import json
-import subprocess
+import re
 import tempfile
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import guard, openshell, paths, session, transfer
+from . import guard, image, openshell, paths, session, transfer
 from .openshell import SandboxError
 
-HARNESS = ["airlock-harness", "run", "--holdouts", "/sandbox/holdouts", "--build", "/sandbox/built",
+# --seal: the harness refuses to run a program it cannot seal, rather than run it beside the hidden tests.
+HARNESS = ["airlock-harness", "run", "--seal", "--holdouts", "/sandbox/holdouts", "--build", "/sandbox/built",
            "--out", "/sandbox/out/scorecard.json"]
-MUTANTS = "airlock-harness mutants --holdouts /sandbox/holdouts --good /sandbox/built --seed {seed} > /sandbox/out/mutants.json"
+MUTANTS = ("airlock-harness mutants --seal --holdouts /sandbox/holdouts --good /sandbox/built --seed {seed} "
+           "> /sandbox/out/mutants.json")
 RESULT_FILES = ("scorecard.json", "mutants.json")
 # Copy only the result files into a fresh folder, so that nothing else the test stage left behind is pulled out.
 RESULTS = "/sandbox/results"
 COLLECT = ('rm -rf "$1" && mkdir -p "$1" && for f in scorecard.json mutants.json; do '
            'if [ -f "/sandbox/out/$f" ]; then cp "/sandbox/out/$f" "$1/$f"; fi; done')
+BUILD_BRANCH = "airlock-build"                       # the branch a commit's bundle names
+SOURCE_BUNDLE = "/tmp/airlock-src.bundle"
+BUILT_IN = "/tmp/airlock-built.tar"
+# $1 the bundle, $2 its branch. The build sees the commit's files and no git data, as it always has.
+CHECK_OUT = 'git clone -q -b "$2" "$1" /sandbox/src && rm -rf /sandbox/src/.git "$1"'
+# $1 the built folder, $2 the most bytes to write. The archive goes into a folder made now, whose name the build
+# could not know, and is written through head -c, so it is never more than $2 bytes however large or sparse the
+# output. Prints the folder, tar's exit status and the archive's size in bytes.
+PACK = ('d=$(mktemp -d /sandbox/.airlock-out-XXXXXXXX) && { tar -cf - -C "$1" . ; echo "$?" > "$d/status"; } '
+        '| head -c "$2" > "$d/built.tar" && echo "$d $(cat "$d/status") $(stat -c %s "$d/built.tar")"')
+PACKED = re.compile(r"(/sandbox/\.airlock-out-[A-Za-z0-9]{8}) ([0-9]+) ([0-9]+)")
+HARNESS_PYTHON = "/opt/airlock/venv/bin/python"
+# $1 the archive, $2 the most bytes one file may grow to, $3 a file for the sealed launcher's own status. The
+# archive is the build's bytes, or a leftover process's: tar runs under the harness's own seal, which lets it read
+# the archive and the system folders and write under /sandbox/built and nowhere else, so the kernel refuses a
+# member that would land outside, through a link or as a hard link to a file outside. GNU tar's own defaults
+# (leading / stripped, .. refused, links made last) and the options here are a second line. Prints the launcher's
+# status, which is empty unless it failed: "s" it could not seal, "x" it could not start tar. Exits with tar's
+# status, or 127 from the launcher.
+UNPACK = ('mkdir -p /sandbox/built || exit 1; ' + HARNESS_PYTHON + ' -I -m airlock_harness.sealed --seal --read "$1" '
+          '--write /sandbox/built --fsize "$2" --status-fd 3 -- /usr/bin/tar -xf "$1" -C /sandbox/built '
+          '--no-same-owner --no-same-permissions 3>"$3"; s=$?; cat "$3" 2>/dev/null; '
+          '[ "$s" = 0 ] && rm -f "$1"; exit "$s"')
+UNPACK_STATUS = "/tmp/airlock-unpack-status"
+BEAT_EVERY_S = 30   # the supervisor in a worker sandbox ends a command after 120 s without a beat
+LOG_KEEP = 4 << 20  # the most of the build's output build.log holds: its first and its last 2 MB, around a [cut] line
+HARNESS_LOG_KEEP = 1 << 20   # the most of the harness's standard error harness.log holds: the end of it
 
 
 class BuildFailed(Exception):
@@ -28,7 +59,25 @@ class BuildFailed(Exception):
 
 class NoResults(SandboxError):
     """The test stage ended without a result file that can be read. Its message can quote the harness,
-    which ran beside the hidden tests, so it is for the operator only."""
+    which ran beside the hidden tests, so it is for the operator only. kind says which fault it was:
+    "seal_unavailable" (the harness would not run the program unsealed), "seal_unknown" (the image's harness
+    is older than --seal) or "no_results" (anything else)."""
+
+    def __init__(self, message: str, kind: str = "no_results") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+def _fault_kind(said: bytes) -> str:
+    """Which fault the harness's standard error shows. Only fixed forms are matched: the harness's own line for a
+    seal it could not make, and argparse's for an option it does not know."""
+    lines = said.decode(errors="replace").splitlines()
+    if any(line.startswith("airlock-harness: seal_unavailable:") for line in lines):
+        return "seal_unavailable"
+    if any(line.startswith("airlock-harness") and "unrecognized arguments:" in line and "--seal" in line.split()
+           for line in lines):
+        return "seal_unknown"
+    return "no_results"
 
 
 @dataclass(frozen=True)
@@ -38,44 +87,107 @@ class WorkerResult:
     withheld: str | None = None  # why the repo was not delivered, if it was not
 
 
-def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path,
-             image: str = paths.IMAGE, label: str = "unlabelled", seed: int = 0, mutants: bool = False,
-             on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600) -> int:
+def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, source: Path | None = None,
+             bundle: Path | None = None, branch: str = BUILD_BRANCH, image: str = paths.IMAGE,
+             label: str = "unlabelled", seed: int = 0, mutants: bool = False,
+             on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600, max_mb: int = 200) -> int:
     """Build in one sandbox, test in another. Returns the harness's exit status.
 
-    on_start(role, name) is called as each sandbox starts; role is "build" or "test".
+    The source is a folder on the host, uploaded as it is, or a git bundle, cloned inside the build sandbox.
+    The built folder goes from the build sandbox to the test sandbox as one archive that is never opened on
+    the host. on_start(role, name) is called before each sandbox is created; role is "build" or "test".
     """
     rel = PurePosixPath(built_dir)
     if not built_dir or rel.is_absolute() or ".." in rel.parts:
         raise ValueError(f"built_dir must be a relative path inside the source: {built_dir!r}")
+    if (source is None) == (bundle is None):
+        raise ValueError("give a source folder or a bundle, and not both")
     policy = paths.POLICIES / "validator.yaml"
     out.mkdir(parents=True, exist_ok=True)
-    for name in (*RESULT_FILES, "build.log"):
+    for name in (*RESULT_FILES, "build.log", "harness.log"):
         (out / name).unlink(missing_ok=True)
+    log = out / "build.log"
+    cap = max_mb * 1024 * 1024
+
+    def failed(why: str, said: bytes = b"") -> BuildFailed:
+        """The build's own output, then one line of ours saying why it counts as failed."""
+        with open(log, "ab") as written:
+            written.write(said + f"\n{why}\n".encode())
+        return BuildFailed(why)
+
+    def whose(sb: str, why: str) -> Exception:
+        """A step on the build's output failed. While the sandbox is Ready, only the build can have caused it."""
+        if openshell.ready(sb):
+            return failed(why)
+        return SandboxError(f"{why}: sandbox {sb} is no longer Ready ({openshell.state_note(sb) or 'state unknown'})")
+
     with tempfile.TemporaryDirectory() as tmp:
-        built = Path(tmp) / "built"
+        built = Path(tmp) / "built.tar"
         pulled = Path(tmp) / "results"
         # Stage 1: the hidden tests are not here, so a hostile build has nothing to find.
-        with openshell.sandbox("airlock-build", image=image, policy=policy) as sb:
-            if on_start is not None:
-                on_start("build", sb)
-            transfer.push_dir(sb, source, "/sandbox/src")
+        with openshell.sandbox("airlock-build", image=image, policy=policy,
+                               on_name=(lambda name: on_start("build", name)) if on_start else None) as sb:
+            if bundle is not None:
+                transfer.push_file(sb, bundle, SOURCE_BUNDLE)
+                cloned = openshell.exec(sb, ["sh", "-c", CHECK_OUT, "sh", SOURCE_BUNDLE, branch], timeout=600)
+                if cloned.returncode != 0:
+                    # The work's own fault: a commit git cannot write out, even here.
+                    raise failed("the commit could not be checked out in the build sandbox", cloned.stdout + cloned.stderr)
+            else:
+                transfer.push_dir(sb, source, "/sandbox/src")
+            # The build's output goes to the log as it comes, through a cap: its head and its tail are kept.
             try:
-                proc = openshell.exec(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], timeout=1800)
-            except openshell.SandboxTimeout as exc:
-                (out / "build.log").write_bytes(exc.stdout + exc.stderr + b"\nthe build command timed out\n")
-                raise BuildFailed("the build command timed out") from None
-            (out / "build.log").write_bytes(proc.stdout + proc.stderr)
+                with open(log, "wb") as written:
+                    proc = openshell.exec_log(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], written,
+                                              keep=LOG_KEEP, timeout=1800)
+            except openshell.SandboxTimeout:
+                raise failed("the build command timed out") from None
             if proc.returncode != 0:
                 raise BuildFailed(f"the build command ended with exit status {proc.returncode}")
             if openshell.exec(sb, ["test", "-d", f"/sandbox/src/{built_dir}"]).returncode != 0:
                 raise BuildFailed(f"the build left no folder at {built_dir}")
-            transfer.pull_dir(sb, f"/sandbox/src/{built_dir}", built)
+            # The cap is on the archive, in bytes, and holds inside the sandbox: nothing over it is taken out.
+            try:
+                packed = openshell.exec(sb, ["sh", "-c", PACK, "sh", f"/sandbox/src/{built_dir}", str(cap + 1)],
+                                        timeout=600)
+            except SandboxError:
+                raise whose(sb, "the build output could not be packed") from None
+            found = PACKED.fullmatch(packed.stdout.decode(errors="replace").strip())
+            if packed.returncode != 0 or found is None:
+                raise whose(sb, "the build output could not be packed")
+            folder, status, size = found.group(1), found.group(2), int(found.group(3))
+            if size > cap:
+                raise failed(f"the build output is larger than {max_mb} MB")
+            if status != "0":
+                raise failed("the build output could not be packed")
+            # A process the build left running may still change the file: the host takes no more than cap bytes.
+            try:
+                transfer.pull_capped(sb, f"{folder}/built.tar", built, limit=cap)
+            except openshell.OverLimit:
+                raise failed(f"the build output grew past {max_mb} MB while it was taken out") from None
+            except SandboxError:
+                raise whose(sb, "the build output could not be taken out of the build sandbox") from None
+        if built.stat().st_size > cap:
+            raise failed(f"the build output grew past {max_mb} MB while it was taken out")
+        if built.stat().st_size != size:
+            # Cut short on the way, or changed by a process the build left running: either way it is not what was packed.
+            raise failed("the build output changed while it was taken out")
         # Stage 2: a fresh sandbox with the built folder and the hidden tests.
-        with openshell.sandbox("airlock-test", image=image, policy=policy) as sb:
-            if on_start is not None:
-                on_start("test", sb)
-            transfer.push_dir(sb, built, "/sandbox/built")
+        with openshell.sandbox("airlock-test", image=image, policy=policy,
+                               on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
+            # The archive is opened first, while there is nothing else in the sandbox for it to land on.
+            transfer.push_file(sb, built, BUILT_IN)
+            unpacked = openshell.exec(sb, ["sh", "-c", UNPACK, "sh", BUILT_IN, str(cap), UNPACK_STATUS], timeout=600)
+            if unpacked.returncode != 0:
+                if unpacked.stdout.strip() in (b"s", b"x"):
+                    # The harness's launcher, not the build: it could not seal tar, or could not start it. The same
+                    # fault the test stage reports, kept for the operator the same way.
+                    (out / "harness.log").write_bytes(unpacked.stderr[-HARNESS_LOG_KEEP:])
+                    kind = "seal_unavailable" if unpacked.stdout.strip() == b"s" else "no_results"
+                    raise NoResults("the harness's launcher could not unpack the build output "
+                                    f"({'it could not seal tar' if kind == 'seal_unavailable' else 'tar did not start'})",
+                                    kind)
+                raise failed("the build output could not be unpacked in the test sandbox")
             transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
             openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
             runs = [openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=test_limit)]
@@ -86,9 +198,13 @@ def validate(*, source: Path, build_cmd: str, built_dir: str, holdouts: Path, ou
         try:
             _keep_results(pulled, out, mutants)
         except SandboxError as exc:
-            # The harness's own last words are the only clue to why it wrote nothing.
-            said = [line for run in runs for line in run.stderr.decode(errors="replace").splitlines() if line.strip()]
-            raise NoResults(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc)) from None
+            # The harness's own words are the only clue to why it wrote nothing. They are kept for the operator
+            # beside the build log, through a cap, and never go to a worker: the harness ran beside the hidden tests.
+            words = b"".join(run.stderr for run in runs)[-HARNESS_LOG_KEEP:]
+            (out / "harness.log").write_bytes(words)
+            said = [line for line in words.decode(errors="replace").splitlines() if line.strip()]
+            raise NoResults(f"{exc}; the harness said: {said[-1].strip()[:300]}" if said else str(exc),
+                            _fault_kind(words)) from None
     return max(run.returncode for run in runs)
 
 
@@ -127,6 +243,28 @@ def _keep_output(out: Path, ran: session.Ran) -> None:
     (out / "stderr.txt").write_bytes(ran.stderr)
 
 
+@contextmanager
+def _beating(sb: session.WorkerSession) -> Iterator[None]:
+    """Beat once now and then every BEAT_EVERY_S until the block ends, so the supervisor leaves the command alone."""
+    sb.beat()
+    done = threading.Event()
+
+    def keep_beating() -> None:
+        while not done.wait(BEAT_EVERY_S):
+            try:
+                sb.beat()
+            except SandboxError:
+                pass   # the command finds out for itself that the sandbox is gone
+
+    beater = threading.Thread(target=keep_beating, daemon=True)
+    beater.start()
+    try:
+        yield
+    finally:
+        done.set()
+        beater.join(30)
+
+
 def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str = paths.IMAGE,
            token_file: Path | None = paths.TOKEN_FILE, timeout: int = 3600) -> WorkerResult:
     """Run a command in a worker sandbox holding one repo and its spec.
@@ -145,7 +283,8 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
     ran: session.Ran | None = None
     try:
         with session.open_worker(repo=repo, spec=spec, credential=credential, image=image) as sb:
-            ran = sb.run(command, timeout=timeout)
+            with _beating(sb):
+                ran = sb.run(command, timeout=timeout)
             if ran.timed_out:
                 raise openshell.SandboxTimeout(f"the command timed out after {timeout}s")
             withheld = sb.pull_repo(out / "repo")
@@ -166,5 +305,4 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
 
 def build_image() -> str:
     """Build the local Docker image OpenShell starts sandboxes from."""
-    subprocess.run(["docker", "build", "-f", str(paths.HERE / "Dockerfile"), "-t", paths.IMAGE, str(paths.HERE.parent)], check=True)
-    return paths.IMAGE
+    return image.build()

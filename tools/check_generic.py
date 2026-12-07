@@ -10,7 +10,9 @@ import sys
 from pathlib import Path
 
 BANNED = re.compile(r"licen[cs]e|issuer|verifier|entitlement", re.I)
-SKIP = {"tools/check_generic.py", "tools/test_check_generic.py", "uv.lock"}
+# The two vendored protocol files carry their owner's SPDX line, which must stay as it is.
+SKIP = {"tools/check_generic.py", "tools/test_check_generic.py", "uv.lock",
+        "engine/proto/supervisor_middleware.proto", "engine/proto/extension.proto"}
 
 
 def find(root: Path) -> list[str]:

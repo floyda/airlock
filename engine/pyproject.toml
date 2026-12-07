@@ -3,7 +3,7 @@ name = "airlock-engine"
 version = "0.1.0"
 description = "Drives a ticket through a worker, validation and repair to a pull request"
 requires-python = ">=3.14"
-dependencies = ["pydantic>=2.12", "pyyaml>=6.0.2", "airlock-sandbox"]
+dependencies = ["pydantic>=2.12", "pyyaml>=6.0.2", "airlock-sandbox", "grpcio>=1.86", "protobuf>=7.36"]
 
 [project.scripts]
 airlock = "airlock_engine.cli:main"

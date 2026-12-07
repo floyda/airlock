@@ -1,9 +1,13 @@
 """Everything `airlock check` looks at. Nothing is started."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
-from . import graph, lanes, tickets
+from airlock_sandbox import image
+
+from . import forge, graph, lanes, prices, tickets
+from .meter import client as meter_client
 from .specs import SPECS, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
@@ -21,8 +25,10 @@ def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
     return found
 
 
-def problems(path: Path) -> list[str]:
-    """Every reason the lane file cannot be run. Empty when it can."""
+def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True) -> list[str]:
+    """Every reason the lane file cannot be run. Empty when it can. `meter` is the meter's client; None means
+    meter.client, asked only about a lane whose hard cap is at the gateway, and only when `ask_meter`: a run asks
+    the meter about its own lane alone, so that a lane beside it is never stopped by a meter it does not use."""
     try:
         config = lanes.load(path)
     except lanes.LaneError as exc:
@@ -37,6 +43,24 @@ def problems(path: Path) -> list[str]:
         found += [f"graph {name}{problem}" for problem in graph.check(parsed, SPECS, BUDGETS)]
         for node in stage_nodes(parsed):
             found += [f"graph {name}: stage {node.stage}: {problem}" for problem in setting_problems(node)]
+    for name, lane in config.lanes.items():
+        if ask_meter and lane.budgets.cap == "meter":
+            try:
+                (meter or meter_client).status()
+            except meter_client.MeterDown:
+                found.append(f"lane {name}: cap is meter and the meter is not answering; "
+                             "start it with `airlock meter serve`, or see docs/meter.md")
+        # A lane with no credential has no route to a model, so there is nothing to price.
+        if lane.credential is None or lane.graph not in config.graphs:
+            continue
+        try:
+            nodes = stage_nodes(graph.parse(config.graphs[lane.graph]))
+        except graph.GraphError:
+            continue   # reported above
+        for node in nodes:
+            model = node.settings.get("model")
+            if node.stage in SPECS and SPECS[node.stage].worker and isinstance(model, str) and prices.find(model) is None:
+                found.append(f"lane {name}: model {model} has no price; add it to airlock_engine/prices.json")
     for lane in config.lanes.values():
         if not lane.tickets.is_dir() or not (lane.holdouts / "airlock.yaml").is_file():
             continue
@@ -57,4 +81,57 @@ def problems(path: Path) -> list[str]:
             seen.setdefault(ticket.id, file.name)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
+    # An image missing, unlabelled or holding another harness would judge the work with a harness this checkout
+    # does not have, or fail every validation as faulty hidden tests: nothing starts until it is built again.
+    if why := image.stale():
+        found.append(why)
+    return found
+
+
+def _overshoot(config: lanes.Config, lane: lanes.Lane) -> str:
+    """How far past ticket_usd a ticket can go on the engine's own count, for the dearest model the lane's worker
+    stages name (docs/interfaces.md, "The watchdog", says how it is worked out)."""
+    try:
+        nodes = stage_nodes(graph.parse(config.graphs[lane.graph]))
+    except (KeyError, graph.GraphError):
+        nodes = []
+    models = [node.settings.get("model") for node in nodes if node.stage in SPECS and SPECS[node.stage].worker]
+    named = [model for model in models if isinstance(model, str)]
+    model = max(named, key=prices.overshoot) if named else None
+    said = (f"for {model}" + ("" if prices.find(model) else " (it has no price: the dearest row's)")
+            if model else "for the dearest model in the price table")
+    return (f"past ticket_usd a ticket can go over by the calls in flight when the watchdog trips, up to about "
+            f"${prices.overshoot(model):.2f} each {said}")
+
+
+def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) -> list[str]:
+    """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded."""
+    try:
+        config = lanes.load(path)
+    except lanes.LaneError:
+        return []
+    found: list[str] = []
+    for name, lane in config.lanes.items():
+        if lane.budgets.cap == "meter":
+            found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a ticket")
+        else:
+            found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
+                         f"and request bodies are not checked; {_overshoot(config, lane)}")
+        if lane.repo.forge == "github":
+            enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)
+            if enabled is not False:
+                # The branch is pushed at every collect, before the hidden tests have judged anything.
+                state = (f"Actions is on for {lane.repo.name};" if enabled else
+                         f"whether Actions is on for {lane.repo.name} could not be asked; if it is,")
+                found.append(f"lane {name}: {state} workflows already on the base branch run the worker's build and "
+                             "test scripts in its pull request, with whatever that repo gives pull requests; "
+                             "airlock does not stop that")
+                if lane.repo.allow_workflows:
+                    state = "Actions is on" if enabled else "whether Actions is on could not be asked"
+                    found.append(f"lane {name}: workflows are allowed and {state} for {lane.repo.name}; "
+                                 "a workflow a worker commits would run outside any sandbox")
+        if lane.credential is not None and lane.web_search:
+            # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
+            found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "
+                         "never the hidden tests or the credential) into search queries; set web_search: false to stop it")
     return found

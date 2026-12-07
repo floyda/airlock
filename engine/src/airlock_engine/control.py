@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import fcntl
+import os
+import secrets
 import time
+from datetime import datetime
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, forge, gitio, graph, lanes, tickets
+from . import checks, forge, gitio, graph, lanes, prices, tickets, worker
 from .context import Context, Services
 from .ledger import Event, Ledger
+from .meter import client as meter_client
 from .runner import Runner, _clean_up
 from .sandboxes import Real
 from .summary import summarise
@@ -75,7 +79,8 @@ def recorded(events: list[Event]) -> dict[tuple[str, int], tuple[str, dict]]:
     for event in events:
         body = event.body
         if event.kind == "stage_finished":
-            found[(body["stage"], body["iteration"])] = (body["signal"], body["output"])
+            if body["signal"] is not None:   # a stage cut short says what it spent; it is not done
+                found[(body["stage"], body["iteration"])] = (body["signal"], body["output"])
         elif event.kind == "iteration_restarted" or (event.kind == "fault" and body["response"] == "fresh_worker"):
             # The iteration was started again from its first stage: what its dead worker did is not done.
             for key in [key for key in found if key[1] == body["iteration"] and body["iteration"] > 0]:
@@ -126,9 +131,45 @@ def _ticket_file(lane: lanes.Lane, lane_name: str, wanted: str | None, ledger: L
 
 
 def _checked(config_path: Path) -> lanes.Config:
-    if problems := checks.problems(config_path):
+    # The meter is asked by _meter_ready, about the lane being run only.
+    if problems := checks.problems(config_path, ask_meter=False):
         raise CannotStart(problems)
     return lanes.load(config_path)
+
+
+def _meter_key(events: list[Event]) -> str | None:
+    """The random part of a run's key to the meter, as the run's first start on a metered lane recorded it."""
+    for event in events:
+        if event.kind == "run_started" and isinstance(event.body.get("meter_key"), str):
+            return event.body["meter_key"]
+    return None
+
+
+def _meter_ready(lane: lanes.Lane, services: Services | None, run: str | None = None) -> None:
+    """A lane whose hard cap is at the gateway starts nothing while the meter is down or its daily limit is reached,
+    and resumes nothing the meter has stopped. `run` is a resumed run's key to the meter, when it has one."""
+    if lane.budgets.cap != "meter":
+        return
+    meter = (services.meter if services is not None else None) or meter_client
+    try:
+        said = meter.status()
+    except meter_client.MeterDown:
+        raise CannotStart(["this lane's hard cap is at the gateway (cap: meter) and the meter is not answering; "
+                           "start it with `airlock meter serve`, or see docs/meter.md"]) from None
+    if said.get("config_error"):
+        raise CannotStart(["the meter cannot read its own config file, so it refuses every call; "
+                           "set the limit again with `airlock meter limit --daily N`"])
+    today, daily = said.get("today_usd") or 0.0, said.get("daily_usd")
+    if not isinstance(today, (int, float)) or not isinstance(daily, (int, float, type(None))):
+        raise CannotStart(["the meter answered with figures that are not numbers; see docs/meter.md"])
+    if daily is not None and today >= daily:
+        raise CannotStart([f"the meter's daily limit is reached: ${today:.2f} of ${daily:.2f} today; "
+                           "raise it with `airlock meter limit --daily N`, or resume tomorrow"])
+    runs = said.get("runs") if isinstance(said.get("runs"), dict) else {}
+    held = runs.get(run) if run is not None else None
+    if isinstance(held, dict) and held.get("stopped"):
+        code = held["stopped"] if isinstance(held["stopped"], str) else "stopped"
+        raise CannotStart([f"the meter has stopped run {run.split(':', 1)[-1]} ({code}); {meter_client.STOPPED}"])
 
 
 def _lane(config: lanes.Config, name: str) -> lanes.Lane:
@@ -144,24 +185,121 @@ def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledg
                    services=services or Services(sandboxes=Real(), forge=forge.for_repo(lane.repo.forge)))
 
 
+def _sweep(ctx: Context) -> None:
+    """Delete every airlock sandbox on this machine that no live process owns. Never raises; says what it did
+    only when there was something to say."""
+    try:
+        names = list(ctx.services.sandboxes.strays())
+    except Exception as exc:
+        ctx.event("swept", {"deleted": [], "list_failed": type(exc).__name__})   # the type only
+        return
+    deleted: list[str] = []
+    for name in names:
+        try:
+            ctx.services.sandboxes.delete(name)
+            deleted.append(name)
+        except Exception:
+            pass   # the next start tries again
+    if deleted:
+        ctx.event("swept", {"deleted": deleted})
+
+
+def _killed_stage(events: list[Event]) -> Event | None:
+    """The worker stage that was running when the engine died without its handlers (SIGKILL, a power cut): a
+    stage_started with a trajectory and no end of its own. A stage that ended by a fault before its worker
+    started has its fault and no end: it is not one."""
+    open_: Event | None = None
+    for event in events:
+        body = event.body
+        if event.kind == "stage_started":
+            open_ = event if body.get("trajectory") else None
+        elif open_ is not None and event.kind in ("stage_finished", "fault") and (
+                body.get("stage"), body.get("iteration")) == (open_.body["stage"], open_.body["iteration"]):
+            open_ = None
+    return open_
+
+
+def _replayed(trajectory: Path) -> tuple[float, int, str | None] | None:
+    """The stage's spend and searches, counted from its trajectory as the watchdog counted them while it ran, and
+    a note when the file could not be read (then nothing is counted). None when there is no trajectory: the stage
+    makes it just before its worker starts, so the worker never did."""
+    spend = prices.Spend()
+    try:
+        lines = open(trajectory, "rb")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return 0.0, 0, f"the trajectory could not be read ({type(exc).__name__}); nothing of it is counted"
+    reader = worker.Reader(Path(os.devnull), spend.call, spend.printed, spend.search_call)
+    try:
+        with lines:
+            for line in lines:
+                reader.feed(line)
+    except OSError as exc:
+        return 0.0, 0, f"the trajectory could not be read ({type(exc).__name__}); nothing of it is counted"
+    finally:
+        reader.close()
+    return spend.usd, spend.searches, None
+
+
+def _settle_killed(ctx: Context, events: list[Event]) -> float:
+    """Write the end the killed engine never wrote for its running worker stage, before anything else is decided,
+    and return its cost. On a metered lane it is the larger of the trajectory's count and what the meter holds for
+    the run beyond the ledger's sum, so the carry to the next worker stage does not count it again."""
+    started = _killed_stage(events)
+    if started is None:
+        return 0.0
+    replayed = _replayed(ctx.folder / started.body["trajectory"])
+    if replayed is None:
+        return 0.0   # the worker never started: nothing was spent, and nothing is recorded
+    usd, searches, note = replayed
+    if ctx.lane.budgets.cap == "meter" and ctx.meter_key is not None:
+        ledger_usd = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+        try:
+            usd = max(usd, (ctx.services.meter or meter_client).total(ctx.run_key) - ledger_usd)
+        except meter_client.MeterDown:
+            pass   # the trajectory's count stands; the first worker stage's carry asks again
+    try:
+        lasted = round((datetime.fromisoformat(events[-1].at) - datetime.fromisoformat(started.at)).total_seconds(), 1)
+    except (ValueError, TypeError):
+        lasted = 0.0
+    cost = round(usd, 6)
+    ctx.event("stage_finished", {"stage": started.body["stage"], "iteration": started.body["iteration"],
+                                 "signal": None, "output": {}, "duration_s": lasted, "cost_usd": cost,
+                                 "ended_by": "killed", "searches": searches, **({"note": note} if note else {})})
+    return cost
+
+
 def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: Ledger, services: Services | None,
         before: list[Event] | None) -> tuple[str, str]:
     """Run the graph from where the events say the run got to. The caller holds the run's lock."""
     lane = config.lanes[lane_name]
     ctx = _context(config, lane_name, run_id, file, ledger, services)
+    if lane.budgets.cap == "meter":
+        # Random, and kept with the run: run ids start again in a project made again, and the meter's books do not.
+        ctx.meter_key = _meter_key(before or []) or secrets.token_hex(8)
+    # A stage the engine was killed in has its spend recorded first: everything after counts it.
+    settled = _settle_killed(ctx, before) if before is not None else 0.0
     # Sandboxes the run left behind when it was interrupted, and what became of them.
     swept = {"swept": _clean_up(ctx)} if before is not None else {}
+    keyed = {"meter_key": ctx.meter_key} if ctx.meter_key is not None else {}
     ctx.event("run_started", {"ticket": tickets.load(file).id, "lane": lane_name,
                               "graph_hash": config.graph_hash(lane_name), "budgets": lane.budgets.model_dump(),
-                              "resumed": before is not None, **swept})
+                              "resumed": before is not None, **keyed, **swept})
+    # Then whatever any other run on this machine left and will never come back for.
+    _sweep(ctx)
     before = before or []
     done = recorded(before)
     _untaken(done)
     # Counted from the runner's own events, the way the runner counts them while it runs.
-    spent = sum(event.body.get("cost_usd") or 0.0 for event in before if event.kind == "stage_finished")
-    restarts = sum(1 for event in before if event.kind == "fault" and event.body["response"] == "fresh_worker")
+    spent = settled + sum(event.body.get("cost_usd") or 0.0 for event in before if event.kind == "stage_finished")
+    if lane.budgets.cap == "meter":
+        # What the meter booked for the run beyond the ledger's sum goes to the first worker stage from here.
+        ctx.meter_last = spent
+    restarts = [event.body.get("allowance") for event in before
+                if event.kind == "fault" and event.body["response"] == "fresh_worker"]
     runner = Runner(ctx, graph.parse(config.graphs[lane.graph]), recorded=done, spent=spent,
-                    fresh_restarts=restarts)
+                    fresh_restarts=restarts.count(None), sleeps=restarts.count("heartbeat"))
     return runner.run()
 
 
@@ -170,6 +308,7 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
     config = _checked(config_path)
     _lane(config, lane)
+    _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"
     ledger = Ledger(path) if path.is_file() else None
     try:
@@ -212,6 +351,8 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
                     ctx.event("run_closed", _clean_up(ctx))
                 raise CannotStart([f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
             config = _checked(config_path)
+            key = _meter_key(events)
+            _meter_ready(_lane(config, run.lane), services, f"{key}:{run_id}" if key is not None else None)
             file = _ticket_file(_lane(config, run.lane), run.lane, run.ticket, None)
             return _go(config, run.lane, run_id, file, ledger, services, events)
     finally:

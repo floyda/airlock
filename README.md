@@ -9,3 +9,5 @@ A local software factory. A worker agent builds one ticket in a sandbox; a seale
 - `docs/interfaces.md`: the file formats and command lines.
 
 Run the tests with `uv run pytest`. Tests that need OpenShell: `uv run pytest -m sandbox`. Tests that spend money or touch GitHub: `uv run pytest -m real`, only when you mean to.
+
+Build the sandbox image before the sandbox tests or a run, and again whenever the harness changes: `uv run airlock-sandbox build-image`. `uv run airlock check` notes when the image is older than the harness in the checkout. To use an image under another name, set `AIRLOCK_IMAGE`.

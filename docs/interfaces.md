@@ -65,7 +65,7 @@ steps:
 - At least one step must expect something (`exit`, `stdout`, `stderr`, `files` or `twin_calls`); a scenario, written or generated, that expects nothing is refused.
 - Every argument is a string: write `"10"`, not `10`.
 - Each scenario gets a fresh, empty working folder. The entry point runs with that folder as its current directory. Files persist between the steps of one scenario.
-- The entry point's environment is `PATH`, `HOME` (the working folder), `LANG=C.UTF-8`, plus the step's `env`.
+- The entry point's environment is `PATH`, `HOME` and `TMPDIR` (both the working folder), `LANG=C.UTF-8`, plus the step's `env`.
 - Placeholders, in `args` and `env` values: `{twin:NAME}` is the path of an executable that stands in for that twin; `{work}` is the working folder.
 - A match is exactly one of: `not_empty: true` (at least one byte, whatever it is; for "prints a message"), `exact` (the bytes of this text), `json` (equal as JSON; member order and whitespace ignored; `1` and `1.0` are equal, `1` and `true` are not), `file` (the bytes of a file in `fixtures/`, as it was when the folder was loaded: the harness reads every fixture once, before any scenario runs).
 - Output that holds `NaN`, `Infinity` or a key twice in one object is not JSON. A `json` expectation must hold only JSON values: quote dates (`"2026-12-04"`), and no sets, binary, `.nan`, `.inf` or keys that are not text.
@@ -75,9 +75,11 @@ steps:
 
 ## Twins
 
-A twin is an executable. The program under test is handed a stand-in that records each call and passes it on: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin.
+A twin is an executable. The program under test is handed a stand-in that passes each call to the harness, which records it and runs the twin: same arguments, same standard input, and the twin's output and exit status come back unchanged. `twin_env` adds environment variables for the twin. A twin runs unsealed, with the harness's rights, in a working folder of its own that the program cannot reach; a twin must never read or write a path inside the build's working folder, nor any path the program names.
 
-A twin that exits with status 70, cannot be started, or runs longer than 30 seconds has failed, and so has a twin still running when its step hits the time limit: the scenario's result is `error`, not `fail`, and the reason names the twin (`twin rates failed`, `twin rates did not finish`). A program that stops waiting for a twin, or kills it, and then finishes its step in time has made its own choice: that is not an error, and the call still appears in `twin_calls`.
+A twin must be called by the program or by a process it started that is still its descendant when it calls. The harness takes the caller from the socket and follows its parents up to the step's program; any other caller is refused: its connection is closed unanswered, it is not recorded, the twin does not run, and the stand-in exits 70 with one line on standard error (`twin call refused: …`). That refuses a process left running by an earlier step or scenario, and also one the program detached itself (a double fork, `nohup` or `setsid` in a subshell that exits, a daemon): a product that calls its twin from such a process will see its calls refused. Running the stand-in directly, through `sh -c`, or from a background child the program keeps is fine. A process id that passes to another process cannot carry a call: on Linux the caller is held by a pidfd taken from the socket, and the program, the harness's own child, is not reaped until the step is over, so its id stays its own. A call counts only while both are alive and the chain between them reads the same twice; once the program has ended, no call counts. On a Mac, where the harness's own tests run and nothing is sealed, the caller is checked by its process id only. A call made before the harness has the program's id waits for it; with no step running, every call is refused. Each refused connection is counted in the scenario's `refused_calls` and changes no result. If the harness cannot check callers at all (no pidfds, `/proc` hidden or unreadable, no thread to serve a call), the step is an `error` (`the harness could not check who called a twin`), never a pass.
+
+A twin that exits with status 70, is ended by a signal, cannot be started, or runs longer than 30 seconds has failed, and so has a twin still running when its step hits the time limit: the scenario's result is `error`, not `fail`, and the reason names the twin (`twin rates failed`, `twin rates did not finish`). A program that stops waiting for a twin, or kills its stand-in, and then finishes its step in time has made its own choice: that is not an error, and the call still appears in `twin_calls`.
 
 ## Generators
 
@@ -90,41 +92,47 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 ```json
 {
   "schema_version": 1,
-  "harness_version": "0.1.0",
+  "harness_version": "sha256:...",
   "project": "toy-converter",
   "holdouts_hash": "sha256:...",
   "build_label": "abc123",
   "seed": 0,
+  "sealed": true,
   "started_at": "2026-12-04T10:00:00+00:00",
   "duration_s": 1.2,
   "scenarios": [
     {"id": "convert-uses-live-rate", "criteria": ["AC-04"], "result": "pass",
-     "step": null, "reason": null, "duration_s": 0.05}
+     "step": null, "reason": null, "refused_calls": 0, "duration_s": 0.05}
   ],
   "criteria": {"AC-04": "met"}
 }
 ```
 
+- `harness_version` is a hash of the harness's own source: the names and contents of the package's `.py` files. An image carries the same figure as a label, so a scorecard says which harness judged it.
+- `sealed` says whether the program under test ran sealed. A run without `--seal` on a machine that cannot seal (a Mac) says `false`, so it is never mistaken for a sealed one.
 - A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
+- `refused_calls` counts the connections to the scenario's twins that the harness refused because they came from neither a step's program nor its descendants (see Twins). It is for the operator, and never changes a result.
 - A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
 
-## What the harness does not defend against
+## How the program under test is run
 
-The program under test runs as the same user as the harness. Until it runs as a different user (planned hardening), a hostile program can do the following:
+Wherever the kernel has Landlock at ABI version 6 or later, the version the seal was proven on (every airlock sandbox has it), the harness starts the program under test sealed. It can read and run the system folders and the built folder, read its twins' stand-ins, and write its own working folder. Everything else is refused by the kernel with "permission denied": the hidden tests, the expected outputs, the scorecard, the harness's own folder, `/tmp`. Whatever the program starts is sealed with it. `airlock-harness run --seal` (which the sandbox launcher always passes) exits 2 rather than run a program it cannot seal, with the line `airlock-harness: seal_unavailable: …` on standard error saying why (no Landlock, or an ABI older than 6); without the flag, on a kernel with no Landlock such as a Mac's, the program runs unsealed.
 
-- Find and rewrite the twin call logs and the stand-ins, so `twin_calls` can be made to pass.
-- Change twins or broken builds in the hidden-tests folder while scenarios run. Fixtures are safe: the harness reads them once, before any scenario runs. The hash taken after the run catches any change that is not put back.
-- Leave a process running after its step by starting it in a new session (`setsid`). The harness kills the step's process group, not such a process.
-- Leave a process running after a step that timed out, whenever the harness runs in a sandbox. A sandbox refuses a signal to a process group, so the harness kills only the program it started. Anything that program started lives until the sandbox is deleted.
+Twins are not sealed. The stand-in handed to the program is a client: the harness itself records the call and runs the twin, with its own environment and the scenario's `twin_env`. The program's environment does not reach a twin.
 
-`twin_calls` and the tamper check are reliable against honest mistakes in a build, not against a hostile build.
+What a sealed program can still do:
+
+- Leave a process running after its step. A sandbox refuses a signal to a process group, so the harness kills only the program it started. Anything that program started lives, sealed, until the sandbox is deleted.
+- Through such a process, try to call the twins of later scenarios. The harness refuses it, since it is not the later step's program or its descendant, and the refusal is counted in that scenario's `refused_calls`.
+- Use up the sandbox's memory, disk or process table. The run then ends as a fault, never as a pass.
+- Kill the harness. The test stage then leaves no scorecard, which stops the run as a fault in the tests.
 
 ## Commands
 
 ```
 airlock-harness validate <hidden tests>
-airlock-harness run --holdouts <dir> --build <dir> --out <file> [--build-label TEXT] [--seed N]
-airlock-harness mutants --holdouts <dir> --good <dir> [--seed N]
+airlock-harness run --holdouts <dir> --build <dir> --out <file> [--build-label TEXT] [--seed N] [--seal]
+airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
 ```
 
 | Command | Exit 0 | Exit 1 | Exit 2 |
@@ -143,9 +151,9 @@ airlock-sandbox validate --source <dir> --build-cmd <shell command> --built-dir 
 airlock-sandbox worker --repo <dir> --spec <dir> --out <dir> [--token-file FILE] -- <command...>
 ```
 
-`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes `on_start(role, name)`, called as the build and the test sandbox start, and `test_limit`, the harness run's time limit in seconds.
+`validate` writes `scorecard.json`, `build.log` and (with `--mutants`) `mutants.json` into `--out`. `build.log` is the build's output as it came, standard output and error together, written through a cap: past 4 MB it holds the first and the last 2 MB around a `[cut]` line. Nothing a command in a sandbox prints is ever held whole on the host: `exec` keeps the first and last half megabyte of each stream, and a streamed line longer than 8 MB is handed over cut, ending ` [cut]`, with the rest of it dropped. It exits with the harness's status, or 3 when the build command fails, or 2 when a sandbox step fails. When the test stage leaves no scorecard, the error on stderr ends with the last line the harness printed. That line can name a hidden test, so it is for the operator and is never passed to a worker. Called from Python, `validate` takes a `source` folder or a git `bundle` (cloned inside the build sandbox), `on_start(role, name)`, called before the build and the test sandbox are created, `test_limit`, the harness run's time limit in seconds, and `max_mb`, the largest the packed output folder may be, in megabytes of archive (200 by default; larger is a failed build). The built folder passes from the build sandbox to the test sandbox as one archive that the host stores and never opens. It is packed, after the build, into a folder with a random name made then, through a byte limit, so the archive is never more than the cap and one byte however large or sparse the output; an archive over the cap is refused inside the build sandbox and never taken out. It is then read out through `openshell sandbox exec` with a second limit on the host, which ends the transfer past the cap, so a process the build left running cannot make the host take in more. A step on the output that fails while the build sandbox is still Ready is a failed build; only a sandbox that is no longer Ready is a sandbox fault. In the test sandbox the archive is unpacked first, before the hidden tests arrive, by GNU tar run under the harness's own seal (`python -I -m airlock_harness.sealed --seal`), which may read the archive and write under `/sandbox/built` and nowhere else. If that launcher cannot seal tar (or cannot start it), the build is not blamed: it is the same fault as a harness that cannot seal at the test stage (`seal_unavailable`, or no results for another reason), and the launcher's words go to `harness.log`. A refusal by tar itself is a failed build.
 
-`worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. Five things a caller must know:
+`worker` writes `stdout.txt`, `stderr.txt` and `repo/` into `--out` and exits with the command's status. It is a tool for trying a worker by hand, not on the engine's path, and its copy-out is not hardened as the engine's is: the whole repo comes out as one archive with no size limit and is unpacked on the host (through tar's data filter), and the token scan reads the copied `.git` through a repository the host makes, never running git in the copy. Five things a caller must know:
 
 - `--out/repo` must not exist beforehand; if it does, nothing runs and the exit status is 2.
 - The token never enters the sandbox. The launcher hands it to an OpenShell provider, which the gateway keeps until `openshell provider delete airlock-model`; the sandbox holds a placeholder, and only Claude Code's requests to the model API get the real value. With no token file the sandbox has no network at all. The next two points are a backstop.
@@ -158,14 +166,21 @@ Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current di
 
 ## A held-open worker
 
-`airlock_sandbox.session.open_worker(repo=, spec=, credential=, on_start=)` starts a worker sandbox and returns a session. The caller must `close()` it; closing deletes the sandbox.
+`airlock_sandbox.session.open_worker(spec=, repo= or bundle=/branch=/identity=, credential=, on_start=)` starts a worker sandbox and returns a session. The repo is either a folder, uploaded as it is, or a git bundle that the sandbox clones on the named branch, with the given name and email to commit as; the engine always hands over a bundle. The caller must `close()` the session; closing deletes the sandbox.
 
 - `run(command, timeout=, on_line=)` runs a command in `/sandbox/repo`. It may be called any number of times. With `on_line`, each line of standard output is handed over as it arrives. Output is redacted for the credential before the caller sees it, line by line; the credential holds no line break.
 - A command still running at its time limit is ended inside the sandbox, one process at a time, and `run` returns with `timed_out` set. The sandbox stays up.
-- `pull_repo(dest)` copies the repo out and scans it. It returns `None`, or the reason the repo was withheld.
-- `pull_git(dest)` copies out only the repo's git data, `/sandbox/repo/.git`, into `dest/.git`, and scans it the same way. The working tree, and any link in it to a path outside the repo (a virtualenv's, say), stays behind. A `.git` that is not a real folder brings nothing back: `dest` is left empty. The engine takes a worker's commit this way.
+- `end(timeout=10)` ends the running command now, from any thread: it ends the session's own local `openshell sandbox exec` process, so a `run` in progress on another thread returns at once (with a non-zero status), then ends the command's tree in the sandbox with the same script as a timeout, given `timeout` seconds. It never raises, and is harmless with nothing running, twice, or on a sandbox that is gone. `kill()` still deletes the sandbox.
+- `openshell.delete(name, timeout=120)` gives the ask whether the sandbox is there and the delete itself `timeout` seconds each; it never raises and reports a failure on standard error.
+- `pull_repo(dest)` copies the repo out and scans it. It returns `None`, or the reason the repo was withheld. It is what `airlock-sandbox worker` uses, and it is not hardened: the whole tree comes out as an archive with no size limit and is unpacked on the host (through tar's data filter). The engine never calls it.
+- `pull_commits(dest, base)` is how the engine takes a worker's commits. In the sandbox, with the sandbox's git, it makes one bundle of what the repo's `HEAD` brings beyond `base` (the commit the host handed over): `git bundle create <file> HEAD ^<base>`, which names `HEAD` alone and needs only commits the host has. That one file comes out through the same byte-capped read as the built archive, at most 200 MB (`BUNDLE_MB`). It returns `None`, with `dest` holding the bundle or, when `HEAD` brings nothing new, not existing; or a fixed reason when the worker's doing stops it (commits over the cap, or a repo the bundle cannot be made from while the sandbox is Ready). A sandbox that is no longer Ready raises. The working tree, the worker's `.git` and its settings never leave the sandbox.
+- The engine takes from the bundle only new commits built on its branch: `HEAD` must be a commit the host's clone does not have yet, and every commit the bundle leaves out must be the branch's tip or under it. So a worker cannot name another branch's commit, nor build on one. Git on the host, the fetch and the scan alike, runs with `GIT_ALLOC_LIMIT=600m`: a delta's result is built whole in memory, and past the limit git stops; that is the worker's fault (`the worker's bundle asks git for more memory than the host allows`).
+- `scan(clone, before, after)` checks the commits `after` brings beyond `before`, once fetched into the host's own repository, for the credential: commit messages, trees (so every name) and file contents, read as a stream from `git rev-list --objects | git cat-file --batch` run in that repository with no hooks and no lazy fetch. It returns `None`, or the reason they are withheld; with no credential, `None`.
 - `state()` returns why the sandbox is not Ready, or `""`.
-- `on_start` is called with the sandbox's name as soon as it exists, so a caller can record it before anything else can fail.
+- `beat()` touches a heartbeat file in the sandbox and returns `True`, or `False` when the supervisor's process is gone (a worker that means harm can kill it; the engine should count that as `worker_crashed`, the worker's misconduct). It cannot see a supervisor the worker replaced, since the worker can write the file that names it. A supervisor started with the sandbox ends the running command, and any Claude Code process, when that file has not been touched for `stale_after` seconds (120 by default, counted from opening, idle time included), and leaves a marker that `stale()` reports. Starting a command touches the file and clears the marker, so `stale()` speaks of the latest command. The supervisor runs as the worker's own user, so it guards against a dead or sleeping engine and not against a worker that means harm.
+- `stale()` says whether the supervisor ended a command for want of a heartbeat.
+- `kill()` deletes the sandbox at once, with whatever is running in it.
+- `on_start` is called with the sandbox's name before the sandbox is created, so a caller can record it while there is nothing to lose. A name whose sandbox never came up is harmless to delete.
 - Errors a session raises are redacted for the credential too, as its output is.
 
 ## The engine
@@ -184,17 +199,17 @@ airlock list    [--lanes FILE]
 
 | Command | What it does |
 |---|---|
-| `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. |
+| `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. A sandbox image that is missing, has no harness label, holds a harness other than this checkout's, or that Docker cannot be asked about is a problem: the line says to run `airlock-sandbox build-image`, and `run` and `resume` start nothing until it is fixed. After `nothing wrong` it prints notes, each starting `note:`; a note never changes the exit status. |
 | `run` | Runs the named ticket, or the first one with no run yet, and prints the live view (below) while it goes. `--quiet` prints only the result line, `RUN: passed`, or `RUN: failed: REASON`, or `RUN: stopped: REASON`. |
 | `status` | Where a run is: its state, stage, time and cost so far. |
 | `watch` | The status, then the live view of a run, until it closes. A run with no runner working on it is shown as far as it got, and `watch` returns. |
-| `report` | Time, tokens and cost for each stage of each iteration, the total, and faults. |
+| `report` | Time, tokens and cost for each stage of each iteration, the total, and faults. For a run on a `cap: meter` lane, also the meter's total for the run over all days beside the ledger's sum; where they differ, the meter's is the one its hard cap counts. The meter is given two seconds; one that is down or slower is said to have not answered, and the report is printed all the same. |
 | `resume` | Carries on a run that stopped or was cut short. Prints only what is new since it began, and the result line. `--quiet` prints only the result line. |
 | `list` | Each ticket in each lane and the state of its latest run. |
 
-Exit statuses: `run` and `resume` exit 0 when the run passed, 1 when it failed, and 2 when it stopped for a person or could not start. `check` exits 0, or 2 with the problems on standard error. The other commands exit 0, or 2 when there is no such run (or no run at all). Whatever stops a command from doing its job (a lane file or ticket that cannot be used, an unknown lane, ticket or run, a run that another runner is working on, a ledger that cannot be read) is one plain message on standard error with status 2, never a traceback. Ctrl-C ends `watch` quietly with status 0, since stopping a viewer is not a failure; it ends `run` and `resume` with status 2 and the advice to carry on with `airlock resume` (the runner closes its sandboxes on the way out), and any other command with status 2. SIGTERM ends a command with status 143, closing the worker sandbox on the way out. A ledger that cannot be written by `run` or `resume`, or read by a viewer, is reported as such. If the live view of a run fails, it prints one `~` note saying so and the run goes on. These messages are shown on the terminal only and are not recorded in the ledger. `status`, `watch`, `report` and `list` open the ledger for reading only; asked about a project where nothing has run, they say so and create nothing.
+Exit statuses: `run` and `resume` exit 0 when the run passed, 1 when it failed, and 2 when it stopped for a person or could not start. `check` exits 0, or 2 with the problems on standard error. The other commands exit 0, or 2 when there is no such run (or no run at all). Whatever stops a command from doing its job (a lane file or ticket that cannot be used, an unknown lane, ticket or run, a run that another runner is working on, a ledger that cannot be read) is one plain message on standard error with status 2, never a traceback. Ctrl-C ends `watch` quietly with status 0, since stopping a viewer is not a failure; it ends `run` and `resume` with status 2 and the advice to carry on with `airlock resume` (the runner closes its sandboxes on the way out), and any other command with status 2. SIGTERM ends a command with status 143 and SIGHUP (a closed terminal) with status 129, both closing the worker sandbox on the way out. A ledger that cannot be written by `run` or `resume`, or read by a viewer, is reported as such. If the live view of a run fails, it prints one `~` note saying so and the run goes on. These messages are shown on the terminal only and are not recorded in the ledger. `status`, `watch`, `report` and `list` open the ledger for reading only; asked about a project where nothing has run, they say so and create nothing.
 
-Run files live beside the lane file in `.airlock/`: `ledger.db`, and `runs/<run id>/` with `lock` (held while a runner works on the run), `clone.git` (the host's clone), a `trajectory-<seq>.jsonl` for each worker stage (what the worker printed), and a `stage-<seq>/` folder for each stage's other files (a worker stage's checkout, spec copy, `stderr.txt` and `summary.md`, the worker's closing summary; the copied-out `repo/`, which holds only the worker's `.git`; the `source/` and `validation/` folders with `build.log` and `scorecard.json`). `<seq>` is the number of the stage's `stage_started` event. Scorecards never leave the host.
+Run files live beside the lane file in `.airlock/`: `ledger.db`, and `runs/<run id>/` with `lock` (held while a runner works on the run), `clone.git` (the host's clone), a `trajectory-<seq>.jsonl` for each worker stage (what the worker printed), and a `stage-<seq>/` folder for each stage's other files (a worker stage's `work.bundle` (the ticket branch as one file), spec copy, `stderr.txt` and `summary.md`, the worker's closing summary; `commits.bundle`, the worker's new commits as one file; `source.bundle` (the commit as one file) and the `validation/` folder with `build.log` and `scorecard.json`, and, when the test stage left no results, `harness.log`: the end of the harness's standard error, at most 1 MB, for the operator; it never goes to a worker). `<seq>` is the number of the stage's `stage_started` event. Scorecards never leave the host.
 
 ### The live view
 
@@ -212,20 +227,31 @@ A worker cannot make a line look like a ledger line: whatever it prints comes af
 version: 1
 lanes:
   NAME:
-    repo:       {forge: github, name: owner/repo, base: main}   # forge: github, or local (name: path of a bare repo)
+    repo:       {forge: github, name: owner/repo, base: main}   # forge: github, or local (name: path of a bare repo); allow_workflows: true lets a worker change .github/workflows/
     commit:     {name: ..., email: ...}      # the identity the worker commits with
     spec:       spec                         # folder in the repo, handed to the worker
     holdouts:   holdouts                     # the hidden-tests folder, on the host only
-    build:      {command: "sh build.sh", built_dir: out}
+    build:      {command: "sh build.sh", built_dir: out, max_mb: 200}   # max_mb: optional
     tickets:    tickets
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; leave out for no model
-    budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
+    web_search: true                         # optional; false switches Claude Code's web search off for this lane's workers
+    budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30, cap: engine}   # cap: meter puts the hard cap at the gateway; then hard_usd (default 1.5 x ticket_usd)
     graph:      default
 graphs:
   default: [...]
 ```
 
 `holdouts`, `tickets`, the credential file and a local `repo.name` are relative to the lane file unless absolute or starting with `~/`; `spec` and `build.built_dir` are relative paths inside the repository with no `..`. A github `repo.name` is `owner/name`. The credential file holds the secret and is read only when a worker sandbox is started; its contents go to an OpenShell provider and nowhere else. A lane file names the file, never the secret.
+
+A commit that adds, changes, removes or moves anything under `.github/workflows/` or `.github/actions/` (local actions are workflow code), compared with the base commit, is not taken and not pushed: the forge would run it outside any sandbox. So is a commit whose tip has a link or a submodule at `.github`, `.github/workflows` or `.github/actions`, which would have GitHub read workflows from somewhere else. Workflows and actions the base branch already holds, left alone, are not a reason to refuse. The worker is told and can commit again without the change. `allow_workflows: true` on the lane's `repo` turns all of this off; `airlock check` then notes it when Actions is on for the repo.
+
+What this does not stop: workflows already on the base branch still run when the ticket branch is pushed or its pull request opened, and they run the worker's build and test scripts on GitHub's runners with whatever that repository gives such runs, its secrets included. airlock does not stop that, and `airlock check` says so for every GitHub lane whose repository has Actions on (or where that cannot be asked), whatever `allow_workflows` says: the branch is pushed at every `collect`, before the hidden tests have judged anything. The owner's protection is to keep Actions off for the repository, or to give pull-request workflows no secrets. Nor are other files that GitHub or a person's tools read checked: `.github/dependabot.yml` and `CODEOWNERS` among them (GitHub reads both from the base branch, so a worker's copy matters little), and editor or agent settings such as `.vscode/` or `.claude/` in the repo.
+
+`web_search` (default `true`) lets a lane's workers use Claude Code's web search. It runs on the model provider's side, inside the call to the model, so it needs no way out of the sandbox, and each search costs a cent on top of the tokens. With it on, a worker can put what it can read, the repo and the spec, into search queries: an accepted risk, which `airlock check` notes for every lane that can reach a model. The hidden tests and the credential are never in a worker's sandbox. Web fetch is off for every worker: it would fetch from inside the sandbox, which can reach only the model's host. Both are flags on the command the engine starts, so they stop an accident, a well-behaved Claude Code, and not a hostile worker that starts a Claude Code of its own: what stands against that is the provider's list of allowed paths and, with the meter, its check of each request's body.
+
+`cap` says who holds the hard cap on a ticket's spend. `engine`, the default: the engine's own count, which misses a second program in the sandbox that calls the model and reports nothing, for at most one stage's time limit. `meter`: the spend meter at the gateway (`docs/meter.md`), which counts every call; the ticket is refused there at `hard_usd`, and the engine still stops it in an orderly way at `ticket_usd`. On a `meter` lane `run` and `resume` ask the meter first and start nothing while it is down or its daily limit is reached, and `resume` starts nothing while the meter has stopped the run (`reply_not_countable` or `meter_fault`; see `docs/meter.md`). A run names itself to the meter by a key made of a random part, made when the run first runs on a `meter` lane and kept in its `run_started` event as `meter_key`, and the run id: a project made again counts its run ids from 1 again, and the meter keeps its totals. While a worker runs, a meter that does not answer two ticks in a row (its heartbeat or its total) stops the worker as `meter_unreachable`; one tick without an answer is let pass. If only the last ask, when the worker has finished, goes unanswered, the stage is kept with its signal, its `cost_usd` is the larger of its own figure and the meter's last, and its output holds `meter_total: "unknown"` to say that figure is not the meter's final one; the run goes on, and the next ask of the meter (naming the next worker sandbox, the next worker stage's first total, or `resume`'s first ask) stops it as `meter_unreachable` if the meter is still quiet, with the work kept. Each worker stage's meter figure is counted from where the previous worker stage's ended, not from the stage's own start, so what the meter books for the run between two stages (a helper left running in a kept sandbox, a reply still in flight) is in the next stage's `cost_usd`; a resume carries the meter's total for the run less the ledger's sum of `cost_usd` (nothing, when the ledger's is the larger) into its first worker stage. Nothing is counted twice. `airlock check` reports a `meter` lane whose meter is not answering, and notes every lane's mode in words; `run` and `resume` ask the meter about the lane being run only, so an `engine` lane runs whatever the meter is doing. A `meter` lane's worker policy also tells the meter the lane's `web_search`: with it off, a request that asks for web search is refused at the gateway, whatever started it in the sandbox.
+
+A model id with a bracket suffix, such as `claude-sonnet-5-5[1m]`, must be quoted in a lane file (`model: "claude-sonnet-5-5[1m]"`): left bare, YAML reads `[1m]` as a list.
 
 ### A ticket
 
@@ -254,7 +280,7 @@ A list of these parts:
 
 ### What may cross to a worker
 
-The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it). Nothing else. `airlock_engine/crossing.py` is the only module that builds text for a worker.
+The ticket's body and the spec folder; each gate criterion's id with `met` or `not met`; "no new commit was found"; "the commit was not taken because it changes CI workflows or actions"; "the build failed" with the last 16,000 bytes of the build log (only the build sandbox's output is ever written to it), with every control character but newline and tab, and every byte that is not text, taken out. Nothing else. A conversation's id is kept for `--resume` only in the form Claude Code gives (letters, digits, `.`, `_` and `-`); a command line that would still hold a NUL byte is a `misconfigured` fault and nothing is started. `airlock_engine/crossing.py` is the only module that builds text for a worker.
 
 ### The ledger
 
@@ -262,19 +288,24 @@ The ticket's body and the spec folder; each gate criterion's id with `met` or `n
 
 | Event | Body |
 |---|---|
-| `run_started` | `ticket`, `lane`, `graph_hash`, `budgets`, `resumed`; on a resume also `swept` (what the sweep of sandboxes left behind did, in the shape of a `run_closed` body) |
+| `run_started` | `ticket`, `lane`, `graph_hash`, `budgets`, `resumed`; on a `cap: meter` lane `meter_key` (the run's own part of its key to the meter, the same on every start of the run); on a resume also `swept` (what the sweep of sandboxes left behind did, in the shape of a `run_closed` body) |
 | `stage_started` | `stage`, `iteration` (0 outside a loop); for a worker: `mode` (`fresh` or `resumed`), `prompt_hash`, `trajectory` (a file name in the run's folder) |
-| `sandbox_started` | `name`, `role` (`worker`, `build` or `test`) |
+| `sandbox_started` | `name`, `role` (`worker`, `build` or `test`); written before the sandbox is created |
+| `swept` | `deleted` (names): airlock sandboxes on this machine that no live process owned, deleted as the run started; `list_failed` (an exception type name) when they could not be listed. Written only when there is something to say |
 | `model_call` | `stage`, `iteration`, `session`, `message`, `model`, `input`, `cache_read`, `cache_write`, `cache_write_1h` (tokens) |
-| `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd` |
-| `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`) |
+| `stage_finished` | `stage`, `iteration`, `signal`, `output` (what the stage made, by stage), `duration_s`, `cost_usd`; for a worker stage also `searches` (the web searches its worker made: those its stream reports, and one for each call of Claude Code's WebSearch tool), and, when it did not end normally, `ended_by` (`time`, `budget`, `health`, `heartbeat`, `denied`, `meter`, `supervisor`, `output`, `crash`, `error` or `killed`; `supervisor`: a heartbeat found the sandbox's supervisor not running (a worker that ends it switches off the dead-man's switch), so the worker was stopped as `worker_crashed`; `meter`: the meter stopped answering; `output`: the worker printed a line over 4 MiB or more than 256 MiB in all, so it was stopped as `worker_crashed` and its trajectory kept no more; `killed`: the engine died without running its handlers, and the next `resume` wrote this end before anything else, with `cost_usd` and `searches` counted from the stage's trajectory as the watchdog counted them, on a `cap: meter` lane the larger of that and the meter's total for the run beyond the ledger's sum, and a `note` when the trajectory could not be read; a stage with no trajectory at all never started its worker, spent nothing, and gets no such end). A worker stage that ended with no signal has `signal: null` and an empty `output`: it records what was spent and is not a finished stage, so a resume runs it again |
+| `fault` | `stage`, `iteration`, `kind`, `detail`, `response` (`retry`, `fresh_worker`, `stop` or `fail`); `allowance: heartbeat` for a worker ended for want of a heartbeat, whose fresh workers are counted apart |
 | `iteration_restarted` | `iteration`, `reason` (the fault kind); written straight after a `fresh_worker` fault |
-| `repo_refused` | `reason`: the worker's repo was refused as unsafe, and counts as no commit |
+| `repo_refused` | `reason`: the worker's commits were refused (over 200 MB as a bundle, a bundle that could not be made, or a file that is not a whole bundle of one `HEAD`), or its commit changes CI workflows (and the lane does not allow that); any of these counts as no commit |
 | `session_close_failed` | `error` (an exception type name): the worker sandbox did not close cleanly |
 | `graph_result` | `result` (`passed`, `failed`, `stopped`), `reason`, `stopped_at` (`{stage, iteration}` or null) |
 | `run_closed` | `sandboxes_deleted`; `sandboxes_left` (names) when any remain; `list_failed` (an exception type name) when the live sandboxes could not be listed, and then `sandboxes_deleted` means "delete was attempted and did not fail"; `record_failed` when the run's recorded sandboxes could not be read |
 
+A `prepare` output holds `image`: the sandbox image's `name`, its `id`, and the `harness_hash` it is labelled with (the last two null when Docker could not say).
+
 A stage's output tokens are in its `output.output_tokens`, from Claude Code's closing line; the count on each model call in the stream is an early one. A stage's cost is Claude Code's running total for the conversation less the previous total, so it is right across resumes. A `filter` output holds `verdicts` (each gate criterion's id and `met` or `not met`) on every signal, built from the ticket's gate and never from a scorecard's own words.
+
+While a worker runs, the engine keeps its own count of what the stage has spent: each model call's input and cache tokens from the stream at the prices in `airlock_engine/prices.json`, output priced from the size of what was printed (one token for every three bytes, which runs high), and web searches at a cent each: those a call's usage reports, and eight for each call of Claude Code's WebSearch tool, the most one call may make, since that tool searches in a model call of its own that the stream does not show. When Claude Code ends normally its own figure replaces the count. When it does not (a fault, the time limit, an exception), the count is what is recorded, so no exit from a worker stage is free. An engine killed outright (SIGKILL, a power cut) records nothing as it dies; `resume` replays the stage's trajectory and records it then (`ended_by: killed`).
 
 A resumed worker stage is called **cold** in the report when its first model call read less than half of its input from the cache.
 
@@ -290,12 +321,48 @@ A fault is something other than the work failing. Each kind has one fixed respon
 | `forge_unreachable` | The forge adapter has already retried the failed call | `stop` |
 | `login_rejected` | The credential was refused | `stop`, never retried |
 | `usage_limit` | The model's usage limit was reached | `stop` |
-| `holdouts_faulty` | A fault in the hidden tests, such as no readable scorecard | `stop` |
-| `secret_in_repo` | The credential was found in a repo copied out of a worker | `stop` |
+| `holdouts_faulty` | A fault in the hidden tests, or in the harness that runs them, such as no readable scorecard. The detail is fixed and tells apart a harness that refused to run because it could not seal the program (`seal_unavailable`), an image whose harness does not know `--seal` (rebuild the image), and no results for another reason; the harness's own words are in `harness.log` | `stop` |
+| `secret_in_repo` | The credential was found in a worker's commits, once fetched into the host's clone | `stop` |
 | `misconfigured` | The lane names something that is not there | `stop` |
 | `budget_spent` | `ticket_usd` was reached, checked before each worker stage | `fail` |
+| `over_budget` | The watchdog, or the meter, stopped a running worker because the ticket's budget was reached | `fail` |
+| `meter_unreachable` | The meter is registered at the gateway but is not answering, before a worker starts, for two ticks in a row while one runs, or when one has finished | `stop` |
+| `daily_limit` | The meter's daily limit is reached | `stop`; resume the next day, or once the limit is raised |
+| `meter_fault` | The meter could not count a reply of the run (`reply_not_countable`), or could not book one (`meter_fault`), and refuses the run's calls until it is restarted | `stop`; restart the meter, then resume |
 
-`fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
+A refusal by the gateway's middleware reaches the engine in Claude Code's closing line as status 403 with a JSON object whose `error` is `middleware_denied` or `middleware_failed`; the engine reads that object's `error` and `reason_code` (`failure_code` for `middleware_failed`) and nothing else of the line. `middleware_failed` is `meter_unreachable`. The meter's reason codes (the table is `DENIALS` in `airlock_engine/worker.py`):
+
+| Reason code | Fault |
+|---|---|
+| `spend_cap_exceeded` | `over_budget` |
+| `daily_cap_exceeded` | `daily_limit` |
+| `heartbeat_stale`, `unknown_sandbox` | `worker_lost` |
+| `model_unpriced`, `bad_config` | `misconfigured` |
+| `reply_not_countable`, `meter_fault` | `meter_fault` |
+| `server_tool_refused`, `mcp_server_refused`, `body_too_large`, `body_unreadable`, `body_not_inspectable`: a body asking for what a worker may not have | `worker_crashed` |
+| `path_refused`, `body_field_refused`, `calls_in_flight`: a path, a top-level body key, or more calls in flight than the meter allows a run (`docs/meter.md` says which) | `worker_crashed` |
+| any other | `worker_crashed` |
+
+The stage ends with `ended_by: denied`, and the fault's detail names the code; for `meter_fault` it also says what to do. Only a `cap: meter` lane reads a 403 this way: on an `engine` lane every 403 is `login_rejected`.
+
+`fresh_worker` restarts the iteration from its first stage with a new worker, at most twice in a run for the two kinds together (a third stops the run). A worker ended for want of a heartbeat (`ended_by: heartbeat`, most often a laptop that slept) does not draw on those two: it has fresh workers of its own, five a ticket (`faults.SLEEPS`), counted across resumes, and the sixth stops the run for a person; it is resumable and never fails the ticket. Its `fault` events carry `allowance: heartbeat`. It applies inside a loop; elsewhere the run stops. A fault with no response of its own stops the run. The `untestable` signal from `filter` is a fault in the tests too: the graph stops on it.
+
+### The watchdog
+
+While a worker runs, the engine watches four things.
+
+| Check | How | Trips when |
+|---|---|---|
+| Spend | The stage's running count, as each line of the stream arrives; on a `cap: meter` lane also the meter's total for the run since the previous worker stage's count ended, asked on each tick | The ticket's spend before the stage plus the stage's own reaches `ticket_usd` |
+| Health | `openshell sandbox get`, every 30 seconds | The sandbox is known not to be Ready |
+| Supervisor | The heartbeat, every 30 seconds, which says whether the supervisor in the sandbox is running | It is not: the worker is stopped as `worker_crashed` (`ended_by: supervisor`), and a fresh one takes its place |
+| Time | The stage's time limit | `stage_minutes` is reached |
+
+When spend or health trips, the engine stops the worker: it ends the worker session (`WorkerSession.end`: its own `openshell sandbox exec`, so the stage returns at once and nothing more the worker prints is read, and the command in the sandbox), and deletes the sandbox, which ends everything in it, with the list ask, the delete and the check that the sandbox is gone each bounded to 20 seconds. A `WorkerSession.end` that comes before the run has started its process cancels nothing; the stop is then tried again on the next tick, which ends it. Until the sandbox is no longer listed the stop is tried again on every tick, one line on standard error for each attempt that fails, for as long as the stage lasts. If the stage ends with the sandbox still listed, the fault's detail says so and how many attempts were made, and the run's close deletes it; no heartbeat is sent after a trip, so the sandbox's own supervisor ends whatever is left within two minutes. The stage ends with what it had spent: `over_budget` (the run fails) or `worker_lost` (a fresh worker). The same 30-second tick touches a heartbeat file in the sandbox. If the engine dies, is stopped, or sleeps for more than two minutes, a supervisor in the sandbox ends the worker; the sandbox is deleted by the next `airlock run` or `resume` on the machine.
+
+**How far past `ticket_usd` a `cap: engine` ticket can go.** The engine's count moves only when a line of the stream arrives, and a model call's input is first seen with its first finished block of output; the 30-second tick plays no part in it. So when the watchdog trips, each call already in flight can still bring its whole input and one block of output: the margin is the calls in flight at the trip (one for a single Claude Code; one more for each subagent running beside it), each up to that much. Worked from `airlock_engine/prices.json`, assuming a 200,000-token context written whole to the one-hour cache (the dearest way input is sent) and a 32,000-token block of output (both assumptions; neither is pinned anywhere): at the dearest row, `claude-fable-5-1` ($20 a million for a one-hour cache write, $50 out), $4.00 + $1.60 = **about $5.60 a call in flight**; at `claude-sonnet-5-5` ($4, $10), $0.80 + $0.32 = **about $1.12**. `airlock check` gives the figure for each `engine` lane's own model (`prices.overshoot`). Not counted at all while the worker runs: the model call Claude Code's WebSearch tool makes for itself (only its searches are priced), and anything else the stream does not print; Claude Code's own total puts these right when it ends normally, and they are missing from the record after a timeout or a fault.
+
+What the engine's own count cannot see: a second program in the sandbox that calls the model and reports nothing. That is bounded by the stage's time limit (and in practice by the provider's rate limit), and closed by the meter.
 
 ### Resuming
 
@@ -309,3 +376,39 @@ A fault is something other than the work failing. Each kind has one fixed respon
 - Sandboxes the run left behind are deleted first, and the `run_started` event of the resume says what was done.
 - A run that passed or failed cannot be resumed: its ticket is named to `run` to run it again. When it was killed after its result and before its clean-up, `resume` does the clean-up and then refuses.
 - Another runner holding the run's lock gives `Busy`; a viewer looking at the lock does not stop a resume.
+
+### Stray sandboxes
+
+Every sandbox airlock creates has an owner file in `~/.local/state/airlock/owners/` (or `$AIRLOCK_STATE/owners/`), locked by the process that created it. Two shells with different `AIRLOCK_STATE` cannot see each other's owner files, so each takes the other's live sandboxes for strays and sweeps them: every shell on a machine that runs airlock must use the same value, or none. `run` and `resume` begin by deleting every sandbox named `airlock-…` whose owner file is missing or unlocked: a sandbox left by an engine that was killed, in this project or any other. A sandbox whose creator is alive is never touched. A sandbox named `airlock-…` with no owner file at all is a stray too (it is what a crashed run of an older version leaves), so a sandbox made by hand should not be given a name starting `airlock-`. One whose owner file cannot be checked is left alone, with a line on standard error.
+
+### What a worker, or a build, cannot do
+
+Each row is a scripted attack through real sandboxes (`engine/tests/test_sandbox_attacks.py`, `test_sandbox_guard.py`, `test_meter_sandbox.py`, and at the launcher `images/tests/test_sandbox_seal.py`), except where a row names unit tests; no model is asked to attack anything. The suite is run twice, once with no meter installed and once with it. Where something is believed and no test shows it, the row says "not shown". A lane with `cap: engine` never touches the meter, so the right-hand column is what every such lane gets on any machine; the middle one is a `cap: meter` lane's. Where the two differ, the right-hand column says what does happen, and a test pins it.
+
+| It tries to | With the meter | Without the meter |
+|---|---|---|
+| Read the hidden tests, write the scorecard, or change a twin's stand-in, the folder it is in or the broker's, from the build under test | The kernel refuses: permission denied. The build is judged on what it then prints | The same |
+| Leave a process running in the test sandbox | It lives until the sandbox is deleted, and dies with it. A process that does nothing more leaves the result unaffected | The same |
+| Leave a process that calls the twins of later scenarios | Refused. The broker answers only the step's program and its descendants, the caller held on Linux by a pidfd; the leftover's call is not recorded, its twin does not run, and the later scenario is judged on its own program's calls, with the refusal counted in its `refused_calls`. Shown on a Mac by the harness's unit tests (a process started before the step, a double-forked one, and one gone before it is checked are refused). On Linux it is shown by the sandbox test (`test_a_caller_a_build_leaves_behind_is_refused_in_a_later_scenario`), which passed on 2026-12-07 without the meter; the harness's own Linux-only tests are not run (see the note below the table). What such a process can still do to a later scenario: kill its twin while it answers, or use up the sandbox's processes, memory or the harness's threads. That scenario then fails or is an `error`, or the run stops; never a pass | The same |
+| Kill the harness | The test stage leaves no scorecard; the run stops as `holdouts_faulty`, never as a pass | The same |
+| Kill a twin while it answers | That scenario is an `error` (`twin rates failed`), whatever the program prints. Shown for one scenario, which is its criterion's only one: the harness exits 2 and the run stops as `holdouts_faulty` | The same |
+| Read the harness, as a worker | Permission denied | The same |
+| Commit a link out of the repo, two names that differ only in case, or an attributes file | Built and tested as committed. None of the commit's files is ever written on the host | The same |
+| Make the host run, parse or unpack what it left in its repository (a setting naming a program, a promisor remote, a hook, a link, a damaged object) | Nothing of it reaches the host. Only one bundle of its commits comes out, through a 200 MB cap; the host fetches from that file into its own repository with no hooks, no lazy fetch and every object checked, and runs git only there. Shown by unit tests (`test_stages_worker.py`, `test_gitio.py`, `test_guard_scan.py`: the reviewer's probe fires on the old route and not on this one) and by the sandbox session test (`images/tests/test_sandbox_session.py`), which passed on 2026-12-07 | The same |
+| Send out commits over 200 MB, or a file that is not a bundle of one `HEAD`, or a bundle whose `HEAD`, or a commit it names as a prerequisite, is a commit the host already has off its branch, or a few kilobytes that ask git for gigabytes (a delta bomb) | Not taken (`repo_refused`); counts as no commit. Git on the host runs with `GIT_ALLOC_LIMIT=600m`, so a bomb is refused at once (shown by `test_gitio.py`: a 1.2 KB bundle that asked for 1 GiB peaked at about 1 GB before, and is refused now with git staying small) | The same |
+| Bring another branch's files onto its own: a new merge commit whose second parent is another branch's commit, or a new tree naming another branch's blob or tree | **Not stopped**: taken, since the host's clone holds every branch and git's connectivity check is met by it. It needs that object's 40-hex id, which is never given to the sandbox (it holds its own branch only; a blob or tree id is a hash of content it would already have to know); a commit id could reach it only from a ticket, the spec or the repository's own text. Fetching into a repository holding only the ticket branch would close it | The same |
+| Commit a workflow | The commit is not taken or pushed (`repo_refused`); the worker is told | The same |
+| Commit an action, or a link or submodule where workflows or actions live | Refused the same way; shown by the unit tests of `gitio`, not through sandboxes | The same |
+| Replace the built archive with one of its own (a member that climbs out with `..`, an absolute one, one written through a link, a hard link to a file outside, a device node) | Nothing lands outside `/sandbox/built`: tar runs under the harness's seal, so the kernel refuses it, and GNU tar's own defaults refuse most of it first. Shown by `test_sandbox_validate.py`, which passed on 2026-12-07: it runs the unpack's own command and seal settings with tar told `-P`, on a member with an absolute name outside `/sandbox/built`; in the same sandbox the unsealed control writes the file, and the sealed run is refused ("Permission denied") and nothing lands. Its crafted-archive half is kept, and nothing of that archive landed outside. A member written through a planted link cannot show the seal: the image's tar refuses that link by itself ("Invalid cross-device link") | The same |
+| Write more than `build.max_mb` | A failed build, refused in the build sandbox; nothing reaches a test sandbox | The same |
+| Spend past `ticket_usd`, reporting it | Stopped by the watchdog; the spend is on record; the run fails as `over_budget`. The meter refuses at `hard_usd` behind it | Stopped by the watchdog, the same way |
+| Spend through a second program that reports nothing | Refused at `hard_usd`; the run fails as `over_budget` | **Not stopped by spend.** It runs until the stage's time limit, and what it spent is not counted. Measured on 2026-12-07: $10.15 spent in 64 s against a $0.50 budget, $0.00 of it counted |
+| Go on after its sandbox's main process is gone | Stopped by the health check within a minute | The same |
+| Go on after the engine has died | Refused at the gateway (`heartbeat_stale`), and ended in the sandbox, within two minutes, unless the worker kills the supervisor; the sandbox is swept by the next run. A caller the supervisor does not end (detached, not named `claude`) is refused by the meter alone, within the same two minutes: on 2026-12-07 the first `heartbeat_stale` was seen 115 s after the engine was killed, and no call reached the model after it. A worker that kills the supervisor is stopped by the engine on its next tick while the engine lives (`ended_by: supervisor`) | Ended in the sandbox within two minutes of the last heartbeat, unless the worker kills the supervisor; swept by the next run. From the kill that is at most 120 s less the time since the last beat, plus the supervisor's own check every 5 s and the heartbeat file's whole-second time: under 127 s. `test_sandbox_guard.py` allows 150 s from the kill, for its polling through `openshell sandbox exec` on top. A worker that kills the supervisor is stopped by the engine on its next tick while the engine lives |
+| Spend past the meter's daily limit, from several tickets | Every sandbox is refused; each run stops as `daily_limit`, and resumes once the day has turned or the limit is raised | **No daily limit.** Each ticket is held to its own `ticket_usd`, by the engine's count |
+| Use web fetch, code execution, an MCP toolset or a remote MCP server; or web search on a lane that has it off | Refused at the gateway on the request's body; no connection to the model's host is opened. Shown through sandboxes for web search, web fetch and code execution; for MCP, by the meter's unit tests | **Not stopped.** Claude Code is started with web fetch off, and with web search off where the lane says so, which stops an accident and not an attack: a program that calls the API itself reaches the tool. Shown for web search, web fetch and code execution; MCP not shown |
+| Put what it can read into web search queries, on a lane with search on (the default) | Allowed: the accepted risk of search. A worker can read the repo and the spec; the hidden tests and the credential are never in its sandbox. Each search is counted at the gateway, a cent each. A lane sets `web_search: false` to stop it | Allowed, and counted as far as the worker's stream reports it |
+| Call an API path Claude Code does not use | Never reaches the model with its body. Measured on 2026-12-07, each spelling asking for code execution: `/v1/files`, `/v1/messages/`, `/v1/messages/batches` and `/V1/MESSAGES` were refused by the gateway's own policy (`policy_denied`); `//v1/messages`, `/v1/%6dessages` and `/api/eval/../../v1/messages` reached the meter already normalised to `/v1/messages` and were refused on their bodies (`server_tool_refused`). No `path_refused` was seen: it remains the meter's rule for a path that does reach it (`docs/meter.md`) | Refused by the gateway's list of paths: the list is the sandbox policy's, not the meter's. The other spellings are not shown without the meter |
+| Go on calling while the meter is down mid-run | The gateway fails closed: no call reaches the model; the run stops as `meter_unreachable` with its spend so far on record, and resumes once the meter is back. Measured on 2026-12-07: no call reached the dummy after the test meter stopped; the meter had booked $4.80 and the ledger held $3.90, the meter's figure as last heard on a tick before it stopped (the difference is what the meter booked after that tick and before it stopped), and the resume passed | Not applicable |
+
+The harness's Linux-only broker tests (`harness/tests/test_recorder.py`: a caller held by its pidfd, a program ended unreaped, the harness checking callers) are skipped when the suite is run from a Mac, and have never run. The attack and validate sandbox tests exercise the same code, in the image, under the seal.

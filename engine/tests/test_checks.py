@@ -54,3 +54,117 @@ def test_one_ticket_that_is_not_utf8_does_not_stop_the_others(project):
 def test_two_tickets_with_one_id_are_a_problem(project):
     (project / "tickets" / "T-002.md").write_text(TICKET)
     assert checks.problems(project / "lanes.yaml") == ["T-002.md: id T-001 is also used by T-001.md"]
+
+
+def test_a_model_with_no_price_is_a_problem_on_a_lane_that_can_reach_a_model(project, tmp_path):
+    assert checks.problems(project / "lanes.yaml") == []          # no credential: the model's name is not checked
+    secret = tmp_path / "token"
+    secret.write_text("tok")
+    (project / "lanes.yaml").write_text(LANES.replace(
+        "    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:"))
+    assert checks.problems(project / "lanes.yaml") == [
+        "lane toy: model test-model has no price; add it to airlock_engine/prices.json"]
+
+
+def test_a_priced_model_and_a_stage_with_nothing_to_price_are_not_reported(project, tmp_path):
+    secret = tmp_path / "token"
+    secret.write_text("tok")
+    with_credential = LANES.replace("    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:")
+    for text in (with_credential.replace("test-model", "claude-sonnet-5-5"),
+                 with_credential.replace("test-model", "\"claude-sonnet-5-5[1m]\""),
+                 with_credential.replace("model: test-model, ", ""),
+                 with_credential.replace("test-model", "claude-sonnet-5-5").replace("{stage: prepare}", "{stage: prepare, model: nonesuch}")):
+        (project / "lanes.yaml").write_text(text)
+        # a setting a non-worker stage may not take is reported by the graph check, but not as an unpriced model
+        assert not any("has no price" in problem for problem in checks.problems(project / "lanes.yaml"))
+
+
+MODE = ("lane toy: the engine's own count; a second Claude Code in the sandbox is not counted, "
+        "and request bodies are not checked; past ticket_usd a ticket can go over by the calls in flight when the "
+        "watchdog trips, up to about $5.60 each for test-model (it has no price: the dearest row's)")
+GITHUB = LANES.replace("{forge: local, name: origin.git, base: main}", "{forge: github, name: o/r, base: main%s}")
+
+
+EXISTING = ("lane toy: Actions is on for o/r; workflows already on the base branch run the worker's build and test "
+            "scripts in its pull request, with whatever that repo gives pull requests; airlock does not stop that")
+
+
+def test_every_github_lane_with_actions_on_is_told_that_existing_workflows_run_the_workers_scripts(project):
+    asked: list[str] = []
+
+    def actions(answer):
+        return lambda name: asked.append(name) or answer
+
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [MODE, EXISTING]
+    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE]
+    (_, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
+    assert unknown.startswith("lane toy: whether Actions is on for o/r could not be asked; if it is, workflows already")
+    assert asked == ["o/r"] * 3
+    (project / "lanes.yaml").write_text(LANES)                     # a local forge: nothing to ask
+    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [MODE] and asked == ["o/r"] * 3
+
+
+def test_a_lane_that_allows_workflows_is_noted_unless_actions_is_known_to_be_off(project):
+    asked: list[str] = []
+
+    def actions(answer):
+        return lambda name: asked.append(name) or answer
+
+    (project / "lanes.yaml").write_text(GITHUB % ", allow_workflows: true")
+    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE]
+    (_, existing, on) = checks.notes(project / "lanes.yaml", actions=actions(True))
+    (_, _, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
+    assert existing == EXISTING and "lane toy" in on and "Actions is on" in on and "o/r" in on
+    assert "a workflow a worker commits would run outside any sandbox" in on
+    assert "could not be asked" in unknown and asked == ["o/r"] * 3
+
+
+SEARCH_NOTE = ("lane toy: web search is on; a worker can put what it can read (the repo and the spec, never the hidden "
+               "tests or the credential) into search queries; set web_search: false to stop it")
+
+
+def test_a_lane_that_can_reach_a_model_with_search_on_is_noted_as_an_accepted_risk(project, tmp_path):
+    secret = tmp_path / "token"
+    secret.write_text("tok")
+    held = LANES.replace("    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:")
+    (project / "lanes.yaml").write_text(held)
+    assert checks.notes(project / "lanes.yaml") == [MODE, SEARCH_NOTE]
+    (project / "lanes.yaml").write_text(held.replace("    budgets:", "    web_search: false\n    budgets:"))
+    assert checks.notes(project / "lanes.yaml") == [MODE]
+    (project / "lanes.yaml").write_text(LANES)                     # no credential: no route to a model, no note
+    assert checks.notes(project / "lanes.yaml") == [MODE]
+
+
+def test_notes_on_a_file_that_does_not_load_are_empty(project):
+    (project / "lanes.yaml").write_text("version: 9\n")
+    assert checks.notes(project / "lanes.yaml") == []
+
+
+def test_a_stale_image_is_a_problem_and_not_a_note(project, monkeypatch):
+    from airlock_sandbox import image
+    stale = "the sandbox image airlock-base:dev holds an older harness than this checkout; run `airlock-sandbox build-image`"
+    monkeypatch.setattr(image, "stale", lambda: stale)
+    assert checks.problems(project / "lanes.yaml") == [stale]
+    assert checks.notes(project / "lanes.yaml") == [MODE]
+    monkeypatch.setattr(image, "stale", lambda: None)
+    assert checks.problems(project / "lanes.yaml") == []
+
+
+def test_check_says_each_lanes_cap_mode_in_words_and_a_metered_lane_with_no_meter_is_a_problem(project):
+    from engine_helpers import FakeMeter
+    (mode,) = checks.notes(project / "lanes.yaml")
+    assert mode == MODE
+    (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter}"))
+    assert checks.notes(project / "lanes.yaml") == ["lane toy: hard cap at the gateway, $3.00 a ticket"]
+    meter = FakeMeter()
+    assert checks.problems(project / "lanes.yaml", meter=meter) == []
+    meter.down = True
+    assert checks.problems(project / "lanes.yaml", meter=meter) == [
+        "lane toy: cap is meter and the meter is not answering; start it with `airlock meter serve`, or see docs/meter.md"]
+
+
+def test_the_engine_count_note_gives_the_overshoot_for_the_lanes_own_model(project):
+    (project / "lanes.yaml").write_text(LANES.replace("model: test-model", "model: claude-sonnet-5-5"))
+    (mode,) = checks.notes(project / "lanes.yaml")
+    assert mode.endswith("up to about $1.12 each for claude-sonnet-5-5")

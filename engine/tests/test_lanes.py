@@ -99,3 +99,40 @@ def test_an_unknown_user_in_a_path_is_a_problem_not_a_crash(project):
     with pytest.raises(lanes.LaneError) as caught:
         lanes.load(project / "lanes.yaml")
     assert any("lanes.toy.credential.file" in problem for problem in caught.value.problems)
+
+
+def test_a_build_has_a_size_cap_with_a_default(project):
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].build.max_mb == 200
+    (project / "lanes.yaml").write_text(LANES.replace("built_dir: out}", "built_dir: out, max_mb: 5}"))
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].build.max_mb == 5
+    (project / "lanes.yaml").write_text(LANES.replace("built_dir: out}", "built_dir: out, max_mb: 0}"))
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")
+
+
+def test_web_search_is_on_unless_the_lane_switches_it_off(project):
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].web_search is True
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    web_search: false\n    budgets:"))
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].web_search is False
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    web_search: sometimes\n    budgets:"))
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")
+
+
+def test_a_lanes_hard_cap_is_the_engines_unless_it_asks_for_the_meter(project):
+    budgets = lanes.load(project / "lanes.yaml").lanes["toy"].budgets
+    assert (budgets.cap, budgets.hard_usd, budgets.hard()) == ("engine", None, 3.00)      # 1.5 x ticket_usd
+    (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter, hard_usd: 2.50}"))
+    budgets = lanes.load(project / "lanes.yaml").lanes["toy"].budgets
+    assert (budgets.cap, budgets.hard()) == ("meter", 2.50)
+    for bad in ("cap: gateway", "hard_usd: 1.00", "hard_usd: 0", "hard_usd: .inf", "hard_usd: .nan"):
+        (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", f"stage_minutes: 30, {bad}}}"))
+        with pytest.raises(lanes.LaneError):
+            lanes.load(project / "lanes.yaml")
+
+
+@pytest.mark.parametrize("bad", [".inf", ".nan"])
+def test_a_ticket_budget_that_is_not_a_finite_number_is_refused(project, bad):
+    (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", f"ticket_usd: {bad}"))
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")

@@ -124,3 +124,72 @@ def test_validate_refuses_a_bad_generator(project, write_exec, capsys, body, mes
     project.manifest(generators=["generators/gen"])
     assert main(["validate", str(project.holdouts)]) == 2
     assert message in capsys.readouterr().err
+
+
+def test_run_with_seal_on_a_kernel_that_cannot_seal_exits_2_and_writes_no_scorecard(project, tmp_path, capsys):
+    from airlock_harness import cli, sealed
+    if sealed.available():
+        pytest.skip("this machine has Landlock")
+    project.add()
+    out = tmp_path / "card.json"
+    status = cli.main(["run", "--holdouts", str(project.holdouts), "--build", str(project.build), "--out", str(out), "--seal"])
+    assert status == 2 and not out.exists() and "Landlock" in capsys.readouterr().err
+
+
+def test_a_harness_that_cannot_seal_says_so_in_a_fixed_form_the_launcher_can_read(project, tmp_path, capsys, monkeypatch):
+    from airlock_harness import cli, sealed
+    monkeypatch.setattr(sealed, "abi", lambda: 0)
+    project.add()
+    out = tmp_path / "card.json"
+    status = cli.main(["run", "--holdouts", str(project.holdouts), "--build", str(project.build), "--out", str(out), "--seal"])
+    (line,) = capsys.readouterr().err.splitlines()
+    assert status == 2 and not out.exists() and line.startswith("airlock-harness: seal_unavailable: ")
+
+
+def test_a_program_that_kills_the_harness_leaves_no_scorecard(project, tmp_path, write_exec):
+    """Landlock does not stop a sealed program signalling its parent (check 1): it can stop a run, never win one."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    write_exec(project.build / "bin" / "greet", "#!/bin/sh\nkill -9 $PPID\n")
+    project.add()
+    out = tmp_path / "card.json"
+    harness = Path(sys.executable).parent / "airlock-harness"
+    proc = subprocess.run([harness, "run", "--holdouts", project.holdouts, "--build", project.build, "--out", out],
+                          capture_output=True, timeout=60)
+    assert proc.returncode == -9 and not out.exists()
+
+
+def test_a_harness_started_with_sigchld_ignored_still_judges_a_step(project, tmp_path):
+    """With SIGCHLD ignored, the kernel reaps every child at once, so no program could be checked by waitid and
+    every step would be an error. The harness puts SIGCHLD back to its default before it starts anything.
+    Linux keeps an ignored SIGCHLD across exec and reaps by it; a Mac does not, so there this passes either way and
+    the test below is the one that can fail."""
+    import signal
+    import subprocess
+    import sys
+    from pathlib import Path
+    project.manifest(criteria=["AC-01"])
+    project.add()
+    out = tmp_path / "card.json"
+    harness = Path(sys.executable).parent / "airlock-harness"
+    proc = subprocess.run([harness, "run", "--holdouts", project.holdouts, "--build", project.build, "--out", out],
+                          capture_output=True, timeout=60,
+                          preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))   # inherited across exec
+    card = json.loads(out.read_text())
+    assert proc.returncode == 0 and card["criteria"] == {"AC-01": "met"}, (proc.stderr, card["scenarios"])
+
+
+def test_the_entry_point_puts_an_ignored_sigchld_back_to_its_default(project, tmp_path):
+    import signal
+    project.manifest(criteria=["AC-01"])
+    project.add()
+    before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        code, out = run(project, tmp_path)
+        after = signal.getsignal(signal.SIGCHLD)
+    finally:
+        signal.signal(signal.SIGCHLD, before)
+    card = json.loads(out.read_text())
+    assert code == 0 and card["criteria"] == {"AC-01": "met"}, card["scenarios"]
+    assert after == signal.SIG_DFL

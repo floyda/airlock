@@ -1,6 +1,9 @@
 from pathlib import Path
 
+import signal
 import sqlite3
+import subprocess
+import sys
 import time
 
 import pytest
@@ -108,6 +111,28 @@ def test_the_viewers_never_write_to_the_ledger(airlock, box, project):
     for command, args in (("status", ()), ("watch", ()), ("report", ("T-001-1",)), ("list", ())):
         assert airlock(command, *args)[0] == 0
     assert db.read_bytes() == before
+
+
+def test_report_on_a_metered_run_shows_the_meters_total_and_with_the_meter_down_still_reports_and_writes_nothing(
+        airlock, box, project):
+    from engine_helpers import FakeMeter
+
+    def spends(repo, command):
+        cli.SERVICES.meter.usd = 0.40
+        return commits("thing.py")(repo, command)
+
+    (project / "lanes.yaml").write_text(LANES.replace("stage_minutes: 30}", "stage_minutes: 30, cap: meter}"))
+    cli.SERVICES.meter = FakeMeter()
+    box.rounds.append(spends)
+    box.cards.append(MET)
+    assert airlock("run", "--lane", "toy", "--quiet")[0] == 0
+    code, out, _ = airlock("report", "T-001-1")
+    assert code == 0 and "The meter's total for the run, over all days: $0.40; the ledger's: $0.40." in out
+    db = project / ".airlock" / "ledger.db"
+    before = db.read_bytes()
+    cli.SERVICES.meter.down = True
+    code, out, _ = airlock("report", "T-001-1")
+    assert code == 0 and "the meter did not answer; the ledger's: $0.40." in out and db.read_bytes() == before
 
 
 def test_a_lane_file_that_is_missing_or_wrong_is_a_message_not_a_traceback(airlock, project, capsys):
@@ -232,3 +257,30 @@ def test_a_refused_resume_returns_promptly_with_the_live_view_on(airlock, box):
     code, out, err = airlock("resume", "T-001-1")
     assert code == 2 and out == "" and "has ended" in err
     assert time.monotonic() - started < 3
+
+
+def test_closing_the_terminal_ends_a_run_like_sigterm(tmp_path):
+    """SIGHUP becomes an exit, so the runner's own clean-up closes the worker sandbox on the way out."""
+    script = ("import signal, sys, os\nfrom airlock_engine import cli\n"
+              "def held(args):\n"
+              "    try:\n"
+              "        os.kill(os.getpid(), signal.SIGHUP)\n"
+              "    finally:\n"
+              "        print('cleaned up', flush=True)\n"
+              "cli._main = held\n"
+              "raise SystemExit(cli.main(['list']))\n")
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 128 + signal.SIGHUP and done.stdout == "cleaned up\n"
+
+
+def test_check_prints_notes_after_nothing_wrong_and_they_do_not_change_its_status(airlock, monkeypatch):
+    monkeypatch.setattr(checks, "notes", lambda path: ["lane toy: something to know"])
+    code, out, err = airlock("check")
+    first, *rest = out.splitlines()
+    assert code == 0 and first.endswith("nothing wrong") and rest == ["note: lane toy: something to know"] and err == ""
+
+
+def test_run_prints_the_results_reason_as_one_plain_line(airlock, box, monkeypatch):
+    monkeypatch.setattr(control, "start", lambda *args, **kwargs: ("T-001-1", "stopped", "sandbox_failed: \x1b[2Jgone\nand more"))
+    code, out, err = airlock("run", "--lane", "toy", "--quiet")
+    assert code == 2 and "\x1b" not in out + err and "and more" not in out + err and "sandbox_failed:" in out + err

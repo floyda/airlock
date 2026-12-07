@@ -5,7 +5,7 @@ import time
 from collections.abc import Callable, Mapping
 
 from .context import Context
-from .faults import RESPONSES, Fault, Response
+from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
 from .specs import SPECS
 from .stages import STAGES, Stage
@@ -70,11 +70,12 @@ class Runner:
     def __init__(self, ctx: Context, graph: tuple[Node, ...], *, stages: Mapping[str, Stage] = STAGES,
                  specs: Mapping[str, StageSpec] = SPECS,
                  recorded: Mapping[tuple[str, int], tuple[str, dict]] | None = None, spent: float = 0.0,
-                 fresh_restarts: int = 0, clock: Callable[[], float] = time.monotonic) -> None:
+                 fresh_restarts: int = 0, sleeps: int = 0, clock: Callable[[], float] = time.monotonic) -> None:
         self.ctx, self.graph, self.stages, self.specs, self.clock = ctx, graph, stages, specs, clock
         self.recorded = dict(recorded or {})   # stages that finished before a resume: (stage, iteration) -> result
         self.spent = spent                     # dollars, over the whole run
         self.fresh_restarts = fresh_restarts
+        self.sleeps = sleeps                   # fresh workers after a heartbeat ended one: faults.SLEEPS a ticket
         self.endings: dict[str, str] = {}      # loop name -> converged or exhausted
 
     def run(self) -> tuple[str, str]:
@@ -152,40 +153,77 @@ class Runner:
         while True:
             ctx.iteration = iteration
             if spec.worker and self.spent >= ctx.lane.budgets.ticket_usd:
-                # A stage already running is limited by its turns and minutes; the dollars are checked between stages.
+                # A stage already running is watched as it goes; this is the check between stages.
                 detail = f"ticket_usd: ${self.spent:.2f} of ${ctx.lane.budgets.ticket_usd:.2f} spent"
                 self._respond(node, iteration, Fault("budget_spent", detail), 0)
             ctx.seq = ctx.ledger.next_seq(ctx.run_id)
+            ctx.spent, ctx.stage_cost, ctx.stage_searches = self.spent, None, None
+            started = self.clock()
             try:
                 given = stage.given(ctx, node) if stage.given else {}
                 ctx.event("stage_started", {"stage": node.stage, "iteration": iteration, **given})
                 started = self.clock()
                 signal, output = stage.run(ctx, node)
             except Fault as fault:
+                self._cut_short(node, iteration, started, fault.ended_by or "crash")
                 self._respond(node, iteration, fault, retries)
                 retries += 1
                 continue
+            except BaseException:
+                self._cut_short(node, iteration, started, "error")
+                raise
             cost = output.get("cost_usd") or 0.0
             self.spent += cost
+            ended = {"ended_by": output["ended_by"]} if output.get("ended_by") else {}
+            # Set only by a worker stage, while its worker runs.
+            searched = {"searches": int(ctx.stage_searches())} if ctx.stage_searches is not None else {}
             ctx.event("stage_finished", {"stage": node.stage, "iteration": iteration, "signal": signal,
                                          "output": output, "duration_s": round(self.clock() - started, 1),
-                                         "cost_usd": cost})
+                                         "cost_usd": cost, **ended, **searched})
             ctx.signals[key], ctx.outputs[key] = signal, output
             return signal
+
+    def _cut_short(self, node: StageNode, iteration: int, started: float, ended_by: str) -> None:
+        """A worker that was running when its stage ended with no signal: record what it had spent. Never raises.
+
+        The event has no signal, so a resume does not take the stage as done."""
+        cost_of, self.ctx.stage_cost = self.ctx.stage_cost, None
+        count_of, self.ctx.stage_searches = self.ctx.stage_searches, None
+        if cost_of is None:
+            return   # no worker had started
+        try:
+            cost = round(float(cost_of()), 6)
+            self.spent += cost
+            searched = {"searches": int(count_of())} if count_of is not None else {}
+            self.ctx.event("stage_finished", {"stage": node.stage, "iteration": iteration, "signal": None,
+                                              "output": {}, "duration_s": round(self.clock() - started, 1),
+                                              "cost_usd": cost, "ended_by": ended_by, **searched})
+        except Exception:
+            pass   # the fault or the error that ended the stage is what must be seen
 
     def _respond(self, node: StageNode, iteration: int, fault: Fault, retries: int) -> None:
         """Record the fault and make its one fixed response. Returns only when the stage is to be tried again."""
         response = RESPONSES.get(fault.kind, Response("stop"))
 
+        slept = fault.ended_by == "heartbeat"
+
         def record(said: str) -> None:
             self.ctx.event("fault", {"stage": node.stage, "iteration": iteration, "kind": fault.kind,
-                                     "detail": fault.detail, "response": said})
+                                     "detail": fault.detail, "response": said,
+                                     **({"allowance": "heartbeat"} if slept else {})})
 
         if response.action == "retry" and retries < response.limit:
             record("retry")
             return
-        if response.action == "fresh_worker" and iteration > 0 and self.fresh_restarts < response.limit:
-            self.fresh_restarts += 1
+        if slept and response.action == "fresh_worker" and iteration > 0:
+            if self.sleeps >= SLEEPS:
+                record("stop")
+                raise _Stop(f"{fault.kind}: {fault.detail}; that is {SLEEPS} times this ticket, so it waits "
+                            "for a person (is the machine going to sleep?); resume it to go on")
+            self.sleeps += 1
+        if response.action == "fresh_worker" and iteration > 0 and (slept or self.fresh_restarts < response.limit):
+            if not slept:
+                self.fresh_restarts += 1
             record("fresh_worker")
             # Resume drops this iteration's stage_finished events from before this mark.
             self.ctx.event("iteration_restarted", {"iteration": iteration, "reason": fault.kind})
@@ -195,6 +233,7 @@ class Runner:
             raise _Restart()
         if response.action == "fail":
             record("fail")
-            raise _Failed(f"{fault.kind}: {fault.detail.split(':')[0]}")
+            # The reason names the limit, not the figures after it; a gateway's refusal carries only its code.
+            raise _Failed(f"{fault.kind}: {fault.detail if fault.ended_by == 'denied' else fault.detail.split(':')[0]}")
         record("stop")
         raise _Stop(f"{fault.kind}: {fault.detail}")

@@ -3,11 +3,13 @@
 - the ticket's body (and the spec folder, which the sandbox holds);
 - the verdict list: each gate criterion's id and "met" or "not met";
 - "no new commit was found";
-- "the build failed", with the end of the build log. The build sandbox never holds the hidden tests.
+- "the build failed", with the end of the build log. The build sandbox never holds the hidden tests;
+- "the commit was not taken because it changes CI workflows or actions", in fixed words.
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,7 +41,12 @@ class BuildFailed:
     log_tail: str
 
 
-Crossed = Verdicts | NoCommit | BuildFailed
+@dataclass(frozen=True)
+class Refused:
+    """The commit changed CI workflows and was not taken."""
+
+
+Crossed = Verdicts | NoCommit | BuildFailed | Refused
 
 
 def verdicts(gate: Sequence[str], criteria: Mapping[str, object]) -> Verdicts:
@@ -67,9 +74,15 @@ def tail(path: Path, lines: int = 100) -> str:
             data = file.read()
     except OSError:
         return "(the build log is missing)\n"
-    text = _end(data).decode(errors="replace")
+    text = _plain(_end(data).decode(errors="ignore"))
     text = "".join(text.splitlines(keepends=True)[-lines:]) if lines > 0 else ""
-    return _end(text.encode()).decode(errors="replace")
+    return _end(text.encode()).decode(errors="ignore")
+
+
+def _plain(text: str) -> str:
+    """Text with every control character gone but newline and tab: a NUL can never reach a command line, and a
+    terminal's escapes never reach a worker. A carriage return ending a line goes with the rest."""
+    return "".join(char for char in text if char in "\n\t" or unicodedata.category(char) != "Cc")
 
 
 def _said(crossed: Crossed) -> str:
@@ -77,6 +90,10 @@ def _said(crossed: Crossed) -> str:
         return "".join(f"- {ident}: {word}\n" for ident, word in crossed.items)
     if isinstance(crossed, NoCommit):
         return "No new commit was found on the branch. Only committed work is tested.\n"
+    if isinstance(crossed, Refused):
+        return ("Your last commit was not taken, because it changes files under `.github/workflows/` or "
+                "`.github/actions/`. A worker may not change CI workflows or actions. Undo those changes and "
+                "commit again.\n")
     return f"The build failed. The last lines of the build log:\n\n```\n{crossed.log_tail.rstrip()}\n```\n"
 
 
@@ -108,5 +125,6 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
         log = outputs.get(("validate", iteration), {}).get("build_log")
         return BuildFailed(tail(Path(log)) if log else "(the build log is missing)\n")
     if signals.get(("collect", iteration)) == "no_commit":
-        return NoCommit()
+        # Only the fixed word is read from the output; nothing else in it reaches a worker.
+        return Refused() if outputs.get(("collect", iteration), {}).get("refused") == "workflows" else NoCommit()
     return None

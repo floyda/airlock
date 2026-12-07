@@ -16,12 +16,13 @@ airlock-sandbox = { workspace = true }
 airlock-engine = { workspace = true }
 
 [dependency-groups]
-dev = ["pytest>=8", "airlock-harness", "airlock-sandbox", "airlock-engine"]
+dev = ["pytest>=8", "grpcio-tools>=1.86", "airlock-harness", "airlock-sandbox", "airlock-engine"]
 
 [tool.pytest.ini_options]
 testpaths = ["harness/tests", "images/tests", "engine/tests", "examples/toy/tests", "tools"]
 markers = [
     "sandbox: needs a running OpenShell gateway (slow)",
     "real: spends money or touches GitHub; run only on request",
+    "meter: needs the meter registered at the OpenShell gateway; run only on request",
 ]
-addopts = "-m 'not sandbox and not real'"
+addopts = "-m 'not sandbox and not real and not meter'"

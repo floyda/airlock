@@ -19,6 +19,7 @@ class StageRow:
     mode: str | None = None        # worker stages: fresh or resumed
     trajectory: str | None = None
     signal: str | None = None      # None while the stage is running, or when it never finished
+    ended_by: str | None = None    # what cut a worker stage short, or ended it at its limit
     duration_s: float | None = None
     turns: int | None = None
     tool_calls: int | None = None
@@ -81,6 +82,7 @@ def summarise(events: list[Event]) -> Summary:
         elif event.kind == "stage_finished" and row is not None:
             output = body.get("output") or {}
             row.signal, row.duration_s = body["signal"], body.get("duration_s")
+            row.ended_by = body.get("ended_by")
             row.turns, row.tool_calls = output.get("turns"), output.get("tool_calls")
             row.output, row.summary = output.get("output_tokens") or 0, output.get("summary")
             row.cost_usd = body.get("cost_usd") or 0.0

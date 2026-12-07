@@ -29,13 +29,20 @@ class FakeSandboxes:
         self.raise_on_pull: BaseException | None = None
         self.repo_tree: Path | None = None   # copied out of the sandbox as /sandbox/repo
         self.state = ""                      # what state_note reports
+        self.built_bytes = 10                # the size of the archive pull_capped brings back
+        self.outputs: dict[str, bytes] = {}  # text found in a command -> its standard output, in place of stdout
+        self.ready = True                    # what openshell.ready says of every sandbox
+        self.raise_on_pull_capped: BaseException | None = None
 
     def provider(self, name, *, profile, credential):
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
 
     @contextmanager
-    def sandbox(self, prefix, *, image, policy, env=None, providers=()):
+    def sandbox(self, prefix, *, image, policy, env=None, providers=(), on_name=None):
         name = f"{prefix}-{len(self.log)}"
+        if on_name is not None:
+            on_name(name)
+            self.log.append(("named", prefix))
         self.log.append(("create", prefix, Path(policy).name, sorted(env or {}), list(providers)))
         self.alive.add(name)
         try:
@@ -44,7 +51,11 @@ class FakeSandboxes:
             self.alive.discard(name)
             self.log.append(("delete", prefix))
 
-    def exec(self, name, argv, *, timeout=600):
+    def delete(self, name):
+        self.log.append(("kill", name))
+        self.alive.discard(name)
+
+    def exec(self, name, argv, *, timeout=600, on_start=None):
         if self.raise_on_exec:
             raise SandboxError("lost contact")
         text = " ".join(argv)
@@ -52,9 +63,23 @@ class FakeSandboxes:
         if self.timeout_on and self.timeout_on in text:
             raise SandboxTimeout("timed out", stdout=b"partial", stderr=b"")
         code = next((c for key, c in self.codes.items() if key in text), 0)
-        return subprocess.CompletedProcess(argv, code, self.stdout, self.stderr)
+        out = next((o for key, o in self.outputs.items() if key in text), self.stdout)
+        return subprocess.CompletedProcess(argv, code, out, self.stderr)
 
-    def stream(self, name, argv, *, on_line, timeout=600):
+    def exec_log(self, name, argv, log, *, keep, timeout=600):
+        self.log.append(("keep", keep))
+        try:
+            proc = self.exec(name, argv, timeout=timeout)
+        except SandboxTimeout as exc:
+            log.write(exc.stdout + exc.stderr)
+            raise
+        log.write(proc.stdout + proc.stderr)
+        return subprocess.CompletedProcess(argv, proc.returncode, b"", b"")
+
+    def is_ready(self, name):
+        return self.ready
+
+    def stream(self, name, argv, *, on_line, timeout=600, on_start=None):
         proc = self.exec(name, argv, timeout=timeout)
         for line in proc.stdout.splitlines(keepends=True):
             on_line(line)
@@ -65,6 +90,21 @@ class FakeSandboxes:
 
     def push_dir(self, name, local, dest):
         self.log.append(("push", dest))
+
+    def push_file(self, name, local, dest):
+        self.log.append(("file", dest))
+
+    def pull_file(self, name, remote, local):
+        self.log.append(("pull-file", remote))
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(b"x" * self.built_bytes)
+
+    def pull_capped(self, name, remote, local, *, limit):
+        self.log.append(("pull-capped", remote, limit))
+        if self.raise_on_pull_capped is not None:
+            raise self.raise_on_pull_capped
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(b"x" * self.built_bytes)
 
     def pull_dir(self, name, remote, local):
         self.log.append(("pull", remote))
@@ -81,11 +121,17 @@ class FakeSandboxes:
 @pytest.fixture
 def fake(monkeypatch):
     fake = FakeSandboxes()
-    for name in ("sandbox", "exec", "stream", "state_note", "provider"):
+    for name in ("sandbox", "exec", "exec_log", "stream", "state_note", "provider", "delete"):
         monkeypatch.setattr(launcher.openshell, name, getattr(fake, name))
-    for name in ("push_dir", "pull_dir"):
+    monkeypatch.setattr(launcher.openshell, "ready", fake.is_ready)
+    for name in ("push_dir", "pull_dir", "push_file", "pull_file", "pull_capped"):
         monkeypatch.setattr(launcher.transfer, name, getattr(fake, name))
+    fake.outputs["mktemp"] = PACKED % b"0 10"   # what packing prints: the fresh folder, tar's status, the size
     return fake
+
+
+OUT = "/sandbox/.airlock-out-Ab12Cd34"
+PACKED = OUT.encode() + b" %s\n"
 
 
 def validate(tmp_path, **over):
@@ -102,10 +148,56 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
         ("create", "airlock-build", "validator.yaml", [], []), ("delete", "airlock-build"),
         ("create", "airlock-test", "validator.yaml", [], []), ("delete", "airlock-test"),
     ]
-    assert ("pull", "/sandbox/src/out") in fake.log and ("pull", "/sandbox/results") in fake.log
+    assert ("pull-capped", f"{OUT}/built.tar", 200 * 1024 * 1024) in fake.log and ("file", launcher.BUILT_IN) in fake.log
+    assert ("pull", "/sandbox/src/out") not in fake.log and ("pull", "/sandbox/results") in fake.log
     assert (tmp_path / "result" / "scorecard.json").is_file()
     assert (tmp_path / "result" / "build.log").read_bytes() == b"outerr"
+    assert ("keep", launcher.LOG_KEEP) in fake.log   # the build's output reaches the log through the cap
     assert fake.alive == set()
+
+
+def test_the_archive_is_unpacked_under_the_harness_s_own_seal_writing_only_the_built_folder(fake, tmp_path):
+    validate(tmp_path)
+    (unpack,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "tar -xf" in text]
+    assert unpack.startswith(f"sh -c {launcher.UNPACK} sh {launcher.BUILT_IN} {200 * 1024 * 1024}")
+    sealed = unpack[unpack.index(launcher.HARNESS_PYTHON):unpack.index(" -- ")]
+    assert "-I -m airlock_harness.sealed --seal" in sealed and '--write /sandbox/built' in sealed
+    assert '--read "$1"' in sealed and "--write" not in sealed.replace("--write /sandbox/built", "")
+    assert "--no-same-owner" in unpack and "--no-same-permissions" in unpack
+    kinds = [entry[:2] for entry in fake.log]
+    assert kinds.index(("exec", unpack)) < kinds.index(("push", "/sandbox/holdouts"))
+
+
+@pytest.mark.parametrize("status, kind", [(b"s", "seal_unavailable"), (b"x", "no_results")])
+def test_an_unpack_the_launcher_could_not_seal_or_start_is_the_harness_s_fault_not_the_build_s(fake, tmp_path,
+                                                                                             status, kind):
+    fake.codes["tar -xf"] = 127
+    fake.outputs["tar -xf"] = status
+    fake.stderr = b"the launcher's words\n"
+    with pytest.raises(launcher.NoResults) as caught:
+        validate(tmp_path)
+    assert caught.value.kind == kind and not isinstance(caught.value, launcher.BuildFailed)
+    assert (tmp_path / "result" / "harness.log").read_bytes() == b"the launcher's words\n"
+    assert ("push", "/sandbox/holdouts") not in fake.log
+
+
+def test_an_unpack_that_tar_itself_refuses_is_still_a_failed_build(fake, tmp_path):
+    fake.codes["tar -xf"] = 2
+    fake.outputs["tar -xf"] = b""
+    with pytest.raises(launcher.BuildFailed, match="could not be unpacked"):
+        validate(tmp_path)
+
+
+def test_the_unpack_reports_the_launcher_s_own_status_on_its_output(tmp_path):
+    """The script for real, with a stand-in for the sealed launcher that writes its status and exits 127."""
+    import subprocess
+    fake_python = tmp_path / "python"
+    fake_python.write_text('#!/bin/sh\nprintf s >&3\nexit 127\n')
+    fake_python.chmod(0o755)
+    script = launcher.UNPACK.replace(launcher.HARNESS_PYTHON, str(fake_python)).replace("/sandbox/built", str(tmp_path / "b"))
+    ran = subprocess.run(["sh", "-c", script, "sh", str(tmp_path / "a.tar"), "100", str(tmp_path / "status")],
+                         capture_output=True)
+    assert (ran.returncode, ran.stdout) == (127, b"s")
 
 
 def test_the_harness_exit_status_is_returned(fake, tmp_path):
@@ -238,7 +330,7 @@ def test_a_worker_gets_the_repo_and_spec_and_only_the_repo_comes_back(fake, tmp_
     assert fake.log[1] == ("create", "airlock-worker", "worker.yaml", [], ["airlock-model"])
     assert [e[1] for e in fake.log if e[0] == "push"] == ["/sandbox/repo", "/sandbox/spec"]
     assert [e[1] for e in fake.log if e[0] == "pull"] == ["/sandbox/repo"]
-    run = next(e[1] for e in fake.log if e[0] == "exec")
+    run = next(e[1] for e in fake.log if e[0] == "exec" and e[1].endswith("agent --go"))   # not the supervisor or a beat
     assert "cd /sandbox/repo" in run and run.endswith("agent --go")
     assert fake.log[-1] == ("delete", "airlock-worker")
 
@@ -427,8 +519,187 @@ def test_a_test_stage_that_ends_without_results_has_its_own_error_type(fake, tmp
         validate(tmp_path)
 
 
+@pytest.mark.parametrize("said, kind", [
+    (b"airlock-harness: seal_unavailable: Landlock is not available on this kernel\n", "seal_unavailable"),
+    (b"usage: airlock-harness run ...\nairlock-harness: error: unrecognized arguments: --seal\n", "seal_unknown"),
+    (b"airlock-harness: KeyError: 'x'\n", "no_results"),
+    (b"", "no_results"),
+])
+def test_a_test_stage_without_results_says_what_kind_of_fault_and_keeps_the_harness_s_words(fake, tmp_path, said, kind):
+    fake.results = {}
+    fake.stderr = said
+    with pytest.raises(launcher.NoResults) as caught:
+        validate(tmp_path)
+    assert caught.value.kind == kind
+    assert (tmp_path / "result" / "harness.log").read_bytes() == said
+
+
+def test_the_harness_s_words_are_kept_through_a_cap_and_gone_from_a_later_validation(fake, tmp_path):
+    fake.results = {}
+    fake.stderr = b"x" * (3 * launcher.HARNESS_LOG_KEEP) + b"the end\n"
+    with pytest.raises(launcher.NoResults):
+        validate(tmp_path)
+    kept = (tmp_path / "result" / "harness.log").read_bytes()
+    assert len(kept) == launcher.HARNESS_LOG_KEEP and kept.endswith(b"the end\n")
+    fake.results = {"scorecard.json": b"{}"}
+    validate(tmp_path)
+    assert not (tmp_path / "result" / "harness.log").exists()
+
+
 def test_other_failures_of_validation_are_not_taken_for_missing_results(fake, tmp_path):
     fake.raise_on_pull = SandboxError("not ready (phase: Error)")
     with pytest.raises(SandboxError) as caught:
         validate(tmp_path)
     assert not isinstance(caught.value, launcher.NoResults)
+
+
+def test_each_validation_sandbox_is_reported_before_it_is_created(fake, tmp_path):
+    told: list[tuple] = []
+    assert validate(tmp_path, on_start=lambda role, name: told.append((role, name.rsplit("-", 1)[0]))) == 0
+    assert told == [("build", "airlock-build"), ("test", "airlock-test")]
+    order = [entry[:2] for entry in fake.log if entry[0] in ("named", "create")]
+    assert order == [("named", "airlock-build"), ("create", "airlock-build"),
+                     ("named", "airlock-test"), ("create", "airlock-test")]
+
+
+def test_the_worker_command_keeps_the_heartbeat_going_while_it_runs_and_stops_it_after(fake, tmp_path, monkeypatch):
+    import threading
+    import time
+    monkeypatch.setattr(launcher, "BEAT_EVERY_S", 0.01)
+
+    def beats():
+        return len([e for e in fake.log if e == ("exec", launcher.session.beat_command())])
+
+    seen: dict[str, int] = {}
+    real_run = launcher.session.WorkerSession.run
+
+    def slow_run(self, command, **kw):
+        seen["before"] = beats()                       # the first beat lands before the command starts
+        deadline = time.monotonic() + 10
+        while beats() < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        seen["during"] = beats()
+        return real_run(self, command, **kw)
+
+    monkeypatch.setattr(launcher.session.WorkerSession, "run", slow_run)
+    worker(tmp_path)
+    assert seen["before"] >= 1 and seen["during"] >= 4
+    after = beats()
+    threading.Event().wait(0.1)
+    assert beats() == after                            # nothing beats once the command is over
+
+
+def test_a_command_starts_with_the_stale_marker_cleared_and_a_fresh_beat_before_its_pid_is_written():
+    from airlock_sandbox import session
+    run = session.RUN
+    assert f"rm -f {session.STALE}" in run and f"touch {session.BEAT}" in run
+    assert run.index(f"touch {session.BEAT}") < run.index(f"rm -f {session.STALE}") < run.index("echo $$")
+
+
+def test_a_supervisor_that_cannot_be_started_is_an_error_and_the_sandbox_is_deleted(fake, tmp_path):
+    from airlock_sandbox import session
+    fake.codes["nohup"] = 1
+    with pytest.raises(SandboxError, match="supervisor"):
+        session.open_worker(repo=tmp_path / "repo", spec=tmp_path / "spec")
+    assert fake.alive == set()
+
+
+def test_a_bundle_is_cloned_in_the_build_sandbox(fake, tmp_path):
+    assert validate(tmp_path, source=None, bundle=tmp_path / "c.bundle") == 0
+    assert ("file", launcher.SOURCE_BUNDLE) in fake.log and ("push", "/sandbox/src") not in fake.log
+    (cloned,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "git clone" in text]
+    assert launcher.BUILD_BRANCH in cloned
+
+
+def test_a_commit_that_cannot_be_checked_out_in_the_sandbox_is_a_failed_build_with_a_log(fake, tmp_path):
+    fake.codes["git clone"] = 128
+    with pytest.raises(launcher.BuildFailed, match="could not be checked out"):
+        validate(tmp_path, source=None, bundle=tmp_path / "c.bundle")
+    said = (tmp_path / "result" / "build.log").read_bytes()
+    assert said.startswith(b"outerr") and b"could not be checked out" in said
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+@pytest.mark.parametrize("over", [{"source": None}, {"bundle": "x"}])
+def test_validation_needs_a_folder_or_a_bundle_and_not_both(fake, tmp_path, over):
+    with pytest.raises(ValueError):
+        validate(tmp_path, **{key: (tmp_path / value if value else None) for key, value in over.items()})
+
+
+def test_an_archive_packed_larger_than_the_cap_in_bytes_is_a_failed_build_that_never_leaves_it(fake, tmp_path):
+    fake.outputs["mktemp"] = PACKED % b"141 209715201"    # cut off by head -c at cap + 1, so tar saw a broken pipe
+    with pytest.raises(launcher.BuildFailed, match="larger than 200 MB"):
+        validate(tmp_path)
+    assert not any(e[0] == "pull-capped" for e in fake.log)
+    assert b"larger than 200 MB" in (tmp_path / "result" / "build.log").read_bytes()
+    (packing,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "mktemp" in text]
+    assert packing.endswith(" 209715201")               # the byte limit the archive is written through: cap + 1
+
+
+def test_an_archive_at_exactly_the_cap_is_taken(fake, tmp_path):
+    fake.outputs["mktemp"] = PACKED % b"0 1048576"
+    fake.built_bytes = 1024 * 1024
+    assert validate(tmp_path, max_mb=1) == 0
+
+
+def test_an_archive_that_grows_while_it_is_taken_out_is_a_failed_build(fake, tmp_path):
+    fake.raise_on_pull_capped = launcher.openshell.OverLimit("more than 1048576 bytes")
+    with pytest.raises(launcher.BuildFailed, match="grew past 1 MB"):
+        validate(tmp_path, max_mb=1)
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+def test_an_archive_that_arrives_larger_than_the_cap_anyway_is_a_failed_build(fake, tmp_path):
+    fake.built_bytes = 1024 * 1024 + 1
+    with pytest.raises(launcher.BuildFailed, match="grew past 1 MB"):
+        validate(tmp_path, max_mb=1)
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+def test_an_archive_that_arrives_a_different_size_from_the_one_packed_is_a_failed_build(fake, tmp_path):
+    fake.built_bytes = 7                                   # packing said 10: cut short, or changed, on the way out
+    with pytest.raises(launcher.BuildFailed, match="changed while it was taken out"):
+        validate(tmp_path)
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+def test_output_tar_could_not_read_is_a_failed_build(fake, tmp_path):
+    fake.outputs["mktemp"] = PACKED % b"2 10"
+    with pytest.raises(launcher.BuildFailed, match="could not be packed"):
+        validate(tmp_path)
+    assert not any(e[0] == "pull-capped" for e in fake.log)
+
+
+@pytest.mark.parametrize("printed", [b"/sandbox/.airlock-out 0 10\n", b"/tmp/x 0 10\n", b"", b"0 10\n"])
+def test_packing_that_does_not_name_a_fresh_folder_is_not_trusted(fake, tmp_path, printed):
+    fake.outputs["mktemp"] = printed
+    with pytest.raises(launcher.BuildFailed, match="could not be packed"):
+        validate(tmp_path)
+    assert not any(e[0] == "pull-capped" for e in fake.log)
+
+
+@pytest.mark.parametrize("step", ["pack", "pull"])
+@pytest.mark.parametrize("ready", [True, False])
+def test_a_failure_to_take_the_output_out_is_the_builds_while_the_sandbox_is_ready(fake, tmp_path, step, ready):
+    fake.ready = ready
+    if step == "pack":
+        fake.codes["mktemp"] = 1
+    else:
+        fake.raise_on_pull_capped = SandboxError("expected one file")
+    if ready:
+        with pytest.raises(launcher.BuildFailed, match="could not be"):
+            validate(tmp_path)
+        assert b"could not be" in (tmp_path / "result" / "build.log").read_bytes()
+    else:
+        with pytest.raises(SandboxError, match="no longer Ready") as caught:
+            validate(tmp_path)
+        assert not isinstance(caught.value, launcher.BuildFailed)
+    assert not any(e[0] == "create" and e[1] == "airlock-test" for e in fake.log)
+
+
+
+def test_the_harness_is_always_told_to_seal_the_program_under_test(fake, tmp_path):
+    fake.results["mutants.json"] = b"{}"
+    assert validate(tmp_path, mutants=True) == 0
+    runs = [entry[1] for entry in fake.log if entry[0] == "exec" and "airlock-harness" in entry[1]]
+    assert len(runs) == 2 and all(" --seal" in text for text in runs)

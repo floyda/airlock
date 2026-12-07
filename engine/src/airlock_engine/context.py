@@ -1,6 +1,7 @@
 """What a stage is given: the run so far, and the outside world it may use."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .ledger import Ledger
 class Services:
     sandboxes: object   # open_worker(...), validate(...), delete(name), names(); see sandboxes.Real
     forge: Forge
+    meter: object | None = None   # the meter's control client, for a lane with cap: meter; None means meter.client
 
 
 class Context:
@@ -36,6 +38,22 @@ class Context:
         self.seq = 0                    # the number of the current stage's stage_started event
         self.iteration = 0              # 0 outside a loop
         self.plan: dict = {}            # what a stage's `given` decided, for its `run`
+        self.spent = 0.0                # dollars the run had spent when the current stage began
+        self.stage_cost: Callable[[], float] | None = None   # a worker stage's spend so far, while its worker runs
+        self.stage_searches: Callable[[], int] | None = None   # and the web searches it has made
+        self.metered: float | None = None   # what the meter counted for the worker stage that just ran
+        # The meter's total for the run as far as the ledger has it: the next worker stage counts from here, so
+        # what the meter books between two stages lands in the second. None on a lane without the meter.
+        self.meter_last: float | None = None
+        self.meter_key: str | None = None   # a metered run's own random part of its key, kept in the ledger
+
+    @property
+    def run_key(self) -> str:
+        """Names this run to the meter, for all time: a random part made when the run first ran on a metered lane,
+        and the run id. A project made again counts its runs from 1 again; the meter keeps its totals."""
+        if self.meter_key is None:
+            raise RuntimeError(f"run {self.run_id} has no meter key")
+        return self.meter_key + ":" + self.run_id
 
     def ticket(self) -> tickets.Ticket:
         return tickets.load(self.ticket_path)

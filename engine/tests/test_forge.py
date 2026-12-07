@@ -21,11 +21,14 @@ def local(slept):
 
 def commit_on(clone: Path, tmp_path: Path, branch: str, name: str = "work") -> str:
     """A new commit on top of main, set as the branch in the clone."""
-    gitio.checkout(clone, "main", tmp_path / name, "w", "w@example.invalid")
+    git(tmp_path, "clone", "-q", "--no-local", "--single-branch", "--branch", "main", str(clone), str(tmp_path / name))
+    git(tmp_path / name, "config", "user.name", "w")
+    git(tmp_path / name, "config", "user.email", "w@example.invalid")
     (tmp_path / name / f"{name}.txt").write_text(name)
     git(tmp_path / name, "add", ".")
     git(tmp_path / name, "commit", "-q", "-m", name)
-    commit = gitio.fetch_head(clone, tmp_path / name)
+    gitio.git("fetch", "--quiet", str(tmp_path / name), "HEAD", cwd=clone)
+    commit = gitio.rev(clone, "FETCH_HEAD")
     gitio.set_branch(clone, branch, commit)
     return commit
 
@@ -35,7 +38,8 @@ def test_every_fault_kind_has_one_fixed_response():
         "worker_lost": ("fresh_worker", 2), "worker_crashed": ("fresh_worker", 2), "sandbox_failed": ("retry", 2),
         "forge_unreachable": ("stop", 0), "login_rejected": ("stop", 0), "usage_limit": ("stop", 0),
         "holdouts_faulty": ("stop", 0), "secret_in_repo": ("stop", 0), "misconfigured": ("stop", 0),
-        "budget_spent": ("fail", 0),
+        "budget_spent": ("fail", 0), "over_budget": ("fail", 0), "meter_unreachable": ("stop", 0),
+        "daily_limit": ("stop", 0), "meter_fault": ("stop", 0),
     }
     fault = Fault("usage_limit", "resets at noon")
     assert (fault.kind, fault.detail, str(fault)) == ("usage_limit", "resets at noon", "usage_limit: resets at noon")

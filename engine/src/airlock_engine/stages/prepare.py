@@ -11,4 +11,6 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     base = ctx.services.forge.clone(ctx.lane.repo.name, ctx.lane.repo.base, clone)
     branch = f"ticket/{ctx.run_id}"
     gitio.set_branch(clone, branch, base)
-    return "ready", {"clone": str(clone), "branch": branch, "base_commit": base}
+    # Which image this run's sandboxes start from, so a result can be traced to the harness that judged it.
+    return "ready", {"clone": str(clone), "branch": branch, "base_commit": base,
+                     "image": ctx.services.sandboxes.image()}

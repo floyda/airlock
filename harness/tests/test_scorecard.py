@@ -1,3 +1,4 @@
+import re
 import os
 
 import pytest
@@ -33,6 +34,38 @@ def test_a_run_produces_a_full_scorecard(project):
     assert (card.project, card.build_label, card.seed, card.schema_version) == ("tiny", "abc", 7, 1)
     assert card.holdouts_hash.startswith("sha256:")
 
+
+def test_the_scorecard_says_whether_the_program_was_sealed(project, monkeypatch):
+    project.add("good")
+    unsealed = scorecard.run_suite(project.load(), project.build, build_label="abc", seed=7, seal=False)
+    assert unsealed.sealed is False and '"sealed":false' in unsealed.model_dump_json()
+    seen: list[bool] = []
+    monkeypatch.setattr(scorecard.sealed, "abi", lambda: scorecard.sealed.NEEDED)
+    monkeypatch.setattr(scorecard.runner, "run_scenario",
+                        lambda *args, seal, **kwargs: seen.append(seal) or scorecard.runner.Outcome("pass"))
+    for asked in (True, None):
+        assert scorecard.run_suite(project.load(), project.build, build_label="abc", seed=7, seal=asked).sealed is True
+    assert seen == [True, True]
+
+
+def test_the_scratch_folder_is_cleared_even_when_a_leftover_process_writes_into_it(project, monkeypatch):
+    asked: list[dict] = []
+    real = scorecard.tempfile.TemporaryDirectory
+    monkeypatch.setattr(scorecard.tempfile, "TemporaryDirectory", lambda **kwargs: asked.append(kwargs) or real(**kwargs))
+    project.add("good")
+    scorecard.run_suite(project.load(), project.build, build_label="abc", seed=7)
+    assert asked and all(each.get("ignore_cleanup_errors") is True for each in asked)
+
+
+def test_refused_calls_are_reported_and_change_no_verdict(project):
+    """A process that is not the step's program calls the twin: its call is refused, counted, and judged nowhere."""
+    project.add("detached", steps=[{"run": "fork", "env": {"NAMES_CMD": "{twin:names}"},
+                                    "expect": {"stdout": {"exact": "done\n"}, "twin_calls": {"names": []}}}])
+    (project.build / "bin" / "fork").write_text(
+        '#!/bin/sh\n( (sleep 1; "$NAMES_CMD" x </dev/null >/dev/null) & )\nsleep 3\necho done\n')
+    card = scorecard.run_suite(project.load(), project.build, build_label="abc", seed=0)
+    assert [(s.result, s.refused_calls) for s in card.scenarios] == [("pass", 1)]
+    assert card.criteria["AC-01"] == "met" and card.model_dump()["scenarios"][0]["refused_calls"] == 1
 
 def test_the_hash_follows_the_content_and_ignores_caches(project):
     first = scorecard.holdouts_hash(project.holdouts)
@@ -144,3 +177,28 @@ def test_hidden_tests_that_cannot_be_read_after_the_run_count_as_changed(project
     finally:
         target.chmod(0o644)
     assert [(s.result, s.reason) for s in card.scenarios] == [("error", "the hidden tests changed during the run")]
+
+
+def test_the_source_hash_names_exactly_the_packages_python_files(tmp_path):
+    from airlock_harness import scorecard
+    package = tmp_path / "pkg"
+    (package / "sub").mkdir(parents=True)
+    (package / "a.py").write_text("A = 1\n")
+    (package / "sub" / "b.py").write_text("B = 2\n")
+    first = scorecard.source_hash(package)
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", first)
+    (package / "__pycache__").mkdir()
+    (package / "__pycache__" / "a.cpython-314.pyc").write_bytes(b"\0")
+    (package / "notes.txt").write_text("not source\n")
+    assert scorecard.source_hash(package) == first                  # only .py files count
+    (package / "sub" / "b.py").write_text("B = 3\n")
+    changed = scorecard.source_hash(package)
+    (package / "sub" / "b.py").rename(package / "sub" / "c.py")
+    assert len({first, changed, scorecard.source_hash(package)}) == 3    # content and names both count
+
+
+def test_a_scorecard_carries_the_hash_of_the_harness_that_made_it(project):
+    from airlock_harness import scorecard
+    project.add()
+    card = scorecard.run_suite(project.load(), project.build, build_label="x", seed=0)
+    assert card.harness_version == scorecard.source_hash() and card.harness_version.startswith("sha256:")

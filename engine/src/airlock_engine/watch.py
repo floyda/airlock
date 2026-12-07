@@ -92,6 +92,9 @@ def _where(body: dict) -> str:
 
 def _finished(body: dict) -> str:
     output = body.get("output") or {}
+    if body.get("signal") is None:
+        return (f"{_where(body)}  cut short ({one_line(body.get('ended_by'), 12)})  {clock(body.get('duration_s') or 0)}"
+                f"  ${body.get('cost_usd') or 0:.2f}")
     text = f"{_where(body)}  {one_line(body.get('signal'))}  {clock(body.get('duration_s') or 0)}"
     if output.get("turns") is not None:
         text += f"  {one_line(output['turns'], 12)} turns  ${body.get('cost_usd') or 0:.2f}"
@@ -123,6 +126,10 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
         return f"{at}    repo refused: {one_line(body.get('reason'), LONG)}"
     if event.kind == "session_close_failed":
         return f"{at}    worker sandbox did not close cleanly ({one_line(body.get('error'))})"
+    if event.kind == "swept":
+        left = body.get("deleted") if isinstance(body.get("deleted"), list) else []
+        said = ", ".join(one_line(name) for name in left[:10]) or "nothing"
+        return f"{at}    swept stray sandboxes: {said}" + (f" ({one_line(body['list_failed'])})" if body.get("list_failed") else "")
     if event.kind == "graph_result":
         return f"{at}  result: {one_line(body.get('result'))}" + (f": {one_line(body['reason'], LONG)}" if body.get("reason") else "")
     return None

@@ -1,5 +1,4 @@
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -10,6 +9,7 @@ from airlock_engine import forge, lanes
 from airlock_engine.context import Context, Services
 from airlock_engine.graph import StageNode
 from airlock_engine.ledger import Ledger
+from airlock_engine.meter import client as meter_client
 from airlock_engine.stages import STAGES
 
 
@@ -86,12 +86,12 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
-def commits(name: str, content: str = "x", **said):
+def commits(name: str, content: str = "x", subject: str | None = None, **said):
     """A worker round that commits one file."""
     def act(repo: Path, command: list[str]):
         (repo / name).write_text(content)
         _git(repo, "add", name)
-        _git(repo, "commit", "-q", "-m", f"add {name}")
+        _git(repo, "commit", "-q", "-m", subject or f"add {name}")
         return says(**said), Ran(0, b"", b"")
     return act
 
@@ -125,6 +125,18 @@ def crashes():
     return lambda repo, command: ([b"not json\n"], Ran(1, b"", b"boom"))
 
 
+def cut_short(ran: Ran = Ran(1, b"", b"")):
+    """A worker round that makes one model call and then ends with no result line."""
+    return lambda repo, command: (says()[:2], ran)
+
+
+def searched(message: str = "m-9", *, reported: int = 2) -> bytes:
+    """A line in which the worker calls Claude Code's WebSearch tool, in a call whose usage reports `reported` searches."""
+    return json.dumps({"type": "assistant", "message": {
+        "id": message, "model": "test-model", "usage": {"input_tokens": 1, "server_tool_use": {"web_search_requests": reported}},
+        "content": [{"type": "tool_use", "name": "WebSearch", "input": {"query": "q"}}]}}).encode() + b"\n"
+
+
 class FakeSession:
     def __init__(self, box: "FakeSandboxes", name: str, repo: Path) -> None:
         self.box, self.name, self.repo = box, name, repo
@@ -136,22 +148,52 @@ class FakeSession:
             raise SandboxError("sandbox is not ready (phase: Error)")
         lines, ran = self.box.rounds.pop(0)(self.repo, command)
         for line in lines:
+            if self.name in self.box.ended:
+                return Ran(-9, b"", b"")        # the session was ended: its output stops there
             on_line(line)
         return ran
 
     def redact(self, data: bytes) -> bytes:
         return data.replace(self.box.secret.encode(), b"<redacted>") if self.box.secret else data
 
-    def pull_git(self, dest: Path):
+    def pull_commits(self, dest: Path, base: str):
+        """What the real session does: a bundle of HEAD beyond base, made beside the worker's repo with its git."""
         if self.box.lost:
             raise SandboxError("sandbox is not ready (phase: Error)")
-        if self.box.withheld:
-            return self.box.withheld
-        dest.mkdir(parents=True)
-        store = self.repo / ".git"
-        if store.is_dir() and not store.is_symlink():
-            shutil.copytree(store, dest / ".git", symlinks=True)
+        if self.box.refused:
+            return self.box.refused
+        counted = subprocess.run(["git", "rev-list", "--count", f"{base}..HEAD", "--"], cwd=self.repo,
+                                 capture_output=True, text=True)
+        if counted.returncode != 0:
+            return "the worker's commits could not be bundled"
+        if counted.stdout.strip() == "0":
+            return None
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        _git(self.repo, "bundle", "create", "-q", str(dest), "HEAD", f"^{base}")
         return None
+
+    def scan(self, clone: Path, before: str, after: str):
+        return self.box.withheld
+
+    def beat(self) -> bool | None:
+        self.box.beats += 1
+        if self.box.lost:
+            raise SandboxError("sandbox is not ready (phase: Error)")
+        return False if self.box.no_supervisor else None
+
+    def stale(self) -> bool:
+        return self.box.stale
+
+    def kill(self) -> None:
+        self.box.kill(self.name)
+
+    def end(self, timeout: int = 10) -> None:
+        """Ends the local exec and the command in the sandbox, as the real session's end() does. One that comes
+        before the run's own process has started cancels nothing (box.end_misses)."""
+        if self.box.end_misses:
+            self.box.end_misses -= 1
+            return
+        self.box.ended.append(self.name)
 
     def state(self) -> str:
         return "phase Error, exit code 143" if self.box.lost else ""
@@ -173,27 +215,55 @@ class FakeSandboxes:
         self.validated: list[dict] = []
         self.alive: set[str] = set()
         self.deleted: list[str] = []
+        self.stray: list[str] = []      # sandboxes nobody owns
         self.lost = False             # the worker sandbox has died
-        self.withheld: str | None = None
+        self.beats = 0                # heartbeats sent to worker sandboxes
+        self.stale = False            # the supervisor in the sandbox ended the worker
+        self.killed: list[str] = []   # worker sandboxes deleted under a running worker
+        self.withheld: str | None = None   # what the session's scan of the fetched commits finds
+        self.refused: str | None = None    # why the session refuses to take the worker's commits out
         self.fail_open = False
         self.secret = ""              # what the worker session redacts, as the real one does the credential
+        self.undeletable = 0          # deletes still to fail, as on a gateway that does not answer for a while
+        self.no_supervisor = False    # the supervisor in the worker sandbox is not running: beat() says False
+        self.ended: list[str] = []    # worker sessions the engine ended (session.end)
+        self.kill_timeouts: list[int] = []
+        self.end_misses = 0           # session.end() calls still to come before the run's process has started
+        self.names_timeouts: list[int | None] = []
 
-    def open_worker(self, *, repo, spec, credential, on_start):
+    def strays(self) -> list[str]:
+        return sorted(self.stray)
+
+    def image(self) -> dict:
+        return {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
+
+    def open_worker(self, *, bundle, branch, identity, spec, credential, on_start, meter=None):
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")
         name = f"airlock-worker-{len(self.opened)}"
-        shutil.copytree(repo, self.tmp / name, symlinks=True)
-        self.opened.append({"name": name, "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
-                            "files": sorted(p.name for p in repo.iterdir())})
-        self.alive.add(name)
         on_start(name)
-        return FakeSession(self, name, self.tmp / name)
+        # What the real sandbox does inside itself: clone the bundle, drop the remote, set the identity.
+        repo = self.tmp / name
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "-b", branch, str(bundle), str(repo)], check=True, capture_output=True)
+        for args in (["remote", "remove", "origin"], ["config", "user.name", identity[0]],
+                     ["config", "user.email", identity[1]]):
+            _git(repo, *args)
+        self.opened.append({"name": name, "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
+                            "files": sorted(p.name for p in repo.iterdir()), "branch": branch,
+                            "meter": meter})
+        self.alive.add(name)
+        return FakeSession(self, name, repo)
 
-    def validate(self, *, source, build_cmd, built_dir, holdouts, out, label, test_limit, on_start):
+    def validate(self, *, bundle, build_cmd, built_dir, holdouts, out, label, test_limit, max_mb, on_start):
         count = len(self.validated)
-        self.validated.append({"files": sorted(p.name for p in source.iterdir()), "label": label,
+        # What the build sandbox does inside itself: clone the bundle, without its git data.
+        tree = self.tmp / f"build-{count}"
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "-b", "airlock-build", str(bundle), str(tree)], check=True, capture_output=True)
+        self.validated.append({"files": sorted(p.name for p in tree.iterdir() if p.name != ".git"), "label": label,
                                "build_cmd": build_cmd, "built_dir": built_dir, "holdouts": holdouts,
-                               "test_limit": test_limit})
+                               "test_limit": test_limit, "max_mb": max_mb})
         on_start("build", f"airlock-build-{count}")
         out.mkdir(parents=True, exist_ok=True)
         (out / "build.log").write_text("building\ncc: error: no input files\n")
@@ -211,8 +281,69 @@ class FakeSandboxes:
         self.deleted.append(name)
         self.alive.discard(name)
 
-    def names(self) -> set[str]:
+    def kill(self, name: str, *, timeout: int = 120) -> None:
+        """The watchdog's delete of a worker sandbox, bounded by timeout."""
+        self.killed.append(name)
+        self.kill_timeouts.append(timeout)
+        if self.undeletable:
+            self.undeletable -= 1             # the delete did not work this time; the sandbox is still listed
+            return
+        self.alive.discard(name)
+
+    def names(self, *, timeout: int | None = None) -> set[str]:
+        self.names_timeouts.append(timeout)
         return set(self.alive)
+
+
+def ticks_by_hand(monkeypatch):
+    """The watchdog ticks once as it starts, as always, and after that only when the test calls what this returns,
+    from inside a worker's round: the count of ticks a test makes is exact."""
+    from airlock_engine import watchdog
+    made: list = []
+
+    class ByHand(watchdog.Watchdog):
+        def __init__(self, **given) -> None:
+            super().__init__(**given)
+            made.append(self)
+
+    monkeypatch.setattr(watchdog, "Watchdog", ByHand)
+    monkeypatch.setattr(watchdog, "TICK_S", 3600)
+    return lambda: made[-1]._tick()
+
+
+class FakeMeter:
+    """Stands in for the meter's control client."""
+
+    def __init__(self) -> None:
+        self.usd = 0.0                 # what the meter has counted for the run, whoever spent it
+        self.today, self.daily = 0.0, None
+        self.down = False
+        self.asked = 0                 # every ask, answered or not
+        self.misses = 0                # asks still to go unanswered, as by a meter that is slow for a moment
+        self.beats: list[tuple[str, str]] = []
+        self.stopped: dict[str, str] = {}   # run key -> the reason the meter has stopped that run
+
+    def _up(self) -> None:
+        self.asked += 1
+        if self.down:
+            raise meter_client.MeterDown("ConnectionRefusedError")
+        if self.misses:
+            self.misses -= 1
+            raise meter_client.MeterDown("TimeoutError")
+
+    def status(self) -> dict:
+        self._up()
+        runs = {key: {"usd": self.usd, "hard_usd": None, "stopped": code} for key, code in self.stopped.items()}
+        return {"day": "2026-12-05", "today_usd": self.today, "daily_usd": self.daily, "config_error": False,
+                "runs": runs}
+
+    def total(self, run_key: str) -> float:
+        self._up()
+        return self.usd
+
+    def beat(self, sandbox: str, run_key: str) -> None:
+        self._up()
+        self.beats.append((sandbox, run_key))
 
 
 def drive(ctx, stage: str, iteration: int = 0, **settings):

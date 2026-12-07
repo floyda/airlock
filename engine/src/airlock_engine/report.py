@@ -5,6 +5,8 @@ printed as plain lines cut to a length, as `watch` does it.
 """
 from __future__ import annotations
 
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from . import control, lanes, tickets
@@ -16,6 +18,7 @@ HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'c
 FAULT = 260         # the longest fault shown: its kind, a cut detail and its response
 MAX_SUMMARY = 20_000    # the most of a worker's closing summary that is read
 MAX_SUMMARY_LINES = 60  # the most lines of it that are shown
+METER_LIMIT_S = 2       # the longest a report waits for the meter's total
 
 
 def state(summary: Summary, running: bool) -> str:
@@ -80,15 +83,62 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _meter_key(events: list[Event]) -> str | None:
+    """The run's key to the meter when its latest start was on a `cap: meter` lane, else None."""
+    starts = [event.body for event in events if event.kind == "run_started"]
+    keys = [body["meter_key"] for body in starts if isinstance(body.get("meter_key"), str)]
+    if not starts or not keys or (starts[-1].get("budgets") or {}).get("cap") != "meter":
+        return None
+    return keys[0]
+
+
+def _asked(total: Callable[[str], float], key: str) -> float | None:
+    """The meter's total for the run, or None when it did not answer within METER_LIMIT_S. A meter that hangs
+    is left to its thread, which ends with the process."""
+    said: list[float] = []
+
+    def ask() -> None:
+        try:
+            said.append(float(total(key)))
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=ask, daemon=True)
+    thread.start()
+    thread.join(METER_LIMIT_S)
+    return said[0] if said else None
+
+
+def _metered(run: Run, events: list[Event], ledger_usd: float, total: Callable[[str], float] | None) -> list[str]:
+    """For a run on a `cap: meter` lane, the meter's total over all days beside the ledger's: where they differ,
+    the meter's is the one the hard cap counts."""
+    key = _meter_key(events)
+    if key is None:
+        return []
+    ours = f"the ledger's: ${ledger_usd:.2f}."
+    if total is None:
+        return [f"The meter's total for the run: not known, the meter was not asked; {ours}"]
+    usd = _asked(total, f"{key}:{run.run_id}")
+    if usd is None:
+        return [f"The meter's total for the run: not known, the meter did not answer; {ours}"]
+    return [f"The meter's total for the run, over all days: ${usd:.2f}; {ours}"]
+
+
 def _row(row: StageRow, *, active: bool = False) -> str:
-    if row.signal is None:
+    if row.signal is None and row.duration_s is None:
         return f"  {_label(row):<26}{'-':>12}  {'running' if active else 'did not finish'}"
-    text = f"  {_label(row):<26}{clock(row.duration_s or 0):>12}  {one_line(row.signal, 12):<12}"
-    if row.calls or row.turns is not None:
+    # A stage with a duration and no signal was cut short: it has a cost, and something that ended it.
+    signal = one_line(row.signal, 12) if row.signal is not None else "cut short"
+    text = f"  {_label(row):<26}{clock(row.duration_s or 0):>12}  {signal:<12}"
+    if row.calls or row.turns is not None or row.cost_usd:
         text += (f"{row.turns if row.turns is not None else '-':>6}{row.input:>10,}{row.output:>10,}"
                  f"{row.cache_read:>12,}{row.cache_write:>12,}{f'${row.cost_usd:.2f}':>9}")
         if row.cold:
             text += "   cold" + (f" after {clock(row.gap_s)}" if row.gap_s is not None else "")
+    if row.ended_by == "killed":
+        text += "   the engine was killed; counted from its trajectory"
+    elif row.ended_by:
+        text += f"   ended by {one_line(row.ended_by, 12)}"
     return text.rstrip()
 
 
@@ -105,8 +155,10 @@ def _closing(row: StageRow) -> list[str]:
             *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
 
 
-def report_text(run: Run, events: list[Event], *, running: bool = False) -> str:
-    """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold."""
+def report_text(run: Run, events: list[Event], *, running: bool = False,
+                meter_total: Callable[[str], float] | None = None) -> str:
+    """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold.
+    For a run on a `cap: meter` lane, the meter's total too, asked of `meter_total` when it is given."""
     summary = summarise(events)
     lines = [f"{run.run_id}  {run.lane}  {state(summary, running)}", HEAD]
     lines += [f"fault (no stage was running): {one_line(fault, FAULT)}" for fault in summary.faults]
@@ -125,6 +177,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False) -> str:
     notes += [f"Iteration {one_line(event.body.get('iteration'), 12)} was restarted: {one_line(event.body.get('reason'), LONG)}."
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
+    notes += _metered(run, events, summary.cost_usd, meter_total)
     if notes:
         lines += ["", *notes]
     written = sum(row.cache_write for row in summary.rows)

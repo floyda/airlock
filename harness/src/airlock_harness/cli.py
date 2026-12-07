@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 from pathlib import Path
 
-from . import __version__, generators, loader, mutants, scorecard
+from . import __version__, generators, loader, mutants, scorecard, sealed
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -23,15 +24,20 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--build-label", default="")
     run.add_argument("--seed", type=int, default=0)
+    run.add_argument("--seal", action="store_true", help="refuse to run if the program under test cannot be sealed")
 
     check = commands.add_parser("mutants", help="check that every broken build is caught")
     check.add_argument("--holdouts", type=Path, required=True)
     check.add_argument("--good", type=Path, required=True)
     check.add_argument("--seed", type=int, default=0)
+    check.add_argument("--seal", action="store_true", help="refuse to run if the builds cannot be sealed")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    # An ignored SIGCHLD, inherited from whoever started us, makes the kernel reap every child at once: the broker
+    # could then never tell the step's program was alive, and every step would be an error. Before any child.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     args = _parser().parse_args(argv)
     try:
         holdouts = loader.load(args.holdouts)
@@ -41,15 +47,20 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(holdouts.manifest.criteria)} criteria")
             return 0
         if args.command == "run":
-            card = scorecard.run_suite(holdouts, args.build, build_label=args.build_label, seed=args.seed)
+            card = scorecard.run_suite(holdouts, args.build, build_label=args.build_label, seed=args.seed,
+                                       seal=True if args.seal else None)
             args.out.write_text(card.model_dump_json(indent=2) + "\n", encoding="utf-8")
             statuses = set(card.criteria.values())
             return 2 if "error" in statuses else 0 if statuses == {"met"} else 1
-        report = mutants.check(holdouts, args.good, args.seed)
+        report = mutants.check(holdouts, args.good, args.seed, seal=True if args.seal else None)
         print(json.dumps(report, indent=2))
         return 2 if report["error"] else 0 if report["ok"] else 1
     except loader.HoldoutsError as exc:
         print(exc, file=sys.stderr)
+        return 2
+    except sealed.Unsealable as exc:
+        # In a fixed form, so the launcher can tell a harness that would not run unsealed from any other fault.
+        print(f"airlock-harness: seal_unavailable: {' '.join((exc.strerror or str(exc)).split())}", file=sys.stderr)
         return 2
     except Exception as exc:
         # A fault in the harness itself: one line, and status 2 so it is never read as "not met".

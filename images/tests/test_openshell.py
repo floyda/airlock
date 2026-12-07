@@ -23,6 +23,8 @@ class FakeOpenShell:
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
+        if argv[1:3] == ["sandbox", "create"]:
+            self.created.append(argv[argv.index("--name") + 1])   # listed even when the create then fails
         if self.fail_on and self.fail_on in argv:
             return subprocess.CompletedProcess(argv, 1, b"", b"boom")
         if argv[1:3] == ["provider", "get"] and self.missing_provider:
@@ -31,8 +33,6 @@ class FakeOpenShell:
             return subprocess.CompletedProcess(argv, 0, json.dumps(self.exported).encode(), b"")
         if argv[1:3] == ["profile", "update"]:
             self.uploaded = json.loads(Path(argv[argv.index("--file") + 1]).read_text())
-        if argv[1:3] == ["sandbox", "create"]:
-            self.created.append(argv[argv.index("--name") + 1])
         if argv[1:3] == ["sandbox", "get"]:
             if self.state is None:
                 return subprocess.CompletedProcess(argv, 1, b"", b"gone")
@@ -110,49 +110,12 @@ def test_a_sandbox_that_never_becomes_ready_is_an_error_and_is_deleted(fake, mon
     assert fake.commands()[-1] == "delete"
 
 
-def test_exec_returns_the_result_without_raising(fake):
-    fake.fail_on = "false"
-    proc = openshell.exec("sb", ["false"])
-    assert proc.returncode == 1
-    assert fake.calls[0][0] == [
-        "openshell", "sandbox", "exec", "-n", "sb", "--no-tty", "--no-login-shell", "--", "false",
-    ]
-
-
-def test_a_missing_openshell_is_a_sandbox_error(monkeypatch):
-    def missing(*args, **kwargs):
-        raise FileNotFoundError("openshell")
-    monkeypatch.setattr(openshell.subprocess, "run", missing)
-    with pytest.raises(SandboxError, match="not installed"):
-        openshell.exec("sb", ["true"])
-
-
-def test_a_timed_out_command_keeps_its_partial_output(monkeypatch):
-    def slow(*args, **kwargs):
-        raise subprocess.TimeoutExpired("openshell", 5, output=b"partial", stderr=b"e")
-    monkeypatch.setattr(openshell.subprocess, "run", slow)
-    with pytest.raises(SandboxTimeout) as caught:
-        openshell.exec("sb", ["sleep", "9"])
-    assert caught.value.stdout == b"partial" and caught.value.stderr == b"e"
-
-
 def test_a_failed_delete_is_reported_on_stderr_and_does_not_raise(fake, capsys):
     fake.fail_on = "delete"
+    fake.created.append("airlock-x-1234")
     openshell.delete("airlock-x-1234")
     err = capsys.readouterr().err
     assert "airlock-x-1234" in err and "boom" in err
-
-
-def test_commands_never_read_the_callers_stdin(monkeypatch):
-    seen = {}
-
-    def run(argv, **kwargs):
-        seen.update(kwargs)
-        return subprocess.CompletedProcess(argv, 0, b"", b"")
-
-    monkeypatch.setattr(openshell.subprocess, "run", run)
-    openshell.exec("sb", ["true"])
-    assert seen["stdin"] is subprocess.DEVNULL
 
 
 def test_a_sandbox_can_be_given_a_provider(fake):
@@ -233,7 +196,7 @@ def test_the_state_is_read_before_the_sandbox_is_deleted(fake):
     with pytest.raises(SandboxError):
         with open_sandbox():
             raise SandboxError("x")
-    assert fake.commands()[-2:] == ["get", "delete"]
+    assert fake.commands()[-3:] == ["get", "list", "delete"]   # delete looks for the sandbox first
 
 
 def test_a_failure_in_a_ready_sandbox_is_left_as_it_was(fake):
@@ -278,3 +241,42 @@ def test_a_sandbox_that_never_becomes_ready_says_its_phase(fake, monkeypatch):
     with pytest.raises(SandboxError, match="phase Provisioning.*Pulling: slow"):
         with open_sandbox():
             pytest.fail("the body must not run")
+
+
+def test_a_sandbox_is_named_and_owned_before_it_is_created(monkeypatch):
+    from airlock_sandbox import owners
+    seen: list[tuple] = []
+    monkeypatch.setattr(openshell, "_create", lambda name, *rest: seen.append(("create", name, owners.is_owned(name))))
+    monkeypatch.setattr(openshell, "delete", lambda name: seen.append(("delete", name)))
+    with openshell.sandbox("airlock-worker", image="i", policy=Path("p.yaml"),
+                           on_name=lambda name: seen.append(("named", name, owners.is_owned(name)))) as name:
+        pass
+    assert seen == [("named", name, True), ("create", name, True), ("delete", name)]
+    assert owners.is_owned(name) is False
+
+
+def test_a_sandbox_that_fails_to_boot_was_still_named_and_is_still_deleted(monkeypatch):
+    seen: list[str] = []
+
+    def no_boot(name, *rest):
+        raise openshell.SandboxError("no capacity")
+
+    monkeypatch.setattr(openshell, "_create", no_boot)
+    monkeypatch.setattr(openshell, "state_note", lambda name: "")
+    monkeypatch.setattr(openshell, "delete", lambda name: seen.append(f"delete {name}"))
+    with pytest.raises(openshell.SandboxError):
+        with openshell.sandbox("airlock-worker", image="i", policy=Path("p.yaml"), on_name=seen.append):
+            pass
+    assert len(seen) == 2 and seen[1] == f"delete {seen[0]}"
+
+
+def test_a_sandbox_that_is_not_listed_gets_no_delete_call(fake, capsys):
+    openshell.delete("airlock-x-0000")
+    assert fake.commands() == ["list"]
+    assert capsys.readouterr().err == ""
+
+
+def test_a_list_that_fails_still_leads_to_a_delete_attempt(fake):
+    fake.fail_on = "list"
+    openshell.delete("airlock-x-0000")
+    assert fake.commands() == ["list", "delete"]

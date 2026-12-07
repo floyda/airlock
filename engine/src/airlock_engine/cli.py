@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import sqlite3
 import sys
@@ -36,6 +37,27 @@ def _parser() -> argparse.ArgumentParser:
     resume.add_argument("run")
     resume.add_argument("--quiet", action="store_true", help="print only the result")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
+    meter = commands.add_parser("meter", help="the optional spend meter at the gateway").add_subparsers(
+        dest="meter_command", required=True)
+    serve = meter.add_parser("serve", help="run the meter; it must be up before the gateway starts")
+    serve.add_argument("--state", type=Path, help="where its books are kept (default: ~/.local/state/airlock)")
+    serve.add_argument("--grpc", default="127.0.0.1:50651", help="where the gateway and sandboxes reach it")
+    serve.add_argument("--control", default="127.0.0.1:50652", help="where the engine reaches it")
+    serve.add_argument("--test-clock", action="store_true", help="let a test move the meter's clock")
+    serve.add_argument("--kick-gateway", action="store_true", help="start the gateway's own service once the meter is up")
+    meter.add_parser("status", help="today's total, the daily limit, and each run's spend today and on all days, "
+                                    "and its hard cap")
+    meter.add_parser("limit", help="set the daily limit, at once").add_argument(
+        "--daily", required=True, help="dollars a day across everything the meter sees; 0 refuses every call; "
+                                       "`none` takes the limit off")
+    setup = meter.add_parser("install", help="run the meter from login and register it at the gateway; asks first")
+    setup.add_argument("--daily", help="set the daily limit while installing: dollars a day; 0 refuses every call; "
+                                       "`none` takes the limit off")
+    setup.add_argument("--from-worktree", action="store_true",
+                       help="install even though this checkout is a linked git worktree that may be removed later")
+    setup.add_argument("--yes", action="store_true", help="do not ask")
+    meter.add_parser("uninstall", help="take the meter out of the gateway and stop it; asks first").add_argument(
+        "--yes", action="store_true", help="do not ask")
     return parser
 
 
@@ -97,18 +119,18 @@ def _live(config: lanes.Config, quiet: bool, after: int = 0, wait: bool = False
 
 
 def _ended(run_id: str, result: str, reason: str) -> int:
-    _say(f"{run_id}: {result}" + (f": {reason}" if reason else ""))
+    _say(f"{run_id}: {result}" + (f": {watch.one_line(reason, watch.LONG)}" if reason else ""))
     return CODES.get(result, 2)
 
 
 def _terminate(signum: int, frame: object) -> None:
-    """Turn SIGTERM into an exit, so that the worker sandbox is closed on the way out."""
+    """Turn SIGTERM, and SIGHUP from a closed terminal, into an exit, so that the worker sandbox is closed on the way out."""
     raise SystemExit(128 + signum)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    previous = signal.signal(signal.SIGTERM, _terminate)
+    previous = {each: signal.signal(each, _terminate) for each in (signal.SIGTERM, signal.SIGHUP)}
     try:
         return _main(args)
     except (control.CannotStart, lanes.LaneError) as exc:
@@ -126,18 +148,124 @@ def main(argv: list[str] | None = None) -> int:
             return _fail("interrupted; carry on with `airlock resume`")
         return _fail("interrupted")
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        for each, handler in previous.items():
+            signal.signal(each, handler)
 
 
 def _plain(exc: BaseException) -> str:
     return watch.one_line(f"{type(exc).__name__}: {exc}", watch.LONG)
 
 
+def _meter(args: argparse.Namespace) -> int:
+    from .meter import client, store     # light: the control port's client and the books
+
+    if args.meter_command in ("install", "uninstall"):
+        from .meter import install
+        machine = install.Machine()
+        try:
+            if args.meter_command == "install":
+                daily = install.parse_daily(args.daily)      # before anything is shown, let alone changed
+                install.guard(machine, args.from_worktree)
+                lines = install.plan(machine, daily, args.from_worktree)
+            else:
+                lines = install.unplan(machine)
+        except install.InstallError as exc:
+            return _fail(str(exc))
+        _say(f"airlock meter {args.meter_command} will:")
+        for line in lines:
+            _say(f"  - {line}")
+        if not args.yes:
+            try:
+                answer = input("Go ahead? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                return _fail("nothing was changed")
+        try:
+            if args.meter_command == "install":
+                install.install(machine, daily=daily, from_worktree=args.from_worktree)
+            else:
+                install.uninstall(machine)
+        except install.InstallError as exc:
+            return _fail(str(exc))
+        _say("done")
+        return 0
+    if args.meter_command == "serve":
+        from .meter import service       # the one command that needs gRPC
+        if args.kick_gateway:
+            # For a machine whose gateway does not start itself again: bring it up once the meter is listening.
+            import subprocess
+            threading.Timer(2.0, lambda: subprocess.run(
+                ["launchctl", "kickstart", f"gui/{os.getuid()}/sh.brew.openshell"], capture_output=True)).start()
+        service.serve(store.Store(args.state or store.state_dir()), grpc_address=args.grpc,
+                      control_address=args.control, test_clock=args.test_clock)
+        return 0
+    if args.meter_command == "limit":
+        from .meter import install           # read as install reads it: 0 refuses everything, `none` in any case
+        try:
+            daily = install.parse_daily(args.daily)
+        except install.InstallError as exc:
+            return _fail(str(exc))
+        usd = None if daily == "none" else daily
+        held = store.Store(store.state_dir())
+        try:
+            held.set_daily(usd)
+        finally:
+            held.close()
+        _say("daily limit: none" if usd is None else
+             "daily limit: $0.00, from now: every call is refused" if usd == 0 else f"daily limit: ${usd:.2f}, from now")
+        return 0
+    from .meter import install
+    stale = install.stale_program(install.Machine())
+    try:
+        said = client.status()
+    except client.MeterDown:
+        return _fail(f"the meter is not answering at {client.address()}; start it with `airlock meter serve`",
+                     *([stale] if stale else []))
+    daily = said.get("daily_usd")
+    limit = "unreadable; every call is refused" if said.get("config_error") else "none" if daily is None else f"${daily:.2f}"
+    _say(f"{said.get('day')}  today: ${said.get('today_usd') or 0:.2f}  daily limit: {limit}")
+    if (changed := _meter_code_changed(said)) is not None:
+        _say(changed)
+    # Each run: what it spent today, and on all days, which its hard cap counts.
+    for key, each in (said.get("runs") or {}).items():
+        cap = each.get("hard_usd")
+        stopped = each.get("stopped")
+        _say(f"  {watch.one_line(key, 60)}  today ${each.get('usd') or 0:.2f}  all days ${each.get('total_usd') or 0:.2f}"
+             + (f"  hard cap ${cap:.2f}" if cap else "")
+             + (f"  stopped: {watch.one_line(str(stopped), 40)}" if stopped else ""))
+    if stale:
+        _say(stale)
+    return 0
+
+
+def _meter_code_changed(said: dict) -> str | None:
+    """When the running meter started, and, plainly, when its code on disk is newer than that: it then still runs
+    the old code until it is installed again."""
+    started, code = said.get("started"), said.get("code")
+    if isinstance(started, bool) or not isinstance(started, (int, float)):
+        return None
+    line = f"meter started {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(started))}"
+    try:
+        newest = max((each.stat().st_mtime for each in Path(str(code)).rglob("*") if each.suffix in (".py", ".json")),
+                     default=0.0)
+    except OSError:
+        return line
+    if newest > started:
+        line += ("; its code has changed since the meter started, and it still runs the old code: run "
+                 "`airlock meter install` again to restart it")
+    return line
+
+
 def _main(args: argparse.Namespace) -> int:
+    if args.command == "meter":
+        return _meter(args)
     if args.command == "check":
         if found := checks.problems(args.lanes):
             return _fail(*found)
         _say(f"{args.lanes}: nothing wrong")
+        for note in checks.notes(args.lanes):
+            _say(f"note: {note}")
         return 0
     config = lanes.load(args.lanes)
     if args.command == "run":
@@ -176,7 +304,9 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
     folder = control.home(config) / "runs" / run.run_id
     running = control.is_locked(folder)
     if args.command == "report":
-        print(report.report_text(run, ledger.events(run.run_id), running=running), end="")
+        from .meter import client       # light: the control port's client; asked only about a metered run
+        meter = (SERVICES.meter if SERVICES is not None else None) or client
+        print(report.report_text(run, ledger.events(run.run_id), running=running, meter_total=meter.total), end="")
         return 0
     print(report.status_text(run, ledger.events(run.run_id), running=running), end="", flush=True)
     if args.command == "watch":
