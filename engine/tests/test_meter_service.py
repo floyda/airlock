@@ -1116,3 +1116,51 @@ def test_a_sandbox_holding_every_thread_it_can_does_not_stop_the_meter_answering
         let_go.set()
         for call in calls:
             call.cancel()
+
+
+def test_the_refused_key_line_names_at_most_five_keys_however_many_were_sent(direct, capsys):
+    """F3: a body of 20,000 extra keys wrote a line of 789 KB."""
+    import itertools
+    names = ["".join(each) for each in itertools.islice(itertools.product("abcdefghij", repeat=5), 20_000)]
+    capsys.readouterr()
+    assert direct.request(ask(**{name: 0 for name in names})) == ("deny", "body_field_refused")
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and len(said) < 400 and "19995 more not shown" in said
+    assert sum(name in said for name in names[:10]) == 5
+
+
+@pytest.mark.parametrize("kind", ["body_field_refused", "cut", "unseen"])
+def test_a_line_a_caller_can_repeat_is_logged_once_a_minute_for_its_run(direct, capsys, kind):
+    """F3: the refusal, the booking and the cut are unchanged; only the log is held to one line a minute a run,
+    and the next line says how many were not written."""
+    def once(each):
+        if kind == "body_field_refused":
+            assert direct.request(ask(speed="fast")) == ("deny", "body_field_refused")
+        elif kind == "cut":
+            assert direct.request(ask(), request_id=f"c{each}") == ("pass", "finish")
+            assert direct.reply(STREAM, request_id=f"c{each}") == ("pass", "finish")
+        else:
+            assert direct.request(ask(), request_id=f"u{each}", hard_usd=1000.0,
+                                  ended=pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT) == ("pass", "finish")
+    capsys.readouterr()
+    for each in range(50):
+        once(each)
+    assert capsys.readouterr().err.count("\n") == 1
+    direct.ticks[0] += service.LOG_EVERY_S + 1
+    direct.now[0] += service.LOG_EVERY_S + 1
+    direct.books.beat(SANDBOX, KEY)
+    once(99)
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "49 more like it not logged" in said
+
+
+def test_a_booking_that_keeps_failing_is_logged_once_a_minute_however_often_the_run_asks(direct, monkeypatch, capsys):
+    def broken(self, run_key, sandbox, usd):
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(store.Store, "add", broken)
+    assert direct.request(ask(), request_id="a") == ("pass", "finish")
+    capsys.readouterr()
+    assert direct.reply(STOPPED, request_id="a") == ("deny", "meter_fault")
+    for each in range(50):
+        assert direct.request(ask()) == ("deny", "meter_fault")             # each tries to book what is owed
+    assert capsys.readouterr().err.count("\n") == 1
