@@ -141,6 +141,17 @@ def main() -> int:
         call(f"first={first} second={second}")
         if not second.startswith("200"):
             return denied(second)
+    if do == "silent":                                  # one call the model drops, then an ordinary one
+        dropped = ask(arg("--url"))
+        time.sleep(float(arg("--wait", "5")))
+        began, after = time.monotonic(), ""
+        # A slot the meter frees only through its sweep comes back after two minutes: keep asking up to 150 s.
+        while not after.startswith("200") and time.monotonic() - began < 150:
+            if after:
+                time.sleep(5)
+            after = ask(arg("--url"))
+        call(f"silent={dropped.split()[0]} after={after.split()[0]} waited={time.monotonic() - began:.0f}s "
+             f"answer={after.replace(' ', '/')}")
     if do == "caller":                                  # calls once a second, and writes down every answer
         wanted, made = int(arg("--calls", "0")), 0      # 0: for ever
         while not wanted or made < wanted:

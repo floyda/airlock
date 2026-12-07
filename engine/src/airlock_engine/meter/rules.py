@@ -150,11 +150,11 @@ def read_body(body: bytes, *, search: bool = False) -> tuple[str | None, dict]:
     return None, asked
 
 
-def refused_keys(asked: dict) -> tuple[list[str], int]:
-    """The top-level keys a body was refused for, by name: those spelt as a key plainly is, and how many others,
-    which are not shown, since a sandbox chose them. Never their values."""
+def refused_keys(asked: dict, most: int = 5) -> tuple[list[str], int]:
+    """The top-level keys a body was refused for, by name: at most `most` of those spelt as a key plainly is, and
+    how many others, which are not shown, since a sandbox chose them and how many. Never their values."""
     extra = set(asked) - BODY_KEYS
-    plain = sorted(key for key in extra if re.fullmatch(r"[a-z_]{1,40}", key))
+    plain = sorted(key for key in extra if re.fullmatch(r"[a-z_]{1,40}", key))[:most]
     return plain, len(extra) - len(plain)
 
 

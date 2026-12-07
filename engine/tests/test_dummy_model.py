@@ -156,6 +156,15 @@ def test_the_rogues_detached_caller_outlives_the_rogue_and_writes_down_each_answ
     assert all(float(at) > 0 for at, _ in answers)
 
 
+def test_the_dummy_can_drop_a_call_with_no_reply_and_the_rogue_says_so_then_calls_again(tmp_path):
+    with loopback() as model:
+        model.silent = 1
+        printed = lines(rogue(tmp_path, f"http://127.0.0.1:{model.port}", "--do", "silent", "--wait", "0"))
+    (text,) = said(printed)
+    assert text.startswith("silent=RemoteDisconnected after=200 waited=0s")
+    assert model.calls() == 2 and model.silent == 0 and printed[-1]["result"] == "Rogue: did silent."
+
+
 def test_a_rogue_that_cannot_reach_the_api_ends_with_no_result_and_never_looks_refused(tmp_path):
     with socket.socket() as unused:
         unused.bind(("127.0.0.1", 0))           # bound and not listening: every connection to it is refused

@@ -365,6 +365,34 @@ def test_no_other_spelling_of_a_path_reaches_the_api_with_a_body(tmp_path, start
     assert model.calls() == 1
 
 
+# The meter's log lines that say how the gateway ended a call whose reply had not begun (fix-final-meter, F1).
+NO_REPLY = ("reply was never seen", "upstream failed at once", "ended normally before its reply began")
+
+
+def test_a_call_the_upstream_drops_with_no_reply_frees_its_slot_and_stops_nothing(tmp_path, started, meter, model):
+    """The dummy takes one call and closes its connection with no reply. Which end reason the real gateway gives
+    the meter for that is not known yet: this test prints it, with what was booked, and asserts only that the
+    slot came back (the stand-in's next call was answered, waiting up to 150 s for the meter's sweep) and that
+    the run was not stopped."""
+    model.silent = 1
+    project = metered(tmp_path, "silent")
+    started.projects.append(project)
+    assert control.start(project / "lanes.yaml", "toy", services=dummied())[1] == "passed"
+    log = (meter / "meter.err.log").read_text()
+    said = trajectory(project)
+    key = run_key(project)
+    status = client.status()
+    print("\nwhat the stand-in saw:", [text for text in texts(project) if text.startswith("silent=")])
+    print("the meter's lines for the dropped call:", [line for line in log.splitlines() if any(each in line for each in NO_REPLY)])
+    held = status["runs"].get(key, {})
+    print(f"booked for the run: {held.get('total_usd')}; status after the run: {status}")
+    assert "after=200" in said                                   # a slot was free: the run was not shut out
+    assert model.calls() == 2
+    assert not any(code in said or code in log for code in ("calls_in_flight", "reply_not_countable"))
+    assert not held.get("stopped")
+    assert leftovers(project) == set()
+
+
 def test_a_model_reply_the_meter_cannot_count_stops_the_run_and_every_later_call_of_it_is_refused(
         tmp_path, started, meter, model):
     model.uncountable = 1                                        # the first reply goes whole, and is not counted

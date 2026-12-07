@@ -253,3 +253,40 @@ def test_a_trajectory_over_its_cap_stops_growing_and_marks_the_reader(tmp_path, 
     reader.close()
     assert (tmp_path / "t.jsonl").stat().st_size <= 1000
     assert reader.overflow == "more than 1000 bytes of output"
+
+
+def _codes_the_meter_can_give() -> set[str]:
+    """Every reason code the meter's source can hand the gateway: what its refusing functions return, what is
+    passed to _deny and _block, and what is put in a `reason`. Read from the source, so a code the meter side adds
+    is found here without anyone listing it."""
+    import ast
+    from pathlib import Path
+    from airlock_engine import meter
+    folder = Path(meter.__file__).parent
+    found: set[str] = set()
+
+    def strings(node: ast.AST) -> set[str]:
+        return {each.value for each in ast.walk(node) if isinstance(each, ast.Constant) and isinstance(each.value, str)
+                and worker.CODE.fullmatch(each.value) and "_" in each.value}
+
+    for name in ("rules.py", "service.py"):
+        tree = ast.parse((folder / name).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in ("decide", "read_body", "_refusal"):
+                for each in ast.walk(node):
+                    if isinstance(each, ast.Return) and each.value is not None:
+                        value = each.value.elts[0] if isinstance(each.value, ast.Tuple) else each.value
+                        found |= strings(value)
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("_deny", "_block"):
+                found |= strings(node)
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(target, (ast.Name, ast.Tuple)) and "reason" in ast.dump(target) for target in node.targets):
+                value = node.value
+                found |= strings(value.elts[0] if isinstance(value, ast.Tuple) else value)
+    return found
+
+
+def test_every_reason_code_the_meter_can_give_is_named_in_the_engines_table():
+    codes = _codes_the_meter_can_give()
+    assert {"path_refused", "calls_in_flight", "heartbeat_stale", "reply_not_countable", "body_field_refused"} <= codes
+    assert codes - set(worker.DENIALS) == set(), "a meter reason code the engine does not map"
