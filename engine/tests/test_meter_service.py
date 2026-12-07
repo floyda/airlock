@@ -1254,3 +1254,14 @@ def test_request_exchanges_left_open_after_their_reply_hold_nothing_a_caller_can
     finally:
         released.set()
         KEPT.clear()
+
+
+def test_one_kind_of_line_held_back_does_not_silence_another(direct, capsys):
+    """Re-review 3: the limit is kept for each kind of line and each reason, so the owner reading which reasons the
+    gateway sends sees every one of them within the minute."""
+    capsys.readouterr()
+    for reason in (pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE, pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT,
+                   pb.MIDDLEWARE_SESSION_END_REASON_CANCELLATION):
+        assert direct.request(ask(), ended=reason, after=1.0, hard_usd=1000.0) == ("pass", "finish")
+    said = capsys.readouterr().err
+    assert all(each in said for each in ("upstream_failure", "downstream_disconnect", "cancellation"))

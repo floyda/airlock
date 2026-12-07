@@ -109,7 +109,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
 
     def _note(self, kind: str, run_key: str, line: str) -> None:
         """Log a line of a kind a caller can make again at will (a refused body, a cut stream, an abandoned call)
-        at most once every LOG_EVERY_S for its run, so that the log's size is not the caller's to choose; the next
+        at most once every LOG_EVERY_S for its run, each kind, and each reason within a kind, apart, so that the log's size is not the caller's to choose; the next
         line written says how many were held back. What is refused or booked is unchanged."""
         now = self._ticks()
         with self._lock:
@@ -176,7 +176,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         usd = self._floor_usd(call, output)
         with self._lock:
             self._unseen[call_id] = (call, usd, now)
-        self._note("unseen", call.run_key,
+        self._note(f"unseen:{why}", call.run_key,
                    f"{call_id[0]} (run {call.run_key}): a call whose reply was never seen ({why}), booked at ${usd:.4f}")
         self._charge(call.run_key, call_id[0], usd)
 
@@ -210,10 +210,10 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             if not waiting:
                 self._out(call_id)
         if waiting:
-            self._note("unanswered", call.run_key, f"{call_id[0]} (run {call.run_key}): a call's request exchange ended "
+            self._note(f"unanswered:{why}", call.run_key, f"{call_id[0]} (run {call.run_key}): a call's request exchange ended "
                        f"normally before its reply began ({why}); it is booked if no reply begins in time")
         elif at_once:
-            self._note("unseen", call.run_key, f"{call_id[0]} (run {call.run_key}): a call whose upstream failed at once "
+            self._note(f"at_once:{why}", call.run_key, f"{call_id[0]} (run {call.run_key}): a call whose upstream failed at once "
                        f"({why}), booked nothing")
         if waiting or at_once:
             return
@@ -399,7 +399,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         except grpc.RpcError:       # the exchange was cancelled or closed: nothing went on, nothing to refuse
             return
         except Exception as exc:
-            self._note("request_fault", "", f"request hook: {type(exc).__name__}; meter_fault")
+            self._note(f"request_fault:{type(exc).__name__}", "", f"request hook: {type(exc).__name__}; meter_fault")
             yield _deny("meter_fault")
 
     def EvaluateHttpResponseHook(self, request_iterator, context) -> Iterator[pb.HttpResponseHookResult]:
@@ -412,7 +412,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             # A model reply that met it was billed, perhaps, and not counted: its run is stopped, in one line.
             if not (seen.get("path") == MESSAGES and 200 <= seen["status"] < 300 and self._uncounted(
                     seen["run_key"], seen["sandbox"], seen["status"], f"met {type(exc).__name__}, meter_fault")):
-                self._note("reply_fault", str(seen.get("run_key", "")),
+                self._note(f"reply_fault:{type(exc).__name__}", str(seen.get("run_key", "")),
                            f"reply hook, {seen.get('sandbox', '?')} (run {seen.get('run_key', '?')}): "
                            f"{type(exc).__name__}; meter_fault")
             yield _block("meter_fault")
