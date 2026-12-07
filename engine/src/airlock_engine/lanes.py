@@ -11,6 +11,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .tickets import NAME
+
 
 class LaneError(ValueError):
     """The lane file cannot be used. problems holds one line for each thing wrong."""
@@ -231,6 +233,10 @@ def load(path: Path) -> Config:
         faults += [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
     joined: dict[str, Joint] = {}
     for name, each in joint_raw.items():
+        if not (isinstance(name, str) and NAME.fullmatch(name)):
+            # The name becomes the run's id and its folder, as a ticket's does.
+            faults.append(f"lanes.{name}: a joint lane's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
+            continue
         if stray := [key for key in each if key not in Joint.model_fields]:
             # Most likely a ticket lane given inputs, or the other way round: say which kind of lane this is.
             faults.append(f"lanes.{name}: a lane with inputs is a joint lane and takes only "

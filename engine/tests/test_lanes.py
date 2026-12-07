@@ -259,6 +259,13 @@ def test_a_bad_joint_lane_is_refused_naming_the_setting(project, old, new, says)
     assert any(problem.startswith(says) for problem in caught.value.problems), caught.value.problems
 
 
+@pytest.mark.parametrize("name", ["../../x", "x y"])
+def test_a_joint_lane_s_name_must_be_one_a_run_and_its_folder_can_take(project, name):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_joint(project, JOINT.replace("  together:", f'  "{name}":'))
+    assert caught.value.problems == [f"lanes.{name}: a joint lane's name is 1 to 64 characters from A-Z a-z 0-9 . _ -"]
+
+
 def test_a_ticket_lane_s_errors_are_named_as_before_when_a_joint_lane_is_beside_it(project):
     (project / "lanes.yaml").write_text(LANES.replace("iterations: 3", "iterations: 0").replace("graphs:\n", JOINT + "graphs:\n", 1))
     with pytest.raises(lanes.LaneError) as caught:
