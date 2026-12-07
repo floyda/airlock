@@ -341,7 +341,15 @@ def test_init_writes_a_skeleton_that_loads_and_names_no_product(tmp_path, capsys
     assert (target / "images" / "dev.Dockerfile").read_text().startswith("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n")
     assert "no build yet" in (target / "build.sh").read_text()
     assert (target / ".gitignore").read_text() == ".airlock/\n"
-    assert "next:" in capsys.readouterr().out
+    assert "next: build the base image once with `airlock-sandbox build-image`, then " in capsys.readouterr().out
+
+
+def test_init_s_lane_file_points_a_newcomer_at_the_docs_and_says_it_is_the_host_s_instructions(tmp_path):
+    assert cli.main(["init", str(tmp_path / "new")]) == 0
+    header = "".join(line for line in (tmp_path / "new" / "lanes.yaml").read_text().splitlines(True)
+                     if line.startswith("#"))
+    assert "docs/interfaces.md" in header and "hidden tests' folder" in header and "ticket files" in header
+    assert "the host's instructions" in header and "same care as a change to an image definition" in header
 
 
 def test_init_never_writes_over_a_file_that_is_there(tmp_path, capsys):

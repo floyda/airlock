@@ -135,8 +135,9 @@ def _init(target: Path, lane: str) -> int:
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         (target / name).write_text(text)
     _say(f"wrote {len(files)} files into {target}")
-    _say("next: fill in lanes.yaml, add what the project needs to the two image definitions, commit and push, "
-         f"then `airlock images --lane {lane}` and `airlock check`")
+    _say("next: build the base image once with `airlock-sandbox build-image`, then fill in lanes.yaml, add what the "
+         "project needs to the two image definitions, commit and push, and run "
+         f"`airlock images --lane {lane}` and `airlock check`")
     return 0
 
 

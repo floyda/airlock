@@ -1,4 +1,7 @@
 # Made by `airlock init`. PROJECT-CONTRACT.md says what each setting asks of the project.
+# The hidden tests' folder, the ticket files and every setting are described in airlock's docs/interfaces.md.
+# This file and the tickets folder are the host's instructions: a change to either in a pull request needs the
+# same care as a change to an image definition.
 #   airlock check  --lanes lanes.yaml              what is still missing
 #   airlock images --lanes lanes.yaml --lane @LANE@   build the two images from the base branch
 #   airlock run    --lanes lanes.yaml --lane @LANE@   run the next ticket
