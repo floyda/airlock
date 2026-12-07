@@ -109,9 +109,20 @@ def touched(clone: Path, base: str, tip: str) -> list[str]:
     return [each.decode(errors="replace") for each in proc.stdout.split(b"\0") if each]
 
 
+def changed(clone: Path, base: str, tip: str, path: str) -> bool:
+    """Whether anything at this path differs between two commits. The path is taken literally, as the lane file
+    wrote it: git decides what it names, so a folder counts for what is under it and a form like ./a still matches a."""
+    proc = subprocess.run(["git", *SAFE, "--literal-pathspecs", "diff", "--name-only", "-z", "--no-renames", base, tip,
+                           "--", path], cwd=clone, capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT,
+                          env=environment())
+    if proc.returncode != 0:
+        raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+    return bool(proc.stdout)
+
+
 def line_counts(clone: Path, base: str, tip: str, path: str) -> tuple[int, int] | None:
     """Lines added to and removed from one path between two commits. None for a file git does not take for text."""
-    proc = subprocess.run(["git", *SAFE, "diff", "--numstat", "--no-renames", base, tip, "--", path], cwd=clone,
+    proc = subprocess.run(["git", *SAFE, "--literal-pathspecs", "diff", "--numstat", "--no-renames", base, tip, "--", path], cwd=clone,
                           capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
     if proc.returncode != 0:
         raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
@@ -119,7 +130,7 @@ def line_counts(clone: Path, base: str, tip: str, path: str) -> tuple[int, int] 
     if not line:
         return 0, 0
     added, removed = line.split("\t")[:2]
-    return (int(added), int(removed)) if added.isdigit() and removed.isdigit() else None
+    return (int(added), int(removed)) if all(each.isascii() and each.isdigit() for each in (added, removed)) else None
 
 
 def changes_workflows(clone: Path, base: str, tip: str) -> bool:

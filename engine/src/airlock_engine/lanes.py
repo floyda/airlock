@@ -32,6 +32,15 @@ def _inside_repo(value: str) -> str:
     return value
 
 
+def _file_in_repo(value: str) -> str:
+    """A plain path to a file in the repository: _inside_repo, and no empty part, no . part, no trailing slash, so
+    that the path reads the same as the name git gives the file."""
+    _inside_repo(value)
+    if any(part in ("", ".") for part in value.split("/")):
+        raise ValueError("must be a plain relative path to a file inside the repository")
+    return value
+
+
 GITHUB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 
 # A package host: a DNS name of two or more labels, lower case, no port, no path, no wildcard, not an address in any numeric form: the last label does not start with a digit.
@@ -43,7 +52,7 @@ class Images(_Strict):
     dev: str = Field(min_length=1)   # for the worker sandbox and the build sandbox
     run: str = Field(min_length=1)   # for the test sandbox
 
-    _checked = field_validator("dev", "run")(lambda value: _inside_repo(value))
+    _checked = field_validator("dev", "run")(lambda value: _file_in_repo(value))
 
 
 class Repo(_Strict):
@@ -116,7 +125,7 @@ class Lane(_Strict):
     @field_validator("lock")
     @classmethod
     def _lock_inside(cls, value: str | None) -> str | None:
-        return None if value is None else _inside_repo(value)
+        return None if value is None else _file_in_repo(value)
 
     @field_validator("packages")
     @classmethod

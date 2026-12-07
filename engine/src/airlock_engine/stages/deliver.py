@@ -18,21 +18,22 @@ MAX_SUMMARY_BYTES = 16_000
 def changes(clone: Path, base: str, tip: str, lane: Lane) -> list[str]:
     """What a reviewer should look at before the code: a change to the place later work is built and judged in,
     and whether the dependencies moved. The paths are the lane file's own."""
-    touched = set(gitio.touched(clone, base, tip))
     found: list[str] = []
     for role in ("dev", "run") if lane.images is not None else ():
         path = getattr(lane.images, role)
-        if path in touched:
+        if gitio.changed(clone, base, tip, path):
             found.append(f"**This pull request changes the {role} image definition, `{path}`.** This run used the "
                          "image from the base branch. The change takes effect for later runs once this is merged "
                          "and `airlock images` has been run.")
     if lane.lock is not None:
-        if lane.lock in touched:
+        if not gitio.changed(clone, base, tip, lane.lock):
+            found.append(f"The lock file `{lane.lock}` did not change.")
+        elif gitio.show(clone, tip, lane.lock) is None:
+            found.append(f"The lock file `{lane.lock}` was deleted.")
+        else:
             counted = gitio.line_counts(clone, base, tip, lane.lock)
             found.append(f"The lock file `{lane.lock}` changed" + (
                 f": {counted[0]} lines added, {counted[1]} removed." if counted is not None else "."))
-        else:
-            found.append(f"The lock file `{lane.lock}` did not change.")
     return found
 
 
