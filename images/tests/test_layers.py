@@ -41,6 +41,20 @@ def test_a_definition_of_another_shape_is_refused_saying_why(text, says):
     assert any(says in each for each in layers.problems(text)), layers.problems(text)
 
 
+def test_a_line_ending_in_two_backslashes_ends_there_so_a_second_from_after_it_is_seen():
+    assert any("only one FROM" in each for each in layers.problems(GOOD + "RUN echo hi \\\\\nFROM other:latest\n"))
+
+
+def test_a_line_ending_in_one_backslash_still_continues_onto_the_next():
+    assert layers.problems(GOOD + "RUN echo hi \\\n  FROM other:latest\n") == []
+
+
+@pytest.mark.parametrize("line", ["RUN <<EOF\necho hi\nEOF\n", "COPY <<-END /x\nhi\nEND\n"])
+def test_a_definition_holding_a_here_document_is_refused(line):
+    assert layers.problems(GOOD + line) == [
+        "here-documents are not understood by this check: write the lines out"]
+
+
 def test_tabs_between_words_and_comments_after_the_first_instruction_are_fine():
     assert layers.problems("ARG\tAIRLOCK_BASE\nFROM\t${AIRLOCK_BASE}\n") == []
     assert layers.problems(GOOD + "# note=fine\n") == []

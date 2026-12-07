@@ -28,7 +28,7 @@ class LayerError(Exception):
 
 def _instructions(text: str) -> list[tuple[str, str]]:
     """Each instruction as its word, upper case, and the rest of it. Comments and blank lines are gone and
-    continued lines are joined. A here-document's body is not understood: its lines are read as instructions."""
+    continued lines are joined. A here-document is not understood, so `problems` refuses any definition with one."""
     found: list[tuple[str, str]] = []
     pending = ""
     for raw in text.splitlines():
@@ -36,7 +36,8 @@ def _instructions(text: str) -> list[tuple[str, str]]:
         if not line or line.startswith("#"):
             continue
         pending += line
-        if pending.endswith("\\"):
+        # Only an odd number of backslashes continues the line: Docker takes the last one as escaped otherwise.
+        if (len(pending) - len(pending.rstrip("\\"))) % 2 == 1:
             pending = pending[:-1] + " "
             continue
         found.append(_split(pending))
@@ -73,6 +74,9 @@ def problems(text: str) -> list[str]:
         return ["parser directives are not allowed: a comment such as `# escape=` or `# syntax=` before the "
                 "first instruction changes how the definition is read"]
     listed = _instructions(text)
+    if any("<<" in rest for _, rest in listed):
+        # A here-document's body would be read here as instructions, so nothing else said about it could be trusted.
+        return ["here-documents are not understood by this check: write the lines out"]
     found: list[str] = []
     if not listed or listed[0] != ("ARG", BASE_ARG):
         return [f"must begin with `ARG {BASE_ARG}`, with no default"]
