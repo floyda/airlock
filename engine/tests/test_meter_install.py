@@ -46,7 +46,7 @@ def machine(tmp_path, monkeypatch):
     held = install.Machine(gateway_config=tmp_path / "gateway.toml", agents=tmp_path / "LaunchAgents",
                            program=["/venv/bin/airlock", "meter", "serve"], run=Launchd(ran),
                            meter_up=lambda: True, gateway_up=lambda: True, wait_s=0.2, checkout=tmp_path / "checkout",
-                           ports_free=lambda: True, meter_started=lambda: time.time())
+                           ports_free=lambda: True, meter_started=lambda: time.time(), can_load=lambda program: None)
     held.ran = ran
     return held
 
@@ -206,11 +206,14 @@ def test_a_reinstall_that_cannot_start_the_new_meter_puts_the_old_service_back(m
     install.install(machine, daily=None)
     plist = tmp_path / "LaunchAgents" / "dev.airlock.meter.plist"
     old, registered = plist.read_bytes(), (tmp_path / "gateway.toml").read_text()
-    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], meter_up=lambda: False)
-    with pytest.raises(install.InstallError, match="did not start"):
+    # The new program never answers; the old one does, once it is started again.
+    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"],
+           meter_up=lambda: b"/venv/bin/airlock" in plist.read_bytes())
+    with pytest.raises(install.InstallError, match="did not start") as caught:
         install.install(machine, daily=None)
     assert plist.read_bytes() == old and (tmp_path / "gateway.toml").read_text() == registered
     assert machine.ran[-1][:2] == ["launchctl", "bootstrap"]        # the old one was started again
+    assert "put back: the login service" in str(caught.value) and "NOT put back" not in str(caught.value)
 
 
 def test_a_reinstall_over_a_healthy_install_restarts_the_service_and_leaves_the_gateway_alone(machine, tmp_path):
@@ -380,7 +383,7 @@ def test_a_rollback_waits_for_the_new_service_to_go_before_starting_the_old_one_
     install.install(machine, daily=None)
     plist = tmp_path / "LaunchAgents" / "dev.airlock.meter.plist"
     old = plist.read_bytes()
-    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], meter_up=lambda: False,
+    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], meter_up=lambda: b"/venv/bin/airlock" in plist.read_bytes(),
            run=Launchd(machine.ran, lingers=2))
     machine.run.loaded = True
     with pytest.raises(install.InstallError, match="did not start") as caught:
@@ -477,3 +480,41 @@ def test_status_says_when_the_meters_code_changed_after_it_started(machine, tmp_
     assert cli.main(["meter", "status"]) == 0
     out = capsys.readouterr().out
     assert "started " in out and "changed since" not in out
+
+
+def _broken_interpreter(tmp_path):
+    broken = tmp_path / "python3-broken"
+    broken.write_text("#!/bin/sh\necho \"ModuleNotFoundError: No module named 'grpc'\" >&2\nexit 1\n")
+    broken.chmod(0o755)
+    return broken
+
+
+def test_an_install_whose_code_cannot_load_refuses_before_it_stops_the_working_meter(machine, tmp_path):
+    """R1: the common reason to install again is new code; if it cannot load, the meter running the old code from
+    memory must not be stopped. Nothing is changed, and the reason is said."""
+    install.install(machine, daily=None)
+    plist = tmp_path / "LaunchAgents" / "dev.airlock.meter.plist"
+    old, registered = plist.read_bytes(), (tmp_path / "gateway.toml").read_text()
+    _fresh(machine, tmp_path, program=[str(_broken_interpreter(tmp_path)), "-m", "airlock_engine.cli", "meter", "serve"],
+           can_load=install._cannot_load)
+    with pytest.raises(install.InstallError, match="No module named 'grpc'") as caught:
+        install.install(machine, daily=25.0)
+    assert "nothing was changed" in str(caught.value)
+    assert machine.ran == [] and machine.run.loaded                     # no bootout: the old meter still runs
+    assert plist.read_bytes() == old and (tmp_path / "gateway.toml").read_text() == registered
+    assert not (tmp_path / "state" / "meter.json").exists()
+
+
+def test_a_rollback_whose_old_meter_does_not_answer_says_so_and_what_to_do(machine, tmp_path):
+    """Minor 1 and 2: the rollback sees the old meter answer before it says "put back"; when it does not, it says so,
+    and the line for the owner starts the service, it does not delete it."""
+    install.install(machine, daily=None)
+    plist = tmp_path / "LaunchAgents" / "dev.airlock.meter.plist"
+    _fresh(machine, tmp_path, meter_up=lambda: False)                   # the same program: the old one fails too
+    with pytest.raises(install.InstallError, match="did not start") as caught:
+        install.install(machine, daily=None)
+    said = str(caught.value)
+    assert "NOT put back" in said and "not answering" in said
+    assert f"launchctl bootstrap gui/{install.UID} {plist}" in said and "airlock meter status" in said
+    assert "will not start without" in said and f"rm {plist}" not in said
+    assert plist.exists()

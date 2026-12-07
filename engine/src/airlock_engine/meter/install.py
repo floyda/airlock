@@ -115,6 +115,7 @@ class Machine:
     checkout: Path | None = field(default_factory=_checkout)
     ports_free: Callable[[], bool] = _ports_free
     meter_started: Callable[[], float | None] = _meter_started
+    can_load: Callable[[str], str | None] = lambda program: _cannot_load(program)
 
     @property
     def job(self) -> Path:
@@ -374,6 +375,12 @@ def install(machine: Machine, *, daily: float | str | None, from_worktree: bool 
     if registered and old_job is None:
         raise InstallError("the gateway config registers the meter but there is no login service file; run "
                            "`airlock meter uninstall` first, then install again")
+    # A working meter is stopped below, so first see that the code it would be replaced by can load at all (a bad
+    # pull, a half-made edit, a dependency not synced): if it cannot, nothing is changed and the old one runs on.
+    if why := machine.can_load(str(machine.program[0])):
+        raise InstallError(f"the program the service would run, {machine.program[0]}, {why}, so nothing was changed: the "
+                           "meter that is running, if any, keeps running. Fix the checkout (`uv sync`, or the code), "
+                           "then install again")
     new_job = _job(machine)
     # Even over a working install the service is restarted: the code on disk may have changed since it started,
     # and the owner who installs again means the new code to run. A gateway already set up is not touched.
@@ -386,10 +393,19 @@ def install(machine: Machine, *, daily: float | str | None, from_worktree: bool 
         def put_service_back() -> None:
             _restore(machine.job, old_job)
             _stop_and_wait(machine)
-            if old_job is not None and machine.run(["launchctl", "bootstrap", f"gui/{UID}", str(machine.job)]) != 0:
+            if old_job is None:
+                return
+            if machine.run(["launchctl", "bootstrap", f"gui/{UID}", str(machine.job)]) != 0:
                 raise InstallError("launchctl would not start it")
-        undo.add("the login service", f"launchctl bootout gui/{UID}/{LABEL}; rm {machine.job}"
-                 + (" (and put the old file back)" if old_job is not None else ""), put_service_back)
+            if not _wait(machine.meter_up, machine.wait_s):    # put back is only what is seen to answer
+                raise InstallError("the old service was started again and is not answering")
+        # By hand: for a new install, take the service out; for a reinstall, the old file is back and what is
+        # missing is its start.
+        undo.add("the login service", f"launchctl bootout gui/{UID}/{LABEL}; rm {machine.job}" if old_job is None else
+                 f"launchctl bootstrap gui/{UID} {machine.job}, then `airlock meter status`; if the meter does not "
+                 "answer, `airlock meter serve` shows why"
+                 + ("; the gateway is registered and will not start without a meter: if it cannot be made to run, "
+                    "take it out with `airlock meter uninstall`" if registered else ""), put_service_back)
         _replace(machine.job, new_job)
         _stop_and_wait(machine)           # an older copy of the job, if there is one
         if machine.run(["launchctl", "bootstrap", f"gui/{UID}", str(machine.job)]) != 0:
