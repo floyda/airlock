@@ -7,7 +7,6 @@ says only which sandbox and run, and what was booked or could not be."""
 from __future__ import annotations
 
 import json
-import re
 import signal
 import sys
 import threading
@@ -15,6 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent import futures
 from dataclasses import dataclass, field
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -50,6 +50,7 @@ HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook
 WORKERS = 256           # hook exchanges at once; a request's stays open to its session_end, a reply's to its end
 OPEN_EXCHANGES = 32     # the most of those one sandbox may hold open, on any route; the next is refused calls_in_flight
 END = pb.MiddlewareSessionEndReason
+CODE = str(Path(__file__).resolve().parents[1])     # the airlock_engine package this meter runs
 LOG_EVERY_S = 60        # a log line a caller can make again at will is written at most this often for its run
 
 
@@ -106,7 +107,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         self._unseen: dict[tuple[str, str], tuple[_Call, float, float]] = {}
         self._open: dict[str, int] = {}     # sandbox -> hook exchanges it holds open, request or reply, any route
         self._lingering = 0
-        self._most: dict[tuple[str, str], list] = {}    # (run key, model) -> [largest max_tokens logged, ticks]
+        self._most: dict[tuple[str, str], dict] = {}    # (run key, price row) -> max_tokens logged, when, held back
         self._said: dict[tuple[str, str], list] = {}    # (kind, run key) -> [ticks last written, lines held back since]
         self._lock = threading.Lock()
 
@@ -161,11 +162,12 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             for key, (at, _) in list(self._said.items()):
                 if now - at > HELD_S:
                     del self._said[key]
-            for key, (_, at) in list(self._most.items()):
-                if now - at > HELD_S:
+            for key, seen in list(self._most.items()):
+                if now - seen["at"] > HELD_S and not seen["held"]:
                     del self._most[key]
         for key, call in gone:
             self._unseen_booked(key, call, output=True, why="no reply began in time")
+        self._held_figures()
 
     def abandon_all(self) -> None:
         """The meter is stopping: every call sent on whose reply has not begun is booked now, or never would be."""
@@ -174,6 +176,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     if not call.replying and call.sent is not None]
         for key, call in gone:
             self._unseen_booked(key, call, output=True, why="the meter stopped first")
+        self._held_figures(all_of_them=True)
 
     def _unseen_booked(self, call_id: tuple[str, str], call: _Call, *, output: bool, why: str) -> None:
         """Book a call whose reply the meter never saw, on the high side, as a stream cut before its message_start
@@ -191,20 +194,38 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
 
     def _asked_for(self, sandbox: str, run_key: str, asked: dict, size: int) -> None:
         """Log what a run's calls ask of a model, once for each model and again only when it asks for more: its
-        max_tokens, whether it streams, and its body's size. Numbers and the model's name, plainly spelt, only:
-        nothing else of the body. The margin in docs/meter.md is worked out from what Claude Code really sends."""
-        model, most = asked.get("model"), rules.max_tokens(asked)
-        name = model if isinstance(model, str) and re.fullmatch(r"[a-z0-9._\[\]-]{1,64}", model) else None
-        key = (run_key, name or "")
+        max_tokens, whether it streams, and its body's size. Numbers and the price row's name only: nothing of the
+        body, and not the caller's spelling of the model, so the lines a run can make are bounded by the price table.
+        At most one line a minute for each run and row; a larger figure seen meanwhile is held, and written once the
+        minute has passed, by the next sweep, or when the meter stops. The margin in docs/meter.md is worked out from
+        what Claude Code really sends."""
+        name = rules.priced_name(asked.get("model"))
+        if name is None:            # refused model_unpriced before it gets here; nothing to say of it
+            return
+        most, now = rules.max_tokens(asked) or 0, self._ticks()
+        line = (f"{sandbox} (run {run_key}): a call to {name}: max_tokens {most}, "
+                f"{'streamed' if asked.get('stream') is True else 'not streamed'}, body {size} bytes")
         with self._lock:
-            seen = self._most.get(key)
-            if seen is not None and (most or 0) <= seen[0]:
+            seen = self._most.get((run_key, name))
+            if seen is not None and most <= max(seen["logged"], seen["held"][0] if seen["held"] else -1):
                 return
-            self._most[key] = [most or 0, self._ticks()]
-        self._note(f"max_tokens:{name}", run_key,
-                   f"{sandbox} (run {run_key}): a call to {name or '(a model not plainly named)'}: max_tokens "
-                   f"{'none' if most is None else most}, {'streamed' if asked.get('stream') is True else 'not streamed'}, "
-                   f"body {size} bytes")
+            if seen is not None and now - seen["at"] < LOG_EVERY_S:
+                seen["held"] = (most, line)
+                return
+            self._most[(run_key, name)] = {"logged": most, "at": now, "held": None}
+        _log(line)
+
+    def _held_figures(self, *, all_of_them: bool = False) -> None:
+        """Write the largest max_tokens held back for each run and row, once its minute has passed (or at a stop)."""
+        now, due = self._ticks(), []
+        with self._lock:
+            for seen in self._most.values():
+                if seen["held"] and (all_of_them or now - seen["at"] >= LOG_EVERY_S):
+                    (most, line), seen["held"] = seen["held"], None
+                    seen["logged"], seen["at"] = most, now
+                    due.append(line)
+        for line in due:
+            _log(line)
 
     def _floor_usd(self, call: _Call, output: bool) -> float:
         """A call whose reply was not read, on the high side: its input from the size of the body sent, priced the
@@ -629,7 +650,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 self._leave(entered)
 
 
-def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPRequestHandler]:
+def _control(store: Store, hooks: Hooks, test_clock: bool, started: float) -> type[BaseHTTPRequestHandler]:
     class Control(BaseHTTPRequestHandler):
         timeout = 5                         # a caller that stalls does not keep a thread
 
@@ -671,8 +692,9 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
                               "stopped": stops.get(key)}
                         for key in sorted(set(today) | set(stops) | set(caps))}
                 # The folder tells a test's own meter from the installed one, which keeps its books in the real one.
+                # When it started, and where its code is: `meter status` says when that code changed since.
                 return {"day": store.day(), "state": str(store.folder), "today_usd": store.day_total(), "daily_usd": daily,
-                        "config_error": config_error, "runs": runs}
+                        "config_error": config_error, "runs": runs, "started": started, "code": CODE}
 
             self._answer(act)
 
@@ -714,7 +736,7 @@ def start(store: Store, *, grpc_address: str = GRPC, control_address: str = CONT
     rpc.add_HttpHooksServicer_to_server(hooks, server)
     grpc_port = server.add_insecure_port(grpc_address)
     host, _, port = control_address.rpartition(":")
-    control = ThreadingHTTPServer((host, int(port)), _control(store, hooks, test_clock))
+    control = ThreadingHTTPServer((host, int(port)), _control(store, hooks, test_clock, time.time()))
     server.start()
     threading.Thread(target=control.serve_forever, daemon=True).start()
 

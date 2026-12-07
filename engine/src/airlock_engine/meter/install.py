@@ -56,6 +56,15 @@ def _meter_up() -> bool:
         return False
 
 
+def _meter_started() -> float | None:
+    """When the meter that answers was started, by its own word; None when it does not say or does not answer."""
+    try:
+        started = client.status().get("started")
+    except client.MeterDown:
+        return None
+    return float(started) if isinstance(started, (int, float)) and not isinstance(started, bool) else None
+
+
 def _gateway_up() -> bool:
     return _run(["openshell", "status"]) == 0
 
@@ -105,6 +114,7 @@ class Machine:
     wait_s: float = 60.0
     checkout: Path | None = field(default_factory=_checkout)
     ports_free: Callable[[], bool] = _ports_free
+    meter_started: Callable[[], float | None] = _meter_started
 
     @property
     def job(self) -> Path:
@@ -300,7 +310,8 @@ def plan(machine: Machine, daily: float | str | None, from_worktree: bool = Fals
         f"  that program belongs to the checkout {machine.checkout or 'of unknown place'}; the service needs it to stay where it is",
         *(["  WARNING: that checkout is a linked git worktree. If it is removed the service stops working, and the "
            "gateway will not start; run `airlock meter uninstall` before removing it"] if machine.linked_worktree else []),
-        "start that service now and wait for the meter to answer",
+        "restart the meter's login service: stop the one that is running, if any, wait for it to go, start it again "
+        "and wait for the meter to answer, so that it runs the code now on disk",
         *([f"set the meter's daily limit to ${daily:.2f}"] if isinstance(daily, float) else
           ["take the meter's daily limit off"] if daily == "none" else
           ["leave the meter's daily limit as it is (none, unless you set one: `airlock meter limit --daily N`)"]),
@@ -364,13 +375,9 @@ def install(machine: Machine, *, daily: float | str | None, from_worktree: bool 
         raise InstallError("the gateway config registers the meter but there is no login service file; run "
                            "`airlock meter uninstall` first, then install again")
     new_job = _job(machine)
-    if registered and old_job == new_job and machine.meter_up():
-        if daily is not None:             # already installed and answering: only what differs
-            try:
-                _set_daily(daily)
-            except (OSError, ValueError) as exc:
-                raise InstallError(f"the daily limit could not be set: {exc}") from None
-        return
+    # Even over a working install the service is restarted: the code on disk may have changed since it started,
+    # and the owner who installs again means the new code to run. A gateway already set up is not touched.
+    begun = time.time()
     undo = _Undo()
     try:
         machine.agents.mkdir(parents=True, exist_ok=True)
@@ -389,6 +396,9 @@ def install(machine: Machine, *, daily: float | str | None, from_worktree: bool 
             raise InstallError("launchctl would not start the login service")
         if not _wait(machine.meter_up, machine.wait_s) or machine.run(["launchctl", "print", f"gui/{UID}/{LABEL}"]) != 0:
             raise InstallError("the meter did not start; the gateway was not touched. Try `airlock meter serve` to see why")
+        if (machine.meter_started() or 0.0) < begun - 1:
+            raise InstallError("the meter that answers was started before this install: an older one is still running "
+                               "on its ports. Stop it (see `airlock meter status`), then install again")
         if daily is not None:
             kept = _read(state_dir() / "meter.json")
             undo.add("the daily limit", f"set it with `airlock meter limit --daily N`",

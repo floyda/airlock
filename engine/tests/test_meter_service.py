@@ -1,5 +1,6 @@
 """The meter's service, driven as the gateway and a sandbox's supervisor drive it, in one process."""
 import json
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -1340,8 +1341,43 @@ def test_the_max_tokens_a_run_asks_for_is_logged_once_per_model_and_again_only_w
     assert "a call to claude-haiku-5-5: max_tokens 8000" in capsys.readouterr().err
 
 
-def test_a_model_name_that_is_not_plain_is_not_written_into_the_log(direct, capsys):
+def test_the_max_tokens_line_names_the_price_row_so_a_callers_spellings_cannot_multiply_it(direct, capsys):
+    """Re-review: keyed by the caller's spelling, 200 suffixes wrote 200 lines. Keyed by the price row, the lines a
+    run can make are bounded by the price table, and a forged name never reaches the log."""
     capsys.readouterr()
-    assert direct.request(ask(model="claude-sonnet-5-5[x\nforged line]")) == ("pass", "finish")     # priced by its stem
+    ended = {"ended": pb.MIDDLEWARE_SESSION_END_REASON_CANCELLATION, "hard_usd": 1000.0}     # each slot given back
+    for each in range(200):
+        assert direct.request(ask(model=f"claude-sonnet-5-5[x{each}]", max_tokens=32_000), **ended) == ("pass", "finish")
+    assert direct.request(ask(model="claude-sonnet-5-5[x\nforged line]", max_tokens=32_000), **ended) == ("pass", "finish")
     said = capsys.readouterr().err
-    assert said.count("\n") == 1 and "forged" not in said and "(a model not plainly named)" in said
+    (line,) = [each for each in said.splitlines() if ": a call to " in each]
+    assert "a call to claude-sonnet-5-5: max_tokens 32000" in line and "forged" not in said
+
+
+def test_a_larger_max_tokens_seen_within_the_minute_reaches_the_log_once_the_minute_has_passed(direct, capsys):
+    capsys.readouterr()
+    assert direct.request(ask(max_tokens=32_000)) == ("pass", "finish")
+    assert direct.request(ask(max_tokens=64_000)) == ("pass", "finish")       # within the minute: held, not lost
+    assert "64000" not in capsys.readouterr().err
+    direct.ticks[0] += service.LOG_EVERY_S + 1
+    direct.hooks.sweep()                                                       # as the run's next request does
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "max_tokens 64000" in said
+    direct.ticks[0] += service.LOG_EVERY_S + 1
+    direct.hooks.sweep()
+    assert capsys.readouterr().err == ""                                       # and only once
+
+
+def test_the_largest_max_tokens_held_back_is_logged_when_the_meter_stops(direct, capsys):
+    assert direct.request(ask(max_tokens=32_000)) == ("pass", "finish")
+    assert direct.request(ask(max_tokens=128_000)) == ("pass", "finish")
+    capsys.readouterr()
+    direct.hooks.abandon_all()
+    assert "max_tokens 128000" in capsys.readouterr().err
+
+
+
+def test_status_says_when_the_meter_started_and_where_its_code_is(meter):
+    said = client.status()
+    assert abs(said["started"] - time.time()) < 120
+    assert Path(said["code"]) == Path(service.__file__).resolve().parents[1]
