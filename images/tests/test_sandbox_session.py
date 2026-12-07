@@ -145,7 +145,11 @@ def test_an_armed_worker_repo_sends_out_only_a_bundle_and_nothing_runs_on_the_ho
     """The reviewer's probe, made in the sandbox by the worker: a promisor remote whose upload-pack is a command,
     the partial-clone extension and a damaged object. Only the bundle comes out; the host never sees the rest.
     Each check can fail: the probe is shown live inside the sandbox, the commit carries a stand-in secret that the
-    host's scan must find, and the host's own marker must stay absent."""
+    host's scan must find, and the host's own marker must stay absent.
+
+    The damaged object is added after the bundle is taken. Made beside it, git bundle create could refuse for
+    git's own reasons and the test would fail for its fixture. Its timing changes nothing the host sees: only
+    the bundle leaves the sandbox, and the settings that name the command are in place when it is made."""
     from contextlib import ExitStack
     repo, spec = project
     marker = tmp_path / "PWNED"
@@ -154,12 +158,13 @@ def test_an_armed_worker_repo_sends_out_only_a_bundle_and_nothing_runs_on_the_ho
         ran = sb.run(["sh", "-c", "echo x > f && git add f && git commit -q -m 'more tok-STAND-IN' "
                                   "&& git config core.repositoryformatversion 1 && git config extensions.partialClone origin "
                                   "&& git config remote.origin.url /nowhere && git config remote.origin.promisor true "
-                                  f"&& git config remote.origin.uploadpack 'touch /tmp/fired; touch {marker};' "
-                                  "&& mkdir -p .git/objects/ab && : > .git/objects/ab/" + "c" * 38])
+                                  f"&& git config remote.origin.uploadpack 'touch /tmp/fired; touch {marker};'"])
         assert ran.exit_code == 0, ran.stderr
         assert sb.pull_commits(tmp_path / "got.bundle", base) is None
-        # The probe is live: git run in the worker's repository, as the host once did, fires it (in the sandbox).
-        fired = sb.run(["sh", "-c", "git cat-file --batch-all-objects --batch >/dev/null 2>&1; test -e /tmp/fired && echo fired"])
+        # The probe is live: with the damaged object in place, git run in the worker's repository, as the host
+        # once did, fires it (in the sandbox).
+        fired = sb.run(["sh", "-c", "mkdir -p .git/objects/ab && : > .git/objects/ab/" + "c" * 38 + " && "
+                                    "git cat-file --batch-all-objects --batch >/dev/null 2>&1; test -e /tmp/fired && echo fired"])
         assert fired.stdout == b"fired\n", fired.stderr
         tip = subprocess.run(["git", "bundle", "list-heads", str(tmp_path / "got.bundle")], capture_output=True,
                              text=True).stdout.split()[0]

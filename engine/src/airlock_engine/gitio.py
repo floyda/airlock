@@ -184,9 +184,16 @@ def fetch_bundle(clone: Path, bundle: Path, *, base: str,
                  on_refused: Callable[[str], None] | None = None) -> str | None:
     """Bring the HEAD of a worker's bundle into the clone and return it. No branch is moved.
 
-    Only new commits built on base are taken: HEAD must be a commit the clone does not yet have, and every
-    commit the bundle leaves out (its prerequisites) must be base or under it. So every commit between base and
-    HEAD came in this bundle, and a worker cannot name a commit of another branch it never had.
+    What is checked: HEAD must be a commit the clone does not yet have, and every commit the bundle names as a
+    prerequisite must be base or under it (collect then requires HEAD to descend from base). So a worker cannot
+    name another branch's commit as its HEAD or its prerequisite.
+
+    What is not: git's own connectivity check is met by anything the clone holds, and the clone holds every
+    branch. A new merge commit whose other parent is another branch's commit, or a new tree that names another
+    branch's tree or blob, is taken, and that branch's files then travel on the ticket branch. It needs the
+    40-hex id, which nothing in the worker's sandbox gives it (it holds its own branch only, and a tree or blob id
+    is a hash of content it would already have to know). Fetching into a repository that holds only the ticket
+    branch would close it.
 
     None when the file is not such a bundle, or git will not take it (cut short, its objects damaged, more memory
     asked for than ALLOC_LIMIT); on_refused is then called with a one-line reason. The fetch reads only the file:
