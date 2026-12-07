@@ -568,6 +568,8 @@ def _control(store: Store, hooks: Hooks, test_clock: bool) -> type[BaseHTTPReque
             url = urlsplit(self.path)
 
             def act() -> dict | None:
+                if url.path in ("/total", "/status"):
+                    hooks.sweep()       # calls abandoned meanwhile are booked before any total is read
                 if url.path == "/total":
                     return {"usd": store.run_total(parse_qs(url.query).get("run_key", [""])[0])}
                 if url.path != "/status":

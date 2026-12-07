@@ -118,12 +118,13 @@ def installed(tmp_path_factory, monkeypatch):
 def meter(tmp_path, monkeypatch):
     books = store.Store(tmp_path)
     # Ticks that stand still: a stream cut here is booked for what it showed, not for the time the test took.
+    ticks = [0.0]
     running = service.start(books, grpc_address="127.0.0.1:0", control_address="127.0.0.1:0", test_clock=True,
-                            ticks=lambda: 0.0)
+                            ticks=lambda: ticks[0])
     monkeypatch.setenv("AIRLOCK_METER_CONTROL", f"http://127.0.0.1:{running.control_port}")
     try:
         gateway = Gateway(running.grpc_port)
-        gateway.meter = running.hooks
+        gateway.meter, gateway.ticks = running.hooks, ticks
         yield gateway
     finally:
         running.stop()
@@ -1164,3 +1165,15 @@ def test_a_booking_that_keeps_failing_is_logged_once_a_minute_however_often_the_
     for each in range(50):
         assert direct.request(ask()) == ("deny", "meter_fault")             # each tries to book what is owed
     assert capsys.readouterr().err.count("\n") == 1
+
+
+
+def test_asking_for_a_total_books_the_calls_abandoned_meanwhile_first(meter):
+    """The engine's last ask for a stage's total must see calls a worker abandoned before it went quiet."""
+    client.beat(SANDBOX, KEY)
+    assert meter.request(body=ask(), request_id="gone") == ("pass", ask())
+    meter.ticks[0] += service.AWAIT_S + 1
+    assert client.total(KEY) == pytest.approx(_floor(ask(), 16, "claude-sonnet-5-5"))
+    assert meter.request(body=ask(), request_id="gone2") == ("pass", ask())
+    meter.ticks[0] += service.AWAIT_S + 1
+    assert client.status()["runs"][KEY]["total_usd"] == pytest.approx(2 * _floor(ask(), 16, "claude-sonnet-5-5"))
