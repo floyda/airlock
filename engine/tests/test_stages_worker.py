@@ -972,5 +972,5 @@ def test_the_worker_is_told_the_contract_for_its_lane_and_the_entry_points_by_na
     box.rounds.append(commits("a.txt"))
     drive(ctx, "implement", 1, **IMPLEMENT)
     told = box.commands[0][2]           # the prompt, as this file's other tests read it
-    assert "- `thing`: `out/bin/thing`" in told and "There is no network" in told
+    assert "- `thing`: `out/bin/thing`" in told and "there is no network" in told
     assert "AC-03" not in told           # a criterion outside the gate is not named

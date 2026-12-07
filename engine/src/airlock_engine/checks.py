@@ -63,7 +63,14 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             model = node.settings.get("model")
             if node.stage in SPECS and SPECS[node.stage].worker and isinstance(model, str) and prices.find(model) is None:
                 found.append(f"lane {name}: model {model} has no price; add it to airlock_engine/prices.json")
-    for lane in config.lanes.values():
+    for name, lane in config.lanes.items():
+        if (lane.holdouts / "airlock.yaml").is_file():
+            try:
+                tickets.entry_points(lane.holdouts)
+            except tickets.TicketError:
+                # Fixed words: neither the manifest's text nor the exception's is kept.
+                found.append(f"lane {name}: an entry point in the hidden tests' manifest is not a plain name and "
+                             "path; a worker cannot be told it")
         if not lane.tickets.is_dir() or not (lane.holdouts / "airlock.yaml").is_file():
             continue
         try:

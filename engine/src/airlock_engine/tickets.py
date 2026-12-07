@@ -9,6 +9,8 @@ import yaml
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 FIELDS = {"id", "title", "gate"}
+MAX_ENTRY_POINTS = 64
+MAX_ENTRY_PATH = 255
 ENTRY_PATH = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 
 
@@ -91,7 +93,8 @@ def entry_points(holdouts: Path) -> tuple[tuple[str, str], ...]:
         raise TicketError(f"{manifest}: needs entry_points")
     for name, path in found.items():
         plain = (isinstance(name, str) and NAME.fullmatch(name) and isinstance(path, str)
-                 and ENTRY_PATH.fullmatch(path) and ".." not in path.split("/"))
-        if not plain:
+                 and ENTRY_PATH.fullmatch(path) and len(path) <= MAX_ENTRY_PATH and path != "."
+                 and ".." not in path.split("/"))
+        if not plain or len(found) > MAX_ENTRY_POINTS:
             raise TicketError(f"{manifest}: an entry point's name or path is not plain")
     return tuple(sorted(found.items()))

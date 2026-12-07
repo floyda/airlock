@@ -12,11 +12,11 @@ Only `build.built_dir` is carried to the test sandbox. That sandbox starts from 
 
 ## Entry points
 
-The hidden tests start the program by the paths their manifest names, relative to the built folder. The worker is told those names and paths, and nothing else about the tests.
+The hidden tests start the program by the paths their manifest names, relative to the built folder. The worker is told those names and paths, and, after each attempt, which acceptance criteria are met and which are not: nothing else about the tests.
 
 ## Package hosts
 
-`packages` lists the hosts the worker sandbox and the build sandbox may download from. They are open for downloads only, to every program in those two sandboxes. Nothing else on the network is reachable, and the test sandbox has no network whatever the lane says. A lane that lists none has no network at all.
+`packages` lists the hosts the worker sandbox and the build sandbox may download from. They are open on port 443 for downloads only, to every program in those two sandboxes. Nothing else on the network is reachable, and the test sandbox has no network whatever the lane says. A lane that lists none has no network at all.
 
 ## The lock file
 

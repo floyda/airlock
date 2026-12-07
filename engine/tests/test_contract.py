@@ -26,7 +26,7 @@ def test_the_brief_for_a_bare_lane_gives_the_build_the_built_folder_and_that_the
     said = contract.brief(lane(project), [("thing", "bin/thing")])
     assert "`sh build.sh`" in said and "`out`" in said and "200 MB" in said
     assert "- `thing`: `out/bin/thing`" in said
-    assert "There is no network" in said and "image definition" not in said and "lock file" not in said
+    assert "there is no network, and the build has none at all" in said and "image definition" not in said and "lock file" not in said
 
 
 def test_the_brief_names_the_package_hosts_the_lock_file_and_the_image_definitions_when_the_lane_has_them(project):
@@ -34,7 +34,7 @@ def test_the_brief_names_the_package_hosts_the_lock_file_and_the_image_definitio
                                         "    packages:   [packages.example, files.packages.example]\n"
                                         "    lock:       deps.lock\n"), [])
     assert "`packages.example`, `files.packages.example`" in said and "downloads only" in said
-    assert "`deps.lock`" in said and "There is no network" not in said
+    assert "`deps.lock`" in said and "there is no network" not in said and "over HTTPS" in said
     assert "`images/dev.Dockerfile`" in said and "`images/run.Dockerfile`" in said
     assert "only after a person has merged it" in said
     assert "tests start these programs" not in said      # no entry points were given
@@ -43,3 +43,8 @@ def test_the_brief_names_the_package_hosts_the_lock_file_and_the_image_definitio
 def test_the_brief_leaves_no_placeholder_unfilled_and_every_line_is_a_rule_s(project):
     said = contract.brief(lane(project, "    packages:   [packages.example]\n"), [("thing", "bin/thing")])
     assert "{" not in said and "}" not in said and said.endswith("\n")
+
+
+def test_the_brief_does_not_say_the_build_can_reach_the_model(project):
+    said = contract.brief(lane(project, "    packages:   [packages.example]\n"), [])
+    assert "from the build, and from you only the model you are running on" in said

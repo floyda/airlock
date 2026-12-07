@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import yaml
 from airlock_sandbox import layers
 
 from . import checks, contract, control, forge, lanes, report, tickets, watch
@@ -102,7 +103,14 @@ TEMPLATES = Path(__file__).parent / "templates"
 
 
 def _init(target: Path, lane: str) -> int:
-    """Write a project's skeleton into target. Nothing that is already there is written over."""
+    """Write a project's skeleton into target. All of it or none: nothing is written unless every file can be, and
+    nothing already there is written over or followed through a symbolic link."""
+    try:
+        reads_back = yaml.safe_load(lane) == lane
+    except yaml.YAMLError:
+        reads_back = False
+    if not reads_back:
+        return _fail(f"a lane's name must read as text in YAML: {lane} does not")
     if not tickets.NAME.fullmatch(lane):
         return _fail("a lane's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
     image = (TEMPLATES / "image.Dockerfile").read_text()
@@ -110,8 +118,8 @@ def _init(target: Path, lane: str) -> int:
              "images/dev.Dockerfile": image, "images/run.Dockerfile": image,
              "build.sh": (TEMPLATES / "build.sh").read_text(),
              "tickets/.gitkeep": "", "spec/.gitkeep": "", "PROJECT-CONTRACT.md": contract.document()}
-    if there := sorted(name for name in files if (target / name).exists()):
-        return _fail(*(f"{target / name} is already there; nothing was written" for name in there))
+    if problems := _init_problems(target, files):
+        return _fail(*problems)
     for name, text in files.items():
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         (target / name).write_text(text)
@@ -119,6 +127,30 @@ def _init(target: Path, lane: str) -> int:
     _say("next: fill in lanes.yaml, add what the project needs to the two image definitions, commit and push, "
          f"then `airlock images --lane {lane}` and `airlock check`")
     return 0
+
+
+def _init_problems(target: Path, files: dict[str, str]) -> list[str]:
+    """Why the files cannot all be written into target, one line each; empty when they can."""
+    if target.is_symlink():
+        return [f"{target} is a symbolic link; nothing was written"]
+    if target.exists() and not target.is_dir():
+        return [f"{target} is not a folder; nothing was written"]
+    found: list[str] = []
+    for name in files:
+        here = target
+        for part in Path(name).parts:
+            here = here / part
+            if here.is_symlink():
+                found.append(f"{here} is a symbolic link; nothing was written")
+                break
+            if not here.exists():
+                break   # nothing below it exists either
+            if here == target / name:
+                found.append(f"{here} is already there; nothing was written")
+            elif not here.is_dir():
+                found.append(f"{here} is not a folder; nothing was written")
+                break
+    return sorted(set(found))
 
 
 def _fail(*lines: str) -> int:

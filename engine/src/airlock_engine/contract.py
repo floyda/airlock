@@ -39,10 +39,11 @@ def _entry(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str | None:
 
 def _network(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str:
     if not lane.packages:
-        return "There is no network, for you or for the build. Use only what is already installed."
+        return ("Apart from the model you are running on, there is no network, and the build has none at all. Use "
+                "only what is already installed.")
     hosts = ", ".join(f"`{host}`" for host in lane.packages)
-    return (f"You and the build can download from {hosts} (downloads only). Nothing else on the network can be "
-            "reached, from any program.")
+    return (f"You and the build can download from {hosts} over HTTPS (downloads only). Nothing else on the network "
+            "can be reached from the build, and from you only the model you are running on.")
 
 
 def _lock(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str | None:
@@ -80,11 +81,13 @@ RULES: tuple[Rule, ...] = (
          "dependencies included, must be in the built folder or in the run image.", _alone),
     Rule("Entry points",
          "The hidden tests start the program by the paths their manifest names, relative to the built folder. The "
-         "worker is told those names and paths, and nothing else about the tests.", _entry),
+         "worker is told those names and paths, and, after each attempt, which acceptance criteria are met and which "
+         "are not: nothing else about the tests.", _entry),
     Rule("Package hosts",
-         "`packages` lists the hosts the worker sandbox and the build sandbox may download from. They are open for "
-         "downloads only, to every program in those two sandboxes. Nothing else on the network is reachable, and "
-         "the test sandbox has no network whatever the lane says. A lane that lists none has no network at all.",
+         "`packages` lists the hosts the worker sandbox and the build sandbox may download from. They are open on "
+         "port 443 for downloads only, to every program in those two sandboxes. Nothing else on the network is "
+         "reachable, and the test sandbox has no network whatever the lane says. A lane that lists none has no "
+         "network at all.",
          _network),
     Rule("The lock file",
          "A project that downloads dependencies commits a lock file that names each at an exact version, so that "

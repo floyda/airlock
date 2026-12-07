@@ -93,3 +93,21 @@ def test_an_entry_point_that_is_not_a_plain_name_and_path_is_refused_without_quo
     with pytest.raises(tickets.TicketError) as caught:
         tickets.entry_points(tmp_path)
     assert str(caught.value).endswith("airlock.yaml: an entry point's name or path is not plain")
+
+
+@pytest.mark.parametrize("entry", ["x: .", "x: " + "a" * 256, "x: " + "/".join(["a"] * 129)])
+def test_an_entry_point_path_of_dot_or_over_255_characters_is_refused(tmp_path, entry):
+    (tmp_path / "airlock.yaml").write_text(f"project: thing\ncriteria: [AC-01]\nentry_points:\n  {entry}\n")
+    with pytest.raises(tickets.TicketError) as caught:
+        tickets.entry_points(tmp_path)
+    assert str(caught.value).endswith("airlock.yaml: an entry point's name or path is not plain")
+
+
+def test_a_manifest_with_more_than_64_entry_points_is_refused(tmp_path):
+    many = "".join(f"  p{n}: bin/p{n}\n" for n in range(65))
+    (tmp_path / "airlock.yaml").write_text(f"project: thing\ncriteria: [AC-01]\nentry_points:\n{many}")
+    with pytest.raises(tickets.TicketError) as caught:
+        tickets.entry_points(tmp_path)
+    assert str(caught.value).endswith("airlock.yaml: an entry point's name or path is not plain")
+    (tmp_path / "airlock.yaml").write_text(f"project: thing\ncriteria: [AC-01]\nentry_points:\n{many[:64 * len(many) // 65]}")
+    assert len(tickets.entry_points(tmp_path)) == 64
