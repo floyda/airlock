@@ -116,6 +116,7 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
             bundle=folder / "work.bundle", branch=prepared["branch"],
             identity=(ctx.lane.commit.name, ctx.lane.commit.email), spec=folder / "spec",
             credential=ctx.lane.credential, on_start=named,
+            image=(prepared.get("lane_images") or {}).get("dev"), packages=ctx.lane.packages,
             meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": ctx.lane.web_search}
             if meter is not None else None)
     except meter_client.MeterDown:

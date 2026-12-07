@@ -430,3 +430,12 @@ def test_the_engine_and_the_guard_limit_git_alike():
     from airlock_sandbox import guard
     assert guard.ALLOC_LIMIT == gitio.ALLOC_LIMIT == "600m"
     assert gitio.environment()["GIT_ALLOC_LIMIT"] == gitio.ALLOC_LIMIT
+
+
+def test_show_gives_a_file_s_text_at_a_commit_and_none_when_it_is_not_there(project):
+    clone = project / "origin.git"
+    commit = gitio.rev(clone, "main")
+    assert gitio.show(clone, commit, "spec/SPEC.md") == "# The thing\n"
+    assert gitio.show(clone, commit, "spec/absent.md") is None
+    assert gitio.show(clone, commit, "spec") is None          # a folder is not a file
+    assert gitio.show(clone, "0" * 40, "spec/SPEC.md") is None

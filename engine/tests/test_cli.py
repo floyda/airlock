@@ -284,3 +284,30 @@ def test_run_prints_the_results_reason_as_one_plain_line(airlock, box, monkeypat
     monkeypatch.setattr(control, "start", lambda *args, **kwargs: ("T-001-1", "stopped", "sandbox_failed: \x1b[2Jgone\nand more"))
     code, out, err = airlock("run", "--lane", "toy", "--quiet")
     assert code == 2 and "\x1b" not in out + err and "and more" not in out + err and "sandbox_failed:" in out + err
+
+
+def test_images_builds_the_lane_s_two_definitions_from_the_base_branch_and_prints_their_names(project, monkeypatch, capsys):
+    from engine_helpers import with_images
+    with_images(project, monkeypatch)
+    built: list[str] = []
+    monkeypatch.setattr(cli.layers, "build", lambda text: built.append(text) or f"airlock-layer:{len(built)}")
+    assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
+    assert capsys.readouterr().out == "dev: airlock-layer:1\nrun: airlock-layer:2\n"
+    assert "echo dev" in built[0] and "echo dev" not in built[1]
+
+
+def test_images_says_what_stops_it_and_builds_nothing_more(project, monkeypatch, capsys):
+    from engine_helpers import with_images
+    with_images(project, monkeypatch)
+
+    def refuse(text):
+        raise cli.layers.LayerError("docker build ended with exit status 1")
+    monkeypatch.setattr(cli.layers, "build", refuse)
+    assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 2
+    assert "lane toy: images.dev: docker build ended with exit status 1" in capsys.readouterr().err
+    assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "nope"]) == 2
+
+
+def test_images_on_a_lane_with_none_says_so(project, capsys):
+    assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
+    assert capsys.readouterr().out == "lane toy names no images; its sandboxes start from the airlock base\n"

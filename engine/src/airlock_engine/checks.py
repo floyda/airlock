@@ -6,7 +6,7 @@ from pathlib import Path
 
 from airlock_sandbox import image
 
-from . import forge, graph, lanes, prices, tickets
+from . import forge, graph, lane_images, lanes, prices, tickets
 from .meter import client as meter_client
 from .specs import SPECS, setting_problems
 
@@ -25,10 +25,12 @@ def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
     return found
 
 
-def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True) -> list[str]:
+def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
+             files: Callable[[lanes.Repo, str], str | None] | None = None) -> list[str]:
     """Every reason the lane file cannot be run. Empty when it can. `meter` is the meter's client; None means
     meter.client, asked only about a lane whose hard cap is at the gateway, and only when `ask_meter`: a run asks
-    the meter about its own lane alone, so that a lane beside it is never stopped by a meter it does not use."""
+    the meter about its own lane alone, so that a lane beside it is never stopped by a meter it does not use.
+    `files` reads a file from a repo's base branch; None means the lane's own forge."""
     try:
         config = lanes.load(path)
     except lanes.LaneError as exc:
@@ -83,8 +85,19 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True)
                       for each in ticket.gate if each not in known]
     # An image missing, unlabelled or holding another harness would judge the work with a harness this checkout
     # does not have, or fail every validation as faulty hidden tests: nothing starts until it is built again.
-    if why := image.stale():
-        found.append(why)
+    # Asked only when the base image is right: a layer's name follows the base, so a stale base makes every
+    # layer look unbuilt, and one line saying so is enough.
+    stale = image.stale()
+    if stale is None:
+        def read_from(repo: lanes.Repo) -> Callable[[str], str | None]:
+            if files is not None:
+                return lambda path: files(repo, path)
+            return lambda path: forge.for_repo(repo.forge).read_file(repo.name, repo.base, path)
+
+        for name, lane in config.lanes.items():
+            found += lane_images.resolve(f"lane {name}", lane.images, read_from(lane.repo))[1]
+    if stale:
+        found.append(stale)
     return found
 
 

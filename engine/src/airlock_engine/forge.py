@@ -36,6 +36,9 @@ class Forge:
     def _login_ok(self) -> bool: return True
     def _find(self, name: str, branch: str) -> dict | None: raise NotImplementedError
     def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict: raise NotImplementedError
+    def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
+
+    def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
 
     def _retry(self, what: str, call: Callable[[], T]) -> T:
         """Make the call; retry only it, not the stage. git cannot tell a rejected login from no network, so ask."""
@@ -118,6 +121,15 @@ class GitHub(Forge):
         except (Unreachable, Fault, ValueError, AttributeError):
             return None
 
+    def read_file(self, name: str, base: str, path: str) -> str | None:
+        """A file's text on the base branch, or None when it is not there. Asked once: `check` must not wait."""
+        try:
+            return self._gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{name}/contents/{path}?ref={base}")
+        except Unreachable as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+
     def _login_ok(self) -> bool:
         try:
             return subprocess.run(["gh", "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL,
@@ -150,6 +162,12 @@ class Local(Forge):
 
     def _requests(self, name: str) -> Path:
         return Path(name) / "airlock-pull-requests.json"
+
+    def read_file(self, name: str, base: str, path: str) -> str | None:
+        try:
+            return gitio.show(Path(name), gitio.rev(Path(name), base), path)
+        except gitio.GitError as exc:
+            raise Unreachable(str(exc)) from None
 
     def _find(self, name: str, branch: str) -> dict | None:
         file = self._requests(name)

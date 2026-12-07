@@ -7,7 +7,7 @@ from airlock_engine import gitio
 from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.stages import STAGES
-from engine_helpers import TICKET, FakeSandboxes, git, make_context
+from engine_helpers import TICKET, FakeSandboxes, git, make_context, with_images
 
 
 def run(ctx, stage, iteration=0):
@@ -192,3 +192,36 @@ def test_prepare_records_the_image_the_run_will_use(project, tmp_path):
     ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "sandboxes"))
     _, output = run(ctx, "prepare")
     assert output["image"] == {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
+
+
+def test_prepare_names_the_lane_s_images_from_the_base_commit_in_its_own_clone(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch)
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    signal, output = run(ctx, "prepare")
+    assert signal == "ready" and output["lane_images"] == {"dev": "airlock-layer:dev", "run": "airlock-layer:run"}
+
+
+def test_prepare_faults_when_an_image_is_not_built_for_the_base_commit(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch, missing="the image airlock-layer:x is not built")
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    with pytest.raises(Fault) as caught:
+        run(ctx, "prepare")
+    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+
+
+def test_a_lane_without_images_prepares_as_before(project, tmp_path):
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    assert run(ctx, "prepare")[1]["lane_images"] == {"dev": None, "run": None}
+
+
+def test_validate_builds_on_the_dev_image_with_the_package_hosts_and_tests_on_the_run_image(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch)
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.cards = [{"AC-01": "met", "AC-02": "met"}]
+    ctx = make_context(project, sandboxes=boxes)
+    run(ctx, "prepare")
+    ctx.outputs[("collect", 1)] = {"after": ctx.out("prepare")["base_commit"]}
+    run(ctx, "validate", iteration=1)
+    said = boxes.validated[0]
+    assert (said["build_image"], said["test_image"]) == ("airlock-layer:dev", "airlock-layer:run")
+    assert said["packages"] == ("packages.example",) and said["build_limit"] == 30 * 60

@@ -32,6 +32,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             bundle=folder / "source.bundle", build_cmd=ctx.lane.build.command, built_dir=ctx.lane.build.built_dir,
             holdouts=ctx.lane.holdouts, out=out, label=commit[:12], test_limit=ctx.lane.budgets.stage_minutes * 60,
             max_mb=ctx.lane.build.max_mb,
+            build_image=(ctx.out("prepare").get("lane_images") or {}).get("dev"),
+            test_image=(ctx.out("prepare").get("lane_images") or {}).get("run"),
+            packages=ctx.lane.packages, build_limit=ctx.lane.budgets.stage_minutes * 60,
             on_start=lambda role, name: ctx.event("sandbox_started", {"name": name, "role": role}))
     except BuildFailed as exc:
         # The work's own fault. build.log holds only the build sandbox's output, which never held the hidden

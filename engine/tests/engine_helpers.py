@@ -237,7 +237,7 @@ class FakeSandboxes:
     def image(self) -> dict:
         return {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
 
-    def open_worker(self, *, bundle, branch, identity, spec, credential, on_start, meter=None):
+    def open_worker(self, *, bundle, branch, identity, spec, credential, on_start, meter=None, image=None, packages=()):
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")
         name = f"airlock-worker-{len(self.opened)}"
@@ -251,11 +251,12 @@ class FakeSandboxes:
             _git(repo, *args)
         self.opened.append({"name": name, "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
                             "files": sorted(p.name for p in repo.iterdir()), "branch": branch,
-                            "meter": meter})
+                            "meter": meter, "image": image, "packages": tuple(packages)})
         self.alive.add(name)
         return FakeSession(self, name, repo)
 
-    def validate(self, *, bundle, build_cmd, built_dir, holdouts, out, label, test_limit, max_mb, on_start):
+    def validate(self, *, bundle, build_cmd, built_dir, holdouts, out, label, test_limit, max_mb, on_start,
+                 build_image=None, test_image=None, packages=(), build_limit=1800):
         count = len(self.validated)
         # What the build sandbox does inside itself: clone the bundle, without its git data.
         tree = self.tmp / f"build-{count}"
@@ -263,7 +264,8 @@ class FakeSandboxes:
         subprocess.run(["git", "clone", "-q", "-b", "airlock-build", str(bundle), str(tree)], check=True, capture_output=True)
         self.validated.append({"files": sorted(p.name for p in tree.iterdir() if p.name != ".git"), "label": label,
                                "build_cmd": build_cmd, "built_dir": built_dir, "holdouts": holdouts,
-                               "test_limit": test_limit, "max_mb": max_mb})
+                               "test_limit": test_limit, "max_mb": max_mb, "build_image": build_image,
+                               "test_image": test_image, "packages": tuple(packages), "build_limit": build_limit})
         on_start("build", f"airlock-build-{count}")
         out.mkdir(parents=True, exist_ok=True)
         (out / "build.log").write_text("building\ncc: error: no input files\n")
@@ -357,3 +359,22 @@ def drive(ctx, stage: str, iteration: int = 0, **settings):
                                  "duration_s": 1.0, "cost_usd": output.get("cost_usd")})
     ctx.signals[(stage, iteration)], ctx.outputs[(stage, iteration)] = signal, output
     return signal, output
+
+
+def with_images(project, monkeypatch, *, missing=None):
+    """Give the toy lane two image definitions on its base branch and one package host; no image is really built."""
+    from airlock_engine import lane_images
+    seed = project.parent / "seed"
+    (seed / "images").mkdir()
+    (seed / "images" / "dev.Dockerfile").write_text("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo dev\n")
+    (seed / "images" / "run.Dockerfile").write_text("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "images")
+    git(seed, "push", "-q", str(project / "origin.git"), "main")
+    text = (project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n",
+        "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n"
+        "    packages:   [packages.example]\n    graph:      default\n", 1)
+    (project / "lanes.yaml").write_text(text)
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: missing)

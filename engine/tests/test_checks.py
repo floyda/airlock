@@ -1,5 +1,5 @@
 from airlock_engine import checks
-from engine_helpers import LANES, TICKET
+from engine_helpers import LANES, TICKET, git
 
 
 def test_a_good_project_has_no_problems(project):
@@ -168,3 +168,35 @@ def test_the_engine_count_note_gives_the_overshoot_for_the_lanes_own_model(proje
     (project / "lanes.yaml").write_text(LANES.replace("model: test-model", "model: claude-sonnet-5-5"))
     (mode,) = checks.notes(project / "lanes.yaml")
     assert mode.endswith("up to about $1.12 each for claude-sonnet-5-5")
+
+
+def test_a_lane_whose_image_is_not_built_for_the_base_branch_is_a_problem(project, monkeypatch):
+    from airlock_engine import lane_images
+    text = LANES.replace("    graph:      default\n",
+                         "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n    graph:      default\n", 1)
+    (project / "lanes.yaml").write_text(text)
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:feedfeedfeedfeedfeed")
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: f"the image {name} is not built")
+    good = "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n"
+    found = checks.problems(project / "lanes.yaml", files=lambda repo, path: good)
+    assert found == [f"lane toy: images.{role}: the image airlock-layer:feedfeedfeedfeedfeed is not built for the "
+                     f"base branch's images/{role}.Dockerfile; run `airlock images`" for role in ("dev", "run")]
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
+    assert checks.problems(project / "lanes.yaml", files=lambda repo, path: good) == []
+
+
+def test_the_default_reader_asks_the_lane_s_own_forge_for_the_base_branch_s_file(project, monkeypatch):
+    from airlock_engine import lane_images
+    seed = project.parent / "seed"
+    (seed / "images").mkdir()
+    for role in ("dev", "run"):
+        (seed / "images" / f"{role}.Dockerfile").write_text("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "images")
+    git(seed, "push", "-q", str(project / "origin.git"), "main")
+    text = LANES.replace("    graph:      default\n",
+                         "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n    graph:      default\n", 1)
+    (project / "lanes.yaml").write_text(text)
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:0")
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
+    assert checks.problems(project / "lanes.yaml") == []

@@ -65,6 +65,22 @@ def rev(clone: Path, ref: str) -> str:
     return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=clone)
 
 
+def show(clone: Path, commit: str, path: str) -> str | None:
+    """A file's text at a commit, exactly as it is stored, or None when the commit has no file there. Not through
+    git(), which strips its output: an image's name is a hash of this text, and the forge gives it unstripped."""
+    try:
+        if git("cat-file", "-t", f"{commit}:{path}", cwd=clone) != "blob":
+            return None
+    except GitError:
+        return None
+    try:
+        proc = subprocess.run(["git", *SAFE, "show", f"{commit}:{path}"], cwd=clone, capture_output=True,
+                              stdin=subprocess.DEVNULL, env=environment(), timeout=LIMIT)
+        return proc.stdout.decode("utf-8") if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return None
+
+
 def set_branch(clone: Path, branch: str, commit: str) -> None:
     git("update-ref", f"refs/heads/{branch}", commit, cwd=clone)
 

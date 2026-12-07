@@ -11,7 +11,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import checks, control, lanes, report, tickets, watch
+from airlock_sandbox import layers
+
+from . import checks, control, forge, lanes, report, tickets, watch
 from .context import Services
 from .ledger import Ledger, Run
 
@@ -26,6 +28,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airlock")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", parents=[common], help="check the lane file, its graphs and its tickets; start nothing")
+    images = commands.add_parser("images", parents=[common], help="build a lane's images from its base branch")
+    images.add_argument("--lane", required=True)
     run = commands.add_parser("run", parents=[common], help="run the named ticket, or the next one")
     run.add_argument("--lane", required=True)
     run.add_argument("ticket", nargs="?")
@@ -63,6 +67,31 @@ def _parser() -> argparse.ArgumentParser:
 
 def _say(line: str) -> None:
     print(line, flush=True)
+
+
+def _images(config: lanes.Config, name: str) -> int:
+    """Build the lane's dev and run images from the definitions on its base branch."""
+    if name not in config.lanes:
+        return _fail(f"there is no lane {name}")
+    lane = config.lanes[name]
+    if lane.images is None:
+        _say(f"lane {name} names no images; its sandboxes start from the airlock base")
+        return 0
+    source = forge.for_repo(lane.repo.forge)
+    for role in ("dev", "run"):
+        path = getattr(lane.images, role)
+        try:
+            text = source.read_file(lane.repo.name, lane.repo.base, path)
+        except forge.Unreachable as exc:
+            return _fail(f"lane {name}: images.{role}: {path} could not be read from the base branch: "
+                         f"{watch.one_line(exc, watch.LONG)}")
+        if text is None:
+            return _fail(f"lane {name}: images.{role}: {path} is not on the base branch")
+        try:
+            _say(f"{role}: {layers.build(text)}")
+        except layers.LayerError as exc:
+            return _fail(f"lane {name}: images.{role}: {watch.one_line(exc, watch.LONG)}")
+    return 0
 
 
 def _fail(*lines: str) -> int:
@@ -268,6 +297,8 @@ def _main(args: argparse.Namespace) -> int:
             _say(f"note: {note}")
         return 0
     config = lanes.load(args.lanes)
+    if args.command == "images":
+        return _images(config, args.lane)
     if args.command == "run":
         begin, finish = _live(config, args.quiet)
         try:

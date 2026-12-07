@@ -194,3 +194,33 @@ def test_a_gh_call_that_runs_past_its_limit_is_an_unreachable_forge(fake_gh, sle
     with pytest.raises(Fault) as caught:
         forge.GitHub(sleep=slept.append, timeout=0.2).pull_request("o/r", "b", "main", "t", "body")
     assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
+
+
+def test_the_local_forge_reads_a_file_from_the_base_branch(project):
+    local = forge.Local(sleep=lambda seconds: None)
+    origin = str(project / "origin.git")
+    assert local.read_file(origin, "main", "spec/SPEC.md") == "# The thing\n"
+    assert local.read_file(origin, "main", "images/dev.Dockerfile") is None
+
+
+def test_github_reads_a_file_raw_and_takes_a_404_for_absent(monkeypatch):
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    asked: list[tuple] = []
+
+    def gh(*args):
+        asked.append(args)
+        if "repos/o/r/contents/there?ref=main" in args:
+            return "ARG AIRLOCK_BASE\n"
+        raise forge.Unreachable("gh api failed: gh: Not Found (HTTP 404)")
+
+    monkeypatch.setattr(hub, "_gh", gh)
+    assert hub.read_file("o/r", "main", "there") == "ARG AIRLOCK_BASE\n"
+    assert asked[0] == ("api", "-H", "Accept: application/vnd.github.raw", "repos/o/r/contents/there?ref=main")
+    assert hub.read_file("o/r", "main", "absent") is None
+
+
+def test_github_says_so_when_it_cannot_be_asked_about_a_file(monkeypatch):
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    monkeypatch.setattr(hub, "_gh", lambda *args: (_ for _ in ()).throw(forge.Unreachable("gh api failed: no network")))
+    with pytest.raises(forge.Unreachable):
+        hub.read_file("o/r", "main", "there")

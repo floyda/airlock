@@ -243,7 +243,7 @@ def test_validate_is_given_exactly_the_collected_commit_without_its_git_data(ctx
     (seen,) = box.validated
     assert seen == {"files": ["build.sh", "spec", "thing.py"], "label": collected["after"][:12], "build_cmd": "sh build.sh",
                     "built_dir": "out", "holdouts": project.resolve() / "holdouts", "test_limit": 30 * 60,
-                    "max_mb": 200}
+                    "max_mb": 200, "build_image": None, "test_image": None, "packages": (), "build_limit": 30 * 60}
     assert (folder / "source.bundle").is_file() and not (folder / "source").exists()
     started = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "sandbox_started"][1:]
     assert started == [{"name": "airlock-build-0", "role": "build"}, {"name": "airlock-test-0", "role": "test"}]
@@ -898,3 +898,15 @@ def test_an_end_that_came_before_the_run_had_started_is_caught_by_the_next_tick(
     assert (caught.value.kind, caught.value.ended_by) == ("worker_crashed", "supervisor")
     assert ctx.stage_cost() < 0.30 and "still there" not in caught.value.detail   # its output stopped there
     assert box.names_timeouts[-2:] == [KILL_DELETE_S, KILL_DELETE_S]
+
+
+def test_the_worker_sandbox_starts_from_the_dev_image_with_the_lane_s_package_hosts(project, tmp_path, monkeypatch):
+    from engine_helpers import with_images
+    with_images(project, monkeypatch)
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.rounds = [commits("a.txt")]
+    ctx = make_context(project, sandboxes=boxes)
+    drive(ctx, "intake")
+    drive(ctx, "prepare")
+    drive(ctx, "implement", 1)
+    assert boxes.opened[0]["image"] == "airlock-layer:dev" and boxes.opened[0]["packages"] == ("packages.example",)
