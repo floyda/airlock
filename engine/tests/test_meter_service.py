@@ -910,6 +910,11 @@ def test_status_says_when_the_installed_service_cannot_run_the_meter(meter, inst
 
 
 
+def _others(err: str) -> str:
+    """The log, less the line saying what a run's calls ask of each model."""
+    return "".join(line for line in err.splitlines(keepends=True) if ": a call to " not in line)
+
+
 def _floor(body: bytes, output: int, model: str = DEAR) -> float:
     """What a call whose reply was never seen is booked at: input from the body's size, at the dearest price input
     can be billed at, a write to the one-hour cache; and `output`."""
@@ -1198,12 +1203,12 @@ def test_a_line_a_caller_can_repeat_is_logged_once_a_minute_for_its_run(direct, 
     capsys.readouterr()
     for each in range(50):
         once(each)
-    assert capsys.readouterr().err.count("\n") == 1
+    assert _others(capsys.readouterr().err).count("\n") == 1
     direct.ticks[0] += service.LOG_EVERY_S + 1
     direct.now[0] += service.LOG_EVERY_S + 1
     direct.books.beat(SANDBOX, KEY)
     once(99)
-    said = capsys.readouterr().err
+    said = _others(capsys.readouterr().err)
     assert said.count("\n") == 1 and "49 more like it not logged" in said
 
 
@@ -1241,7 +1246,7 @@ def test_how_the_gateway_ended_a_call_with_no_reply_yet_is_in_the_log(direct, ca
     reply is logged when it is booked."""
     capsys.readouterr()
     assert direct.request(ask(), request_id="x", ended=reason, after=1.0) == ("pass", "finish")
-    logged = capsys.readouterr().err
+    logged = _others(capsys.readouterr().err)
     assert (logged == "") if said is None else (said in logged)
     if said is None:
         direct.ticks[0] += service.AWAIT_S + 1
@@ -1315,3 +1320,28 @@ def test_one_kind_of_line_held_back_does_not_silence_another(direct, capsys):
         assert direct.request(ask(), ended=reason, after=1.0, hard_usd=1000.0) == ("pass", "finish")
     said = capsys.readouterr().err
     assert all(each in said for each in ("upstream_failure", "downstream_disconnect", "cancellation"))
+
+
+def test_the_max_tokens_a_run_asks_for_is_logged_once_per_model_and_again_only_when_larger(direct, capsys):
+    """So that the margin in docs/meter.md can be worked out from what Claude Code really sends: numbers and the
+    model's name only, never anything else of the body."""
+    capsys.readouterr()
+    first = ask(max_tokens=32_000, stream=True, messages=[{"role": "user", "content": "secret prompt"}])
+    assert direct.request(first) == ("pass", "finish")
+    assert direct.request(ask(max_tokens=16_000, stream=True)) == ("pass", "finish")         # smaller: not logged
+    said = capsys.readouterr().err
+    assert said == (f"airlock meter: {SANDBOX} (run {KEY}): a call to claude-sonnet-5-5: max_tokens 32000, streamed, "
+                    f"body {len(first)} bytes\n")
+    assert "secret" not in said
+    direct.ticks[0] += service.LOG_EVERY_S + 1
+    assert direct.request(ask(max_tokens=64_000)) == ("pass", "finish")                     # larger: logged again
+    assert "max_tokens 64000, not streamed" in capsys.readouterr().err
+    assert direct.request(ask(model="claude-haiku-5-5", max_tokens=8_000)) == ("pass", "finish")   # another model
+    assert "a call to claude-haiku-5-5: max_tokens 8000" in capsys.readouterr().err
+
+
+def test_a_model_name_that_is_not_plain_is_not_written_into_the_log(direct, capsys):
+    capsys.readouterr()
+    assert direct.request(ask(model="claude-sonnet-5-5[x\nforged line]")) == ("pass", "finish")     # priced by its stem
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "forged" not in said and "(a model not plainly named)" in said

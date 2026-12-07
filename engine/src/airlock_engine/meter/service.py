@@ -7,6 +7,7 @@ says only which sandbox and run, and what was booked or could not be."""
 from __future__ import annotations
 
 import json
+import re
 import signal
 import sys
 import threading
@@ -105,6 +106,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         self._unseen: dict[tuple[str, str], tuple[_Call, float, float]] = {}
         self._open: dict[str, int] = {}     # sandbox -> hook exchanges it holds open, request or reply, any route
         self._lingering = 0
+        self._most: dict[tuple[str, str], list] = {}    # (run key, model) -> [largest max_tokens logged, ticks]
         self._said: dict[tuple[str, str], list] = {}    # (kind, run key) -> [ticks last written, lines held back since]
         self._lock = threading.Lock()
 
@@ -159,6 +161,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             for key, (at, _) in list(self._said.items()):
                 if now - at > HELD_S:
                     del self._said[key]
+            for key, (_, at) in list(self._most.items()):
+                if now - at > HELD_S:
+                    del self._most[key]
         for key, call in gone:
             self._unseen_booked(key, call, output=True, why="no reply began in time")
 
@@ -183,6 +188,23 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         self._note(f"unseen:{why}", call.run_key,
                    f"{call_id[0]} (run {call.run_key}): a call whose reply was never seen ({why}), booked at ${usd:.4f}")
         self._charge(call.run_key, call_id[0], usd)
+
+    def _asked_for(self, sandbox: str, run_key: str, asked: dict, size: int) -> None:
+        """Log what a run's calls ask of a model, once for each model and again only when it asks for more: its
+        max_tokens, whether it streams, and its body's size. Numbers and the model's name, plainly spelt, only:
+        nothing else of the body. The margin in docs/meter.md is worked out from what Claude Code really sends."""
+        model, most = asked.get("model"), rules.max_tokens(asked)
+        name = model if isinstance(model, str) and re.fullmatch(r"[a-z0-9._\[\]-]{1,64}", model) else None
+        key = (run_key, name or "")
+        with self._lock:
+            seen = self._most.get(key)
+            if seen is not None and (most or 0) <= seen[0]:
+                return
+            self._most[key] = [most or 0, self._ticks()]
+        self._note(f"max_tokens:{name}", run_key,
+                   f"{sandbox} (run {run_key}): a call to {name or '(a model not plainly named)'}: max_tokens "
+                   f"{'none' if most is None else most}, {'streamed' if asked.get('stream') is True else 'not streamed'}, "
+                   f"body {size} bytes")
 
     def _floor_usd(self, call: _Call, output: bool) -> float:
         """A call whose reply was not read, on the high side: its input from the size of the body sent, priced the
@@ -496,6 +518,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     if reason is not None:
                         yield _deny(reason)
                         return
+                    self._asked_for(head.context.sandbox, config["run_key"], asked, len(body))
                     self._sent(call_id, asked, len(body))
                     yield pb.HttpRequestHookResult(output_start=pb.HttpOutputStart())
                     for start in range(0, len(body), CHUNK):
