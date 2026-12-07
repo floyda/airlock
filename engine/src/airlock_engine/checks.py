@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
 from airlock_sandbox import image, paths
 
-from . import forge, graph, lane_images, lanes, prices, tickets
+from . import forge, gitio, graph, lane_images, lanes, prices, tickets
 from .meter import client as meter_client
 from .specs import JOINT_STAGES, SPECS, setting_problems
 
@@ -161,6 +162,48 @@ def _overshoot(config: lanes.Config, lane: lanes.Lane) -> str:
             f"${prices.overshoot(model):.2f} each {said}")
 
 
+# A GitHub remote over https or ssh, with the repository's OWNER/NAME as its whole path.
+GITHUB_REMOTE = re.compile(r"(?:https://(?:[^@/]+@)?|ssh://(?:[^@/]+@)?|[^@/:]+@)github\.com[:/](.+?)(?:\.git)?/?",
+                           re.IGNORECASE)
+
+
+def _remotes(folder: Path) -> tuple[Path, list[str]] | None:
+    """The top of the git checkout the folder is in, and its remotes' URLs; None when it is not in one. Only the
+    checkout's own config is read: nothing is asked of the network."""
+    try:
+        top = Path(gitio.git("rev-parse", "--show-toplevel", cwd=folder))
+    except (gitio.GitError, OSError):
+        return None
+    try:
+        listed = gitio.git("config", "--local", "--get-regexp", r"^remote\..*\.url$", cwd=top)
+    except gitio.GitError:
+        listed = ""   # no remote at all
+    return top, [line.split(None, 1)[1] for line in listed.splitlines() if len(line.split(None, 1)) == 2]
+
+
+def _names(url: str, top: Path, repo: lanes.Repo) -> bool:
+    """Whether a remote's URL is the lane's repository."""
+    if repo.forge == "github":
+        found = GITHUB_REMOTE.fullmatch(url)
+        return found is not None and found.group(1).lower() == repo.name.lower()
+    where = Path(url.removeprefix("file://")).expanduser()
+    return (where if where.is_absolute() else top / where).resolve() == Path(repo.name).resolve()
+
+
+def _kept_inside(config: lanes.Config) -> list[str]:
+    """A lane file inside a checkout of the repository a lane runs: a worker's commit could change it."""
+    checkout = _remotes(config.dir)
+    if checkout is None:
+        return []
+    top, urls = checkout
+    repos = [(f"lane {name}", lane.repo) for name, lane in config.lanes.items()]
+    repos += [(f"lane {name}: input {key}", each.repo)
+              for name, lane in config.joint.items() for key, each in lane.inputs.items()]
+    return [f"{who}: this lane file is inside a checkout of the repository the lane runs; a worker's commit could "
+            "change it: keep the lane file, the tickets and the spec outside that repository"
+            for who, repo in repos if any(_names(url, top, repo) for url in urls)]
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded."""
     try:
@@ -196,4 +239,4 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
                          "never the hidden tests or the credential) into search queries; set web_search: false to stop it")
     for name, lane in config.joint.items():
         found.append(f"lane {name}: a joint lane; it builds {', '.join(lane.inputs)} from their base branches and has no worker")
-    return found
+    return found + _kept_inside(config)

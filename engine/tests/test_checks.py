@@ -249,3 +249,57 @@ def test_a_joint_input_that_names_the_model_s_own_host_as_a_package_host_is_a_pr
         "    holdouts: holdouts\ngraphs:\n"), 1))
     assert (f"lane together: input first: packages names the model's own host, {host}; the credential's provider "
             "already opens it, and a second rule for it is refused by the gateway") in checks.problems(project / "lanes.yaml")
+
+
+INSIDE = ("lane toy: this lane file is inside a checkout of the repository the lane runs; a worker's commit could "
+          "change it: keep the lane file, the tickets and the spec outside that repository")
+
+
+def checkout(folder, *remotes: str) -> None:
+    git(folder, "init", "-q", "-b", "main")
+    for number, url in enumerate(remotes):
+        git(folder, "remote", "add", f"r{number}", url)
+
+
+def inside_notes(path) -> list[str]:
+    return [note for note in checks.notes(path, actions=lambda name: False) if "inside a checkout" in note]
+
+
+@pytest.mark.parametrize("url", ["https://github.com/o/r.git", "https://github.com/o/r", "git@github.com:o/r.git",
+                                 "ssh://git@github.com/o/r.git", "https://someone@github.com/O/R.git"])
+def test_a_lane_file_inside_a_checkout_of_its_own_github_repository_is_noted(project, url):
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    checkout(project, "https://github.com/o/elsewhere.git", url)
+    assert inside_notes(project / "lanes.yaml") == [INSIDE]
+
+
+def test_a_lane_file_in_a_subfolder_of_a_checkout_of_its_own_local_repository_is_noted(project, tmp_path):
+    (project / "host").mkdir()
+    (project / "host" / "lanes.yaml").write_text(LANES.replace("name: origin.git", f"name: {project / 'origin.git'}"))
+    checkout(project, str(project / "x" / ".." / "origin.git"))
+    assert inside_notes(project / "host" / "lanes.yaml") == [INSIDE]
+
+
+@pytest.mark.parametrize("remotes", [("https://github.com/o/other.git", "git@github.com:someone/o/r.git",
+                                      "https://example.invalid/o/r.git"), ()])
+def test_a_lane_file_in_a_checkout_of_another_repository_or_of_none_is_not_noted(project, remotes):
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    checkout(project, *remotes)
+    assert inside_notes(project / "lanes.yaml") == []
+
+
+def test_a_lane_file_in_a_folder_that_is_not_a_checkout_is_not_noted(project):
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    assert inside_notes(project / "lanes.yaml") == []
+
+
+def test_a_joint_lane_file_inside_a_checkout_of_one_of_its_inputs_is_noted_for_that_input(project):
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", (
+        "  together:\n    inputs:\n"
+        "      first:  {repo: {forge: github, name: o/first, base: main}, build: {command: \"sh build.sh\", built_dir: out}}\n"
+        "      second: {repo: {forge: github, name: o/second, base: main}, build: {command: \"sh build.sh\", built_dir: out}}\n"
+        "    holdouts: holdouts\ngraphs:\n"), 1))
+    checkout(project, "git@github.com:o/second.git")
+    assert inside_notes(project / "lanes.yaml") == [
+        "lane together: input second: this lane file is inside a checkout of the repository the lane runs; a "
+        "worker's commit could change it: keep the lane file, the tickets and the spec outside that repository"]
