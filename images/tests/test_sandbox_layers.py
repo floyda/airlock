@@ -40,3 +40,11 @@ def test_a_layer_that_changes_the_harness_is_refused_and_not_kept():
         assert layers.missing(name) == f"the image {name} is not built"
     finally:
         remove(name)
+
+
+def test_a_failed_check_on_a_definition_that_adds_nothing_leaves_the_base_image_alone(monkeypatch):
+    assert image.stale() is None, "rebuild the base image first: uv run airlock-sandbox build-image"
+    monkeypatch.setattr(layers, "INSIDE", ["-I", "-c", "print('sha256:wrong')"])
+    with pytest.raises(layers.LayerError, match="the harness package inside the built image"):
+        layers.build("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n")
+    assert image.stale() is None

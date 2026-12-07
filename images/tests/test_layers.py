@@ -33,6 +33,7 @@ def test_a_definition_that_starts_from_the_airlock_base_has_nothing_wrong():
     (GOOD + "ADD https://example.invalid/x /x\n", "ADD has no files to copy"),
     (GOOD + "FROM\tubuntu:24.04\n", "only one FROM"),
     (GOOD + "COPY\tfile /x\n", "COPY has no files to copy"),
+    ("\ufeff" + GOOD, "starts with a byte order mark; save it without one"),
     ("# escape=`\n" + GOOD, "parser directives are not allowed"),
     ("# syntax=example.invalid/frontend:1\n" + GOOD, "parser directives are not allowed"),
 ])
@@ -91,30 +92,53 @@ def test_a_build_feeds_the_definition_on_standard_input_with_no_context_and_name
     assert tagged == ["docker", "tag", "sha256:built", name]
 
 
-def test_an_image_whose_harness_differs_is_removed_by_its_id_and_refused_and_never_named(monkeypatch):
-    run, calls = docker([(0, b""), (0, b"sha256:0000\n"), (0, b"")])
+def removed(calls):
+    return [argv for argv, _ in calls if argv[:3] == ["docker", "image", "rm"]]
+
+
+def test_a_failed_check_on_an_image_with_no_name_inspects_it_then_removes_it_without_force(monkeypatch):
+    run, calls = docker([(0, b""), (0, b"sha256:0000\n"), (0, b"[]"), (0, b"")])
     monkeypatch.setattr(layers.subprocess, "run", run)
     with pytest.raises(layers.LayerError, match="the harness package inside the built image"):
         layers.build(GOOD)
-    assert calls[2][0] == ["docker", "image", "rm", "-f", "sha256:built"]
+    assert calls[2][0] == ["docker", "image", "inspect", "--format", "{{json .RepoTags}}", "sha256:built"]
+    assert removed(calls) == [["docker", "image", "rm", "sha256:built"]]
     assert not any(argv[:2] == ["docker", "tag"] for argv, _ in calls)
 
 
-def test_an_interrupted_check_removes_the_untagged_image_and_never_names_it(monkeypatch):
-    run, calls = docker([(0, b""), KeyboardInterrupt()])
+@pytest.mark.parametrize("answer", [(0, b'["airlock-base:dev"]'), (0, b'["airlock-layer:earlier"]'),
+                                    (1, b""), (0, b"not json")])
+def test_a_failed_check_removes_nothing_when_the_image_has_a_name_or_cannot_be_asked_about(monkeypatch, answer):
+    run, calls = docker([(0, b""), (0, b"sha256:0000\n"), answer])
+    monkeypatch.setattr(layers.subprocess, "run", run)
+    with pytest.raises(layers.LayerError, match="the harness package inside the built image"):
+        layers.build(GOOD)
+    assert removed(calls) == []
+
+
+def test_an_interrupted_check_on_an_image_with_a_name_removes_nothing_and_never_names_it(monkeypatch):
+    run, calls = docker([(0, b""), KeyboardInterrupt(), (0, b'["airlock-base:dev"]')])
     monkeypatch.setattr(layers.subprocess, "run", run)
     with pytest.raises(KeyboardInterrupt):
         layers.build(GOOD)
-    assert calls[2][0] == ["docker", "image", "rm", "-f", "sha256:built"]
+    assert removed(calls) == []
     assert not any(argv[:2] == ["docker", "tag"] for argv, _ in calls)
 
 
-def test_a_tag_that_docker_refuses_removes_the_image_and_is_refused(monkeypatch):
-    run, calls = docker([(0, b""), (0, b"sha256:cafe\n"), (1, b""), (0, b"")])
+def test_an_interrupted_check_on_an_image_with_no_name_removes_it(monkeypatch):
+    run, calls = docker([(0, b""), KeyboardInterrupt(), (0, b"null"), (0, b"")])
+    monkeypatch.setattr(layers.subprocess, "run", run)
+    with pytest.raises(KeyboardInterrupt):
+        layers.build(GOOD)
+    assert removed(calls) == [["docker", "image", "rm", "sha256:built"]]
+
+
+def test_a_tag_that_docker_refuses_removes_the_unnamed_image_and_is_refused(monkeypatch):
+    run, calls = docker([(0, b""), (0, b"sha256:cafe\n"), (1, b""), (0, b"[]"), (0, b"")])
     monkeypatch.setattr(layers.subprocess, "run", run)
     with pytest.raises(layers.LayerError, match="docker tag"):
         layers.build(GOOD)
-    assert calls[3][0] == ["docker", "image", "rm", "-f", "sha256:built"]
+    assert removed(calls) == [["docker", "image", "rm", "sha256:built"]]
 
 
 def test_a_failed_build_never_removes_a_good_image_of_the_same_name(monkeypatch):

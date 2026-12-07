@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import subprocess
 import tempfile
@@ -66,6 +67,8 @@ def _directives(text: str) -> bool:
 def problems(text: str) -> list[str]:
     """What is wrong with a definition's shape. It must start from the airlock base and from nothing else, and it
     is built with no context, so there are no files for it to copy in."""
+    if text.startswith("\ufeff"):
+        return ["the file starts with a byte order mark; save it without one"]
     if _directives(text):
         return ["parser directives are not allowed: a comment such as `# escape=` or `# syntax=` before the "
                 "first instruction changes how the definition is read"]
@@ -109,6 +112,20 @@ def missing(name: str) -> str | None:
     return None
 
 
+def _discard(image_id: str) -> None:
+    """Remove a built image that must not be kept, but only when it has no name. The id may be the base image's
+    own, or a good layer's, when the definition adds nothing or the build came from cache; removing it by id
+    would delete those names too."""
+    try:
+        asked = subprocess.run(["docker", "image", "inspect", "--format", "{{json .RepoTags}}", image_id],
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        names = json.loads(asked.stdout.decode()) if asked.returncode == 0 else ["unknown"]
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return
+    if not names:
+        subprocess.run(["docker", "image", "rm", image_id], capture_output=True, stdin=subprocess.DEVNULL)
+
+
 def build(text: str) -> str:
     """Build the image for this definition and return its name. The definition goes in on standard input, so
     there is no build context. The harness inside the result must be the one this checkout ships. The image has
@@ -134,10 +151,10 @@ def build(text: str) -> str:
             inside = None
         if inside != image.harness_hash():
             raise LayerError("the harness package inside the built image is not the one this checkout ships: "
-                             "the definition must leave /opt/airlock alone. The image was removed")
+                             "the definition must leave /opt/airlock alone. The image was not kept")
         if subprocess.run(["docker", "tag", built_id, name]).returncode != 0:
-            raise LayerError(f"docker tag could not name the image {name}. The image was removed")
+            raise LayerError(f"docker tag could not name the image {name}. The image was not kept")
     except BaseException:
-        subprocess.run(["docker", "image", "rm", "-f", built_id], capture_output=True, stdin=subprocess.DEVNULL)
+        _discard(built_id)
         raise
     return name
