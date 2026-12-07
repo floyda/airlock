@@ -42,7 +42,8 @@ AWAIT_STREAM_S = 60     # the same for a streamed call, whose reply's head comes
 # An exchange the gateway ends with UPSTREAM_FAILURE ("rejected or failed before a valid response") this soon after
 # its body went on is a connection that failed, and did not reach the model: it is booked nothing. A caller cannot
 # bring that reason about: it is the gateway's own word on the upstream side, which only the gateway and the API
-# touch; what a caller can do (go away, cancel) ends the exchange with another reason, and is booked high.
+# touch; what a caller can do (go away, cancel) ends the exchange with another reason, and is booked high. Not
+# observed on the real gateway (2026-12-07): a dropped upstream ended NORMAL there. Kept for a gateway that sends it.
 UPSTREAM_GRACE_S = 10
 HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook never gave back is not held for ever
 WORKERS = 256           # hook exchanges at once; a request's stays open to its session_end, a reply's to its end
@@ -202,7 +203,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         booked as a call cut unseen. Except for NORMAL, its slot is free at once."""
         failed = reason == END.Value("MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE")
         why = END.Name(reason).removeprefix("MIDDLEWARE_SESSION_END_REASON_").lower() if reason in END.values() else str(reason)
-        # Each case is logged, a line a minute a run: which of them the real gateway sends is to be read there.
+        # Each end that books, or books nothing for a reason, is logged, a line a minute a run and reason.
         with self._lock:
             call = self._calls.get(call_id)
             if call is None or call.replying or call.sent is None:
@@ -212,10 +213,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             at_once = failed and self._ticks() - call.sent <= UPSTREAM_GRACE_S
             if not waiting:
                 self._out(call_id)
-        if waiting:
-            self._note(f"unanswered:{why}", call.run_key, f"{call_id[0]} (run {call.run_key}): a call's request exchange ended "
-                       f"normally before its reply began ({why}); it is booked if no reply begins in time")
-        elif at_once:
+        # NORMAL is not logged: the real gateway ends every call's request stage so before its reply's head. A call
+        # that then gets no reply is logged when sweep() books it.
+        if at_once:
             self._note(f"at_once:{why}", call.run_key, f"{call_id[0]} (run {call.run_key}): a call whose upstream failed at once "
                        f"({why}), booked nothing")
         if waiting or at_once:

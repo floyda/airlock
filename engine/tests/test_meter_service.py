@@ -1233,14 +1233,20 @@ def test_asking_for_a_total_books_the_calls_abandoned_meanwhile_first(meter):
 
 @pytest.mark.parametrize("reason, said", [
     (pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE, "(upstream_failure), booked nothing"),
-    (pb.MIDDLEWARE_SESSION_END_REASON_NORMAL, "ended normally before its reply began"),
+    (pb.MIDDLEWARE_SESSION_END_REASON_NORMAL, None),
     (pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT, "the request exchange ended: downstream_disconnect")])
 def test_how_the_gateway_ended_a_call_with_no_reply_yet_is_in_the_log(direct, capsys, reason, said):
-    """Which session_end the real gateway sends when a call gets no reply is not known; the log says, so that a
-    metered sandbox test, and the owner, can see it."""
+    """An end that books, or that books nothing for a reason, is logged. NORMAL is not: on the real gateway every
+    call's request stage ends so before its reply's head (160 lines in one test run); a call that then never gets a
+    reply is logged when it is booked."""
     capsys.readouterr()
     assert direct.request(ask(), request_id="x", ended=reason, after=1.0) == ("pass", "finish")
-    assert said in capsys.readouterr().err
+    logged = capsys.readouterr().err
+    assert (logged == "") if said is None else (said in logged)
+    if said is None:
+        direct.ticks[0] += service.AWAIT_S + 1
+        direct.hooks.sweep()
+        assert "a call whose reply was never seen (no reply began in time)" in capsys.readouterr().err
 
 
 KEPT: list = []      # the calls themselves: a call let go is cancelled, which would close its exchange
