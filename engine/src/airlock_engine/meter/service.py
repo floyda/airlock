@@ -39,6 +39,11 @@ STOP_GRACE_S = 5        # told to stop, the meter lets replies in flight run thi
 IN_FLIGHT = 8           # the most calls to the model one run may have in flight; the next is refused calls_in_flight
 AWAIT_S = 15 * 60       # a call sent on whose reply has not begun by then is taken never to get one, and is booked
 AWAIT_STREAM_S = 120    # the same for a streamed call, whose reply's head comes as soon as the model starts
+# An exchange the gateway ends with UPSTREAM_FAILURE ("rejected or failed before a valid response") this soon after
+# its body went on is a connection that failed, and did not reach the model: it is booked nothing. A caller cannot
+# bring that reason about: it is the gateway's own word on the upstream side, which only the gateway and the API
+# touch; what a caller can do (go away, cancel) ends the exchange with another reason, and is booked high.
+UPSTREAM_GRACE_S = 10
 HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook never gave back is not held for ever
 WORKERS = 256           # hook exchanges at once; a request's stays open to its session_end, a reply's to its end
 END = pb.MiddlewareSessionEndReason
@@ -135,15 +140,19 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
 
     def _request_ended(self, call_id: tuple[str, str], reason: int) -> None:
         """What the gateway said of a call's request exchange as it closed, the reply not yet begun. UPSTREAM_FAILURE
-        is the upstream failing before a valid response: no reply is coming, and the call is booked for its input
-        alone. NORMAL, or nothing said, leaves room for a reply yet to come: the call stays, until sweep(). Any other
-        end (the sandbox gone, the exchange cancelled) is booked as a call cut unseen. Either way its slot is free."""
+        is the upstream failing before a valid response: no reply is coming; within UPSTREAM_GRACE_S of the body
+        going on the call is booked nothing, later for its input alone. NORMAL, or nothing said, leaves room for a
+        reply yet to come: the call stays, until sweep(). Any other end (the sandbox gone, the exchange cancelled) is
+        booked as a call cut unseen. Except for NORMAL, its slot is free at once."""
+        failed = reason == END.Value("MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE")
         with self._lock:
             call = self._calls.get(call_id)
             if call is None or call.replying or call.sent is None or reason in (END.Value("MIDDLEWARE_SESSION_END_REASON_NORMAL"),
                                                                                  END.Value("MIDDLEWARE_SESSION_END_REASON_UNSPECIFIED")):
                 return
             del self._calls[call_id]
+            if failed and self._ticks() - call.sent <= UPSTREAM_GRACE_S:
+                return
         why = END.Name(reason).removeprefix("MIDDLEWARE_SESSION_END_REASON_").lower() if reason in END.values() else str(reason)
         self._unseen_booked(call_id, call, output=reason != END.Value("MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE"),
                             why=f"the request exchange ended: {why}")

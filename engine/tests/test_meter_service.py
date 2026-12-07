@@ -997,3 +997,18 @@ def test_a_meter_that_stops_books_the_calls_whose_reply_had_not_begun(direct):
     direct.ticks[0] += 10.0
     direct.hooks.abandon_all()
     assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 4_000)) and direct.hooks.in_flight(KEY) == 0
+
+
+
+def test_an_upstream_failure_soon_after_the_body_went_on_books_nothing_and_a_later_one_the_input(direct):
+    """F1: a connection that failed at once did not reach the model; one that failed later may have, and keeps the
+    input-only floor."""
+    assert service.UPSTREAM_GRACE_S == 10
+    failed = pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE
+    for each in range(service.IN_FLIGHT + 2):           # Claude Code retries a failed connection up to ten times
+        assert direct.request(ABANDONED, request_id=f"c{each}", ended=failed, after=service.UPSTREAM_GRACE_S) \
+            == ("pass", "finish")
+    assert direct.books.run_total(KEY) == 0.0 and direct.hooks.in_flight(KEY) == 0
+    assert direct.request(ABANDONED, request_id="late", ended=failed, after=service.UPSTREAM_GRACE_S + 1) == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 0)) and direct.hooks.in_flight(KEY) == 0
+    assert direct.request(ask(), request_id="after") == ("pass", "finish")
