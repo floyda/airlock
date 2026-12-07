@@ -1177,3 +1177,15 @@ def test_asking_for_a_total_books_the_calls_abandoned_meanwhile_first(meter):
     assert meter.request(body=ask(), request_id="gone2") == ("pass", ask())
     meter.ticks[0] += service.AWAIT_S + 1
     assert client.status()["runs"][KEY]["total_usd"] == pytest.approx(2 * _floor(ask(), 16, "claude-sonnet-5-5"))
+
+
+@pytest.mark.parametrize("reason, said", [
+    (pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE, "(upstream_failure), booked nothing"),
+    (pb.MIDDLEWARE_SESSION_END_REASON_NORMAL, "ended normally before its reply began"),
+    (pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT, "the request exchange ended: downstream_disconnect")])
+def test_how_the_gateway_ended_a_call_with_no_reply_yet_is_in_the_log(direct, capsys, reason, said):
+    """Which session_end the real gateway sends when a call gets no reply is not known; the log says, so that a
+    metered sandbox test, and the owner, can see it."""
+    capsys.readouterr()
+    assert direct.request(ask(), request_id="x", ended=reason, after=1.0) == ("pass", "finish")
+    assert said in capsys.readouterr().err

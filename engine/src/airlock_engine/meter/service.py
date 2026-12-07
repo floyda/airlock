@@ -192,15 +192,25 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         reply yet to come: the call stays, until sweep(). Any other end (the sandbox gone, the exchange cancelled) is
         booked as a call cut unseen. Except for NORMAL, its slot is free at once."""
         failed = reason == END.Value("MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE")
+        why = END.Name(reason).removeprefix("MIDDLEWARE_SESSION_END_REASON_").lower() if reason in END.values() else str(reason)
+        # Each case is logged, a line a minute a run: which of them the real gateway sends is to be read there.
         with self._lock:
             call = self._calls.get(call_id)
-            if call is None or call.replying or call.sent is None or reason in (END.Value("MIDDLEWARE_SESSION_END_REASON_NORMAL"),
-                                                                                 END.Value("MIDDLEWARE_SESSION_END_REASON_UNSPECIFIED")):
+            if call is None or call.replying or call.sent is None:
                 return
-            del self._calls[call_id]
-            if failed and self._ticks() - call.sent <= UPSTREAM_GRACE_S:
-                return
-        why = END.Name(reason).removeprefix("MIDDLEWARE_SESSION_END_REASON_").lower() if reason in END.values() else str(reason)
+            waiting = reason in (END.Value("MIDDLEWARE_SESSION_END_REASON_NORMAL"),
+                                 END.Value("MIDDLEWARE_SESSION_END_REASON_UNSPECIFIED"))
+            at_once = failed and self._ticks() - call.sent <= UPSTREAM_GRACE_S
+            if not waiting:
+                del self._calls[call_id]
+        if waiting:
+            self._note("unanswered", call.run_key, f"{call_id[0]} (run {call.run_key}): a call's request exchange ended "
+                       f"normally before its reply began ({why}); it is booked if no reply begins in time")
+        elif at_once:
+            self._note("unseen", call.run_key, f"{call_id[0]} (run {call.run_key}): a call whose upstream failed at once "
+                       f"({why}), booked nothing")
+        if waiting or at_once:
+            return
         self._unseen_booked(call_id, call, output=reason != END.Value("MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE"),
                             why=f"the request exchange ended: {why}")
 
