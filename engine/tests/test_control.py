@@ -13,7 +13,8 @@ from airlock_sandbox.session import Ran
 from airlock_engine import control, forge, lanes
 from airlock_engine.context import Context, Services
 from airlock_engine.ledger import Event, Ledger
-from engine_helpers import LANES, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, links_out, searched, says
+from engine_helpers import (LANES, TICKET, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, links_out,
+                            reviewed, searched, says)
 from test_stages_worker import spends
 
 MET = {"AC-01": "met", "AC-02": "met"}
@@ -1098,3 +1099,60 @@ def test_an_engine_lane_runs_whatever_the_meter_of_a_metered_lane_beside_it_is_d
     with pytest.raises(control.CannotStart, match="daily limit is reached"):
         control.start(project / "lanes.yaml", "metered", services=with_meter(box, meter))
     assert len(box.opened) == 1
+
+
+def second_ticket(project):
+    (project / "tickets" / "T-002.md").write_text(TICKET.replace("T-001", "T-002"))
+
+
+def test_the_next_ticket_does_not_start_while_the_last_one_s_pull_request_is_open(project, box):
+    second_ticket(project)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "passed"
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert caught.value.problems == ["T-001 passed as T-001-1 and its pull request is still open; "
+                                     "merge or close it, then run T-002"]
+    assert len(box.opened) == 1                       # nothing was started for T-002
+
+
+@pytest.mark.parametrize("state", ["merged", "closed"])
+def test_the_next_ticket_starts_once_the_pull_request_is_merged_or_closed(project, box, state):
+    second_ticket(project)
+    box.rounds += [commits("thing.py"), commits("other.py")]
+    box.cards += [MET, MET]
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    reviewed(project / "origin.git", "ticket/T-001-1", state)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[:2] == ("T-002-1", "passed")
+
+
+def test_running_the_same_ticket_again_is_not_held_by_its_own_open_pull_request(project, box):
+    box.rounds += [commits("thing.py"), commits("thing.py", "y")]
+    box.cards += [MET, MET]
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert control.start(project / "lanes.yaml", "toy", "T-001", services=services(box))[0] == "T-001-2"
+
+
+def test_a_pull_request_that_cannot_be_asked_about_starts_nothing(project, box):
+    second_ticket(project)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+
+    class Silent(forge.Local):
+        def pr_state(self, name, branch):
+            raise forge.Unreachable("gh pr failed: no network\nsecond line")
+
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box, Silent(sleep=lambda seconds: None)))
+    assert caught.value.problems == ["whether the pull request of T-001-1 is still open could not be asked "
+                                     "(gh pr failed: no network); nothing was started"]
+
+
+def test_a_failed_run_s_ticket_holds_nothing_back(project, box):
+    second_ticket(project)
+    box.rounds += [commits("thing.py", "a"), commits("thing.py", "b"), commits("thing.py", "c"), commits("other.py")]
+    box.cards += [HALF, HALF, HALF, MET]
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "failed"
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[:2] == ("T-002-1", "passed")

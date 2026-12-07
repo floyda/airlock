@@ -39,6 +39,7 @@ class Forge:
     def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict: raise NotImplementedError
 
     def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
+    def pr_state(self, name: str, branch: str) -> str | None: raise NotImplementedError
 
     def _retry(self, what: str, call: Callable[[], T]) -> T:
         """Make the call; retry only it, not the stage. git cannot tell a rejected login from no network, so ask."""
@@ -140,6 +141,13 @@ class GitHub(Forge):
         except UnicodeDecodeError:
             raise Unreachable(f"{path} on the base branch is not UTF-8 text") from None
 
+    def pr_state(self, name: str, branch: str) -> str | None:
+        """Where the branch's pull request stands: open, merged or closed, or None when it has none. An open one
+        counts before a merged one, and a merged one before a closed one. Asked once: starting a run must not wait."""
+        listed = json.loads(self._gh("pr", "list", "--repo", name, "--head", branch, "--state", "all", "--json", "state"))
+        states = {str(each.get("state", "")).lower() for each in listed if isinstance(each, dict)}
+        return next((each for each in ("open", "merged", "closed") if each in states), None)
+
     def _login_ok(self) -> bool:
         try:
             return subprocess.run(["gh", "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL,
@@ -182,9 +190,15 @@ class Local(Forge):
     def _find(self, name: str, branch: str) -> dict | None:
         file = self._requests(name)
         for each in json.loads(file.read_text()) if file.is_file() else []:
-            if each["branch"] == branch:
+            if each["branch"] == branch and each.get("state", "open") == "open":
                 return {"number": each["number"], "url": each["url"]}
         return None
+
+    def pr_state(self, name: str, branch: str) -> str | None:
+        file = self._requests(name)
+        states = {each.get("state", "open") for each in (json.loads(file.read_text()) if file.is_file() else [])
+                  if each["branch"] == branch}
+        return next((each for each in ("open", "merged", "closed") if each in states), None)
 
     def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
         file = self._requests(name)
