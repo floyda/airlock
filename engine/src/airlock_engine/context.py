@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import tickets
 from .forge import Forge
-from .lanes import Lane
+from .lanes import Joint, Lane
 from .ledger import Ledger
 
 
@@ -21,7 +21,7 @@ class Services:
 class Context:
     """One run. Stages read earlier stages' outputs from it and leave their own to the runner to record."""
 
-    def __init__(self, *, run_id: str, lane: Lane, ticket_path: Path, folder: Path, ledger: Ledger,
+    def __init__(self, *, run_id: str, lane: Lane | Joint, ticket_path: Path, folder: Path, ledger: Ledger,
                  services: Services) -> None:
         self.run_id = run_id
         self.lane = lane

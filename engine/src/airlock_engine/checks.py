@@ -8,7 +8,7 @@ from airlock_sandbox import image
 
 from . import forge, graph, lane_images, lanes, prices, tickets
 from .meter import client as meter_client
-from .specs import SPECS, setting_problems
+from .specs import JOINT_STAGES, SPECS, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
 
@@ -45,6 +45,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
         found += [f"graph {name}{problem}" for problem in graph.check(parsed, SPECS, BUDGETS)]
         for node in stage_nodes(parsed):
             found += [f"graph {name}: stage {node.stage}: {problem}" for problem in setting_problems(node)]
+            if node.stage in JOINT_STAGES:
+                found.append(f"graph {name}: stage {node.stage} belongs to a joint lane and cannot be used in a lane's graph")
     for name, lane in config.lanes.items():
         if ask_meter and lane.budgets.cap == "meter":
             try:
@@ -90,6 +92,20 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             seen.setdefault(ticket.id, file.name)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
+    for name, lane in config.joint.items():
+        if not (lane.holdouts / "airlock.yaml").is_file():
+            continue   # reported by lanes.problems
+        try:
+            entries = tickets.entry_points(lane.holdouts)
+        except tickets.TicketError:
+            # Fixed words, as for a ticket lane: neither the manifest's text nor the exception's is kept.
+            found.append(f"lane {name}: the hidden tests' manifest cannot be read, or an entry point in it is not a "
+                         "plain name and path")
+            continue
+        # Each input's built folder is at /sandbox/built/<input>, so an entry point's first part names its input.
+        if any(path.split("/")[0] not in lane.inputs for _, path in entries):
+            found.append(f"lane {name}: the hidden tests' entry points must each begin with an input's name "
+                         f"({', '.join(lane.inputs)})")
     # An image missing, unlabelled or holding another harness would judge the work with a harness this checkout
     # does not have, or fail every validation as faulty hidden tests: nothing starts until it is built again.
     # Asked only when the base image is right: a layer's name follows the base, so a stale base makes every

@@ -774,3 +774,24 @@ def test_parts_need_distinct_plain_names(fake, tmp_path, names):
     with pytest.raises(ValueError):
         joint(tmp_path, *names)
     assert fake.created == []
+
+
+def test_a_second_part_that_fails_to_build_is_named_and_both_build_sandboxes_are_gone(fake, tmp_path):
+    first, second = parts(tmp_path, "first", "second")
+    fake.codes["sh build-second.sh"] = 1
+    with pytest.raises(launcher.BuildFailed) as caught:
+        joint(tmp_path, parts=[first, launcher.Part(**{**second.__dict__, "build_cmd": "sh build-second.sh"})])
+    assert caught.value.part == "second"
+    assert [each["prefix"] for each in fake.created] == ["airlock-build", "airlock-build"] and fake.alive == set()
+
+
+@pytest.mark.parametrize("blamed, spared", [("first", "second"), ("second", "first")])
+def test_an_unpack_the_build_caused_is_blamed_on_its_own_part_in_its_own_log(fake, tmp_path, blamed, spared):
+    fake.codes[f"/sandbox/built/{blamed}"] = 2
+    fake.outputs[f"/sandbox/built/{blamed}"] = b""
+    with pytest.raises(launcher.BuildFailed, match="could not be unpacked") as caught:
+        joint(tmp_path, "first", "second")
+    assert caught.value.part == blamed
+    assert b"could not be unpacked" in (tmp_path / "result" / f"build-{blamed}.log").read_bytes()
+    assert b"could not be unpacked" not in (tmp_path / "result" / f"build-{spared}.log").read_bytes()
+    assert ("push", "/sandbox/holdouts") not in fake.log and fake.alive == set()

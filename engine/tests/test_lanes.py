@@ -243,7 +243,13 @@ def test_a_lane_file_may_hold_only_a_joint_lane_and_no_graphs(tmp_path):
     ("{forge: local, name: second.git, base: main}", "{forge: github, name: o/second, base: main}",
      "lanes.together: every input must be on the same kind of forge"),
     ("    holdouts: together\n", "", "lanes.together.holdouts"),
-    ("    holdouts: together\n", "    holdouts: together\n    tickets: tickets\n", "lanes.together.tickets"),
+    ("    holdouts: together\n", "    holdouts: together\n    tickets: tickets\n",
+     "lanes.together: a lane with inputs is a joint lane and takes only inputs, run_on, holdouts and test_minutes; "
+     "it has: tickets"),
+    ("    holdouts: together\n", "    holdouts: together\n    repo: {forge: local, name: x.git, base: main}\n"
+     "    graph: default\n",
+     "lanes.together: a lane with inputs is a joint lane and takes only inputs, run_on, holdouts and test_minutes; "
+     "it has: repo, graph"),
     ("packages: [packages.example]", "packages: [\"https://x\"]", "lanes.together.inputs.first.packages"),
 ])
 def test_a_bad_joint_lane_is_refused_naming_the_setting(project, old, new, says):

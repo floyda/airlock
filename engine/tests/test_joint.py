@@ -143,3 +143,18 @@ def test_images_builds_every_input_of_a_joint_lane(pair, monkeypatch, capsys):
     assert cli.main(["images", "--lanes", str(pair / "lanes.yaml"), "--lane", "together"]) == 0
     assert capsys.readouterr().out == "first dev: airlock-layer:dev\nfirst run: airlock-layer:run\n"
     assert len(built) == 2
+
+
+def test_check_says_when_an_entry_point_does_not_begin_with_an_input_s_name(pair):
+    (pair / "together" / "airlock.yaml").write_text(
+        "project: together\ncriteria: [AC-01, AC-02]\nentry_points:\n  one: first/bin/one\n  two: third/bin/two\n")
+    assert checks.problems(pair / "lanes.yaml") == [
+        "lane together: the hidden tests' entry points must each begin with an input's name (first, second)"]
+
+
+def test_check_says_once_that_a_joint_lane_s_manifest_cannot_be_read(pair):
+    (pair / "together" / "airlock.yaml").write_text("entry_points: [")
+    found = checks.problems(pair / "lanes.yaml")
+    assert found == ["lane together: the hidden tests' manifest cannot be read, or an entry point in it is not a "
+                     "plain name and path"]
+    assert "[" not in found[0]

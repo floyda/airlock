@@ -1,3 +1,5 @@
+import pytest
+
 from airlock_engine import checks
 from engine_helpers import LANES, TICKET, git
 
@@ -215,3 +217,10 @@ def test_an_entry_point_a_worker_cannot_be_told_is_a_problem_in_fixed_words(proj
     manifest.write_text("project: thing\ncriteria: [AC-01, AC-02, AC-03]\nentry_points:\n  x: \"bin/`id`\"\n")
     assert checks.problems(project / "lanes.yaml") == [
         "lane toy: an entry point in the hidden tests' manifest is not a plain name and path; a worker cannot be told it"]
+
+
+@pytest.mark.parametrize("stage", ["gather", "assemble", "verdict"])
+def test_a_joint_lane_s_stage_in_a_lane_s_graph_is_a_problem(project, stage):
+    (project / "lanes.yaml").write_text(LANES.replace("- {stage: prepare}", f"- {{stage: {stage}}}"))
+    found = checks.problems(project / "lanes.yaml")
+    assert f"graph default: stage {stage} belongs to a joint lane and cannot be used in a lane's graph" in found

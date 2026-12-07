@@ -271,8 +271,9 @@ def validate_joint(*, parts: Sequence[Part], holdouts: Path, out: Path, test_ima
     """Build each part in a sandbox of its own, then test them all in one. Returns the harness's exit status.
 
     Each built folder is unpacked at /sandbox/built/<part name>, under a seal that lets it write there and nowhere
-    else, so one part cannot write over another. The hidden tests' entry points name a part's folder first. A part
-    that does not build is a BuildFailed naming it; no test sandbox is then made."""
+    else, so one part cannot write over another. The programs under test can read every part's built folder, since
+    they are tested together, and can write none of them. The hidden tests' entry points name a part's folder first.
+    A part that does not build is a BuildFailed naming it; no test sandbox is then made."""
     names = [part.name for part in parts]
     if not parts or len(set(names)) != len(names) or not all(PART_NAME.fullmatch(name) for name in names):
         raise ValueError("a joint validation needs parts with distinct names of lower-case letters, digits, - and _")

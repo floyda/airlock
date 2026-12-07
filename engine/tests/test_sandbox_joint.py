@@ -7,6 +7,7 @@ import pytest
 from airlock_sandbox import openshell
 
 from airlock_engine import control
+from airlock_engine.ledger import Ledger
 from engine_helpers import git
 
 pytestmark = pytest.mark.sandbox
@@ -78,5 +79,15 @@ def test_the_pair_fails_when_the_second_does_not_read_what_the_first_wrote(tmp_p
 
 def test_an_input_that_does_not_build_fails_the_pair_and_leaves_no_sandbox(tmp_path):
     root = project(tmp_path, dict(BUILD, first="exit 3\n"))
-    assert control.start(root / "lanes.yaml", "together")[1:] == ("failed", "not_passed")
+    run_id, result, reason = control.start(root / "lanes.yaml", "together")
+    assert (result, reason) == ("failed", "not_passed")
     assert none_left()
+    ledger = Ledger(root / ".airlock" / "ledger.db", readonly=True)
+    try:
+        events = ledger.events(run_id)
+    finally:
+        ledger.close()
+    (built,) = [e.body["output"] for e in events if e.kind == "stage_finished" and e.body["stage"] == "assemble"]
+    assert built["input"] == "first" and built["build_log"].endswith("build-first.log")
+    roles = [e.body["role"] for e in events if e.kind == "sandbox_started"]
+    assert roles == ["build"]                     # the first's build only: the second was never built, nothing tested

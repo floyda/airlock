@@ -231,6 +231,12 @@ def load(path: Path) -> Config:
         faults += [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
     joined: dict[str, Joint] = {}
     for name, each in joint_raw.items():
+        if stray := [key for key in each if key not in Joint.model_fields]:
+            # Most likely a ticket lane given inputs, or the other way round: say which kind of lane this is.
+            faults.append(f"lanes.{name}: a lane with inputs is a joint lane and takes only "
+                          f"{', '.join(list(Joint.model_fields)[:-1])} and {list(Joint.model_fields)[-1]}; "
+                          f"it has: {', '.join(map(str, stray))}")
+            continue
         try:
             joined[name] = Joint.model_validate(each)
         except ValidationError as exc:

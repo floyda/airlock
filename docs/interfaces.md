@@ -276,9 +276,9 @@ lanes:
     test_minutes: 30           # optional
 ```
 
-A lane with `inputs` in place of `repo` is a joint lane. It has no worker, no tickets, no credential and no graph of its own. `airlock run --lane NAME` runs it once: `gather` clones each input at its base branch, `assemble` builds each in a build sandbox of its own (on that input's dev image, with its package hosts) and unpacks each built folder at `/sandbox/built/<input>` in one test sandbox with no network, and `verdict` reads each criterion of the hidden tests as met or not met. The run passes when every criterion is met, fails when one is not or an input does not build, and stops for a person when the tests could not judge one. A run is named after the lane (`together-1`). It is not resumed: run the lane again. The hidden tests' `entry_points` begin with an input's name.
+A lane with `inputs` in place of `repo` is a joint lane. It has no worker, no tickets, no credential and no graph of its own. `airlock run --lane NAME` runs it once: `gather` clones each input at its base branch, `assemble` builds each in a build sandbox of its own (on that input's dev image, with its package hosts) and unpacks each built folder at `/sandbox/built/<input>` in one test sandbox with no network, and `verdict` reads each criterion of the hidden tests as met or not met. The run passes when every criterion is met, fails when one is not or an input does not build, and stops for a person when the tests could not judge one. A run is named after the lane (`together-1`). It is not resumed: run the lane again. The hidden tests' `entry_points` begin with an input's name. In the test sandbox the programs under test can read every input's built folder, since they are tested together, and can write none of them: pair only repositories you would trust to read each other's output.
 
-An input's name is lower-case letters, digits, `-` and `_`, at most 32 characters; every input is on the same kind of forge; `run_on` must name an input that has `images` (without it, the test sandbox starts from the airlock base). A lane file may hold joint lanes only, and then needs no `graphs`. `airlock images --lane NAME` builds the dev and run image of every input that names them, and `airlock check` checks each input's images as it does a ticket lane's.
+An input's name is lower-case letters, digits, `-` and `_`, at most 32 characters; every input is on the same kind of forge; `run_on` must name an input that has `images` (without it, the test sandbox starts from the airlock base). A lane file may hold joint lanes only, and then needs no `graphs`. `airlock images --lane NAME` builds the dev and run image of every input that names them, and `airlock check` checks each input's images as it does a ticket lane's, and that each of the hidden tests' entry points begins with an input's name. A lane with `inputs` takes no ticket-lane setting (`repo`, `tickets`, `graph` and the rest); one that has any is refused, naming them.
 
 ### A ticket
 
@@ -306,7 +306,7 @@ A list of these parts:
 | `assemble` | `scored`, `build_failed` | |
 | `verdict` | `passed`, `not_passed`, `untestable` | |
 
-`gather`, `assemble` and `verdict` are the stages of a joint lane's fixed graph (see "A joint lane"); a ticket lane's graph has no use for them.
+`gather`, `assemble` and `verdict` are the stages of a joint lane's fixed graph (see "A joint lane"); `airlock check` refuses a lane's graph that names one.
 
 The pull request `deliver` opens has the ticket's body, the verdict table, the cost and the worker's summary. Under `## For the reviewer` it says, in fixed words, when the commit changes the lane's dev or run image definition, and, on a lane that names a `lock` file, whether that file changed and by how many lines. Nothing from a scorecard is in it.
 
