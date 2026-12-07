@@ -283,3 +283,11 @@ def test_github_s_answer_is_read_as_open_before_merged_before_closed(monkeypatch
     monkeypatch.setattr(hub, "_gh", lambda *args: asked.append(args) or json.dumps(listed))
     assert hub.pr_state("o/r", "ticket/T-001-1") == state
     assert asked == [("pr", "list", "--repo", "o/r", "--head", "ticket/T-001-1", "--state", "all", "--json", "state")]
+
+
+@pytest.mark.parametrize("answer", ["not json", "{}", "[1]", '[{"state": 5}]'])
+def test_an_answer_about_a_pull_request_that_cannot_be_read_is_not_taken_for_none(monkeypatch, answer):
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    monkeypatch.setattr(hub, "_gh", lambda *args: answer)
+    with pytest.raises(forge.Unreachable, match="cannot be read"):
+        hub.pr_state("o/r", "ticket/T-001-1")

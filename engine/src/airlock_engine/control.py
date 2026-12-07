@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, forge, gitio, graph, lanes, prices, tickets, worker
+from . import checks, forge, gitio, graph, lanes, prices, tickets, watch, worker
 from .context import Context, Services
 from .faults import Fault
 from .ledger import Event, Ledger
@@ -316,10 +316,9 @@ def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Le
         try:
             state = asked.pr_state(lane.repo.name, f"ticket/{run.run_id}")
         except (forge.Unreachable, Fault) as exc:
-            said = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-            found.append(f"whether the pull request of {run.run_id} is still open could not be asked "
-                         f"({said}); nothing was started")
-            continue
+            said = watch.one_line((str(exc).strip().splitlines() or [type(exc).__name__])[0], watch.LONG)
+            return [f"whether the pull request of {run.run_id} is still open could not be asked "
+                    f"({said}); nothing was started"]   # the next would be asked the same way
         if state == "open":
             found.append(f"{run.ticket} passed as {run.run_id} and its pull request is still open; "
                          f"merge or close it, then run {starting}")

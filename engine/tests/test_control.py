@@ -11,6 +11,7 @@ from airlock_sandbox.launcher import BuildFailed
 from airlock_sandbox.session import Ran
 
 from airlock_engine import control, forge, lanes
+from airlock_engine.faults import Fault
 from airlock_engine.context import Context, Services
 from airlock_engine.ledger import Event, Ledger
 from engine_helpers import (LANES, TICKET, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, links_out,
@@ -1156,3 +1157,109 @@ def test_a_failed_run_s_ticket_holds_nothing_back(project, box):
     box.cards += [HALF, HALF, HALF, MET]
     assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "failed"
     assert control.start(project / "lanes.yaml", "toy", services=services(box))[:2] == ("T-002-1", "passed")
+
+
+class Says(forge.Local):
+    """A forge whose answer about a pull request is whatever it is told to give or raise."""
+
+    def __init__(self, answer):
+        super().__init__(sleep=lambda seconds: None)
+        self.answer = answer
+        self.asked = []
+
+    def pr_state(self, name, branch):
+        self.asked.append(branch)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def test_an_answer_about_a_pull_request_that_cannot_be_read_starts_nothing(project, box, monkeypatch):
+    second_ticket(project)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    monkeypatch.setattr(hub, "_gh", lambda *args: "not json")
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box, hub))
+    assert caught.value.problems == ["whether the pull request of T-001-1 is still open could not be asked "
+                                     "(gh pr list answered with something that cannot be read); nothing was started"]
+    assert len(box.opened) == 1
+
+
+def test_only_the_first_pull_request_that_cannot_be_asked_about_is_reported(project, box):
+    for number in (2, 3, 4):
+        (project / "tickets" / f"T-00{number}.md").write_text(TICKET.replace("T-001", f"T-00{number}"))
+    box.rounds += [commits("thing.py", str(n)) for n in range(3)]
+    box.cards += [MET] * 3
+    for _ in range(3):
+        merged = Says("merged")
+        control.start(project / "lanes.yaml", "toy", services=services(box, merged))
+    silent = Says(forge.Unreachable("no network"))
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box, silent))
+    assert len(caught.value.problems) == 1 and len(silent.asked) == 1
+
+
+def test_a_long_error_about_a_pull_request_is_cut_short_in_the_message(project, box):
+    second_ticket(project)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box, Says(forge.Unreachable("x" * 1000))))
+    assert len(caught.value.problems[0]) < 400
+
+
+def test_a_second_passed_run_of_a_ticket_with_an_open_pull_request_holds_the_next_ticket_back(project, box):
+    second_ticket(project)
+    box.rounds += [commits("thing.py"), commits("thing.py", "y")]
+    box.cards += [MET, MET]
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    control.start(project / "lanes.yaml", "toy", "T-001", services=services(box))
+    reviewed(project / "origin.git", "ticket/T-001-1", "merged")
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert caught.value.problems == ["T-001 passed as T-001-2 and its pull request is still open; "
+                                     "merge or close it, then run T-002"]
+
+
+def test_an_open_pull_request_on_another_lane_holds_nothing_back(project, box):
+    other = LANES.replace("graphs:\n", "  elsewhere:\n" + LANES.split("  toy:\n")[1].split("graphs:")[0]
+                          .replace("tickets:    tickets", "tickets:    tickets2") + "graphs:\n", 1)
+    (project / "lanes.yaml").write_text(other)
+    (project / "tickets2").mkdir()
+    (project / "tickets2" / "T-002.md").write_text(TICKET.replace("T-001", "T-002"))
+    box.rounds += [commits("thing.py"), commits("other.py")]
+    box.cards += [MET, MET]
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert control.start(project / "lanes.yaml", "elsewhere", services=services(box))[:2] == ("T-002-1", "passed")
+
+
+def test_a_stopped_run_s_ticket_holds_nothing_back(project, box):
+    second_ticket(project)
+    box.rounds += [commits("thing.py"), commits("other.py")]
+    box.cards += [{"AC-01": "met", "AC-02": "error"}, MET]
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "stopped"
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[:2] == ("T-002-1", "passed")
+
+
+def test_a_forge_that_is_not_set_up_starts_nothing(project, box):
+    second_ticket(project)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy",
+                      services=services(box, Says(Fault("misconfigured", "gh is not installed"))))
+    assert caught.value.problems == ["whether the pull request of T-001-1 is still open could not be asked "
+                                     "(misconfigured: gh is not installed); nothing was started"]
+
+
+def test_a_passed_run_with_no_pull_request_holds_nothing_back(project, box):
+    second_ticket(project)
+    box.rounds += [commits("thing.py"), commits("other.py")]
+    box.cards += [MET, MET]
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert control.start(project / "lanes.yaml", "toy", services=services(box, Says(None)))[:2] == ("T-002-1", "passed")
