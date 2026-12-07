@@ -31,9 +31,18 @@ def test_a_definition_that_starts_from_the_airlock_base_has_nothing_wrong():
     (GOOD + "FROM ubuntu:24.04\n", "only one FROM"),
     (GOOD + "COPY tool /usr/local/bin/tool\n", "COPY has no files to copy"),
     (GOOD + "ADD https://example.invalid/x /x\n", "ADD has no files to copy"),
+    (GOOD + "FROM\tubuntu:24.04\n", "only one FROM"),
+    (GOOD + "COPY\tfile /x\n", "COPY has no files to copy"),
+    ("# escape=`\n" + GOOD, "parser directives are not allowed"),
+    ("# syntax=example.invalid/frontend:1\n" + GOOD, "parser directives are not allowed"),
 ])
 def test_a_definition_of_another_shape_is_refused_saying_why(text, says):
     assert any(says in each for each in layers.problems(text)), layers.problems(text)
+
+
+def test_tabs_between_words_and_comments_after_the_first_instruction_are_fine():
+    assert layers.problems("ARG\tAIRLOCK_BASE\nFROM\t${AIRLOCK_BASE}\n") == []
+    assert layers.problems(GOOD + "# note=fine\n") == []
 
 
 def test_copying_from_another_image_is_allowed():
@@ -52,54 +61,94 @@ def test_the_tag_follows_the_definition_the_base_image_and_the_harness(monkeypat
 
 
 def docker(script: list[tuple[int, bytes]]):
-    """A stand-in for subprocess.run: answers each docker call in turn, and keeps the calls."""
+    """A stand-in for subprocess.run: answers each docker call in turn, and keeps the calls. A step that is an
+    exception is raised. A build writes the image id to the file named after --iidfile."""
     calls: list[tuple[list[str], dict]] = []
 
     def run(argv, **kwargs):
         calls.append((list(argv), kwargs))
-        code, out = script[len(calls) - 1] if len(calls) <= len(script) else (0, b"")
-        return subprocess.CompletedProcess(argv, code, out, b"")
+        step = script[len(calls) - 1] if len(calls) <= len(script) else (0, b"")
+        if isinstance(step, BaseException):
+            raise step
+        if "--iidfile" in argv:
+            with open(argv[argv.index("--iidfile") + 1], "w") as written:
+                written.write("sha256:built")
+        return subprocess.CompletedProcess(argv, step[0], step[1], b"")
 
     return run, calls
 
 
-def test_a_build_feeds_the_definition_on_standard_input_with_no_context_and_checks_the_harness_inside(monkeypatch):
-    run, calls = docker([(0, b""), (0, b"sha256:cafe\n")])
+def test_a_build_feeds_the_definition_on_standard_input_with_no_context_and_names_the_image_once_its_harness_is_checked(monkeypatch):
+    run, calls = docker([(0, b""), (0, b"sha256:cafe\n"), (0, b"")])
     monkeypatch.setattr(layers.subprocess, "run", run)
     name = layers.build(GOOD)
     assert name == layers.tag(GOOD)
-    (build, given), (inside, _) = calls
-    assert build == ["docker", "build", "-t", name, "--build-arg", "AIRLOCK_BASE=airlock-base:dev", "-"]
+    (build, given), (inside, _), (tagged, _) = calls
+    assert build[:3] == ["docker", "build", "--iidfile"] and "-t" not in build
+    assert build[4:] == ["--build-arg", "AIRLOCK_BASE=airlock-base:dev", "-"]
     assert given["input"] == GOOD.encode()
-    assert inside[:6] == ["docker", "run", "--rm", "--network", "none", "--entrypoint"] and name in inside
+    assert inside[:6] == ["docker", "run", "--rm", "--network", "none", "--entrypoint"] and "sha256:built" in inside
+    assert tagged == ["docker", "tag", "sha256:built", name]
 
 
-def test_an_image_whose_harness_differs_is_removed_and_refused(monkeypatch):
+def test_an_image_whose_harness_differs_is_removed_by_its_id_and_refused_and_never_named(monkeypatch):
     run, calls = docker([(0, b""), (0, b"sha256:0000\n"), (0, b"")])
     monkeypatch.setattr(layers.subprocess, "run", run)
-    with pytest.raises(layers.LayerError, match="harness"):
+    with pytest.raises(layers.LayerError, match="the harness package inside the built image"):
         layers.build(GOOD)
-    assert calls[2][0] == ["docker", "image", "rm", "-f", layers.tag(GOOD)]
+    assert calls[2][0] == ["docker", "image", "rm", "-f", "sha256:built"]
+    assert not any(argv[:2] == ["docker", "tag"] for argv, _ in calls)
 
 
-def test_a_failed_build_a_bad_definition_and_a_stale_base_are_each_refused_before_anything_is_kept(monkeypatch):
+def test_an_interrupted_check_removes_the_untagged_image_and_never_names_it(monkeypatch):
+    run, calls = docker([(0, b""), KeyboardInterrupt()])
+    monkeypatch.setattr(layers.subprocess, "run", run)
+    with pytest.raises(KeyboardInterrupt):
+        layers.build(GOOD)
+    assert calls[2][0] == ["docker", "image", "rm", "-f", "sha256:built"]
+    assert not any(argv[:2] == ["docker", "tag"] for argv, _ in calls)
+
+
+def test_a_tag_that_docker_refuses_removes_the_image_and_is_refused(monkeypatch):
+    run, calls = docker([(0, b""), (0, b"sha256:cafe\n"), (1, b""), (0, b"")])
+    monkeypatch.setattr(layers.subprocess, "run", run)
+    with pytest.raises(layers.LayerError, match="docker tag"):
+        layers.build(GOOD)
+    assert calls[3][0] == ["docker", "image", "rm", "-f", "sha256:built"]
+
+
+def test_a_failed_build_never_removes_a_good_image_of_the_same_name(monkeypatch):
     run, calls = docker([(1, b"")])
     monkeypatch.setattr(layers.subprocess, "run", run)
     with pytest.raises(layers.LayerError, match="exit status 1"):
         layers.build(GOOD)
+    assert not any(argv[:3] == ["docker", "image", "rm"] for argv, _ in calls)
+
+
+def test_a_bad_definition_and_a_stale_base_are_each_refused_before_docker_is_run(monkeypatch):
+    run, calls = docker([])
+    monkeypatch.setattr(layers.subprocess, "run", run)
     with pytest.raises(layers.LayerError, match="AIRLOCK_BASE"):
         layers.build("FROM ubuntu\n")
     monkeypatch.setattr(image, "stale", lambda name=None: "the sandbox image airlock-base:dev is not built")
     with pytest.raises(layers.LayerError, match="not built"):
         layers.build(GOOD)
-    assert len(calls) == 1   # only the first reached docker
+    assert calls == []
+
+
+def test_a_layer_has_no_name_when_the_base_image_cannot_be_asked_about(monkeypatch):
+    monkeypatch.setattr(image, "inspect", lambda name=None: dict(BASE, id=None))
+    with pytest.raises(layers.LayerError, match="base image cannot be asked about"):
+        layers.tag(GOOD)
 
 
 def test_an_image_is_missing_until_it_is_built_on_this_checkout_s_harness(monkeypatch):
     answers = {"id": None, "harness_hash": None}
     monkeypatch.setattr(image, "_ask", lambda name: (dict(answers, name=name), True))
     assert layers.missing("airlock-layer:abc") == "the image airlock-layer:abc is not built"
-    answers.update(id="sha256:1", harness_hash="sha256:old")
+    answers.update(id="sha256:1")
+    assert layers.missing("airlock-layer:abc") == "the image airlock-layer:abc has no harness label"
+    answers.update(harness_hash="sha256:old")
     assert "older harness" in layers.missing("airlock-layer:abc")
     answers.update(harness_hash="sha256:cafe")
     assert layers.missing("airlock-layer:abc") is None

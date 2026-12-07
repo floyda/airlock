@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import subprocess
+import tempfile
+from pathlib import Path
 
 from . import image, paths
 
 REPO = "airlock-layer"
 BASE_ARG = "AIRLOCK_BASE"
 FROM_BASE = ("${AIRLOCK_BASE}", "$AIRLOCK_BASE")
+DIRECTIVE = re.compile(r"^#\s*[A-Za-z_]+\s*=")
 HARNESS_PYTHON = "/opt/airlock/venv/bin/python"
 # Run in the built image with no network: the harness's own figure for its own source, as it is installed there.
+# Two limits. The Python inside the image reports on itself, so this guards against an accident in merged
+# content, not against a definition written to deceive it. And the figure covers the harness package's own
+# source files, not everything under /opt/airlock.
 INSIDE = ["-I", "-c", "from airlock_harness.scorecard import source_hash; print(source_hash())"]
 
 
@@ -31,18 +38,37 @@ def _instructions(text: str) -> list[tuple[str, str]]:
         if pending.endswith("\\"):
             pending = pending[:-1] + " "
             continue
-        word, _, rest = pending.partition(" ")
-        found.append((word.upper(), rest.strip()))
+        found.append(_split(pending))
         pending = ""
     if pending.strip():
-        word, _, rest = pending.strip().partition(" ")
-        found.append((word.upper(), rest.strip()))
+        found.append(_split(pending))
     return found
+
+
+def _split(line: str) -> tuple[str, str]:
+    """An instruction's word, upper case, and the rest of it. Docker takes any whitespace between them."""
+    parts = line.split(None, 1)
+    return parts[0].upper(), parts[1].strip() if len(parts) > 1 else ""
+
+
+def _directives(text: str) -> bool:
+    """Whether a comment before the first instruction is a parser directive: `# escape=` changes how lines are
+    continued and `# syntax=` hands the build to another frontend, so either defeats the reading below."""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            return False
+        if DIRECTIVE.match(line):
+            return True
+    return False
 
 
 def problems(text: str) -> list[str]:
     """What is wrong with a definition's shape. It must start from the airlock base and from nothing else, and it
     is built with no context, so there are no files for it to copy in."""
+    if _directives(text):
+        return ["parser directives are not allowed: a comment such as `# escape=` or `# syntax=` before the "
+                "first instruction changes how the definition is read"]
     listed = _instructions(text)
     found: list[str] = []
     if not listed or listed[0] != ("ARG", BASE_ARG):
@@ -59,8 +85,12 @@ def problems(text: str) -> list[str]:
 
 def tag(text: str) -> str:
     """The image's name: it changes with the definition, with the base image, and with the harness."""
+    base = image.inspect()["id"]
+    if base is None:
+        raise LayerError("the base image cannot be asked about, so the layer has no name; "
+                         "is Docker running and the base built?")
     digest = hashlib.sha256()
-    for part in (text, str(image.inspect()["id"]), image.harness_hash()):
+    for part in (text, base, image.harness_hash()):
         digest.update(part.encode() + b"\0")
     return f"{REPO}:{digest.hexdigest()[:20]}"
 
@@ -72,6 +102,8 @@ def missing(name: str) -> str | None:
         return f"cannot ask Docker about the image {name}; is Docker running?"
     if found["id"] is None:
         return f"the image {name} is not built"
+    if found["harness_hash"] is None:
+        return f"the image {name} has no harness label"
     if found["harness_hash"] != image.harness_hash():
         return f"the image {name} holds an older harness than this checkout"
     return None
@@ -79,25 +111,33 @@ def missing(name: str) -> str | None:
 
 def build(text: str) -> str:
     """Build the image for this definition and return its name. The definition goes in on standard input, so
-    there is no build context. The harness inside the result must be the one this checkout ships; an image that
-    changed it is removed."""
+    there is no build context. The harness inside the result must be the one this checkout ships. The image has
+    no name until that is checked, so the name never holds an image that changed it."""
     if found := problems(text):
         raise LayerError("; ".join(found))
     if why := image.stale():
         raise LayerError(why)
     name = tag(text)
-    built = subprocess.run(["docker", "build", "-t", name, "--build-arg", f"{BASE_ARG}={paths.IMAGE}", "-"],
-                           input=text.encode())
-    if built.returncode != 0:
-        raise LayerError(f"docker build ended with exit status {built.returncode}")
+    with tempfile.TemporaryDirectory() as tmp:
+        iidfile = Path(tmp) / "id"
+        built = subprocess.run(["docker", "build", "--iidfile", str(iidfile), "--build-arg",
+                                f"{BASE_ARG}={paths.IMAGE}", "-"], input=text.encode())
+        if built.returncode != 0:
+            raise LayerError(f"docker build ended with exit status {built.returncode}")
+        built_id = iidfile.read_text().strip()
     try:
-        said = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", HARNESS_PYTHON, name,
-                               *INSIDE], capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
-        inside = said.stdout.decode(errors="replace").strip() if said.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired):
-        inside = None
-    if inside != image.harness_hash():
-        subprocess.run(["docker", "image", "rm", "-f", name], capture_output=True, stdin=subprocess.DEVNULL)
-        raise LayerError("the harness inside the built image is not the one this checkout ships: the definition "
-                         "must leave /opt/airlock alone. The image was removed")
+        try:
+            said = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", HARNESS_PYTHON,
+                                   built_id, *INSIDE], capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
+            inside = said.stdout.decode(errors="replace").strip() if said.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            inside = None
+        if inside != image.harness_hash():
+            raise LayerError("the harness package inside the built image is not the one this checkout ships: "
+                             "the definition must leave /opt/airlock alone. The image was removed")
+        if subprocess.run(["docker", "tag", built_id, name]).returncode != 0:
+            raise LayerError(f"docker tag could not name the image {name}. The image was removed")
+    except BaseException:
+        subprocess.run(["docker", "image", "rm", "-f", built_id], capture_output=True, stdin=subprocess.DEVNULL)
+        raise
     return name

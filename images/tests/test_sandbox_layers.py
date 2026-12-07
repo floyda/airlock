@@ -32,9 +32,10 @@ def test_a_layer_is_built_and_a_sandbox_starts_from_it_with_its_tool_on_the_path
 
 
 def test_a_layer_that_changes_the_harness_is_refused_and_not_kept():
+    assert image.stale() is None, "rebuild the base image first: uv run airlock-sandbox build-image"
     name = layers.tag(CHANGES_THE_HARNESS)
     try:
-        with pytest.raises(layers.LayerError, match="harness"):
+        with pytest.raises(layers.LayerError, match="the harness package inside the built image"):
             layers.build(CHANGES_THE_HARNESS)
         assert layers.missing(name) == f"the image {name} is not built"
     finally:
