@@ -45,6 +45,10 @@ def test_a_line_ending_in_two_backslashes_ends_there_so_a_second_from_after_it_i
     assert any("only one FROM" in each for each in layers.problems(GOOD + "RUN echo hi \\\\\nFROM other:latest\n"))
 
 
+def test_a_line_ending_in_three_backslashes_ends_there_so_a_second_from_after_it_is_seen():
+    assert any("only one FROM" in each for each in layers.problems(GOOD + "RUN echo hi \\\\\\\nFROM other:latest\n"))
+
+
 def test_a_line_ending_in_one_backslash_still_continues_onto_the_next():
     assert layers.problems(GOOD + "RUN echo hi \\\n  FROM other:latest\n") == []
 

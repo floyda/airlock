@@ -36,8 +36,9 @@ def _instructions(text: str) -> list[tuple[str, str]]:
         if not line or line.startswith("#"):
             continue
         pending += line
-        # Only an odd number of backslashes continues the line: Docker takes the last one as escaped otherwise.
-        if (len(pending) - len(pending.rstrip("\\"))) % 2 == 1:
+        # Only exactly one backslash continues the line: BuildKit continues only when the last backslash follows
+        # a character that is not one, so two, three or more end the instruction here.
+        if len(pending) - len(pending.rstrip("\\")) == 1:
             pending = pending[:-1] + " "
             continue
         found.append(_split(pending))
