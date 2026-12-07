@@ -56,10 +56,10 @@ class Gateway:
         return self._outcome(self.hooks.EvaluateHttpRequestHook(events()), "deny")
 
     def response(self, body, *, path="/v1/messages", content_type="text/event-stream", modes=DUPLEX, hard_usd=3.0,
-                 status=200):
+                 status=200, request_id="r"):
         def events():
             yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
-                context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=self._config(hard_usd),
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX), config=self._config(hard_usd),
                 permitted_body_modes=modes,
                 response=pb.HttpResponsePreflightHead(status_code=status, target=pb.HttpRequestTarget(method="POST", path=path),
                                                       headers=[pb.HttpHeader(name="Content-Type", value=content_type)])))
@@ -679,8 +679,7 @@ def test_a_stream_cancelled_partway_is_booked_for_the_time_it_ran(direct):
     # Cut in its first line, so its message_start, and the input count in it, were never read: the input is taken
     # from the size of the body that was sent, which is more tokens than it can have been.
     sent = len(ask(model=DEAR, max_tokens=64_000))
-    assert direct.books.run_total(KEY) == pytest.approx(prices.cost(DEAR, input=-(-sent // prices.BYTES_PER_TOKEN),
-                                                                    output=4_000))
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(ask(model=DEAR, max_tokens=64_000), 4_000))
 
 
 def test_a_complete_stream_is_booked_from_what_it_reported_however_long_it_took(direct):
@@ -911,8 +910,17 @@ def test_status_says_when_the_installed_service_cannot_run_the_meter(meter, inst
 
 
 def _floor(body: bytes, output: int, model: str = DEAR) -> float:
-    """What a call whose reply was never seen is booked at: input from the body's size, and `output`."""
-    return prices.cost(model, input=-(-len(body) // prices.BYTES_PER_TOKEN), output=output)
+    """What a call whose reply was never seen is booked at: input from the body's size, at the dearest price input
+    can be billed at, a write to the one-hour cache; and `output`."""
+    tokens = -(-len(body) // prices.BYTES_PER_TOKEN)
+    return prices.cost(model, cache_write=tokens, cache_write_1h=tokens, output=output)
+
+
+def test_the_input_floor_is_priced_as_a_write_to_the_one_hour_cache_the_dearest_way_input_is_billed():
+    """Re-review 3: a 300 KB body was booked $1.00 unseen, and costs $1.50 answered with its prompt written to cache."""
+    row = prices.find(DEAR)
+    assert row.cache_write_1h == max(row.input, row.cache_write, row.cache_write_1h)
+    assert _floor(b"x" * 300_000, 0) == pytest.approx(100_000 * row.cache_write_1h / 1_000_000)
 
 
 ABANDONED = ask(model=DEAR, max_tokens=64_000)          # not streamed: its reply's head comes only at its end
@@ -1189,3 +1197,71 @@ def test_how_the_gateway_ended_a_call_with_no_reply_yet_is_in_the_log(direct, ca
     capsys.readouterr()
     assert direct.request(ask(), request_id="x", ended=reason, after=1.0) == ("pass", "finish")
     assert said in capsys.readouterr().err
+
+
+KEPT: list = []      # the calls themselves: a call let go is cancelled, which would close its exchange
+
+
+def _kept_open(meter, request_id, released):
+    """A model call whose request exchange the gateway leaves open after its body (a keep-alive connection), then
+    answered in full: what the request hook said."""
+    def events():
+        yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+            context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX), config=Gateway._config(1000.0),
+            permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
+                target=pb.HttpRequestTarget(method="POST", path="/v1/messages", host="api.anthropic.com"))))
+        yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
+        yield pb.HttpRequestHookEvent(input_chunk=pb.HttpInputChunk(data=ask()))
+        yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
+        released.wait(120)                       # no session_end, and the stream not closed
+
+    call = meter.hooks.EvaluateHttpRequestHook(events())
+    KEPT.append(call)
+    said = meter._outcome(call, "deny")
+    if said[0] == "pass":
+        assert meter.response(STOPPED, request_id=request_id) == ("pass", STOPPED)
+    return said
+
+
+def test_calls_on_a_connection_kept_alive_are_all_let_in(meter):
+    """A1: the reviewer's probe. Forty calls one after another, each answered, their request exchanges left open:
+    an answered call's request exchange no longer counts against the sandbox's open exchanges."""
+    client.beat(SANDBOX, KEY)
+    released = threading.Event()
+    try:
+        for each in range(40):
+            assert _kept_open(meter, f"k{each}", released) == ("pass", ask()), each
+    finally:
+        released.set()
+        KEPT.clear()
+
+
+def test_request_exchanges_left_open_after_their_reply_hold_nothing_a_caller_can_pile_up(meter):
+    """A1: three hundred calls on exchanges that never send session_end. Each request exchange closes once its reply
+    is claimed, so it holds no hook thread, no slot and no count; the meter still answers another sandbox."""
+    client.beat(SANDBOX, KEY)
+    client.beat(OTHER, KEY)
+    released = threading.Event()
+    try:
+        for each in range(300):
+            assert _kept_open(meter, f"t{each}", released) == ("pass", ask()), each
+        deadline = time.monotonic() + 10
+        while meter.meter.open_exchanges(SANDBOX) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert meter.meter.open_exchanges(SANDBOX) == 0 and meter.meter.in_flight(KEY) == 0
+        assert meter.meter.lingering() == 0                      # no hook thread is waiting on any of them
+        assert meter.request(body=ask(), sandbox=OTHER, hard_usd=1000.0) == ("pass", ask())
+    finally:
+        released.set()
+        KEPT.clear()
+
+
+def test_one_kind_of_line_held_back_does_not_silence_another(direct, capsys):
+    """Re-review 3: the limit is kept for each kind of line and each reason, so the owner reading which reasons the
+    gateway sends sees every one of them within the minute."""
+    capsys.readouterr()
+    for reason in (pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE, pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT,
+                   pb.MIDDLEWARE_SESSION_END_REASON_CANCELLATION):
+        assert direct.request(ask(), ended=reason, after=1.0, hard_usd=1000.0) == ("pass", "finish")
+    said = capsys.readouterr().err
+    assert all(each in said for each in ("upstream_failure", "downstream_disconnect", "cancellation"))
