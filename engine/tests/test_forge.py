@@ -291,3 +291,37 @@ def test_an_answer_about_a_pull_request_that_cannot_be_read_is_not_taken_for_non
     monkeypatch.setattr(hub, "_gh", lambda *args: answer)
     with pytest.raises(forge.Unreachable, match="cannot be read"):
         hub.pr_state("o/r", "ticket/T-001-1")
+
+
+def test_a_local_pull_request_counts_as_merged_once_its_branch_is_in_the_base_branch(local, project, tmp_path):
+    origin = project / "origin.git"
+    tip = commit_on(origin, tmp_path, "ticket/T-001-1")
+    local.pull_request(str(origin), "ticket/T-001-1", "main", "T-001: Write the thing", "body")
+    assert local.pr_state(str(origin), "ticket/T-001-1") == "open"
+    git(origin, "update-ref", "refs/heads/main", tip)          # what a person's merge leaves in the bare repository
+    assert local.pr_state(str(origin), "ticket/T-001-1") == "merged"
+
+
+def test_a_local_pull_request_is_closed_by_its_entry_and_counts_by_it_once_its_branch_is_gone(local, project, tmp_path):
+    from engine_helpers import reviewed
+    origin = project / "origin.git"
+    commit_on(origin, tmp_path, "ticket/T-001-1")
+    local.pull_request(str(origin), "ticket/T-001-1", "main", "T-001: Write the thing", "body")
+    reviewed(origin, "ticket/T-001-1", "closed")
+    assert local.pr_state(str(origin), "ticket/T-001-1") == "closed"
+    git(origin, "update-ref", "-d", "refs/heads/ticket/T-001-1")
+    assert local.pr_state(str(origin), "ticket/T-001-1") == "closed"
+
+
+def test_a_branch_in_the_base_branch_with_no_local_pull_request_has_none(local, project):
+    origin = project / "origin.git"
+    git(origin, "update-ref", "refs/heads/ticket/T-001-1", git(origin, "rev-parse", "main"))
+    assert local.pr_state(str(origin), "ticket/T-001-1") is None
+
+
+@pytest.mark.parametrize("text", ["not json", "{}", "[1]", '[{"number": 1}]'])
+def test_a_damaged_local_pull_request_file_cannot_be_read_and_is_not_a_traceback(local, project, text):
+    origin = project / "origin.git"
+    (origin / "airlock-pull-requests.json").write_text(text)
+    with pytest.raises(forge.Unreachable, match="the local pull request file cannot be read"):
+        local.pr_state(str(origin), "ticket/T-001-1")

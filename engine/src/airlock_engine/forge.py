@@ -201,10 +201,33 @@ class Local(Forge):
                 return {"number": each["number"], "url": each["url"]}
         return None
 
-    def pr_state(self, name: str, branch: str) -> str | None:
+    def _entries(self, name: str) -> list[dict]:
+        """The file's pull requests. A file that is not a list of them is said so, the way GitHub's answer is."""
         file = self._requests(name)
-        states = {each.get("state", "open") for each in (json.loads(file.read_text()) if file.is_file() else [])
-                  if each["branch"] == branch}
+        try:
+            kept = json.loads(file.read_text()) if file.is_file() else []
+        except ValueError:
+            kept = None
+        if not isinstance(kept, list) or not all(isinstance(each, dict) and isinstance(each.get("branch"), str)
+                                                 for each in kept):
+            raise Unreachable("the local pull request file cannot be read")
+        return kept
+
+    def pr_state(self, name: str, branch: str) -> str | None:
+        """Merged once the branch is in its base branch, as a person's merge leaves it; otherwise what the file says,
+        open unless its entry says closed. A branch that is gone counts by its entry alone."""
+        mine = [each for each in self._entries(name) if each["branch"] == branch]
+        try:
+            tip = gitio.rev(Path(name), f"refs/heads/{branch}")
+        except gitio.GitError:
+            tip = None
+        for base in {each.get("base") for each in mine if isinstance(each.get("base"), str)} if tip else ():
+            try:
+                if gitio.is_ancestor(Path(name), tip, gitio.rev(Path(name), f"refs/heads/{base}")):
+                    return "merged"
+            except gitio.GitError:
+                pass   # a base branch that is gone merges nothing
+        states = {each.get("state", "open") for each in mine}
         return next((each for each in ("open", "merged", "closed") if each in states), None)
 
     def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict:

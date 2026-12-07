@@ -1128,6 +1128,29 @@ def test_the_next_ticket_starts_once_the_pull_request_is_merged_or_closed(projec
     assert control.start(project / "lanes.yaml", "toy", services=services(box))[:2] == ("T-002-1", "passed")
 
 
+def test_the_next_ticket_starts_once_the_ticket_branch_is_merged_into_main_on_a_local_forge(project, box):
+    second_ticket(project)
+    box.rounds += [commits("thing.py"), commits("other.py")]
+    box.cards += [MET, MET]
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    origin = project / "origin.git"
+    git(origin, "update-ref", "refs/heads/main", git(origin, "rev-parse", "ticket/T-001-1"))   # a fast-forward merge
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[:2] == ("T-002-1", "passed")
+
+
+def test_a_damaged_local_pull_request_file_starts_nothing(project, box):
+    second_ticket(project)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    (project / "origin.git" / "airlock-pull-requests.json").write_text("not json")
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert caught.value.problems == ["whether the pull request of T-001-1 is still open could not be asked "
+                                     "(the local pull request file cannot be read); nothing was started"]
+    assert len(box.opened) == 1
+
+
 def test_running_the_same_ticket_again_is_not_held_by_its_own_open_pull_request(project, box):
     box.rounds += [commits("thing.py"), commits("thing.py", "y")]
     box.cards += [MET, MET]
