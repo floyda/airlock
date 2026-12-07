@@ -127,7 +127,8 @@ def _init(target: Path, lane: str) -> int:
     files = {"lanes.yaml": (TEMPLATES / "lanes.yaml").read_text().replace("@LANE@", lane),
              "images/dev.Dockerfile": image, "images/run.Dockerfile": image,
              "build.sh": (TEMPLATES / "build.sh").read_text(),
-             "tickets/.gitkeep": "", "spec/.gitkeep": "", "PROJECT-CONTRACT.md": contract.document()}
+             "tickets/.gitkeep": "", "spec/.gitkeep": "", "PROJECT-CONTRACT.md": contract.document(),
+             ".gitignore": ".airlock/\n"}   # run files, scorecards among them, must never reach the base branch
     if problems := _init_problems(target, files):
         return _fail(*problems)
     for name, text in files.items():

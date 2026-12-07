@@ -61,6 +61,32 @@ def test_a_run_takes_the_next_ticket_to_a_pull_request(project, box):
     assert started.body["graph_hash"].startswith("sha256:")
 
 
+def test_a_run_leaves_its_files_in_a_folder_that_ignores_itself(project, box):
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert (project / ".airlock" / ".gitignore").read_text() == "*\n"
+
+
+def test_a_finished_run_shows_nothing_under_airlock_in_git_status_of_a_checkout_with_no_gitignore(project, box):
+    git(project, "init", "-q", "-b", "main")
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert (project / ".airlock" / "runs" / "T-001-1").is_dir()
+    shown = git(project, "status", "--porcelain", "--untracked-files=all")
+    assert "lanes.yaml" in shown and ".airlock" not in shown
+
+
+def test_a_gitignore_already_in_the_run_folder_is_left_as_it_is(project, box):
+    (project / ".airlock").mkdir()
+    (project / ".airlock" / ".gitignore").write_text("ledger.db\n")
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert (project / ".airlock" / ".gitignore").read_text() == "ledger.db\n"
+
+
 def test_a_ticket_that_has_run_is_not_picked_up_again_unless_named(project, box):
     box.rounds += [commits("thing.py"), commits("thing.py")]
     box.cards += [MET, MET]

@@ -24,7 +24,7 @@ def start(config: lanes.Config, name: str, *, services: Services | None = None,
           on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
     """Run the joint lane once. Returns the run id, the result and its reason. The run is named after the lane."""
     lane = config.joint[name]
-    home = control.home(config)
+    home = control.made_home(config)
     ledger = Ledger(home / "ledger.db")
     try:
         run_id = ledger.new_run(name, name, config.joint_hash(name))

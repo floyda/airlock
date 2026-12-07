@@ -42,6 +42,17 @@ def home(config: lanes.Config) -> Path:
     return config.dir / ".airlock"
 
 
+def made_home(config: lanes.Config) -> Path:
+    """home, made if it is not there, ignoring itself: run files hold the hidden tests' detail, and a project's own
+    .gitignore may not name the folder (a lane file not made by `init`), so a commit of everything must not take them."""
+    folder = home(config)
+    folder.mkdir(parents=True, exist_ok=True)
+    ignore = folder / ".gitignore"
+    if not ignore.exists() and not ignore.is_symlink():
+        ignore.write_text("*\n")
+    return folder
+
+
 @contextmanager
 def locked(folder: Path) -> Iterator[None]:
     """Hold the run's lock. Closing the file drops it, on every way out; the system drops it if the process dies."""
@@ -344,7 +355,7 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
             asked = services.forge if services is not None else forge.for_repo(config.lanes[lane].repo.forge)
             if waiting := _awaiting_review(config.lanes[lane], lane, tickets.load(file).id, ledger, asked):
                 raise CannotStart(waiting)
-        ledger = ledger or Ledger(path)
+        ledger = ledger or Ledger(made_home(config) / "ledger.db")
         run_id = ledger.new_run(tickets.load(file).id, lane, config.graph_hash(lane))
         if on_run is not None:
             on_run(run_id)
