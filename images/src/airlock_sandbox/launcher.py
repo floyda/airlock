@@ -90,12 +90,15 @@ class WorkerResult:
 def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, source: Path | None = None,
              bundle: Path | None = None, branch: str = BUILD_BRANCH, image: str = paths.IMAGE,
              label: str = "unlabelled", seed: int = 0, mutants: bool = False,
-             on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600, max_mb: int = 200) -> int:
+             on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600, max_mb: int = 200,
+             build_policy: str | None = None, build_limit: int = 1800) -> int:
     """Build in one sandbox, test in another. Returns the harness's exit status.
 
     The source is a folder on the host, uploaded as it is, or a git bundle, cloned inside the build sandbox.
     The built folder goes from the build sandbox to the test sandbox as one archive that is never opened on
     the host. on_start(role, name) is called before each sandbox is created; role is "build" or "test".
+    build_policy is the text of the policy the build sandbox is created with, in place of the validator's; the
+    test sandbox's never changes. build_limit is the build command's time limit in seconds.
     """
     rel = PurePosixPath(built_dir)
     if not built_dir or rel.is_absolute() or ".." in rel.parts:
@@ -124,8 +127,13 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
     with tempfile.TemporaryDirectory() as tmp:
         built = Path(tmp) / "built.tar"
         pulled = Path(tmp) / "results"
+        build_file = policy
+        if build_policy is not None:
+            # A file only while the sandbox is created; it goes with the temporary folder.
+            build_file = Path(tmp) / "build-policy.yaml"
+            build_file.write_text(build_policy)
         # Stage 1: the hidden tests are not here, so a hostile build has nothing to find.
-        with openshell.sandbox("airlock-build", image=image, policy=policy,
+        with openshell.sandbox("airlock-build", image=image, policy=build_file,
                                on_name=(lambda name: on_start("build", name)) if on_start else None) as sb:
             if bundle is not None:
                 transfer.push_file(sb, bundle, SOURCE_BUNDLE)
@@ -139,7 +147,7 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
             try:
                 with open(log, "wb") as written:
                     proc = openshell.exec_log(sb, ["sh", "-c", f"cd /sandbox/src && {build_cmd}"], written,
-                                              keep=LOG_KEEP, timeout=1800)
+                                              keep=LOG_KEEP, timeout=build_limit)
             except openshell.SandboxTimeout:
                 raise failed("the build command timed out") from None
             if proc.returncode != 0:

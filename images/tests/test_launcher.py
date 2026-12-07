@@ -33,6 +33,8 @@ class FakeSandboxes:
         self.outputs: dict[str, bytes] = {}  # text found in a command -> its standard output, in place of stdout
         self.ready = True                    # what openshell.ready says of every sandbox
         self.raise_on_pull_capped: BaseException | None = None
+        self.created: list[dict] = []        # each sandbox as it was created: its prefix, image and policy text
+        self.log_timeouts: list[int] = []    # the time limit of each command whose output went to a log
 
     def provider(self, name, *, profile, credential):
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
@@ -44,6 +46,7 @@ class FakeSandboxes:
             on_name(name)
             self.log.append(("named", prefix))
         self.log.append(("create", prefix, Path(policy).name, sorted(env or {}), list(providers)))
+        self.created.append({"prefix": prefix, "image": image, "policy": Path(policy).read_text()})
         self.alive.add(name)
         try:
             yield name
@@ -67,6 +70,7 @@ class FakeSandboxes:
         return subprocess.CompletedProcess(argv, code, out, self.stderr)
 
     def exec_log(self, name, argv, log, *, keep, timeout=600):
+        self.log_timeouts.append(timeout)
         self.log.append(("keep", keep))
         try:
             proc = self.exec(name, argv, timeout=timeout)
@@ -138,6 +142,21 @@ def validate(tmp_path, **over):
     args = dict(source=tmp_path / "src", build_cmd="sh build.sh", built_dir="out",
                 holdouts=tmp_path / "holdouts", out=tmp_path / "result")
     return launcher.validate(**(args | over))
+
+
+def test_the_build_sandbox_takes_the_given_policy_and_limit_and_the_test_sandbox_never_does(fake, tmp_path):
+    validate(tmp_path, build_policy="version: 1\n# open\n", build_limit=42)
+    build, test = fake.created
+    assert (build["prefix"], test["prefix"]) == ("airlock-build", "airlock-test")
+    assert build["policy"] == "version: 1\n# open\n"
+    assert test["policy"] == (launcher.paths.POLICIES / "validator.yaml").read_text()
+    assert fake.log_timeouts == [42]
+
+
+def test_without_a_build_policy_both_sandboxes_take_the_validator_policy(fake, tmp_path):
+    validate(tmp_path)
+    plain = (launcher.paths.POLICIES / "validator.yaml").read_text()
+    assert [each["policy"] for each in fake.created] == [plain, plain] and fake.log_timeouts == [1800]
 
 
 def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, tmp_path):
