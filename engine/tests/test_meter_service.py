@@ -562,7 +562,7 @@ class Direct:
         return json_format.ParseDict({"run_key": run_key, "hard_usd": hard_usd}, struct_pb2.Struct())
 
     def requesting(self, body=None, *, request_id=None, method="POST", path="/v1/messages", query="", hard_usd=3.0,
-                   run_key=KEY, between=None, ended=None, after=0.0):
+                   run_key=KEY, between=None, ended=None, after=0.0, sandbox=SANDBOX):
         """The request hook's results, as a generator not yet started; `between(self)` runs before input_end. With
         `ended`, a session_end with that reason follows input_end, `after` seconds of ticks later; without, the
         exchange closes there, as a stream does that is not told why."""
@@ -570,7 +570,7 @@ class Direct:
 
         def events():
             yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
-                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=sandbox),
                 config=self._config(hard_usd, run_key), permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
                     target=pb.HttpRequestTarget(method=method, path=path, query=query, host="api.anthropic.com"))))
             if body is None:
@@ -589,12 +589,12 @@ class Direct:
         return self._last(list(self.requesting(body, **given)), "deny")
 
     def replying(self, data=b"", *, request_id="r", status=200, path="/v1/messages", took=0.0, run_key=KEY,
-                 content_type="text/event-stream", end=True):
+                 content_type="text/event-stream", end=True, sandbox=SANDBOX):
         """The reply hook's results, as a generator not yet started; the ticks move `took` seconds once the reply's
         head has been seen, and `end` False leaves out its input_end, as a cut connection would."""
         def events():
             yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
-                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX),
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=sandbox),
                 config=self._config(3.0, run_key), permitted_body_modes=DUPLEX,
                 response=pb.HttpResponsePreflightHead(status_code=status, target=pb.HttpRequestTarget(method="POST", path=path),
                                                       headers=[pb.HttpHeader(name="Content-Type", value=content_type)])))
@@ -747,6 +747,7 @@ def test_every_way_a_call_ends_gives_its_slot_back(direct, monkeypatch, ending):
             assert direct.reply(b"<html>bad gateway</html>", request_id="x", status=502, content_type="text/html") \
                 == ("pass", "preflight_result")
     assert direct.hooks.in_flight(KEY) == service.IN_FLIGHT - 1
+    assert direct.hooks.open_exchanges(SANDBOX) == 0           # and every exchange, ended, gave its count back
 
 
 def test_a_slot_whose_reply_never_comes_is_given_back_in_time(direct):
@@ -1012,3 +1013,106 @@ def test_an_upstream_failure_soon_after_the_body_went_on_books_nothing_and_a_lat
     assert direct.request(ABANDONED, request_id="late", ended=failed, after=service.UPSTREAM_GRACE_S + 1) == ("pass", "finish")
     assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 0)) and direct.hooks.in_flight(KEY) == 0
     assert direct.request(ask(), request_id="after") == ("pass", "finish")
+
+
+
+OTHER = "airlock-worker-bb22"
+REGISTRY = "/mcp-registry/v0/servers"
+
+
+def _opened(call):
+    """The first result of an exchange, which is left open after it."""
+    return Direct._last([next(call)], "block_delivery")
+
+
+def test_one_sandbox_may_hold_only_so_many_exchanges_open_and_another_is_still_answered(direct):
+    """F2: a reply on a start-up route lasts as long as the sandbox takes to read it. One sandbox holding them all
+    open must not leave the meter's threads to nobody else."""
+    assert service.OPEN_EXCHANGES == 32
+    held = [direct.replying(b'{"servers": []}', request_id=f"o{each}", path=REGISTRY, content_type="application/json",
+                            end=False) for each in range(service.OPEN_EXCHANGES)]
+    assert all(_opened(call) == ("pass", "preflight_result") for call in held)
+    assert direct.hooks.open_exchanges(SANDBOX) == service.OPEN_EXCHANGES
+    assert _opened(direct.replying(b"{}", request_id="more", path=REGISTRY, content_type="application/json")) \
+        == ("deny", "calls_in_flight")
+    assert direct.request(method="GET", path="/api/hello") == ("deny", "calls_in_flight")
+    assert direct.request(ask()) == ("deny", "calls_in_flight")
+    direct.books.beat(OTHER, KEY)
+    assert direct.request(ask(), sandbox=OTHER) == ("pass", "finish")          # another sandbox is answered
+    for call in held:
+        call.close()
+    assert direct.hooks.open_exchanges(SANDBOX) == 0
+    assert direct.request(ask()) == ("pass", "finish")
+
+
+@pytest.mark.parametrize("ending", ["request_unread", "request_refused_at_head", "request_session_end",
+                                    "request_closed_after_finish", "reply_unread", "reply_other_route",
+                                    "reply_other_route_cancelled", "reply_refused_when_full"])
+def test_every_way_an_exchange_ends_gives_its_count_back(direct, ending):
+    if ending == "request_unread":
+        assert direct.request(method="GET", path="/api/hello") == ("pass", "preflight_result")
+    elif ending == "request_refused_at_head":
+        assert direct.request(ask(), path="/v1/files") == ("deny", "path_refused")
+    elif ending == "request_session_end":
+        assert direct.request(ask(), ended=pb.MIDDLEWARE_SESSION_END_REASON_NORMAL) == ("pass", "finish")
+    elif ending == "request_closed_after_finish":
+        assert direct.request(ask()) == ("pass", "finish")
+    elif ending == "reply_unread":
+        assert direct.reply(b"busy", status=529, content_type="text/plain") == ("pass", "preflight_result")
+    elif ending == "reply_other_route":
+        assert direct.reply(b"{}", path=REGISTRY, content_type="application/json") == ("pass", "finish")
+    elif ending == "reply_other_route_cancelled":
+        call = direct.replying(b"{}" * 100, path=REGISTRY, content_type="application/json", end=False)
+        _close_after_output(call)
+    else:
+        held = [direct.replying(b"{}", request_id=f"o{each}", path=REGISTRY, content_type="application/json", end=False)
+                for each in range(service.OPEN_EXCHANGES)]
+        for call in held:
+            next(call)
+        assert _opened(direct.replying(b"{}", request_id="more", path=REGISTRY)) == ("deny", "calls_in_flight")
+        for call in held:
+            call.close()
+    assert direct.hooks.open_exchanges(SANDBOX) == 0
+
+
+def test_a_reply_from_the_model_that_meets_a_full_sandbox_is_ended_and_booked_high_not_passed_free(direct):
+    assert direct.request(ABANDONED, request_id="call", hard_usd=1000.0) == ("pass", "finish")
+    held = [direct.replying(b"{}", request_id=f"o{each}", path=REGISTRY, content_type="application/json", end=False)
+            for each in range(service.OPEN_EXCHANGES)]
+    for call in held:
+        next(call)
+    direct.ticks[0] += 30.0
+    assert direct.reply(STOPPED, request_id="call") == ("deny", "calls_in_flight")
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 12_000))     # what it could have cost
+    assert direct.hooks.in_flight(KEY) == 0
+    for call in held:
+        call.close()
+
+
+def test_a_sandbox_holding_every_thread_it_can_does_not_stop_the_meter_answering_another(meter):
+    """F2, the reviewer's probe through gRPC: 256 replies on a start-up route left open by one sandbox."""
+    client.beat(SANDBOX, KEY)
+    client.beat(OTHER, KEY)
+    let_go = threading.Event()
+
+    def events(each):
+        yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
+            context=pb.RequestContext(request_id=f"o{each}", sandbox_id="id", sandbox=SANDBOX), config=Gateway._config(3.0),
+            permitted_body_modes=DUPLEX,
+            response=pb.HttpResponsePreflightHead(status_code=200, target=pb.HttpRequestTarget(method="GET", path=REGISTRY),
+                                                  headers=[pb.HttpHeader(name="Content-Type", value="application/json")])))
+        let_go.wait(30)
+
+    calls = [meter.hooks.EvaluateHttpResponseHook(events(each)) for each in range(256)]
+    try:
+        firsts = [next(call).WhichOneof("result") for call in calls]
+        assert firsts.count("preflight_result") == service.OPEN_EXCHANGES
+        answered = meter.hooks.EvaluateHttpRequestHook(iter([pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+            context=pb.RequestContext(request_id="b", sandbox_id="id2", sandbox=OTHER), config=Gateway._config(3.0),
+            permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
+                target=pb.HttpRequestTarget(method="GET", path="/api/hello", host="api.anthropic.com"))))]), timeout=2)
+        assert next(answered).WhichOneof("result") == "preflight_result"
+    finally:
+        let_go.set()
+        for call in calls:
+            call.cancel()
