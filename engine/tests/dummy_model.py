@@ -23,6 +23,7 @@ class DummyModel:
         self.usd_a_call = usd_a_call
         self.searches_a_call = searches_a_call              # web searches a reply to a call with web search made, a cent each
         self.uncountable = 0        # the next this many replies are sent whole, which the meter is not handed
+        self.silent = 0             # the next this many calls are taken whole and the connection closed with no reply
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -62,6 +63,11 @@ class DummyModel:
                     asked = None
                 owner.hits.append((time.monotonic(), self.command, self.path))
                 owner.asked.append(asked)
+                if owner.silent:
+                    # As an upstream that drops the call: the request was read, and nothing at all is answered.
+                    owner.silent -= 1
+                    self.close_connection = True
+                    return
                 tools = asked.get("tools") if isinstance(asked, dict) and isinstance(asked.get("tools"), list) else []
                 searching = any(isinstance(each, dict) and str(each.get("type")).startswith("web_search") for each in tools)
                 self.close_connection = True
