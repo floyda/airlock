@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -34,6 +35,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # An ignored SIGCHLD, inherited from whoever started us, makes the kernel reap every child at once: the broker
+    # could then never tell the step's program was alive, and every step would be an error. Before any child.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     args = _parser().parse_args(argv)
     try:
         holdouts = loader.load(args.holdouts)

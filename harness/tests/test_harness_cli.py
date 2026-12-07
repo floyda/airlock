@@ -158,3 +158,38 @@ def test_a_program_that_kills_the_harness_leaves_no_scorecard(project, tmp_path,
     proc = subprocess.run([harness, "run", "--holdouts", project.holdouts, "--build", project.build, "--out", out],
                           capture_output=True, timeout=60)
     assert proc.returncode == -9 and not out.exists()
+
+
+def test_a_harness_started_with_sigchld_ignored_still_judges_a_step(project, tmp_path):
+    """With SIGCHLD ignored, the kernel reaps every child at once, so no program could be checked by waitid and
+    every step would be an error. The harness puts SIGCHLD back to its default before it starts anything.
+    Linux keeps an ignored SIGCHLD across exec and reaps by it; a Mac does not, so there this passes either way and
+    the test below is the one that can fail."""
+    import signal
+    import subprocess
+    import sys
+    from pathlib import Path
+    project.manifest(criteria=["AC-01"])
+    project.add()
+    out = tmp_path / "card.json"
+    harness = Path(sys.executable).parent / "airlock-harness"
+    proc = subprocess.run([harness, "run", "--holdouts", project.holdouts, "--build", project.build, "--out", out],
+                          capture_output=True, timeout=60,
+                          preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))   # inherited across exec
+    card = json.loads(out.read_text())
+    assert proc.returncode == 0 and card["criteria"] == {"AC-01": "met"}, (proc.stderr, card["scenarios"])
+
+
+def test_the_entry_point_puts_an_ignored_sigchld_back_to_its_default(project, tmp_path):
+    import signal
+    project.manifest(criteria=["AC-01"])
+    project.add()
+    before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        code, out = run(project, tmp_path)
+        after = signal.getsignal(signal.SIGCHLD)
+    finally:
+        signal.signal(signal.SIGCHLD, before)
+    card = json.loads(out.read_text())
+    assert code == 0 and card["criteria"] == {"AC-01": "met"}, card["scenarios"]
+    assert after == signal.SIG_DFL
