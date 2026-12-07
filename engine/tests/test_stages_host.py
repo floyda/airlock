@@ -225,3 +225,64 @@ def test_validate_builds_on_the_dev_image_with_the_package_hosts_and_tests_on_th
     said = boxes.validated[0]
     assert (said["build_image"], said["test_image"]) == ("airlock-layer:dev", "airlock-layer:run")
     assert said["packages"] == ("packages.example",) and said["build_limit"] == 30 * 60
+
+
+def _validated(project, tmp_path, monkeypatch, **with_kwargs):
+    with_images(project, monkeypatch, **with_kwargs)
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.cards = [{"AC-01": "met", "AC-02": "met"}]
+    ctx = make_context(project, sandboxes=boxes)
+    run(ctx, "prepare")
+    ctx.outputs[("collect", 1)] = {"after": ctx.out("prepare")["base_commit"]}
+    return ctx, boxes
+
+
+def test_validate_refuses_an_image_that_went_stale_after_prepare_and_starts_nothing(project, tmp_path, monkeypatch):
+    from airlock_engine import lane_images
+    ctx, boxes = _validated(project, tmp_path, monkeypatch)
+    monkeypatch.setattr(lane_images.layers, "missing",
+                        lambda name: f"the image {name} holds an older harness than this checkout")
+    with pytest.raises(Fault) as caught:
+        run(ctx, "validate", iteration=1)
+    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+    assert boxes.validated == []
+
+
+def test_validate_uses_the_names_that_are_right_now_not_the_ones_prepare_recorded(project, tmp_path, monkeypatch):
+    from engine_helpers import renamed_layers
+    ctx, boxes = _validated(project, tmp_path, monkeypatch)
+    renamed_layers(monkeypatch, {"echo dev": "airlock-layer:rebuilt-dev", "ARG": "airlock-layer:rebuilt-run"})
+    run(ctx, "validate", iteration=1)
+    assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (
+        "airlock-layer:rebuilt-dev", "airlock-layer:rebuilt-run")
+
+
+def test_validate_does_not_need_prepare_to_have_recorded_the_lane_s_images(project, tmp_path, monkeypatch):
+    ctx, boxes = _validated(project, tmp_path, monkeypatch)
+    del ctx.outputs[("prepare", 0)]["lane_images"]
+    run(ctx, "validate", iteration=1)
+    assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (
+        "airlock-layer:dev", "airlock-layer:run")
+
+
+def test_validate_on_a_lane_without_images_passes_the_airlock_base(project, tmp_path):
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.cards = [{"AC-01": "met", "AC-02": "met"}]
+    ctx = make_context(project, sandboxes=boxes)
+    run(ctx, "prepare")
+    ctx.outputs[("collect", 1)] = {"after": ctx.out("prepare")["base_commit"]}
+    run(ctx, "validate", iteration=1)
+    assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (None, None)
+
+
+def test_validate_takes_the_images_from_the_base_branch_whatever_the_ticket_branch_changed(project, tmp_path, monkeypatch):
+    from engine_helpers import committed_on_the_ticket_branch, renamed_layers
+    ctx, boxes = _validated(project, tmp_path, monkeypatch)
+    new = committed_on_the_ticket_branch(ctx, {
+        "images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo worker-dev\n",
+        "images/run.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo worker-run\n"})
+    ctx.outputs[("collect", 1)] = {"after": new}
+    renamed_layers(monkeypatch, {"worker-dev": "airlock-layer:worker-dev", "worker-run": "airlock-layer:worker-run"})
+    run(ctx, "validate", iteration=1)
+    assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (
+        "airlock-layer:dev", "airlock-layer:run")

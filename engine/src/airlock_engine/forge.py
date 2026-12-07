@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
@@ -36,7 +37,6 @@ class Forge:
     def _login_ok(self) -> bool: return True
     def _find(self, name: str, branch: str) -> dict | None: raise NotImplementedError
     def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict: raise NotImplementedError
-    def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
 
     def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
 
@@ -102,17 +102,21 @@ class GitHub(Forge):
     def _git_options(self) -> list[str]:
         return ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
 
-    def _gh(self, *args: str) -> str:
+    def _gh_bytes(self, *args: str) -> bytes:
+        """The one place `gh` is run. Bytes, so that a caller that needs a file exactly is not given a translation."""
         try:
-            proc = subprocess.run(["gh", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                  timeout=self._timeout)
+            proc = subprocess.run(["gh", *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=self._timeout)
         except subprocess.TimeoutExpired:
             raise Unreachable(f"gh {' '.join(args[:2])} timed out after {self._timeout:g} seconds") from None
         except FileNotFoundError:
             raise Fault("misconfigured", "gh is not installed") from None
         if proc.returncode != 0:
-            raise Unreachable(f"gh {' '.join(args[:2])} failed: {proc.stderr.strip()[-300:]}")
+            stderr = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+            raise Unreachable(f"gh {' '.join(args[:2])} failed: {stderr}")
         return proc.stdout
+
+    def _gh(self, *args: str) -> str:
+        return self._gh_bytes(*args).decode("utf-8", "replace")
 
     def actions_enabled(self, name: str) -> bool | None:
         """Whether GitHub Actions is switched on for the repo. None when it cannot be asked."""
@@ -122,13 +126,19 @@ class GitHub(Forge):
             return None
 
     def read_file(self, name: str, base: str, path: str) -> str | None:
-        """A file's text on the base branch, or None when it is not there. Asked once: `check` must not wait."""
+        """A file's text on the base branch exactly as stored, or None when it is not there. Asked once: `check`
+        must not wait. An image's name is a hash of this text, so no line ending or encoding may be changed."""
+        where = f"repos/{name}/contents/{urllib.parse.quote(path, safe='/')}?ref={urllib.parse.quote(base, safe='')}"
         try:
-            return self._gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{name}/contents/{path}?ref={base}")
+            raw = self._gh_bytes("api", "-H", "Accept: application/vnd.github.raw", where)
         except Unreachable as exc:
             if "HTTP 404" in str(exc):
                 return None
             raise
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Unreachable(f"{path} on the base branch is not UTF-8 text") from None
 
     def _login_ok(self) -> bool:
         try:

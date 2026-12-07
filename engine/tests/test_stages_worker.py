@@ -910,3 +910,59 @@ def test_the_worker_sandbox_starts_from_the_dev_image_with_the_lane_s_package_ho
     drive(ctx, "prepare")
     drive(ctx, "implement", 1)
     assert boxes.opened[0]["image"] == "airlock-layer:dev" and boxes.opened[0]["packages"] == ("packages.example",)
+
+
+def _prepared_with_images(project, tmp_path, monkeypatch):
+    from engine_helpers import with_images
+    with_images(project, monkeypatch)
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.rounds = [commits("a.txt"), commits("b.txt")]
+    ctx = make_context(project, sandboxes=boxes)
+    drive(ctx, "intake")
+    drive(ctx, "prepare")
+    return ctx, boxes
+
+
+def test_implement_refuses_an_image_that_went_stale_after_prepare_and_opens_nothing(project, tmp_path, monkeypatch):
+    from airlock_engine import lane_images
+    ctx, boxes = _prepared_with_images(project, tmp_path, monkeypatch)
+    monkeypatch.setattr(lane_images.layers, "missing",
+                        lambda name: f"the image {name} holds an older harness than this checkout")
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1)
+    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+    assert boxes.opened == []
+
+
+def test_implement_uses_the_names_that_are_right_now_not_the_ones_prepare_recorded(project, tmp_path, monkeypatch):
+    from engine_helpers import renamed_layers
+    ctx, boxes = _prepared_with_images(project, tmp_path, monkeypatch)
+    renamed_layers(monkeypatch, {"echo dev": "airlock-layer:rebuilt-dev"})
+    drive(ctx, "implement", 1)
+    assert boxes.opened[0]["image"] == "airlock-layer:rebuilt-dev"
+
+
+def test_implement_does_not_need_prepare_to_have_recorded_the_lane_s_images(project, tmp_path, monkeypatch):
+    ctx, boxes = _prepared_with_images(project, tmp_path, monkeypatch)
+    del ctx.outputs[("prepare", 0)]["lane_images"]
+    drive(ctx, "implement", 1)
+    assert boxes.opened[0]["image"] == "airlock-layer:dev"
+
+
+def test_implement_on_a_lane_without_images_passes_the_airlock_base(project, tmp_path):
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.rounds = [commits("a.txt")]
+    ctx = make_context(project, sandboxes=boxes)
+    drive(ctx, "intake")
+    drive(ctx, "prepare")
+    drive(ctx, "implement", 1)
+    assert boxes.opened[0]["image"] is None
+
+
+def test_the_next_worker_still_takes_its_image_from_the_base_branch_after_the_ticket_branch_changed_it(project, tmp_path, monkeypatch):
+    from engine_helpers import committed_on_the_ticket_branch, renamed_layers
+    ctx, boxes = _prepared_with_images(project, tmp_path, monkeypatch)
+    committed_on_the_ticket_branch(ctx, {"images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo worker-dev\n"})
+    renamed_layers(monkeypatch, {"worker-dev": "airlock-layer:worker-dev"})
+    drive(ctx, "implement", 2)
+    assert boxes.opened[0]["image"] == "airlock-layer:dev"

@@ -69,7 +69,9 @@ def show(clone: Path, commit: str, path: str) -> str | None:
     """A file's text at a commit, exactly as it is stored, or None when the commit has no file there. Not through
     git(), which strips its output: an image's name is a hash of this text, and the forge gives it unstripped."""
     try:
-        if git("cat-file", "-t", f"{commit}:{path}", cwd=clone) != "blob":
+        # A regular file only: a link or a submodule entry is a blob or a commit that is not the file's text.
+        listed = git("ls-tree", commit, "--", path, cwd=clone).split()
+        if not listed or listed[0] not in ("100644", "100755") or listed[1] != "blob":
             return None
     except GitError:
         return None

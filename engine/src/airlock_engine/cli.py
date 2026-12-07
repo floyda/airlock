@@ -15,6 +15,7 @@ from airlock_sandbox import layers
 
 from . import checks, control, forge, lanes, report, tickets, watch
 from .context import Services
+from .faults import Fault
 from .ledger import Ledger, Run
 
 SERVICES: Services | None = None   # tests put fakes here; None means the real sandboxes and forge
@@ -82,7 +83,7 @@ def _images(config: lanes.Config, name: str) -> int:
         path = getattr(lane.images, role)
         try:
             text = source.read_file(lane.repo.name, lane.repo.base, path)
-        except forge.Unreachable as exc:
+        except (forge.Unreachable, Fault) as exc:
             return _fail(f"lane {name}: images.{role}: {path} could not be read from the base branch: "
                          f"{watch.one_line(exc, watch.LONG)}")
         if text is None:

@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -203,24 +204,59 @@ def test_the_local_forge_reads_a_file_from_the_base_branch(project):
     assert local.read_file(origin, "main", "images/dev.Dockerfile") is None
 
 
+def _gh_answers(monkeypatch, *, out=b"", err=b"", code=0, asked=None):
+    def fake(args, **kwargs):
+        if asked is not None:
+            asked.append((args, kwargs))
+        return subprocess.CompletedProcess(args, code, out, err)
+    monkeypatch.setattr(forge.subprocess, "run", fake)
+
+
 def test_github_reads_a_file_raw_and_takes_a_404_for_absent(monkeypatch):
     hub = forge.GitHub(sleep=lambda seconds: None)
-    asked: list[tuple] = []
-
-    def gh(*args):
-        asked.append(args)
-        if "repos/o/r/contents/there?ref=main" in args:
-            return "ARG AIRLOCK_BASE\n"
-        raise forge.Unreachable("gh api failed: gh: Not Found (HTTP 404)")
-
-    monkeypatch.setattr(hub, "_gh", gh)
+    asked: list = []
+    _gh_answers(monkeypatch, out=b"ARG AIRLOCK_BASE\n", asked=asked)
     assert hub.read_file("o/r", "main", "there") == "ARG AIRLOCK_BASE\n"
-    assert asked[0] == ("api", "-H", "Accept: application/vnd.github.raw", "repos/o/r/contents/there?ref=main")
+    assert asked[0][0] == ["gh", "api", "-H", "Accept: application/vnd.github.raw", "repos/o/r/contents/there?ref=main"]
+    _gh_answers(monkeypatch, err=b"gh: Not Found (HTTP 404)", code=1)
     assert hub.read_file("o/r", "main", "absent") is None
+
+
+def test_github_gives_a_file_s_text_exactly_with_its_line_endings(monkeypatch):
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    _gh_answers(monkeypatch, out=b"ARG AIRLOCK_BASE\r\nFROM ${AIRLOCK_BASE}\r\n")
+    assert hub.read_file("o/r", "main", "there") == "ARG AIRLOCK_BASE\r\nFROM ${AIRLOCK_BASE}\r\n"
+
+
+def test_github_encodes_the_path_and_the_branch_in_the_request(monkeypatch):
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    asked: list = []
+    _gh_answers(monkeypatch, out=b"x", asked=asked)
+    hub.read_file("o/r", "release/1.0", "images/dev file.Dockerfile")
+    assert asked[0][0][-1] == "repos/o/r/contents/images/dev%20file.Dockerfile?ref=release%2F1.0"
+
+
+def test_github_says_a_file_that_is_not_text_cannot_be_read_and_is_not_absent(monkeypatch):
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    _gh_answers(monkeypatch, out=b"\xff\xfe")
+    with pytest.raises(forge.Unreachable, match="not UTF-8 text"):
+        hub.read_file("o/r", "main", "there")
 
 
 def test_github_says_so_when_it_cannot_be_asked_about_a_file(monkeypatch):
     hub = forge.GitHub(sleep=lambda seconds: None)
-    monkeypatch.setattr(hub, "_gh", lambda *args: (_ for _ in ()).throw(forge.Unreachable("gh api failed: no network")))
+    _gh_answers(monkeypatch, err=b"no network", code=1)
     with pytest.raises(forge.Unreachable):
         hub.read_file("o/r", "main", "there")
+
+
+def test_the_local_forge_and_git_keep_a_file_s_line_endings_exactly(project):
+    seed = project.parent / "seed"
+    (seed / "crlf.txt").write_bytes(b"a\r\nb\r\n")
+    git(seed, "config", "core.autocrlf", "false")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "crlf")
+    git(seed, "push", "-q", str(project / "origin.git"), "main")
+    origin = project / "origin.git"
+    assert forge.Local(sleep=lambda seconds: None).read_file(str(origin), "main", "crlf.txt") == "a\r\nb\r\n"
+    assert gitio.show(origin, gitio.rev(origin, "main"), "crlf.txt") == "a\r\nb\r\n"

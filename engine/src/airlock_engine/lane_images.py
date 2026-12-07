@@ -3,10 +3,12 @@ ticket's branch: a worker cannot change the place its own work is built or judge
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from airlock_sandbox import layers
 
-from . import lanes
+from . import gitio, lanes
+from .faults import Fault
 
 ROLES = ("dev", "run")   # dev: the worker and build sandboxes; run: the test sandbox
 
@@ -44,3 +46,14 @@ def resolve(where: str, images: lanes.Images | None,
             continue
         tags[role] = name
     return tags, found
+
+
+def for_run(images: lanes.Images | None, clone: Path, base_commit: str) -> dict[str, str | None]:
+    """The image for each role, worked out again from the base commit in the run's own clone. A stage must not go
+    by a name recorded earlier: a run resumed after the base image or the harness was rebuilt, or after the lane
+    gained images, uses the image that is right now, read from the commit the ticket's branch started at, and
+    never falls back to the airlock base when the lane names images."""
+    tags, wrong = resolve("the lane", images, lambda path: gitio.show(clone, base_commit, path))
+    if wrong:
+        raise Fault("misconfigured", wrong[0])
+    return tags

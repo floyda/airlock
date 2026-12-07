@@ -439,3 +439,13 @@ def test_show_gives_a_file_s_text_at_a_commit_and_none_when_it_is_not_there(proj
     assert gitio.show(clone, commit, "spec/absent.md") is None
     assert gitio.show(clone, commit, "spec") is None          # a folder is not a file
     assert gitio.show(clone, "0" * 40, "spec/SPEC.md") is None
+
+
+def test_show_gives_none_for_a_link(project):
+    seed = project.parent / "seed"
+    (seed / "link.txt").symlink_to("spec/SPEC.md")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "a link")
+    git(seed, "push", "-q", str(project / "origin.git"), "main")
+    clone = project / "origin.git"
+    assert gitio.show(clone, gitio.rev(clone, "main"), "link.txt") is None

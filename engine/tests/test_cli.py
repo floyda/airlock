@@ -311,3 +311,17 @@ def test_images_says_what_stops_it_and_builds_nothing_more(project, monkeypatch,
 def test_images_on_a_lane_with_none_says_so(project, capsys):
     assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
     assert capsys.readouterr().out == "lane toy names no images; its sandboxes start from the airlock base\n"
+
+
+def test_images_says_so_in_one_line_when_gh_is_missing(project, monkeypatch, capsys):
+    from engine_helpers import with_images
+    from airlock_engine.faults import Fault
+    with_images(project, monkeypatch)
+
+    def no_gh(*args):
+        raise Fault("misconfigured", "gh is not installed")
+    monkeypatch.setattr(forge.Local, "read_file", no_gh)
+    assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 2
+    assert capsys.readouterr().err.splitlines() == [
+        "lane toy: images.dev: images/dev.Dockerfile could not be read from the base branch: "
+        "misconfigured: gh is not installed"]

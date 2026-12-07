@@ -378,3 +378,26 @@ def with_images(project, monkeypatch, *, missing=None):
     (project / "lanes.yaml").write_text(text)
     monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: missing)
+
+
+def committed_on_the_ticket_branch(ctx, files: dict[str, str]) -> str:
+    """What a worker's commit looks like to the host: files written on the ticket's branch in the run's clone."""
+    prepared = ctx.out("prepare")
+    work = ctx.folder / "worker-copy"
+    subprocess.run(["git", "clone", "-q", "-b", prepared["branch"], prepared["clone"], str(work)], check=True,
+                   capture_output=True)
+    for name, text in files.items():
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(text)
+    git(work, "add", ".")
+    git(work, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", "worker")
+    git(work, "push", "-q", "origin", f"HEAD:refs/heads/{prepared['branch']}")
+    return git(work, "rev-parse", "HEAD")
+
+
+def renamed_layers(monkeypatch, names: dict[str, str]) -> None:
+    """From now on a definition holding a marker (a key) is named so, the first marker that fits; any other keeps its name."""
+    from airlock_engine import lane_images
+    before = lane_images.layers.tag
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text: next(
+        (name for marker, name in names.items() if marker in text), None) or before(text))
