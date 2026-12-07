@@ -34,8 +34,8 @@ def _inside_repo(value: str) -> str:
 
 GITHUB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+")
 
-# A package host: a DNS name of two or more labels, lower case, no port, no path, no wildcard, not a bare number.
-HOST = re.compile(r"(?=.{1,253}$)(?!.*\.[0-9]+$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
+# A package host: a DNS name of two or more labels, lower case, no port, no path, no wildcard, not an address in any numeric form: the last label does not start with a digit.
+HOST = re.compile(r"(?=.{1,253}$)(?!.*\.[0-9][^.]*$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
 
 
 class Images(_Strict):
