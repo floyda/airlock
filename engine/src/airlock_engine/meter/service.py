@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent import futures
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -86,6 +86,9 @@ class _Call:
     body_bytes: int = 0
     streamed: bool = False
     replying: bool = False
+    # Set when its reply is claimed or it leaves the table: its request exchange, kept open for a session_end,
+    # need wait no longer, and closes, giving back its hook thread and its place among the sandbox's exchanges.
+    settled: threading.Event = field(default_factory=threading.Event)
 
 
 class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
@@ -100,6 +103,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         # booked for no more than it cost above that.
         self._unseen: dict[tuple[str, str], tuple[_Call, float, float]] = {}
         self._open: dict[str, int] = {}     # sandbox -> hook exchanges it holds open, request or reply, any route
+        self._lingering = 0
         self._said: dict[tuple[str, str], list] = {}    # (kind, run key) -> [ticks last written, lines held back since]
         self._lock = threading.Lock()
 
@@ -145,9 +149,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             for key, call in list(self._calls.items()):
                 waited = AWAIT_STREAM_S if call.streamed else AWAIT_S
                 if not call.replying and call.sent is not None and now - call.sent > waited:
-                    gone.append((key, self._calls.pop(key)))
+                    gone.append((key, self._out(key)))
                 elif now - call.since > HELD_S:
-                    del self._calls[key]
+                    self._out(key)
             for key, (_, _, at) in list(self._unseen.items()):
                 if now - at > HELD_S:
                     del self._unseen[key]
@@ -160,7 +164,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
     def abandon_all(self) -> None:
         """The meter is stopping: every call sent on whose reply has not begun is booked now, or never would be."""
         with self._lock:
-            gone = [(key, self._calls.pop(key)) for key, call in list(self._calls.items())
+            gone = [(key, self._out(key)) for key, call in list(self._calls.items())
                     if not call.replying and call.sent is not None]
         for key, call in gone:
             self._unseen_booked(key, call, output=True, why="the meter stopped first")
@@ -202,7 +206,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                                  END.Value("MIDDLEWARE_SESSION_END_REASON_UNSPECIFIED"))
             at_once = failed and self._ticks() - call.sent <= UPSTREAM_GRACE_S
             if not waiting:
-                del self._calls[call_id]
+                self._out(call_id)
         if waiting:
             self._note("unanswered", call.run_key, f"{call_id[0]} (run {call.run_key}): a call's request exchange ended "
                        f"normally before its reply began ({why}); it is booked if no reply begins in time")
@@ -235,6 +239,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         with self._lock:
             if call := self._calls.get(call_id):
                 call.replying = True
+                call.settled.set()
                 return call, 0.0
             if seen := self._unseen.pop(call_id, None):
                 return seen[0], seen[1]
@@ -242,7 +247,51 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
 
     def _let_go(self, call_id: tuple[str, str]) -> None:
         with self._lock:
-            self._calls.pop(call_id, None)
+            self._out(call_id)
+
+    def _out(self, call_id: tuple[str, str]) -> _Call | None:
+        """Take a call out of the table, under the lock, and tell its request exchange it may close."""
+        if (call := self._calls.pop(call_id, None)) is not None:
+            call.settled.set()
+        return call
+
+    def lingering(self) -> int:
+        """Request exchanges waiting, after their body went on, for a session_end or their reply."""
+        with self._lock:
+            return self._lingering
+
+    def _linger(self, call_id: tuple[str, str], request_iterator) -> None:
+        """After `finish`, wait for what the gateway says of the exchange, but only for as long as the call is in the
+        table with no reply claimed. A gateway may keep a request exchange open as long as the sandbox's connection,
+        across many calls; each waiting exchange holds a hook thread, so it waits no longer than its call is
+        unsettled: at most IN_FLIGHT a run, and within the sandbox's OPEN_EXCHANGES. The rest of the exchange is
+        read on a thread of its own, which ends when the exchange does."""
+        with self._lock:
+            call = self._calls.get(call_id)
+            if call is None or call.replying:
+                return
+            self._lingering += 1
+        told: list[int] = []
+
+        def read() -> None:
+            try:
+                for later in request_iterator:
+                    if later.WhichOneof("event") == "session_end":
+                        told.append(later.session_end.reason)
+                        break
+            except Exception:       # the exchange ended under it, as it does once this hook returns
+                pass
+            call.settled.set()
+
+        threading.Thread(target=read, daemon=True).start()
+        try:
+            while not call.settled.wait(30):
+                self.sweep()        # so that a call nobody else sweeps cannot keep its exchange open
+        finally:
+            with self._lock:
+                self._lingering -= 1
+        if told:
+            self._request_ended(call_id, told[0])
 
     def in_flight(self, run_key: str) -> int:
         with self._lock:
@@ -449,11 +498,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     sent = True     # the whole body has gone on: the call is the reply's to end now
                     yield pb.HttpRequestHookResult(finish=pb.HttpFinish())
                     # Kept open to its session_end, which says how the exchange ended: the one word on a call whose
-                    # reply never begins. It is best effort; with none, the call waits for sweep().
-                    for later in request_iterator:
-                        if later.WhichOneof("event") == "session_end":
-                            self._request_ended(call_id, later.session_end.reason)
-                            return
+                    # reply never begins. It is best effort; with none, the call waits for sweep(). Closed as soon as
+                    # the reply is claimed or the call is settled otherwise.
+                    self._linger(call_id, request_iterator)
                     return
                 elif kind == "session_end":
                     return

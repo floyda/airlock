@@ -56,10 +56,10 @@ class Gateway:
         return self._outcome(self.hooks.EvaluateHttpRequestHook(events()), "deny")
 
     def response(self, body, *, path="/v1/messages", content_type="text/event-stream", modes=DUPLEX, hard_usd=3.0,
-                 status=200):
+                 status=200, request_id="r"):
         def events():
             yield pb.HttpResponseHookEvent(preflight=pb.HttpResponseHookPreflight(
-                context=pb.RequestContext(request_id="r", sandbox_id="id", sandbox=SANDBOX), config=self._config(hard_usd),
+                context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX), config=self._config(hard_usd),
                 permitted_body_modes=modes,
                 response=pb.HttpResponsePreflightHead(status_code=status, target=pb.HttpRequestTarget(method="POST", path=path),
                                                       headers=[pb.HttpHeader(name="Content-Type", value=content_type)])))
@@ -1189,3 +1189,60 @@ def test_how_the_gateway_ended_a_call_with_no_reply_yet_is_in_the_log(direct, ca
     capsys.readouterr()
     assert direct.request(ask(), request_id="x", ended=reason, after=1.0) == ("pass", "finish")
     assert said in capsys.readouterr().err
+
+
+KEPT: list = []      # the calls themselves: a call let go is cancelled, which would close its exchange
+
+
+def _kept_open(meter, request_id, released):
+    """A model call whose request exchange the gateway leaves open after its body (a keep-alive connection), then
+    answered in full: what the request hook said."""
+    def events():
+        yield pb.HttpRequestHookEvent(preflight=pb.HttpRequestHookPreflight(
+            context=pb.RequestContext(request_id=request_id, sandbox_id="id", sandbox=SANDBOX), config=Gateway._config(1000.0),
+            permitted_body_modes=DUPLEX, request=pb.HttpRequestPreflightHead(
+                target=pb.HttpRequestTarget(method="POST", path="/v1/messages", host="api.anthropic.com"))))
+        yield pb.HttpRequestHookEvent(begin=pb.HttpBegin())
+        yield pb.HttpRequestHookEvent(input_chunk=pb.HttpInputChunk(data=ask()))
+        yield pb.HttpRequestHookEvent(input_end=pb.HttpInputEnd())
+        released.wait(120)                       # no session_end, and the stream not closed
+
+    call = meter.hooks.EvaluateHttpRequestHook(events())
+    KEPT.append(call)
+    said = meter._outcome(call, "deny")
+    if said[0] == "pass":
+        assert meter.response(STOPPED, request_id=request_id) == ("pass", STOPPED)
+    return said
+
+
+def test_calls_on_a_connection_kept_alive_are_all_let_in(meter):
+    """A1: the reviewer's probe. Forty calls one after another, each answered, their request exchanges left open:
+    an answered call's request exchange no longer counts against the sandbox's open exchanges."""
+    client.beat(SANDBOX, KEY)
+    released = threading.Event()
+    try:
+        for each in range(40):
+            assert _kept_open(meter, f"k{each}", released) == ("pass", ask()), each
+    finally:
+        released.set()
+        KEPT.clear()
+
+
+def test_request_exchanges_left_open_after_their_reply_hold_nothing_a_caller_can_pile_up(meter):
+    """A1: three hundred calls on exchanges that never send session_end. Each request exchange closes once its reply
+    is claimed, so it holds no hook thread, no slot and no count; the meter still answers another sandbox."""
+    client.beat(SANDBOX, KEY)
+    client.beat(OTHER, KEY)
+    released = threading.Event()
+    try:
+        for each in range(300):
+            assert _kept_open(meter, f"t{each}", released) == ("pass", ask()), each
+        deadline = time.monotonic() + 10
+        while meter.meter.open_exchanges(SANDBOX) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert meter.meter.open_exchanges(SANDBOX) == 0 and meter.meter.in_flight(KEY) == 0
+        assert meter.meter.lingering() == 0                      # no hook thread is waiting on any of them
+        assert meter.request(body=ask(), sandbox=OTHER, hard_usd=1000.0) == ("pass", ask())
+    finally:
+        released.set()
+        KEPT.clear()
