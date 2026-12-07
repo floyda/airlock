@@ -325,3 +325,14 @@ def test_a_damaged_local_pull_request_file_cannot_be_read_and_is_not_a_traceback
     (origin / "airlock-pull-requests.json").write_text(text)
     with pytest.raises(forge.Unreachable, match="the local pull request file cannot be read"):
         local.pr_state(str(origin), "ticket/T-001-1")
+
+
+@pytest.mark.parametrize("text", ["not json", "{}", "[1]", '[{"number": 1}]'])
+def test_opening_a_local_pull_request_over_a_damaged_file_is_an_unreachable_forge_not_a_traceback(local, project, slept,
+                                                                                                 text):
+    origin = project / "origin.git"
+    (origin / "airlock-pull-requests.json").write_text(text)
+    with pytest.raises(Fault) as caught:
+        local.pull_request(str(origin), "ticket/T-001-1", "main", "T-001: Write the thing", "body")
+    assert caught.value.kind == "forge_unreachable" and "the local pull request file cannot be read" in caught.value.detail
+    assert (origin / "airlock-pull-requests.json").read_text() == text and slept == [30, 120, 300]

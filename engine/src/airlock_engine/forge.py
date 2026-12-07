@@ -195,8 +195,7 @@ class Local(Forge):
             raise Unreachable(str(exc)) from None
 
     def _find(self, name: str, branch: str) -> dict | None:
-        file = self._requests(name)
-        for each in json.loads(file.read_text()) if file.is_file() else []:
+        for each in self._entries(name):
             if each["branch"] == branch and each.get("state", "open") == "open":
                 return {"number": each["number"], "url": each["url"]}
         return None
@@ -231,11 +230,10 @@ class Local(Forge):
         return next((each for each in ("open", "merged", "closed") if each in states), None)
 
     def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
-        file = self._requests(name)
-        kept = json.loads(file.read_text()) if file.is_file() else []
+        kept = self._entries(name)
         made = {"number": len(kept) + 1, "url": f"{name}#{len(kept) + 1}"}
         kept.append({**made, "branch": branch, "base": base, "title": title, "body": body})
-        file.write_text(json.dumps(kept, indent=2))
+        self._requests(name).write_text(json.dumps(kept, indent=2))
         return made
 
 
