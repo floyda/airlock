@@ -58,15 +58,15 @@ class Manifest(Strict):
 
 
 class Match(Strict):
-    kind: Literal["exact", "json", "file", "not_empty"]
+    kind: Literal["exact", "json", "json_has", "file", "not_empty"]
     value: Any
 
     @model_validator(mode="before")
     @classmethod
     def _one_form(cls, data: Any) -> Any:
         if isinstance(data, dict) and set(data) != {"kind", "value"}:
-            if len(data) != 1 or next(iter(data)) not in ("exact", "json", "file", "not_empty"):
-                raise ValueError("a match has exactly one of: exact, json, file, not_empty")
+            if len(data) != 1 or next(iter(data)) not in ("exact", "json", "json_has", "file", "not_empty"):
+                raise ValueError("a match has exactly one of: exact, json, json_has, file, not_empty")
             kind, value = next(iter(data.items()))
             return {"kind": kind, "value": value}
         return data
@@ -82,6 +82,8 @@ class Match(Strict):
         if self.kind == "json" and not is_json(self.value):
             raise ValueError("json takes only JSON values: no dates, sets, bytes, NaN, infinities "
                              "or keys that are not text")
+        if self.kind == "json_has" and not (isinstance(self.value, dict) and self.value and is_json(self.value)):
+            raise ValueError("json_has takes a JSON object naming at least one member")
         return self
 
 
