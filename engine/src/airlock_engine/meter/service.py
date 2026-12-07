@@ -181,11 +181,13 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         self._charge(call.run_key, call_id[0], usd)
 
     def _floor_usd(self, call: _Call, output: bool) -> float:
-        """A call whose reply was not read, on the high side: its input from the size of the body sent, and with
-        `output`, what its model could have written since it went on."""
+        """A call whose reply was not read, on the high side: its input from the size of the body sent, priced the
+        dearest way input is billed (written to the one-hour cache), and with `output`, what its model could have
+        written since it went on."""
         written = rules.cut_output(call.max_tokens, self._ticks() - call.sent) if output else 0
+        sent = -(-call.body_bytes // prices.BYTES_PER_TOKEN)
         try:
-            return prices.cost(call.model, input=-(-call.body_bytes // prices.BYTES_PER_TOKEN), output=written)
+            return prices.cost(call.model, cache_write=sent, cache_write_1h=sent, output=written)
         except OverflowError:
             return float("inf")
 

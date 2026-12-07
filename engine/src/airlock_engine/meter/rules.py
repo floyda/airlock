@@ -343,7 +343,9 @@ class Usage:
         if self.cut:
             tokens["output"] = max(tokens["output"], -(-self._text // prices.BYTES_PER_TOKEN))
         tokens["output"] = max(tokens["output"], self.floor)
-        tokens["input"] = max(tokens["input"], self.input_floor)
+        # Input not read is priced the dearest way input is billed, as written to the one-hour cache.
+        tokens["cache_write"] = max(tokens["cache_write"], self.input_floor)
+        tokens["cache_write_1h"] = max(tokens["cache_write_1h"], self.input_floor)
         try:
             top = prices.cost(self.model, **tokens, searches=self.searches) if any(tokens.values()) or self.searches else 0.0
         except OverflowError:   # a count too big for a float is a cost too big to pay

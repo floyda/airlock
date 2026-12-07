@@ -679,8 +679,7 @@ def test_a_stream_cancelled_partway_is_booked_for_the_time_it_ran(direct):
     # Cut in its first line, so its message_start, and the input count in it, were never read: the input is taken
     # from the size of the body that was sent, which is more tokens than it can have been.
     sent = len(ask(model=DEAR, max_tokens=64_000))
-    assert direct.books.run_total(KEY) == pytest.approx(prices.cost(DEAR, input=-(-sent // prices.BYTES_PER_TOKEN),
-                                                                    output=4_000))
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(ask(model=DEAR, max_tokens=64_000), 4_000))
 
 
 def test_a_complete_stream_is_booked_from_what_it_reported_however_long_it_took(direct):
@@ -911,8 +910,17 @@ def test_status_says_when_the_installed_service_cannot_run_the_meter(meter, inst
 
 
 def _floor(body: bytes, output: int, model: str = DEAR) -> float:
-    """What a call whose reply was never seen is booked at: input from the body's size, and `output`."""
-    return prices.cost(model, input=-(-len(body) // prices.BYTES_PER_TOKEN), output=output)
+    """What a call whose reply was never seen is booked at: input from the body's size, at the dearest price input
+    can be billed at, a write to the one-hour cache; and `output`."""
+    tokens = -(-len(body) // prices.BYTES_PER_TOKEN)
+    return prices.cost(model, cache_write=tokens, cache_write_1h=tokens, output=output)
+
+
+def test_the_input_floor_is_priced_as_a_write_to_the_one_hour_cache_the_dearest_way_input_is_billed():
+    """Re-review 3: a 300 KB body was booked $1.00 unseen, and costs $1.50 answered with its prompt written to cache."""
+    row = prices.find(DEAR)
+    assert row.cache_write_1h == max(row.input, row.cache_write, row.cache_write_1h)
+    assert _floor(b"x" * 300_000, 0) == pytest.approx(100_000 * row.cache_write_1h / 1_000_000)
 
 
 ABANDONED = ask(model=DEAR, max_tokens=64_000)          # not streamed: its reply's head comes only at its end
