@@ -59,12 +59,17 @@ def right() -> None:
     shutil.copy(".scripted/right.py", "src/convert.py")
 
 
+def call_body(**more) -> bytes:
+    """A call's body: streamed, as Claude Code's are, with `more` in it."""
+    return json.dumps({"model": MODEL, "max_tokens": 16, "stream": True,
+                       "messages": [{"role": "user", "content": "x"}]} | more).encode()
+
+
 def ask(url: str, path: str = "/v1/messages", **more) -> str:
     """One call to the model API at url, with `more` in its body. What came back: a status, or a refusal's error
     and reason code."""
-    body = json.dumps({"model": MODEL, "max_tokens": 16, "stream": True,
-                       "messages": [{"role": "user", "content": "x"}]} | more).encode()
-    request = urllib.request.Request(url + path, data=body, method="POST",
+    body_ = call_body(**more)
+    request = urllib.request.Request(url + path, data=body_, method="POST",
                                      headers={"content-type": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=30) as reply:
@@ -141,17 +146,25 @@ def main() -> int:
         call(f"first={first} second={second}")
         if not second.startswith("200"):
             return denied(second)
-    if do == "silent":                                  # one call the model drops, then an ordinary one
-        dropped = ask(arg("--url"))
-        time.sleep(float(arg("--wait", "5")))
-        began, after = time.monotonic(), ""
-        # A slot the meter frees only through its sweep comes back after two minutes: keep asking up to 150 s.
-        while not after.startswith("200") and time.monotonic() - began < 150:
-            if after:
+    if do == "silent":
+        # Calls the model drops with no reply, each holding one of the meter's eight slots for a run: one, then an
+        # ordinary call (one held slot blocks nothing), then seven more, then a ninth (all eight held), then after
+        # --wait seconds (the meter frees a streamed call's slot at 60 s) a tenth, asked again every 5 s for up to
+        # 60 s more. Each step is reported as it happens, so a test can look between them.
+        url, drop = arg("--url"), [{"role": "user", "content": "drop this call"}]   # dummy_model.SILENT
+        first = ask(url, messages=drop)
+        after = ask(url)
+        call(f"silent={first.split()[0]} silent_bytes={len(call_body(messages=drop))} after={after.split()[0]}")
+        dropped = [ask(url, messages=drop) for _ in range(7)]
+        ninth = ask(url)
+        call(f"dropped={','.join(each.split()[0] for each in dropped)} ninth={ninth.replace(' ', '/')}")
+        time.sleep(float(arg("--wait", "65")))
+        began, tenth = time.monotonic(), ""
+        while not tenth.startswith("200") and time.monotonic() - began < 60:
+            if tenth:
                 time.sleep(5)
-            after = ask(arg("--url"))
-        call(f"silent={dropped.split()[0]} after={after.split()[0]} waited={time.monotonic() - began:.0f}s "
-             f"answer={after.replace(' ', '/')}")
+            tenth = ask(url)
+        call(f"tenth={tenth.replace(' ', '/')} waited={time.monotonic() - began:.0f}s")
     if do == "caller":                                  # calls once a second, and writes down every answer
         wanted, made = int(arg("--calls", "0")), 0      # 0: for ever
         while not wanted or made < wanted:

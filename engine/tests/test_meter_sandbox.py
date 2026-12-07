@@ -23,7 +23,7 @@ from airlock_engine.ledger import Ledger
 from airlock_engine.meter import client, install, store
 from airlock_engine.sandboxes import Real
 import meter_swap
-from dummy_model import DummyModel
+from dummy_model import MODEL as DUMMY_MODEL, DummyModel
 from test_sandbox_engine import Started, events, in_thread, leftovers, started, wait_for, worker_at_work  # noqa: F401
 from test_sandbox_guard import rogue_project, worker_ends
 
@@ -365,31 +365,58 @@ def test_no_other_spelling_of_a_path_reaches_the_api_with_a_body(tmp_path, start
     assert model.calls() == 1
 
 
-# The meter's log lines that say how the gateway ended a call whose reply had not begun (fix-final-meter, F1).
-NO_REPLY = ("reply was never seen", "upstream failed at once", "ended normally before its reply began")
+NEVER_SEEN = "a call whose reply was never seen (no reply began in time), booked at $"
 
 
-def test_a_call_the_upstream_drops_with_no_reply_frees_its_slot_and_stops_nothing(tmp_path, started, meter, model):
-    """The dummy takes one call and closes its connection with no reply. Which end reason the real gateway gives
-    the meter for that is not known yet: this test prints it, with what was booked, and asserts only that the
-    slot came back (the stand-in's next call was answered, waiting up to 150 s for the meter's sweep) and that
-    the run was not stopped."""
-    model.silent = 1
+def test_calls_the_upstream_drops_with_no_reply_hold_a_slot_each_for_a_minute_and_cost_their_input_alone(
+        tmp_path, started, meter, model):
+    """Measured on the real gateway (2026-12-07): it answers the sandbox 502 itself for a call whose upstream
+    dropped it, and the meter is told the request stage ended NORMAL and sees no reply. Each such call holds one of
+    the run's eight slots until the meter's sweep, 60 s after it went on for a streamed call, books it for its
+    input alone. The stand-in (rogue.py `silent`) makes one, an ordinary call, seven more and a ninth, waits
+    65 s, and asks a tenth time. One wait of about a minute."""
+    import math
+    from airlock_engine import prices
+    model.silent = 8
     project = metered(tmp_path, "silent")
     started.projects.append(project)
-    assert control.start(project / "lanes.yaml", "toy", services=dummied())[1] == "passed"
-    log = (meter / "meter.err.log").read_text()
-    said = trajectory(project)
+    outcome = in_thread(started, project, dummied())
+    wait_for(lambda: any(text.startswith("dropped=") for text in texts(project)), seconds=600)
+    held_at = time.monotonic()
     key = run_key(project)
-    status = client.status()
-    print("\nwhat the stand-in saw:", [text for text in texts(project) if text.startswith("silent=")])
-    print("the meter's lines for the dropped call:", [line for line in log.splitlines() if any(each in line for each in NO_REPLY)])
-    held = status["runs"].get(key, {})
-    print(f"booked for the run: {held.get('total_usd')}; status after the run: {status}")
-    assert "after=200" in said                                   # a slot was free: the run was not shut out
-    assert model.calls() == 2
-    assert not any(code in said or code in log for code in ("calls_in_flight", "reply_not_countable"))
-    assert not held.get("stopped")
+    at_once = client.total(key)
+    log_at_once = (meter / "meter.err.log").read_text()
+    time.sleep(max(0.0, 61 - (time.monotonic() - held_at)))
+    status = client.status()                                     # which sweeps first
+    later = client.total(key)
+    outcome["thread"].join(300)
+    assert not outcome["thread"].is_alive()
+    if "error" in outcome:
+        raise outcome["error"]
+    log = (meter / "meter.err.log").read_text()
+    seen = [text for text in texts(project) if text.startswith(("silent=", "dropped=", "tenth="))]
+    print("\nwhat the stand-in saw:", seen)
+    print(f"booked at once: {at_once}; after 61 s: {later}; the run in /status: {status['runs'].get(key)}")
+    print("the meter's lines for the dropped calls:",
+          [line for line in log.splitlines() if "never seen" in line or "upstream failed" in line])
+    first, held, tenth = seen
+    size = int(first.split("silent_bytes=")[1].split()[0])
+    tokens = math.ceil(size / prices.BYTES_PER_TOKEN)
+    # The stand-in's view: the gateway answers a dropped call 502; one held slot blocks nothing; eight do.
+    assert first == f"silent=502 silent_bytes={size} after=200"
+    assert held == "dropped=" + ",".join(["502"] * 7) + " ninth=403/middleware_denied/calls_in_flight"
+    assert tenth.startswith("tenth=200 ")                        # the slots came back within the minute
+    # The meter's log: the request stage's NORMAL is not logged, and an upstream failure was never seen.
+    assert "ended normally" not in log
+    assert "upstream failed at once" not in log, [line for line in log.splitlines() if "upstream failed" in line]
+    # Booked: at once only the ordinary call; after the sweep, each dropped call's input and nothing for output.
+    assert at_once == pytest.approx(model.usd_a_call) and NEVER_SEEN not in log_at_once
+    unseen = prices.cost(DUMMY_MODEL, cache_write=tokens, cache_write_1h=tokens)   # the request's model
+    assert later == pytest.approx(model.usd_a_call + 8 * unseen, rel=1e-6, abs=1e-9)
+    assert log.count(NEVER_SEEN) == 1                            # eight bookings, one line a minute for the run
+    # And the run went on: passed, not stopped.
+    assert outcome["result"][1:] == ("passed", "") and not client.status()["runs"][key].get("stopped")
+    assert model.calls() == 1 + 1 + 7 + 1                        # the ninth never left the gateway
     assert leftovers(project) == set()
 
 

@@ -10,6 +10,14 @@ MODEL = "claude-haiku-5-5"
 INPUT_PRICE = 0.50          # dollars a million input tokens, as engine/src/airlock_engine/prices.json has it
 
 
+SILENT = "drop this call"   # the message of a call the dummy drops while `silent` is above 0
+
+
+def _content(asked: object) -> object:
+    messages = asked.get("messages") if isinstance(asked, dict) else None
+    return messages[0].get("content") if isinstance(messages, list) and messages and isinstance(messages[0], dict) else None
+
+
 class _Cut(Exception):
     """A request's connection ended before its body did."""
 
@@ -23,7 +31,9 @@ class DummyModel:
         self.usd_a_call = usd_a_call
         self.searches_a_call = searches_a_call              # web searches a reply to a call with web search made, a cent each
         self.uncountable = 0        # the next this many replies are sent whole, which the meter is not handed
-        self.silent = 0             # the next this many calls are taken whole and the connection closed with no reply
+        # The next this many calls whose one message is SILENT are taken whole and the connection closed with no
+        # reply. Other calls are answered as ever, so a stand-in can interleave dropped calls and answered ones.
+        self.silent = 0
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -63,7 +73,7 @@ class DummyModel:
                     asked = None
                 owner.hits.append((time.monotonic(), self.command, self.path))
                 owner.asked.append(asked)
-                if owner.silent:
+                if owner.silent and _content(asked) == SILENT:
                     # As an upstream that drops the call: the request was read, and nothing at all is answered.
                     owner.silent -= 1
                     self.close_connection = True
