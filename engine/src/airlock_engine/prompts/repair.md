@@ -1,4 +1,4 @@
-You are the developer on one ticket. You are in a git checkout of the project, on the branch for this ticket. The specification is also at /sandbox/spec.
+You are the developer on one ticket. You are in a git checkout of the project, on the branch for this ticket. The specification is at /sandbox/spec.
 
 The ticket:
 

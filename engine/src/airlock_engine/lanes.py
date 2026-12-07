@@ -120,10 +120,7 @@ def _checked_hosts(value: tuple[str, ...]) -> tuple[str, ...]:
 class Lane(_Strict):
     repo: Repo
     commit: Commit
-    spec: str = Field(min_length=1)   # a folder in the repo, handed to the worker
-
-    _spec_inside = field_validator("spec")(lambda value: _inside_repo(value))
-
+    spec: Path                        # a folder on the host, handed to the worker; never the repository's own
     holdouts: Path                    # on the host only
     build: Build
     tickets: Path
@@ -265,7 +262,8 @@ def load(path: Path) -> Config:
     found: dict[str, Lane] = {}
     for name, lane in parsed.lanes.items():
         changes: dict[str, object] = {"holdouts": beside(lane.holdouts, f"lanes.{name}.holdouts"),
-                                   "tickets": beside(lane.tickets, f"lanes.{name}.tickets")}
+                                   "tickets": beside(lane.tickets, f"lanes.{name}.tickets"),
+                                   "spec": beside(lane.spec, f"lanes.{name}.spec")}
         if lane.credential is not None:
             changes["credential"] = lane.credential.model_copy(update={"file": beside(lane.credential.file, f"lanes.{name}.credential.file")})
         if lane.repo.forge == "local":
@@ -295,6 +293,11 @@ def problems(config: Config) -> list[str]:
             found.append(f"lane {name}: holdouts has no airlock.yaml at {lane.holdouts}")
         if not lane.tickets.is_dir():
             found.append(f"lane {name}: tickets is not a folder: {lane.tickets}")
+        if not lane.spec.is_dir():
+            found.append(f"lane {name}: spec is not a folder: {lane.spec}")
+        elif lane.holdouts.resolve().is_relative_to(lane.spec.resolve()):
+            # The whole spec folder goes into the worker's sandbox.
+            found.append(f"lane {name}: spec holds the hidden tests; a worker would be handed them")
         if lane.credential is not None and not lane.credential.file.is_file():
             found.append(f"lane {name}: credential file not found: {lane.credential.file}")
     for name, lane in config.joint.items():

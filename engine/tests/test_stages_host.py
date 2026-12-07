@@ -119,6 +119,20 @@ def test_deliver_opens_a_pull_request_that_says_what_was_done_and_how_it_was_jud
     assert "SCN-secret" not in body and "11.70" not in body
 
 
+@pytest.mark.parametrize("commit, line", [
+    ("0123456789abcdef" * 2 + "01234567", "Specification: commit 0123456789ab (sha256:fedcba987654)."),
+    (None, "Specification: sha256:fedcba987654 (not a clean git checkout)."),
+])
+def test_the_pull_request_says_which_specification_the_worker_was_given(project, tmp_path, commit, line):
+    ctx = deliverable(project, tmp_path)
+    ctx.outputs[("implement", 2)].update(spec_hash="sha256:" + "fedcba9876543210" * 4, spec_commit=commit)
+    run(ctx, "deliver")
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    lines = made["body"].splitlines()
+    iterations = next(n for n, each in enumerate(lines) if each.startswith("Iterations: "))
+    assert line in lines and lines.index(line) == iterations + 2   # its own paragraph, right after
+
+
 def test_deliver_finds_the_pull_request_it_already_opened(project, tmp_path):
     ctx = deliverable(project, tmp_path)
     run(ctx, "deliver")

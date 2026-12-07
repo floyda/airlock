@@ -263,9 +263,9 @@ def forget_fetch(clone: Path) -> None:
 
 
 def export(clone: Path, commit: str, subdir: str, dest: Path) -> None:
-    """The files of one folder of a commit, with no git data. Used only for the base branch's spec folder, which is
-    the project owner's; a worker's commit is never written out on the host. Unexportable when a link in it points
-    outside the repository (a virtualenv's python, say): written out, it would reach into the host."""
+    """The files of one folder of a commit, with no git data. Never for a worker's commit, which is never written
+    out on the host. Unexportable when a link in it points outside the repository (a virtualenv's python, say):
+    written out, it would reach into the host."""
     tree = f"{commit}:{subdir}" if subdir else commit
     proc = subprocess.run(["git", "archive", "--format=tar", tree], cwd=clone, capture_output=True)
     if proc.returncode != 0:

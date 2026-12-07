@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
@@ -96,20 +98,84 @@ def given(ctx: Context, node: StageNode) -> dict:
             "trajectory": f"trajectory-{ctx.seq}.jsonl"}
 
 
+class _Unfit(Exception):
+    """The spec folder cannot be handed over; the message is the fixed reason."""
+
+
+def _spec_files(source: Path) -> list[tuple[str, Path]]:
+    """Every file in the spec folder, by relative path, sorted. A link anywhere is refused, not followed: it
+    could reach anything on the host. So is anything that is neither a file nor a folder."""
+    found: list[tuple[str, Path]] = []
+    try:
+        if not stat.S_ISDIR(os.stat(source).st_mode):
+            raise _Unfit("it cannot be read")
+        for top, folders, files in os.walk(source, onerror=_raise):
+            for name in (*folders, *files):
+                mode = os.lstat(Path(top) / name).st_mode
+                if stat.S_ISLNK(mode):
+                    raise _Unfit("it holds a link")
+                if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                    raise _Unfit("it cannot be read")
+            found += [((Path(top) / name).relative_to(source).as_posix(), Path(top) / name) for name in files]
+    except OSError:
+        raise _Unfit("it cannot be read") from None
+    return sorted(found)
+
+
+def _raise(exc: OSError) -> None:
+    raise exc
+
+
+def spec_hash(source: Path) -> str:
+    """Identifies a spec folder: every file by relative path and bytes, the harness's own construction."""
+    digest = hashlib.sha256()
+    for relative, path in _spec_files(source):
+        digest.update(relative.encode() + b"\0")
+        digest.update(path.read_bytes() + b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def spec_commit(source: Path) -> str | None:
+    """The commit of the checkout the spec folder is in, when nothing in the folder differs from it; else None."""
+    try:
+        if gitio.git("status", "--porcelain", "--", ".", cwd=source):
+            return None
+        return gitio.git("rev-parse", "HEAD", cwd=source)
+    except gitio.GitError:
+        return None   # not in a checkout, or one with no commit yet
+
+
+def _copy_spec(source: Path, dest: Path) -> str:
+    """Copy the host's spec folder to dest, and return the hash of exactly what was copied."""
+    digest = hashlib.sha256()
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        for relative, path in _spec_files(source):
+            data = path.read_bytes()
+            digest.update(relative.encode() + b"\0")
+            digest.update(data + b"\0")
+            (dest / relative).parent.mkdir(parents=True, exist_ok=True)
+            (dest / relative).write_bytes(data)
+    except OSError:
+        raise _Unfit("it cannot be read") from None
+    return "sha256:" + digest.hexdigest()
+
+
 def _open(ctx: Context, folder: Path, prepared: dict) -> None:
-    """Start a fresh worker: the branch as it was last pushed, and the spec as it is on the base branch.
+    """Start a fresh worker: the branch as it was last pushed, and the spec as the host keeps it.
 
     The branch travels as a bundle and is cloned inside the sandbox; the host keeps no working copy of it.
-    The spec folder is the project owner's, from the base branch, and is the one thing still written out here.
+    The spec folder is on the host, outside the repository a worker commits to, so no commit can change what a
+    later worker is told; it is the one thing written out here.
     On a metered lane the sandbox is named to the meter before it exists, and its policy carries the run's cap."""
     ctx.drop_session()
     clone, meter = Path(prepared["clone"]), _meter(ctx)
     try:
-        gitio.export(clone, prepared["base_commit"], ctx.lane.spec, folder / "spec")
-    except gitio.GitError as exc:
-        # A link out of the repo in the spec folder, or no such folder: the lane's own fault, for a person.
-        raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} on the base branch cannot be handed to "
-                                     f"a worker: {_line(exc)}") from None
+        given = _copy_spec(ctx.lane.spec, folder / "spec")
+    except _Unfit as exc:
+        # The lane's own fault, for a person.
+        raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} cannot be handed to a worker: {exc}") from None
+    ctx.spec_given = {"spec_hash": given, "spec_commit": spec_commit(ctx.lane.spec)}
     gitio.bundle(clone, gitio.rev(clone, prepared["branch"]), prepared["branch"], folder / "work.bundle")
 
     def named(name: str) -> None:
@@ -259,7 +325,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         ctx.session_id = _clean(ctx, reader.session_id)
     output = {"session": ctx.session_id, "mode": "fresh" if plan["fresh"] else "resumed", "exit": ran.exit_code,
               "turns": None, "tool_calls": reader.tool_calls, "output_tokens": 0, "trajectory": str(trajectory),
-              "summary": None, "cost_usd": 0.0, "session_cost_usd": ctx.session_cost, "start_commit": start}
+              "summary": None, "cost_usd": 0.0, "session_cost_usd": ctx.session_cost, "start_commit": start,
+              **ctx.spec_given}
     if not answered:
         output["meter_total"] = "unknown"   # the cost is the larger of the stage's figure and the meter's last
     if ran.timed_out:

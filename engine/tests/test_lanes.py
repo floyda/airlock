@@ -13,7 +13,7 @@ def test_a_lane_file_loads_with_its_paths_resolved_beside_it(project):
     assert lane.holdouts == project.resolve() / "holdouts" and lane.tickets == project.resolve() / "tickets"
     assert lane.repo.name == str(project.resolve() / "origin.git")
     assert lane.budgets.iterations == 3 and lane.budgets.ticket_usd == 2.0 and lane.credential is None
-    assert lane.spec == "spec" and lane.graph == "default" and len(config.graphs["default"]) == 4
+    assert lane.spec == project.resolve() / "spec" and lane.graph == "default" and len(config.graphs["default"]) == 4
 
 
 def test_a_github_repo_name_and_a_home_relative_credential_are_kept_as_meant(project):
@@ -60,6 +60,26 @@ def test_paths_that_do_not_exist_are_problems(project):
     assert lanes.problems(lanes.load(project / "lanes.yaml")) == []
 
 
+@pytest.mark.parametrize("given", ["../shared/spec", "/somewhere/spec"])
+def test_the_spec_is_a_folder_on_the_host_resolved_beside_the_lane_file(project, given):
+    (project / "lanes.yaml").write_text(LANES.replace("    spec:       spec\n", f"    spec:       {given}\n"))
+    lane = lanes.load(project / "lanes.yaml").lanes["toy"]
+    assert lane.spec == project.resolve() / given      # an absolute path stays as it is
+
+
+def test_a_spec_that_is_not_a_folder_is_a_problem(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    spec:       spec\n", "    spec:       nowhere\n"))
+    assert lanes.problems(lanes.load(project / "lanes.yaml")) == [
+        f"lane toy: spec is not a folder: {project.resolve() / 'nowhere'}"]
+
+
+@pytest.mark.parametrize("spec", [".", "holdouts"])
+def test_a_spec_folder_that_holds_the_hidden_tests_is_a_problem(project, spec):
+    (project / "lanes.yaml").write_text(LANES.replace("    spec:       spec\n", f"    spec:       {spec}\n"))
+    assert lanes.problems(lanes.load(project / "lanes.yaml")) == [
+        "lane toy: spec holds the hidden tests; a worker would be handed them"]
+
+
 def test_the_hash_changes_with_the_lane_or_its_graph_and_not_with_layout(project):
     first = lanes.load(project / "lanes.yaml").graph_hash("toy")
     (project / "lanes.yaml").write_text(LANES.replace("max_turns: 5", "max_turns:   5"))
@@ -71,8 +91,6 @@ def test_the_hash_changes_with_the_lane_or_its_graph_and_not_with_layout(project
 
 
 @pytest.mark.parametrize("old, new, says", [
-    ("    spec:       spec\n", "    spec:       ../../etc\n", "lanes.toy.spec"),
-    ("    spec:       spec\n", "    spec:       /etc\n", "lanes.toy.spec"),
     ("built_dir: out", "built_dir: ../out", "lanes.toy.build.built_dir"),
     ("built_dir: out", "built_dir: /out", "lanes.toy.build.built_dir"),
     ("forge: local, name: origin.git", "forge: local, name: -oProxy", "lanes.toy.repo"),

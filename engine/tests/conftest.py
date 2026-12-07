@@ -8,10 +8,12 @@ from engine_helpers import LANES, TICKET, git
 
 @pytest.fixture
 def project(tmp_path) -> Path:
-    """A project folder: lanes.yaml, one ticket, a hidden-tests manifest, and a bare origin with a main branch."""
+    """A project folder: lanes.yaml, one ticket, a hidden-tests manifest, a spec, and a bare origin with a main branch."""
     root = tmp_path / "project"
     (root / "tickets").mkdir(parents=True)
     (root / "holdouts").mkdir()
+    (root / "spec").mkdir()   # the host's: the repository's own spec/ below is never handed to a worker
+    (root / "spec" / "SPEC.md").write_text("# The thing, as the host keeps it\n")
     (root / "lanes.yaml").write_text(LANES)
     (root / "tickets" / "T-001.md").write_text(TICKET)
     (root / "holdouts" / "airlock.yaml").write_text(

@@ -61,6 +61,7 @@ def scripted_project(tmp_path: Path, *, slow: int = 0) -> Path:
     (seed / ".scripted").mkdir()
     shutil.copy(TOY / "product" / "build.sh", seed / "build.sh")
     shutil.copytree(TOY / "spec", seed / "spec")
+    shutil.copytree(TOY / "spec", root / "spec")   # the host's, which the worker is handed
     (seed / "src" / "convert.py").write_text("# to be written\n")
     shutil.copy(SCRIPTED, seed / ".scripted" / "worker.py")
     shutil.copy(TOY / "product" / "src" / "convert.py", seed / ".scripted" / "right.py")

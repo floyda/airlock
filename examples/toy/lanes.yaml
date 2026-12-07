@@ -7,7 +7,7 @@ lanes:
   toy:                                     # the worker uses a Claude subscription
     repo:       {forge: github, name: floyda/airlock-toy, base: main}
     commit:     {name: airlock worker, email: 2824846+floyda@users.noreply.github.com}
-    spec:       spec                       # folder in the repo, handed to the worker
+    spec:       spec                       # a folder on the host, beside this file, handed to the worker
     holdouts:   holdouts                   # on the host only
     build:      {command: "sh build.sh", built_dir: out}
     tickets:    tickets

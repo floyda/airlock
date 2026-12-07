@@ -35,6 +35,7 @@ class Context:
         self.session_id: str | None = None   # Claude Code's id for the conversation in it
         self.session_cost = 0.0         # the running cost that conversation last reported
         self.session_rounds = 0         # iterations that conversation has worked
+        self.spec_given: dict = {}      # which spec that sandbox was handed: spec_hash and spec_commit
         self.seq = 0                    # the number of the current stage's stage_started event
         self.iteration = 0              # 0 outside a loop
         self.plan: dict = {}            # what a stage's `given` decided, for its `run`

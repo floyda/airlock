@@ -64,33 +64,89 @@ def test_the_first_round_starts_a_worker_from_a_bundle_of_the_tickets_branch(ctx
     assert box.timeouts == [30 * 60]
 
 
-def test_a_link_out_of_the_repo_in_the_base_branchs_spec_folder_is_misconfigured_not_a_traceback(ctx, box, project, tmp_path):
-    seed = tmp_path / "again"
-    git(tmp_path, "clone", "-q", str(project / "origin.git"), str(seed))
-    (seed / "spec" / "outside").symlink_to("/etc/hostname")
-    for args in (["config", "user.email", "seed@example.invalid"], ["config", "user.name", "seed"],
-                 ["add", "-A"], ["commit", "-q", "-m", "a link in the spec"], ["push", "-q", "origin", "main"]):
-        git(seed, *args)
-    drive(ctx, "prepare")                       # the clone again, with the new base commit
-    with pytest.raises(Fault) as caught:
-        drive(ctx, "implement", 1, **IMPLEMENT)
-    assert caught.value.kind == "misconfigured" and "spec" in caught.value.detail and box.opened == []
+def test_the_worker_is_handed_the_host_s_spec_and_never_the_repository_s(ctx, box, project):
+    (project / "spec" / "notes").mkdir()
+    (project / "spec" / "notes" / "zero.md").write_text("zero is refused\n")
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    copied = ctx.folder / "stage-5" / "spec"
+    assert {p.relative_to(copied).as_posix(): p.read_text() for p in copied.rglob("*") if p.is_file()} == {
+        "SPEC.md": "# The thing, as the host keeps it\n", "notes/zero.md": "zero is refused\n"}
 
 
-def test_a_spec_folder_the_base_branch_does_not_have_is_misconfigured(ctx, box, project):
-    ctx.lane = ctx.lane.model_copy(update={"spec": "no-such-folder"})
+def test_a_link_in_the_host_s_spec_folder_is_misconfigured_and_opens_nothing(ctx, box, project):
+    (project / "spec" / "deep").mkdir()
+    (project / "spec" / "deep" / "outside").symlink_to("/etc/hostname")
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert caught.value.kind == "misconfigured" and box.opened == []
+    assert caught.value.detail == (f"the spec folder {project.resolve() / 'spec'} cannot be handed to a worker: "
+                                   "it holds a link")
+
+
+def test_a_spec_folder_that_is_not_there_is_misconfigured_and_opens_nothing(ctx, box, project):
+    ctx.lane = ctx.lane.model_copy(update={"spec": project / "no-such-folder"})
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "misconfigured" and box.opened == []
+    assert caught.value.detail == (f"the spec folder {project / 'no-such-folder'} cannot be handed to a worker: "
+                                   "it cannot be read")
+
+
+def test_the_spec_s_hash_changes_with_a_file_s_content_or_name(tmp_path):
+    from airlock_engine.stages import implement
+    folder = tmp_path / "spec"
+    (folder / "a").mkdir(parents=True)
+    (folder / "a" / "one.md").write_text("one\n")
+    first = implement.spec_hash(folder)
+    assert first.startswith("sha256:") and len(first) == 7 + 64 and implement.spec_hash(folder) == first
+    (folder / "a" / "one.md").write_text("one!\n")
+    second = implement.spec_hash(folder)
+    (folder / "a" / "one.md").rename(folder / "a" / "two.md")
+    assert len({first, second, implement.spec_hash(folder)}) == 3
+
+
+def test_the_spec_s_commit_is_recorded_only_for_a_clean_checkout(tmp_path):
+    from airlock_engine.stages import implement
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "SPEC.md").write_text("x\n")
+    assert implement.spec_commit(plain) is None
+    repo = tmp_path / "repo"
+    (repo / "spec").mkdir(parents=True)
+    (repo / "spec" / "SPEC.md").write_text("x\n")
+    (repo / "other.md").write_text("y\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "add", ".")
+    git(repo, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "spec")
+    head = git(repo, "rev-parse", "HEAD")
+    assert implement.spec_commit(repo / "spec") == head and len(head) == 40
+    (repo / "other.md").write_text("changed outside the spec folder\n")
+    assert implement.spec_commit(repo / "spec") == head
+    (repo / "spec" / "SPEC.md").write_text("changed\n")
+    assert implement.spec_commit(repo / "spec") is None
+    git(repo, "checkout", "-q", "--", "spec")
+    (repo / "spec" / "new.md").write_text("not committed\n")
+    assert implement.spec_commit(repo / "spec") is None
+
+
+def test_a_resumed_worker_stage_records_the_spec_its_conversation_was_given(ctx, box, project):
+    one_round(ctx, box, 1, commits("thing.py", cost=0.10), HALF)
+    (project / "spec" / "SPEC.md").write_text("changed after the worker started\n")
+    box.rounds.append(commits("fix.py", cost=0.16, message="m-2"))
+    _, output = drive(ctx, "implement", 2, **IMPLEMENT)
+    assert output["mode"] == "resumed" and output["spec_hash"] == ctx.outputs[("implement", 1)]["spec_hash"]
 
 
 def test_what_a_worker_stage_records(ctx, box):
+    from airlock_engine.stages import implement
     box.rounds.append(commits("thing.py", cost=0.10, turns=9, text="Wrote it.", tools=3))
     _, output = drive(ctx, "implement", 1, **IMPLEMENT)
     assert output == {
         "session": "s-1", "mode": "fresh", "exit": 0, "turns": 9, "tool_calls": 3, "output_tokens": 200,
         "trajectory": str(ctx.folder / "trajectory-5.jsonl"), "summary": str(ctx.folder / "stage-5" / "summary.md"),
-        "cost_usd": 0.10, "session_cost_usd": 0.10, "start_commit": ctx.outputs[("prepare", 0)]["base_commit"]}
+        "cost_usd": 0.10, "session_cost_usd": 0.10, "start_commit": ctx.outputs[("prepare", 0)]["base_commit"],
+        "spec_hash": implement.spec_hash(ctx.lane.spec), "spec_commit": None}
     assert (ctx.folder / "stage-5" / "summary.md").read_text() == "Wrote it."
     assert len((ctx.folder / "trajectory-5.jsonl").read_text().splitlines()) == 5
     events = ctx.ledger.events(ctx.run_id)
