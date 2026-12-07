@@ -22,9 +22,10 @@ CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")   # what a reason code looks like; an
 # What a conversation's id looks like: Claude Code gives a UUID. Any other form is taken as no id, so nothing a
 # worker printed in its place ever reaches a command line.
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-# What a worker's output may make the host keep. A line longer than this is not kept or read, only priced as output
-# from its size; a trajectory that would grow past the second stops growing. Either way the worker is stopped
-# as crashed: Claude Code prints nothing near either.
+# What a worker's output may make the host keep. openshell.stream already bounds what the host holds (a line is
+# cut at its LINE_MAX, 8 MiB); these are the engine's rules on top. A line longer than the first is not kept or
+# read, only priced as output from its size; a trajectory that would grow past the second stops growing. Either
+# way the worker is stopped as crashed: Claude Code prints nothing near either.
 MAX_LINE_BYTES = 4 * 1024 * 1024
 MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
 
