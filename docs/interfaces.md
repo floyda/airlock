@@ -285,6 +285,8 @@ A list of these parts:
 | `filter` | `passed`, `not_passed`, `untestable` | |
 | `deliver` | `delivered` | |
 
+The pull request `deliver` opens has the ticket's body, the verdict table, the cost and the worker's summary. Under `## For the reviewer` it says, in fixed words, when the commit changes the lane's dev or run image definition, and, on a lane that names a `lock` file, whether that file changed and by how many lines. Nothing from a scorecard is in it.
+
 `program` is the worker's command, by default `["claude"]`. Anything put there is run in the worker sandbox with Claude Code's arguments and must print what Claude Code prints in streaming JSON mode. A signal that is neither continuing nor named in `repeat_on` or `stop_on` stops the run outside a loop.
 
 ### What may cross to a worker

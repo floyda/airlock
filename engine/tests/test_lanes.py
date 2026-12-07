@@ -188,3 +188,16 @@ def test_a_host_named_twice_in_a_lane_is_refused_as_named_more_than_once(project
     with pytest.raises(lanes.LaneError) as caught:
         with_line(project, "packages:   [packages.example, packages.example]")
     assert any("a host is named more than once" in problem for problem in caught.value.problems), caught.value.problems
+
+
+@pytest.mark.parametrize("form", ["./deps", "a//b", "a/./b", "a/", "."])
+@pytest.mark.parametrize("line, says", [
+    ("images:     {{dev: {form}, run: run.Dockerfile}}", "lanes.toy.images.dev"),
+    ("images:     {{dev: dev.Dockerfile, run: {form}}}", "lanes.toy.images.run"),
+    ("lock:       {form}", "lanes.toy.lock"),
+])
+def test_an_image_or_lock_path_that_is_not_a_plain_file_path_is_refused_naming_the_setting(project, line, says, form):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_line(project, line.format(form=form))
+    assert any(problem.startswith(says) and "plain relative path to a file" in problem
+               for problem in caught.value.problems), caught.value.problems
