@@ -1,10 +1,11 @@
 """Everything `airlock check` looks at. Nothing is started."""
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 
-from airlock_sandbox import image
+from airlock_sandbox import image, paths
 
 from . import forge, graph, lane_images, lanes, prices, tickets
 from .meter import client as meter_client
@@ -25,6 +26,23 @@ def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
     return found
 
 
+def _model_hosts() -> set[str]:
+    """The hosts the credentials' providers open to a worker, as their profiles name them."""
+    return {endpoint["host"] for _, profile, _ in paths.CREDENTIALS.values()
+            for endpoint in json.loads(profile.read_text())["endpoints"]}
+
+
+def _model_host_problems(config: lanes.Config) -> list[str]:
+    """A package host that is the model's own: the gateway refuses a second rule for a host a provider opens."""
+    named = [(f"lane {name}", lane.packages) for name, lane in config.lanes.items()]
+    named += [(f"lane {name}: input {key}", each.packages)
+              for name, lane in config.joint.items() for key, each in lane.inputs.items()]
+    hosts = _model_hosts()
+    return [f"{who}: packages names the model's own host, {host}; the credential's provider already opens it, "
+            "and a second rule for it is refused by the gateway"
+            for who, packages in named for host in packages if host in hosts]
+
+
 def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
              files: Callable[[lanes.Repo, str], str | None] | None = None) -> list[str]:
     """Every reason the lane file cannot be run. Empty when it can. `meter` is the meter's client; None means
@@ -35,7 +53,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
         config = lanes.load(path)
     except lanes.LaneError as exc:
         return exc.problems
-    found = lanes.problems(config)
+    found = lanes.problems(config) + _model_host_problems(config)
     for name, raw in config.graphs.items():
         try:
             parsed = graph.parse(raw)

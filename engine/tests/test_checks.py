@@ -224,3 +224,28 @@ def test_a_joint_lane_s_stage_in_a_lane_s_graph_is_a_problem(project, stage):
     (project / "lanes.yaml").write_text(LANES.replace("- {stage: prepare}", f"- {{stage: {stage}}}"))
     found = checks.problems(project / "lanes.yaml")
     assert f"graph default: stage {stage} belongs to a joint lane and cannot be used in a lane's graph" in found
+
+
+def test_a_lane_that_names_the_model_s_own_host_as_a_package_host_is_a_problem(project):
+    import json
+    from airlock_sandbox import paths
+    (host,) = [each["host"] for each in json.loads(paths.PROFILE.read_text())["endpoints"]]
+    (project / "lanes.yaml").write_text(LANES.replace("    graph:      default\n",
+                                                      f"    packages:   [packages.example, {host}]\n"
+                                                      "    graph:      default\n", 1))
+    assert checks.problems(project / "lanes.yaml") == [
+        f"lane toy: packages names the model's own host, {host}; the credential's provider already opens it, "
+        "and a second rule for it is refused by the gateway"]
+
+
+def test_a_joint_input_that_names_the_model_s_own_host_as_a_package_host_is_a_problem(project):
+    import json
+    from airlock_sandbox import paths
+    (host,) = [each["host"] for each in json.loads(paths.PROFILE.read_text())["endpoints"]]
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", (
+        "  together:\n    inputs:\n"
+        "      first: {repo: {forge: local, name: origin.git, base: main}, build: {command: \"sh build.sh\", "
+        f"built_dir: out}}, packages: [{host}]}}\n"
+        "    holdouts: holdouts\ngraphs:\n"), 1))
+    assert (f"lane together: input first: packages names the model's own host, {host}; the credential's provider "
+            "already opens it, and a second rule for it is refused by the gateway") in checks.problems(project / "lanes.yaml")
