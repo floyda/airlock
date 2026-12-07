@@ -10,8 +10,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, forge, gitio, graph, lanes, prices, tickets, worker
+from . import checks, forge, gitio, graph, lanes, prices, tickets, watch, worker
 from .context import Context, Services
+from .faults import Fault
 from .ledger import Event, Ledger
 from .meter import client as meter_client
 from .runner import Runner, _clean_up
@@ -303,6 +304,27 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     return runner.run()
 
 
+def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Ledger, asked: forge.Forge) -> list[str]:
+    """Why this ticket may not start yet: another ticket of the lane passed and its pull request is still open.
+    A ticket builds on reviewed work, so it waits for the review. A merged or a closed one holds nothing back."""
+    found: list[str] = []
+    for run in ledger.runs():
+        if run.lane != lane_name or run.ticket == starting:
+            continue
+        if summarise(ledger.events(run.run_id)).result != "passed":
+            continue
+        try:
+            state = asked.pr_state(lane.repo.name, f"ticket/{run.run_id}")
+        except (forge.Unreachable, Fault) as exc:
+            said = watch.one_line((str(exc).strip().splitlines() or [type(exc).__name__])[0], watch.LONG)
+            return [f"whether the pull request of {run.run_id} is still open could not be asked "
+                    f"({said}); nothing was started"]   # the next would be asked the same way
+        if state == "open":
+            found.append(f"{run.ticket} passed as {run.run_id} and its pull request is still open; "
+                         f"merge or close it, then run {starting}")
+    return found
+
+
 def start(config_path: Path, lane: str, ticket: str | None = None, *, services: Services | None = None,
           on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
@@ -313,6 +335,10 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
     ledger = Ledger(path) if path.is_file() else None
     try:
         file = _ticket_file(config.lanes[lane], lane, ticket, ledger)
+        if ledger is not None:
+            asked = services.forge if services is not None else forge.for_repo(config.lanes[lane].repo.forge)
+            if waiting := _awaiting_review(config.lanes[lane], lane, tickets.load(file).id, ledger, asked):
+                raise CannotStart(waiting)
         ledger = ledger or Ledger(path)
         run_id = ledger.new_run(tickets.load(file).id, lane, config.graph_hash(lane))
         if on_run is not None:

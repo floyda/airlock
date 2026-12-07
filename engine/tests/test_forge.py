@@ -260,3 +260,34 @@ def test_the_local_forge_and_git_keep_a_file_s_line_endings_exactly(project):
     origin = project / "origin.git"
     assert forge.Local(sleep=lambda seconds: None).read_file(str(origin), "main", "crlf.txt") == "a\r\nb\r\n"
     assert gitio.show(origin, gitio.rev(origin, "main"), "crlf.txt") == "a\r\nb\r\n"
+
+
+def test_a_local_pull_request_is_open_until_a_person_merges_or_closes_it(local, project):
+    from engine_helpers import reviewed
+    origin = project / "origin.git"
+    assert local.pr_state(str(origin), "ticket/T-001-1") is None
+    local.pull_request(str(origin), "ticket/T-001-1", "main", "T-001: Write the thing", "body")
+    assert local.pr_state(str(origin), "ticket/T-001-1") == "open"
+    reviewed(origin, "ticket/T-001-1", "merged")
+    assert local.pr_state(str(origin), "ticket/T-001-1") == "merged"
+    assert local.pull_request(str(origin), "ticket/T-001-1", "main", "t", "b")["opened"] is True   # a new one
+
+
+@pytest.mark.parametrize("listed, state", [
+    ([], None), ([{"state": "OPEN"}], "open"), ([{"state": "MERGED"}], "merged"), ([{"state": "CLOSED"}], "closed"),
+    ([{"state": "CLOSED"}, {"state": "OPEN"}], "open"), ([{"state": "CLOSED"}, {"state": "MERGED"}], "merged"),
+])
+def test_github_s_answer_is_read_as_open_before_merged_before_closed(monkeypatch, listed, state):
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    asked: list[tuple] = []
+    monkeypatch.setattr(hub, "_gh", lambda *args: asked.append(args) or json.dumps(listed))
+    assert hub.pr_state("o/r", "ticket/T-001-1") == state
+    assert asked == [("pr", "list", "--repo", "o/r", "--head", "ticket/T-001-1", "--state", "all", "--json", "state")]
+
+
+@pytest.mark.parametrize("answer", ["not json", "{}", "[1]", '[{"state": 5}]'])
+def test_an_answer_about_a_pull_request_that_cannot_be_read_is_not_taken_for_none(monkeypatch, answer):
+    hub = forge.GitHub(sleep=lambda seconds: None)
+    monkeypatch.setattr(hub, "_gh", lambda *args: answer)
+    with pytest.raises(forge.Unreachable, match="cannot be read"):
+        hub.pr_state("o/r", "ticket/T-001-1")

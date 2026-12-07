@@ -401,3 +401,13 @@ def renamed_layers(monkeypatch, names: dict[str, str]) -> None:
     before = lane_images.layers.tag
     monkeypatch.setattr(lane_images.layers, "tag", lambda text: next(
         (name for marker, name in names.items() if marker in text), None) or before(text))
+
+
+def reviewed(origin: Path, branch: str, state: str) -> None:
+    """What a person does to a local pull request: merge it or close it."""
+    file = origin / "airlock-pull-requests.json"
+    kept = json.loads(file.read_text())
+    for each in kept:
+        if each["branch"] == branch:
+            each["state"] = state
+    file.write_text(json.dumps(kept, indent=2))
