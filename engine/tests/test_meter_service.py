@@ -644,6 +644,7 @@ def test_a_request_whose_body_trickles_in_is_decided_again_when_the_body_ends(di
 
 
 DEAR = "claude-fable-5-1"      # the dearest row in the table
+STOP_EVENT = b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
 THOUGHT = (b'event: message_start\ndata: {"type":"message_start","message":{"model":"' + DEAR.encode()
            + b'","usage":{"input_tokens":100,"output_tokens":1}}}\n\n'
            b'event: content_block_start\ndata: {"type":"content_block_start","index":0,'
@@ -909,6 +910,11 @@ def test_status_says_when_the_installed_service_cannot_run_the_meter(meter, inst
 
 
 
+def _others(err: str) -> str:
+    """The log, less the line saying what a run's calls ask of each model."""
+    return "".join(line for line in err.splitlines(keepends=True) if ": a call to " not in line)
+
+
 def _floor(body: bytes, output: int, model: str = DEAR) -> float:
     """What a call whose reply was never seen is booked at: input from the body's size, at the dearest price input
     can be billed at, a write to the one-hour cache; and `output`."""
@@ -951,13 +957,56 @@ def test_calls_whose_exchange_ends_unexplained_are_booked_when_their_age_runs_ou
     assert direct.books.run_total(KEY) == pytest.approx(service.IN_FLIGHT * _floor(ABANDONED, 64_000))
 
 
-def test_a_streamed_call_whose_reply_has_not_begun_lets_go_sooner(direct):
-    """A streamed reply's head comes as soon as the model starts: one not begun after AWAIT_STREAM_S is not coming."""
-    streamed = ask(model=DEAR, max_tokens=1_000, stream=True)
-    assert direct.request(streamed, request_id="s") == ("pass", "finish")
+def test_a_streamed_call_whose_reply_has_not_begun_lets_go_after_a_minute_and_is_booked_for_its_input(direct):
+    """Measured on the real gateway (2026-12-07): a dropped upstream is answered 502 by the gateway, which the meter
+    never sees, and the request stage ends NORMAL on every call. A streamed reply's output starts only after its
+    head, so a streamed call whose head never came is booked for its input alone, and given up on after a minute."""
+    assert service.AWAIT_STREAM_S == 60
+    streamed = ask(model=DEAR, max_tokens=64_000, stream=True)
+    assert direct.request(streamed, request_id="s", ended=pb.MIDDLEWARE_SESSION_END_REASON_NORMAL) == ("pass", "finish")
+    direct.ticks[0] += service.AWAIT_STREAM_S - 1
+    direct.hooks.sweep()
+    assert direct.hooks.in_flight(KEY) == 1 and direct.books.run_total(KEY) == 0.0       # still within its minute
+    direct.ticks[0] += 2
+    direct.hooks.sweep()
+    assert direct.hooks.in_flight(KEY) == 0 and direct.books.run_total(KEY) == pytest.approx(_floor(streamed, 0))
+
+
+@pytest.mark.parametrize("how", ["downstream_disconnect", "cancellation", "meter_stopped"])
+def test_a_streamed_call_ended_with_no_reply_any_other_way_is_booked_for_its_input_alone(direct, how):
+    streamed = ask(model=DEAR, max_tokens=64_000, stream=True)
+    if how == "meter_stopped":
+        assert direct.request(streamed, request_id="s") == ("pass", "finish")
+        direct.ticks[0] += 30.0
+        direct.hooks.abandon_all()
+    else:
+        reason = getattr(pb, f"MIDDLEWARE_SESSION_END_REASON_{how.upper()}")
+        assert direct.request(streamed, request_id="s", ended=reason, after=30.0) == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(streamed, 0)) and direct.hooks.in_flight(KEY) == 0
+
+
+def test_a_streamed_reply_that_comes_after_its_call_was_booked_for_input_is_booked_in_full_above_it(direct):
+    streamed = ask(model=DEAR, max_tokens=64_000, stream=True)
+    assert direct.request(streamed, request_id="s", hard_usd=1000.0) == ("pass", "finish")
     direct.ticks[0] += service.AWAIT_STREAM_S + 1
-    assert direct.request(ask(), request_id="next") == ("pass", "finish")
-    assert direct.hooks.in_flight(KEY) == 1 and direct.books.run_total(KEY) == pytest.approx(_floor(streamed, 1_000))
+    direct.hooks.sweep()
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(streamed, 0))
+    late = THOUGHT + b'event: message_delta\ndata: {"type":"message_delta",' \
+        b'"usage":{"output_tokens":50000}}\n\n' + STOP_EVENT
+    assert direct.reply(late, request_id="s") == ("pass", "finish")
+    assert direct.books.run_total(KEY) == pytest.approx(
+        max(prices.cost(DEAR, input=100, output=50_000), _floor(streamed, 0)))
+
+
+def test_a_call_not_streamed_keeps_its_quarter_hour_and_its_output_floor(direct):
+    """Its head comes only when the model has finished, so a caller could abandon it after the model wrote (C1)."""
+    assert direct.request(ABANDONED, request_id="n", hard_usd=1000.0) == ("pass", "finish")
+    direct.ticks[0] += service.AWAIT_STREAM_S + 1
+    direct.hooks.sweep()
+    assert direct.hooks.in_flight(KEY) == 1 and direct.books.run_total(KEY) == 0.0
+    direct.ticks[0] += service.AWAIT_S
+    direct.hooks.sweep()
+    assert direct.books.run_total(KEY) == pytest.approx(_floor(ABANDONED, 64_000))
 
 
 def test_an_upstream_failure_gives_the_slot_back_at_once_books_only_the_input_and_stops_nothing(direct):
@@ -1154,12 +1203,12 @@ def test_a_line_a_caller_can_repeat_is_logged_once_a_minute_for_its_run(direct, 
     capsys.readouterr()
     for each in range(50):
         once(each)
-    assert capsys.readouterr().err.count("\n") == 1
+    assert _others(capsys.readouterr().err).count("\n") == 1
     direct.ticks[0] += service.LOG_EVERY_S + 1
     direct.now[0] += service.LOG_EVERY_S + 1
     direct.books.beat(SANDBOX, KEY)
     once(99)
-    said = capsys.readouterr().err
+    said = _others(capsys.readouterr().err)
     assert said.count("\n") == 1 and "49 more like it not logged" in said
 
 
@@ -1189,14 +1238,20 @@ def test_asking_for_a_total_books_the_calls_abandoned_meanwhile_first(meter):
 
 @pytest.mark.parametrize("reason, said", [
     (pb.MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE, "(upstream_failure), booked nothing"),
-    (pb.MIDDLEWARE_SESSION_END_REASON_NORMAL, "ended normally before its reply began"),
+    (pb.MIDDLEWARE_SESSION_END_REASON_NORMAL, None),
     (pb.MIDDLEWARE_SESSION_END_REASON_DOWNSTREAM_DISCONNECT, "the request exchange ended: downstream_disconnect")])
 def test_how_the_gateway_ended_a_call_with_no_reply_yet_is_in_the_log(direct, capsys, reason, said):
-    """Which session_end the real gateway sends when a call gets no reply is not known; the log says, so that a
-    metered sandbox test, and the owner, can see it."""
+    """An end that books, or that books nothing for a reason, is logged. NORMAL is not: on the real gateway every
+    call's request stage ends so before its reply's head (160 lines in one test run); a call that then never gets a
+    reply is logged when it is booked."""
     capsys.readouterr()
     assert direct.request(ask(), request_id="x", ended=reason, after=1.0) == ("pass", "finish")
-    assert said in capsys.readouterr().err
+    logged = _others(capsys.readouterr().err)
+    assert (logged == "") if said is None else (said in logged)
+    if said is None:
+        direct.ticks[0] += service.AWAIT_S + 1
+        direct.hooks.sweep()
+        assert "a call whose reply was never seen (no reply began in time)" in capsys.readouterr().err
 
 
 KEPT: list = []      # the calls themselves: a call let go is cancelled, which would close its exchange
@@ -1265,3 +1320,28 @@ def test_one_kind_of_line_held_back_does_not_silence_another(direct, capsys):
         assert direct.request(ask(), ended=reason, after=1.0, hard_usd=1000.0) == ("pass", "finish")
     said = capsys.readouterr().err
     assert all(each in said for each in ("upstream_failure", "downstream_disconnect", "cancellation"))
+
+
+def test_the_max_tokens_a_run_asks_for_is_logged_once_per_model_and_again_only_when_larger(direct, capsys):
+    """So that the margin in docs/meter.md can be worked out from what Claude Code really sends: numbers and the
+    model's name only, never anything else of the body."""
+    capsys.readouterr()
+    first = ask(max_tokens=32_000, stream=True, messages=[{"role": "user", "content": "secret prompt"}])
+    assert direct.request(first) == ("pass", "finish")
+    assert direct.request(ask(max_tokens=16_000, stream=True)) == ("pass", "finish")         # smaller: not logged
+    said = capsys.readouterr().err
+    assert said == (f"airlock meter: {SANDBOX} (run {KEY}): a call to claude-sonnet-5-5: max_tokens 32000, streamed, "
+                    f"body {len(first)} bytes\n")
+    assert "secret" not in said
+    direct.ticks[0] += service.LOG_EVERY_S + 1
+    assert direct.request(ask(max_tokens=64_000)) == ("pass", "finish")                     # larger: logged again
+    assert "max_tokens 64000, not streamed" in capsys.readouterr().err
+    assert direct.request(ask(model="claude-haiku-5-5", max_tokens=8_000)) == ("pass", "finish")   # another model
+    assert "a call to claude-haiku-5-5: max_tokens 8000" in capsys.readouterr().err
+
+
+def test_a_model_name_that_is_not_plain_is_not_written_into_the_log(direct, capsys):
+    capsys.readouterr()
+    assert direct.request(ask(model="claude-sonnet-5-5[x\nforged line]")) == ("pass", "finish")     # priced by its stem
+    said = capsys.readouterr().err
+    assert said.count("\n") == 1 and "forged" not in said and "(a model not plainly named)" in said

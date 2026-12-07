@@ -7,6 +7,7 @@ says only which sandbox and run, and what was booked or could not be."""
 from __future__ import annotations
 
 import json
+import re
 import signal
 import sys
 import threading
@@ -38,11 +39,12 @@ MESSAGES = rules.MESSAGES
 STOP_GRACE_S = 5        # told to stop, the meter lets replies in flight run this long, then cuts and books them
 IN_FLIGHT = 8           # the most calls to the model one run may have in flight; the next is refused calls_in_flight
 AWAIT_S = 15 * 60       # a call sent on whose reply has not begun by then is taken never to get one, and is booked
-AWAIT_STREAM_S = 120    # the same for a streamed call, whose reply's head comes as soon as the model starts
+AWAIT_STREAM_S = 60     # the same for a streamed call, whose reply's head comes once its prompt is read, before output
 # An exchange the gateway ends with UPSTREAM_FAILURE ("rejected or failed before a valid response") this soon after
 # its body went on is a connection that failed, and did not reach the model: it is booked nothing. A caller cannot
 # bring that reason about: it is the gateway's own word on the upstream side, which only the gateway and the API
-# touch; what a caller can do (go away, cancel) ends the exchange with another reason, and is booked high.
+# touch; what a caller can do (go away, cancel) ends the exchange with another reason, and is booked high. Not
+# observed on the real gateway (2026-12-07): a dropped upstream ended NORMAL there. Kept for a gateway that sends it.
 UPSTREAM_GRACE_S = 10
 HELD_S = 6 * 3600       # and any call by then, however it stands: a slot a hook never gave back is not held for ever
 WORKERS = 256           # hook exchanges at once; a request's stays open to its session_end, a reply's to its end
@@ -104,6 +106,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         self._unseen: dict[tuple[str, str], tuple[_Call, float, float]] = {}
         self._open: dict[str, int] = {}     # sandbox -> hook exchanges it holds open, request or reply, any route
         self._lingering = 0
+        self._most: dict[tuple[str, str], list] = {}    # (run key, model) -> [largest max_tokens logged, ticks]
         self._said: dict[tuple[str, str], list] = {}    # (kind, run key) -> [ticks last written, lines held back since]
         self._lock = threading.Lock()
 
@@ -158,6 +161,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             for key, (at, _) in list(self._said.items()):
                 if now - at > HELD_S:
                     del self._said[key]
+            for key, (_, at) in list(self._most.items()):
+                if now - at > HELD_S:
+                    del self._most[key]
         for key, call in gone:
             self._unseen_booked(key, call, output=True, why="no reply began in time")
 
@@ -171,14 +177,34 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
 
     def _unseen_booked(self, call_id: tuple[str, str], call: _Call, *, output: bool, why: str) -> None:
         """Book a call whose reply the meter never saw, on the high side, as a stream cut before its message_start
-        is: its input from the size of the body sent, and with `output`, what its model could have written since."""
+        is: its input from the size of the body sent, and with `output`, what its model could have written since.
+        A streamed call is booked for its input alone: its reply's output starts only after its head, which never
+        came. A call not streamed keeps `output`: its head comes only when the model has finished, so a caller
+        could leave it after the model wrote, unseen (C1)."""
         now = self._ticks()
-        usd = self._floor_usd(call, output)
+        usd = self._floor_usd(call, output and not call.streamed)
         with self._lock:
             self._unseen[call_id] = (call, usd, now)
         self._note(f"unseen:{why}", call.run_key,
                    f"{call_id[0]} (run {call.run_key}): a call whose reply was never seen ({why}), booked at ${usd:.4f}")
         self._charge(call.run_key, call_id[0], usd)
+
+    def _asked_for(self, sandbox: str, run_key: str, asked: dict, size: int) -> None:
+        """Log what a run's calls ask of a model, once for each model and again only when it asks for more: its
+        max_tokens, whether it streams, and its body's size. Numbers and the model's name, plainly spelt, only:
+        nothing else of the body. The margin in docs/meter.md is worked out from what Claude Code really sends."""
+        model, most = asked.get("model"), rules.max_tokens(asked)
+        name = model if isinstance(model, str) and re.fullmatch(r"[a-z0-9._\[\]-]{1,64}", model) else None
+        key = (run_key, name or "")
+        with self._lock:
+            seen = self._most.get(key)
+            if seen is not None and (most or 0) <= seen[0]:
+                return
+            self._most[key] = [most or 0, self._ticks()]
+        self._note(f"max_tokens:{name}", run_key,
+                   f"{sandbox} (run {run_key}): a call to {name or '(a model not plainly named)'}: max_tokens "
+                   f"{'none' if most is None else most}, {'streamed' if asked.get('stream') is True else 'not streamed'}, "
+                   f"body {size} bytes")
 
     def _floor_usd(self, call: _Call, output: bool) -> float:
         """A call whose reply was not read, on the high side: its input from the size of the body sent, priced the
@@ -199,7 +225,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
         booked as a call cut unseen. Except for NORMAL, its slot is free at once."""
         failed = reason == END.Value("MIDDLEWARE_SESSION_END_REASON_UPSTREAM_FAILURE")
         why = END.Name(reason).removeprefix("MIDDLEWARE_SESSION_END_REASON_").lower() if reason in END.values() else str(reason)
-        # Each case is logged, a line a minute a run: which of them the real gateway sends is to be read there.
+        # Each end that books, or books nothing for a reason, is logged, a line a minute a run and reason.
         with self._lock:
             call = self._calls.get(call_id)
             if call is None or call.replying or call.sent is None:
@@ -209,10 +235,9 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
             at_once = failed and self._ticks() - call.sent <= UPSTREAM_GRACE_S
             if not waiting:
                 self._out(call_id)
-        if waiting:
-            self._note(f"unanswered:{why}", call.run_key, f"{call_id[0]} (run {call.run_key}): a call's request exchange ended "
-                       f"normally before its reply began ({why}); it is booked if no reply begins in time")
-        elif at_once:
+        # NORMAL is not logged: the real gateway ends every call's request stage so before its reply's head. A call
+        # that then gets no reply is logged when sweep() books it.
+        if at_once:
             self._note(f"at_once:{why}", call.run_key, f"{call_id[0]} (run {call.run_key}): a call whose upstream failed at once "
                        f"({why}), booked nothing")
         if waiting or at_once:
@@ -493,6 +518,7 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                     if reason is not None:
                         yield _deny(reason)
                         return
+                    self._asked_for(head.context.sandbox, config["run_key"], asked, len(body))
                     self._sent(call_id, asked, len(body))
                     yield pb.HttpRequestHookResult(output_start=pb.HttpOutputStart())
                     for start in range(0, len(body), CHUNK):
