@@ -278,3 +278,24 @@ def test_a_step_whose_callers_the_harness_cannot_check_is_an_error(run, monkeypa
     monkeypatch.setattr(runner.recorder, "_parent", unreadable)
     outcome, _ = run()
     assert outcome == runner.Outcome("error", 1, runner.CALLER_UNCHECKED, refused_calls=1)
+
+
+@pytest.mark.parametrize("over", [{}, {"run": "slow", "timeout": 1}], ids=["ends", "timed-out"])
+def test_the_broker_forgets_the_program_before_anything_reaps_it(run, monkeypatch, over):
+    """While the broker can be asked about the program, its pid must be the program's: the step's end comes first,
+    the reaping after, whether the program ended or was stopped at the time limit."""
+    seen = []
+    end_step = runner.recorder.Broker.end_step
+
+    def checked(self):
+        if isinstance(self._program, runner.recorder._Program):
+            try:
+                os.waitid(os.P_PID, self._program.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                seen.append("unreaped")
+            except ChildProcessError:
+                seen.append("reaped")
+        end_step(self)
+
+    monkeypatch.setattr(runner.recorder.Broker, "end_step", checked)
+    outcome, _ = run(steps=[step(**over)])
+    assert seen == ["unreaped"] and outcome.result == ("fail" if over else "pass")

@@ -121,20 +121,16 @@ class Broker:
             self._program, self.refused_in_step, self.unchecked = 0, 0, False
 
     def program_started(self, proc: subprocess.Popen) -> None:
-        """Called as soon as the program has started, before anything can reap it."""
-        program = _Program(proc)
+        """Called as soon as the program has started. The caller must not reap it before end_step."""
         with self._changed:
-            self._program = program
-            self.unchecked = self.unchecked or (LINUX and program.fd is None)
+            self._program = _Program(proc)
             self._changed.notify_all()
 
     def end_step(self) -> None:
         """Forget the step's program, and end every twin still running. Their calls stay unfinished, as a call cut
-        off by the step's limit is."""
+        off by the step's limit is. Only after this may the program be reaped."""
         with self._changed:
             self._step += 1
-            if isinstance(self._program, _Program):
-                self._program.close()
             self._program = None
             self._changed.notify_all()
             running, self._running = list(self._running), set()
@@ -236,25 +232,26 @@ class Broker:
 
 
 class _Program:
-    """The step's program. On Linux it is held by a pidfd taken while it is the harness's unreaped child, so
-    nothing else can have its pid yet; the pidfd then says when it has ended, before it is reaped."""
+    """The step's program: the harness's own child. A child's pid cannot pass to another process until its parent
+    reaps it, and the runner reaps the program only after end_step has forgotten it. So while it is registered
+    its pid is its own, and waitid can say, without reaping it, whether it has ended. No pidfd is needed (the
+    sandbox's seccomp filter refuses pidfd_open)."""
 
     def __init__(self, proc: subprocess.Popen) -> None:
-        self.proc, self.pid, self.fd = proc, proc.pid, None
-        if LINUX:
-            try:
-                self.fd = os.pidfd_open(proc.pid)
-            except OSError:
-                pass   # no call can be checked: the step is an error
+        self.proc, self.pid = proc, proc.pid
 
     def alive(self) -> bool:
         if self.proc.returncode is not None:
             return False   # reaped: its pid may be another process's already
-        return not LINUX or (self.fd is not None and not _ended(self.fd))
+        try:
+            return not ended(self.pid)
+        except ChildProcessError:
+            return False   # reaped all the same: never alive
 
-    def close(self) -> None:
-        if self.fd is not None:
-            os.close(self.fd)
+
+def ended(pid: int) -> bool:
+    """Whether a child of the harness has ended, without reaping it. Raises ChildProcessError once it is reaped."""
+    return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
 class _Caller:
@@ -268,7 +265,7 @@ class _Caller:
 
     def alive(self) -> bool:
         if self.fd is not None:
-            return not _ended(self.fd)
+            return not _pidfd_ended(self.fd)
         try:
             os.kill(self.pid, 0)
         except ProcessLookupError:
@@ -282,7 +279,7 @@ class _Caller:
             os.close(self.fd)
 
 
-def _ended(pidfd: int) -> bool:
+def _pidfd_ended(pidfd: int) -> bool:
     poller = select.poll()   # not select(), which fails on a descriptor numbered past 1023
     poller.register(pidfd, select.POLLIN)
     return bool(poller.poll(0))   # a pidfd reads ready once its process has ended
@@ -295,7 +292,10 @@ def _allowed(peer: _Caller, program: _Program) -> bool:
     twice: up from the caller, then again down from the program, and only then are both ends asked whether they
     still live. A caller alive at the end was alive throughout, so its pid was its own at both reads; its parent,
     the same at both, was then its parent all along (a parent only ever changes to a reaper above), and so alive
-    across both of its own reads, and so on up to the program, which its pidfd shows alive throughout too."""
+    across both of its own reads, and so on up to the program. The program is the harness's child, unreaped while
+    it is registered, so its pid is its own throughout; waitid saying at the end that it has not ended means it
+    lived throughout too. Stopping the harness or the program (SIGSTOP) between any two of these reads changes
+    none of this: it only lengthens the intervals, and each is still bounded by a check on a live end."""
     chain = [peer.pid]
     while chain[-1] != program.pid:
         if chain[-1] <= 1 or chain[-1] in chain[:-1]:
@@ -314,8 +314,11 @@ def _can_check() -> bool:
         with mine, other:
             _peer(mine).close()
         _parent(os.getpid())
-        if LINUX:
-            os.close(os.pidfd_open(os.getpid()))
+        child = subprocess.Popen([sys.executable, "-I", "-c", ""])   # a throwaway child, for waitid
+        try:
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        finally:
+            child.wait()
     except NOT_READ:
         return False
     return True
