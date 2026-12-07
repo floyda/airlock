@@ -54,3 +54,33 @@ def test_not_empty_matches_any_output_at_all():
     assert matches(m(not_empty=True), b"usage: x\n", NOWHERE) is None
     assert matches(m(not_empty=True), b"\xff", NOWHERE) is None
     assert matches(m(not_empty=True), b"", NOWHERE) == "is empty"
+
+
+def test_json_has_checks_the_named_members_and_ignores_the_rest():
+    want = m(json_has={"code": "TOO_LONG"})
+    assert matches(want, b'{"code": "TOO_LONG", "message": "anything at all"}', NOWHERE) is None
+    assert matches(want, b'{"message": "x", "code": "TOO_LONG", "extra": [1]}', NOWHERE) is None
+    assert matches(want, b'{"code": "OTHER", "message": "x"}', NOWHERE) == "differs from the expected JSON members"
+    assert matches(want, b'{"message": "x"}', NOWHERE) == "differs from the expected JSON members"
+
+
+def test_json_has_looks_inside_a_named_object_by_the_same_rule():
+    want = m(json_has={"error": {"code": "E1"}, "ok": False})
+    assert matches(want, b'{"ok": false, "error": {"code": "E1", "detail": "free text"}}', NOWHERE) is None
+    assert matches(want, b'{"ok": false, "error": {"detail": "free text"}}', NOWHERE)
+    assert matches(want, b'{"ok": false, "error": "E1"}', NOWHERE)
+    assert matches(want, b'{"ok": 0, "error": {"code": "E1"}}', NOWHERE)
+
+
+def test_json_has_compares_a_list_whole():
+    want = m(json_has={"items": [1, {"a": 1}]})
+    assert matches(want, b'{"items": [1, {"a": 1}]}', NOWHERE) is None
+    assert matches(want, b'{"items": [1, {"a": 1, "b": 2}]}', NOWHERE)
+    assert matches(want, b'{"items": [1, {"a": 1}, 3]}', NOWHERE)
+
+
+def test_json_has_needs_a_json_object_on_the_output():
+    want = m(json_has={"a": 1})
+    assert matches(want, b"[1]", NOWHERE) == "is not a JSON object"
+    assert matches(want, b"not json", NOWHERE) == "is not JSON"
+    assert matches(want, b'{"a": 1, "a": 1}', NOWHERE) == "is not JSON"
