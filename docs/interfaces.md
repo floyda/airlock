@@ -188,7 +188,7 @@ Inside a worker sandbox the repo is at `/sandbox/repo` (the command's current di
 ```
 airlock check   [--lanes FILE]
 airlock images  [--lanes FILE] --lane NAME
-airlock init    DIR [--lane NAME]
+airlock init    PROJECT_DIR --lanes LANE_FILE [--lane NAME]
 airlock run     [--lanes FILE] --lane NAME [TICKET] [--quiet]
 airlock status  [--lanes FILE] [RUN]
 airlock watch   [--lanes FILE] [RUN]
@@ -197,13 +197,13 @@ airlock resume  [--lanes FILE] RUN [--quiet]
 airlock list    [--lanes FILE]
 ```
 
-`--lanes` defaults to `lanes.yaml` in the current folder. `RUN` is a run id; `status` and `watch` take the latest run when none is named.
+`--lanes` defaults to `lanes.yaml` in the current folder, except for `init`, which must be told. `RUN` is a run id; `status` and `watch` take the latest run when none is named.
 
 | Command | What it does |
 |---|---|
 | `check` | Looks at the lane file, its graphs and its tickets, and starts nothing. Prints `FILE: nothing wrong`, or one problem per line on standard error. A sandbox image that is missing, has no harness label, holds a harness other than this checkout's, or that Docker cannot be asked about is a problem: the line says to run `airlock-sandbox build-image`, and `run` and `resume` start nothing until it is fixed. A lane whose dev or run image is not built for the definition now on its base branch is a problem: the line says to run `airlock images`. After `nothing wrong` it prints notes, each starting `note:`; a note never changes the exit status. |
 | `images` | Builds the lane's dev and run images from the definitions on its base branch, checks the harness inside each, and prints their names. A lane with no `images` has nothing to build. |
-| `init` | Writes a new project's skeleton into `DIR`: a lane file, two image definitions that start from the airlock base, a build command that fails with `no build yet`, empty `tickets/` and `spec/` folders, a copy of `docs/project-contract.md`, and a `.gitignore` holding `.airlock/`. Writes over nothing: if any of those files is already there it writes none of them. |
+| `init` | Writes a new project's skeleton into `PROJECT_DIR`: two image definitions that start from the airlock base, a build command that fails with `no build yet`, a copy of `docs/project-contract.md`, and a `.gitignore` holding `.airlock/` and `out/`. Writes the host's files at `LANE_FILE`: the lane file (its `spec` is `../spec` and its `holdouts` `../holdouts`, folders on this machine for the person to fill) and an empty `tickets/` folder beside it. Nothing the host takes its instructions from goes into the project's repository, where a worker's commit could change it, so a `LANE_FILE` inside `PROJECT_DIR` is refused. Writes over nothing and follows no symbolic link: if any of those files, or the `tickets/` folder, is already there, or either place fails a check, it writes nothing in either place. |
 | `run` | Runs the named ticket, or the first one with no run yet, and prints the live view (below) while it goes. It starts nothing while another ticket of the lane has a passed run whose pull request is still open, or cannot be asked about: a ticket builds on reviewed work. A merged or a closed pull request holds nothing back. On a `local` forge a pull request is an entry in `airlock-pull-requests.json` inside the bare repository: it counts as merged once its branch is in the base branch, and it is closed by setting `"state": "closed"` on its entry. Naming the same ticket runs it again whatever its own pull request's state. Runs on another lane do not hold each other back, and `resume` is not held either: it carries on work already started on its own branch. `--quiet` prints only the result line, `RUN: passed`, or `RUN: failed: REASON`, or `RUN: stopped: REASON`. |
 | `status` | Where a run is: its state, stage, time and cost so far. |
 | `watch` | The status, then the live view of a run, until it closes. A run with no runner working on it is shown as far as it got, and `watch` returns. |

@@ -1,16 +1,16 @@
 # Made by `airlock init`. PROJECT-CONTRACT.md says what each setting asks of the project.
 # The hidden tests' folder, the ticket files and every setting are described in airlock's docs/interfaces.md.
-# This file and the tickets folder are the host's instructions: a change to either in a pull request needs the
-# same care as a change to an image definition.
-#   airlock check  --lanes lanes.yaml              what is still missing
-#   airlock images --lanes lanes.yaml --lane @LANE@   build the two images from the base branch
-#   airlock run    --lanes lanes.yaml --lane @LANE@   run the next ticket
+# Keep this file, the tickets folder and the hidden tests outside the project's repository, where no worker's
+# commit can change them.
+#   airlock check  --lanes @FILE@              what is still missing
+#   airlock images --lanes @FILE@ --lane @LANE@   build the two images from the base branch
+#   airlock run    --lanes @FILE@ --lane @LANE@   run the next ticket
 version: 1
 lanes:
   @LANE@:
     repo:       {forge: github, name: OWNER/REPO, base: main}   # or {forge: local, name: path/to/bare.git, base: main}
     commit:     {name: airlock worker, email: worker@example.invalid}   # the identity the worker commits with
-    spec:       spec                         # folder in the repo, handed to the worker
+    spec:       ../spec                      # a folder on this machine, outside the project's repository
     holdouts:   ../holdouts                  # the hidden tests: on the host only, never inside this repository
     build:      {command: "sh build.sh", built_dir: out}
     tickets:    tickets
