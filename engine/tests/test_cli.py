@@ -384,6 +384,15 @@ def test_init_needs_to_be_told_where_the_lane_file_goes(tmp_path, capsys):
     assert caught.value.code == 2 and not (tmp_path / "project").exists() and "--lanes" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("lanes_file", ["host", ".", "host/..", "host/."])
+def test_init_refuses_a_lane_file_path_that_names_no_file_and_writes_nothing(tmp_path, capsys, monkeypatch, lanes_file):
+    (tmp_path / "host").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["init", str(tmp_path / "project"), "--lanes", lanes_file]) == 2
+    assert not (tmp_path / "project").exists() and list((tmp_path / "host").iterdir()) == []
+    assert "the lane file's path must name a file" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("lanes_file", ["project/lanes.yaml", "project/host/lanes.yaml", "project/./x/../lanes.yaml"])
 def test_init_refuses_a_lane_file_inside_the_project_and_writes_nothing(tmp_path, capsys, lanes_file):
     assert init(tmp_path, lanes_file=lanes_file) == 2

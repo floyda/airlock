@@ -127,6 +127,8 @@ def _init(target: Path, lane_file: Path, lane: str) -> int:
         return _fail(f"a lane's name must read as text in YAML: {lane} does not")
     if not tickets.NAME.fullmatch(lane):
         return _fail("a lane's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
+    if lane_file.name in ("", ".", "..") or lane_file.is_dir():
+        return _fail("the lane file's path must name a file")
     if lane_file.resolve().is_relative_to(target.resolve()):
         return _fail(f"{lane_file} is inside the project {target}; keep the lane file outside the project's "
                      "repository; nothing was written")
