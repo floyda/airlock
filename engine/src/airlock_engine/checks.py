@@ -63,7 +63,14 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             model = node.settings.get("model")
             if node.stage in SPECS and SPECS[node.stage].worker and isinstance(model, str) and prices.find(model) is None:
                 found.append(f"lane {name}: model {model} has no price; add it to airlock_engine/prices.json")
-    for lane in config.lanes.values():
+    for name, lane in config.lanes.items():
+        if (lane.holdouts / "airlock.yaml").is_file():
+            try:
+                tickets.entry_points(lane.holdouts)
+            except tickets.TicketError:
+                # Fixed words: neither the manifest's text nor the exception's is kept.
+                found.append(f"lane {name}: an entry point in the hidden tests' manifest is not a plain name and "
+                             "path; a worker cannot be told it")
         if not lane.tickets.is_dir() or not (lane.holdouts / "airlock.yaml").is_file():
             continue
         try:
@@ -130,6 +137,9 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
         else:
             found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
                          f"and request bodies are not checked; {_overshoot(config, lane)}")
+        if lane.packages and lane.lock is None:
+            found.append(f"lane {name}: package hosts are open and the lane names no lock file; a pull request "
+                         "cannot then say whether the dependencies changed (docs/project-contract.md)")
         if lane.repo.forge == "github":
             enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)
             if enabled is not False:

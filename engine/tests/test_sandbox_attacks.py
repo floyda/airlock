@@ -17,7 +17,7 @@ from airlock_engine.summary import summarise
 from dummy_model import DummyModel
 from engine_helpers import git
 from test_meter_sandbox import PORT, URL, dummied
-from test_sandbox_engine import TOY, Started, events, leftovers, started  # noqa: F401
+from test_sandbox_engine import TOY, Started, brief, events, leftovers, started  # noqa: F401
 from test_sandbox_guard import rogue_project, worker_ends
 
 pytestmark = pytest.mark.sandbox
@@ -212,7 +212,7 @@ def test_a_commit_that_adds_a_workflow_is_refused_and_the_worker_is_told(tmp_pat
     workers = [row for row in summarise(log).rows if row.stage == "implement"]
     told = (run_folder(project) / f"stage-{workers[1].seq}" / "stderr.txt").read_text()     # the stand-in echoes its prompt
     ticket = tickets.load(project / "tickets" / "T-001.md")
-    assert told == crossing.repair_prompt(ticket.body, "sh build.sh", crossing.Refused())
+    assert told == crossing.repair_prompt(ticket.body, "sh build.sh", crossing.Refused(), brief(project))
     tip = git(project / "origin.git", "ls-tree", "-r", "--name-only", "ticket/T-001-1")
     assert ".github" not in tip
     assert leftovers(project) == set()

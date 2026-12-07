@@ -200,3 +200,18 @@ def test_the_default_reader_asks_the_lane_s_own_forge_for_the_base_branch_s_file
     monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:0")
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
     assert checks.problems(project / "lanes.yaml") == []
+
+
+def test_package_hosts_with_no_lock_file_named_is_a_note_not_a_problem(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    graph:      default\n",
+                                                      "    packages:   [packages.example]\n    graph:      default\n", 1))
+    assert checks.problems(project / "lanes.yaml") == []
+    assert any("names no lock file" in each for each in checks.notes(project / "lanes.yaml"))
+
+
+def test_an_entry_point_a_worker_cannot_be_told_is_a_problem_in_fixed_words(project):
+    manifest = project / "holdouts" / "airlock.yaml"
+    assert checks.problems(project / "lanes.yaml") == []
+    manifest.write_text("project: thing\ncriteria: [AC-01, AC-02, AC-03]\nentry_points:\n  x: \"bin/`id`\"\n")
+    assert checks.problems(project / "lanes.yaml") == [
+        "lane toy: an entry point in the hidden tests' manifest is not a plain name and path; a worker cannot be told it"]

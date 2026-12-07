@@ -172,3 +172,18 @@ def test_a_build_log_holding_nul_never_puts_one_on_the_workers_command_line(tmp_
     prompt = crossing.repair_prompt(TICKET, "sh build.sh", BuildFailed(crossing.tail(log)))
     argv = worker.command(prompt)
     assert not any("\0" in arg for arg in argv) and "binary" in prompt
+
+
+def test_both_prompts_carry_the_contract_brief_once_and_leave_no_marker(tmp_path):
+    brief = "Your commit is built with `sh build.sh`.\n\nThere is no network.\n"
+    first = crossing.first_prompt(TICKET, "sh build.sh", brief)
+    repair = crossing.repair_prompt(TICKET, "sh build.sh", crossing.NoCommit(), brief)
+    for prompt in (first, repair):
+        assert prompt.count("There is no network.") == 1 and "@CONTRACT@" not in prompt
+        assert "What the project must provide" in prompt
+    assert "@CONTRACT@" not in crossing.first_prompt(TICKET, "sh build.sh")
+
+
+def test_a_marker_inside_the_brief_or_the_ticket_is_never_filled_in():
+    prompt = crossing.first_prompt("see @CONTRACT@ and @BUILD@", "sh build.sh", "run @TICKET@ now")
+    assert "see @CONTRACT@ and @BUILD@" in prompt and "run @TICKET@ now" in prompt

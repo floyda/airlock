@@ -325,3 +325,73 @@ def test_images_says_so_in_one_line_when_gh_is_missing(project, monkeypatch, cap
     assert capsys.readouterr().err.splitlines() == [
         "lane toy: images.dev: images/dev.Dockerfile could not be read from the base branch: "
         "misconfigured: gh is not installed"]
+
+
+def test_init_writes_a_skeleton_that_loads_and_names_no_product(tmp_path, capsys):
+    from airlock_engine import contract, lanes
+    target = tmp_path / "new"
+    assert cli.main(["init", str(target), "--lane", "thing"]) == 0
+    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()) == [
+        "PROJECT-CONTRACT.md", "build.sh", "images/dev.Dockerfile", "images/run.Dockerfile", "lanes.yaml",
+        "spec/.gitkeep", "tickets/.gitkeep"]
+    lane = lanes.load(target / "lanes.yaml").lanes["thing"]
+    assert lane.images.dev == "images/dev.Dockerfile" and lane.packages == () and lane.credential is None
+    assert (target / "PROJECT-CONTRACT.md").read_text() == contract.document()
+    assert (target / "images" / "dev.Dockerfile").read_text() == (target / "images" / "run.Dockerfile").read_text()
+    assert (target / "images" / "dev.Dockerfile").read_text().startswith("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n")
+    assert "no build yet" in (target / "build.sh").read_text()
+    assert "next:" in capsys.readouterr().out
+
+
+def test_init_never_writes_over_a_file_that_is_there(tmp_path, capsys):
+    (tmp_path / "lanes.yaml").write_text("mine\n")
+    assert cli.main(["init", str(tmp_path)]) == 2
+    assert (tmp_path / "lanes.yaml").read_text() == "mine\n" and not (tmp_path / "build.sh").exists()
+    assert "lanes.yaml is already there" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("blocker", ["tickets", "images", "spec"])
+def test_init_writes_nothing_when_a_folder_it_needs_is_a_file(tmp_path, capsys, blocker):
+    (tmp_path / blocker).write_text("mine\n")
+    assert cli.main(["init", str(tmp_path)]) == 2
+    assert [p.name for p in tmp_path.rglob("*")] == [blocker] and (tmp_path / blocker).read_text() == "mine\n"
+    assert capsys.readouterr().err.strip() != ""
+
+
+def test_init_writes_nothing_when_the_target_is_a_file(tmp_path, capsys):
+    target = tmp_path / "target"
+    target.write_text("mine\n")
+    assert cli.main(["init", str(target)]) == 2
+    assert list(tmp_path.iterdir()) == [target] and target.read_text() == "mine\n"
+    assert "not a folder" in capsys.readouterr().err
+
+
+def test_init_does_not_follow_a_symbolic_link_out_of_the_target(tmp_path, capsys):
+    outside, target = tmp_path / "outside", tmp_path / "target"
+    outside.mkdir()
+    target.mkdir()
+    (target / "images").symlink_to(outside)
+    assert cli.main(["init", str(target)]) == 2
+    assert list(outside.iterdir()) == [] and sorted(p.name for p in target.iterdir()) == ["images"]
+    assert "symbolic link" in capsys.readouterr().err
+
+
+def test_init_refuses_a_target_that_is_a_symbolic_link(tmp_path, capsys):
+    real, link = tmp_path / "real", tmp_path / "link"
+    real.mkdir()
+    link.symlink_to(real)
+    assert cli.main(["init", str(link)]) == 2
+    assert list(real.iterdir()) == [] and "symbolic link" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["yes", "on", "null", "123", "1.5", "0x1F", "~", "True"])
+def test_init_refuses_a_lane_name_that_yaml_reads_as_something_else(tmp_path, capsys, name):
+    assert cli.main(["init", str(tmp_path / "new"), "--lane", name]) == 2
+    assert not (tmp_path / "new").exists()
+    assert f"a lane's name must read as text in YAML: {name} does not" in capsys.readouterr().err
+
+
+def test_init_writes_a_lane_file_with_exactly_the_lane_asked_for(tmp_path):
+    from airlock_engine import lanes
+    assert cli.main(["init", str(tmp_path / "new"), "--lane", "thing-2"]) == 0
+    assert list(lanes.load(tmp_path / "new" / "lanes.yaml").lanes) == ["thing-2"]
