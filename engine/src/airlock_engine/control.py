@@ -355,7 +355,8 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
             asked = services.forge if services is not None else forge.for_repo(config.lanes[lane].repo.forge)
             if waiting := _awaiting_review(config.lanes[lane], lane, tickets.load(file).id, ledger, asked):
                 raise CannotStart(waiting)
-        ledger = ledger or Ledger(made_home(config) / "ledger.db")
+        made_home(config)   # also for a folder an older airlock made without its .gitignore
+        ledger = ledger or Ledger(path)
         run_id = ledger.new_run(tickets.load(file).id, lane, config.graph_hash(lane))
         if on_run is not None:
             on_run(run_id)
@@ -375,6 +376,7 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
     path = home(config) / "ledger.db"
     if not path.is_file():
         raise CannotStart([f"there is no run {run_id}"])
+    made_home(config)
     ledger = Ledger(path)
     try:
         run = ledger.run(run_id)

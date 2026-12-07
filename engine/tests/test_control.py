@@ -68,6 +68,21 @@ def test_a_run_leaves_its_files_in_a_folder_that_ignores_itself(project, box):
     assert (project / ".airlock" / ".gitignore").read_text() == "*\n"
 
 
+def test_a_run_folder_made_before_it_ignored_itself_gets_its_gitignore_on_the_next_run_and_on_resume(project, box):
+    box.rounds += [commits("thing.py"), commits("thing.py", "y")]
+    box.cards += [MET, MET]
+    control.start(project / "lanes.yaml", "toy", services=services(box))
+    ignore = project / ".airlock" / ".gitignore"
+    ignore.unlink()                                    # as an older airlock left it: a ledger and no .gitignore
+    assert (project / ".airlock" / "ledger.db").is_file()
+    control.start(project / "lanes.yaml", "toy", "T-001", services=services(box))
+    assert ignore.read_text() == "*\n"
+    ignore.unlink()
+    with pytest.raises(control.CannotStart, match="has ended"):   # a finished run is not carried on, but asked
+        control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+    assert ignore.read_text() == "*\n"
+
+
 def test_a_finished_run_shows_nothing_under_airlock_in_git_status_of_a_checkout_with_no_gitignore(project, box):
     git(project, "init", "-q", "-b", "main")
     box.rounds.append(commits("thing.py"))
