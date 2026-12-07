@@ -48,3 +48,10 @@ def test_the_brief_leaves_no_placeholder_unfilled_and_every_line_is_a_rule_s(pro
 def test_the_brief_does_not_say_the_build_can_reach_the_model(project):
     said = contract.brief(lane(project, "    packages:   [packages.example]\n"), [])
     assert "from the build, and from you only the model you are running on" in said
+
+
+def test_the_document_says_the_worker_reaches_its_model_and_the_build_and_the_tests_do_not():
+    (hosts,) = [rule.people for rule in contract.RULES if rule.title == "Package hosts"]
+    assert "Nothing else on the network is reachable" not in hosts and "has no network at all" not in hosts
+    assert "the worker reaches only the model it runs on, through the credential's provider" in hosts
+    assert "the build reaches nothing else" in hosts and "the test sandbox has no network" in hosts

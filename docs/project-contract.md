@@ -16,7 +16,7 @@ The hidden tests start the program by the paths their manifest names, relative t
 
 ## Package hosts
 
-`packages` lists the hosts the worker sandbox and the build sandbox may download from. They are open on port 443 for downloads only, to every program in those two sandboxes. Nothing else on the network is reachable, and the test sandbox has no network whatever the lane says. A lane that lists none has no network at all.
+`packages` lists the hosts the worker sandbox and the build sandbox may download from. They are open on port 443 for downloads only, to every program in those two sandboxes. Beyond them, the worker reaches only the model it runs on, through the credential's provider; the build reaches nothing else, and the test sandbox has no network whatever the lane says. A lane that lists none gives the build no network, and the worker its model alone.
 
 ## The lock file
 
