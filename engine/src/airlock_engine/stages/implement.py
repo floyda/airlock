@@ -13,6 +13,7 @@ from .. import contract, crossing, gitio, lane_images, prices, tickets, watchdog
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
+from ..lanes import inside
 from ..meter import client as meter_client
 
 
@@ -187,7 +188,7 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
     On a metered lane the sandbox is named to the meter before it exists, and its policy carries the run's cap."""
     ctx.drop_session()
     clone, meter = Path(prepared["clone"]), _meter(ctx)
-    if ctx.folder.resolve().is_relative_to(ctx.lane.spec.resolve()):
+    if inside(ctx.folder, ctx.lane.spec):
         # `airlock check` refuses this; a lane file changed since, or a run folder kept elsewhere, is caught here.
         raise Fault("misconfigured", "the spec folder holds this run's records; nothing was handed to a worker")
     try:

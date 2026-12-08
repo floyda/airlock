@@ -11,7 +11,7 @@ from airlock_sandbox.session import Ran
 
 from airlock_engine import gitio, worker
 from airlock_engine.faults import Fault
-from engine_helpers import git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
+from engine_helpers import CASELESS, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -100,6 +100,16 @@ def test_a_spec_folder_holding_this_run_s_records_is_misconfigured_and_opens_not
     assert (caught.value.kind, caught.value.detail) == (
         "misconfigured", "the spec folder holds this run's records; nothing was handed to a worker")
     assert box.opened == [] and not (ctx.folder / "stage-5" / "spec").exists()
+
+
+@CASELESS
+def test_a_spec_folder_naming_this_run_s_folder_in_other_letters_is_misconfigured_and_opens_nothing(ctx, box, project):
+    ctx.lane = ctx.lane.model_copy(update={"spec": project.parent / project.name.upper()})
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.detail) == (
+        "misconfigured", "the spec folder holds this run's records; nothing was handed to a worker")
+    assert box.opened == []
 
 
 @pytest.mark.parametrize("limit, value, says", [("SPEC_MAX_FILES", 1, "over 1 files"),

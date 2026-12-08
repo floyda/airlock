@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from airlock_engine import lanes
-from engine_helpers import LANES
+from engine_helpers import CASELESS, LANES
 
 
 def test_a_lane_file_loads_with_its_paths_resolved_beside_it(project):
@@ -126,6 +126,66 @@ def test_a_spec_folder_that_holds_a_tickets_folder_is_a_problem(project):
 def test_a_spec_folder_reached_through_a_symbolic_link_is_checked_where_it_leads(project, target, found):
     (project / "look").symlink_to(project / target)
     assert spec_problems(project, "look") == found
+
+
+def hold(tmp_path, project, name: str = "hold") -> None:
+    """Hidden tests beside the project, with a folder of scenarios in them."""
+    (tmp_path / name / "scenarios").mkdir(parents=True)
+    (tmp_path / name / "airlock.yaml").write_text((project / "holdouts" / "airlock.yaml").read_text())
+
+
+@CASELESS
+def test_a_spec_folder_naming_the_lane_file_s_folder_in_other_letters_is_a_problem(project):
+    assert spec_problems(project, "../PROJECT") == [LANE_FOLDER, HIDDEN, TICKETS]
+
+
+@CASELESS
+@pytest.mark.parametrize("spec", ["../HOLD/scenarios", "../HOLD"])
+def test_a_spec_folder_naming_the_hidden_tests_in_other_letters_is_a_problem(project, tmp_path, spec):
+    hold(tmp_path, project)
+    assert spec_problems(project, spec, LANES.replace("holdouts:   holdouts", "holdouts:   ../hold")) == [HIDDEN]
+
+
+@CASELESS
+def test_a_spec_folder_naming_a_joint_lane_s_hidden_tests_in_other_letters_is_a_problem(project, tmp_path):
+    hold(tmp_path, project, "hold2")
+    text = LANES.replace("graphs:\n", "  together:\n    inputs:\n"
+                         "      first: {repo: {forge: local, name: origin.git, base: main}, "
+                         "build: {command: \"sh build.sh\", built_dir: out}}\n"
+                         "    holdouts: ../hold2\ngraphs:\n", 1)
+    assert spec_problems(project, "../HOLD2", text) == [HIDDEN]
+
+
+@CASELESS
+def test_a_spec_folder_holding_a_credential_file_named_in_other_letters_is_a_problem(project, tmp_path):
+    (tmp_path / "spec2").mkdir()
+    (tmp_path / "spec2" / "token").write_text("x")
+    text = LANES.replace("    budgets:", "    credential: {kind: subscription, file: ../spec2/token}\n    budgets:")
+    assert spec_problems(project, "../SPEC2", text) == [CREDENTIAL]
+
+
+@CASELESS
+def test_a_spec_folder_naming_a_tickets_folder_in_other_letters_is_a_problem(project, tmp_path):
+    (project / "tickets").rename(tmp_path / "tk")
+    assert spec_problems(project, "../TK", LANES.replace("tickets:    tickets", "tickets:    ../tk")) == [TICKETS]
+
+
+def test_a_spec_folder_reached_through_a_link_in_the_middle_of_its_path_is_checked_where_it_leads(project, tmp_path):
+    hold(tmp_path, project)
+    (tmp_path / "x").mkdir()
+    (tmp_path / "x" / "up").symlink_to(tmp_path)
+    text = LANES.replace("holdouts:   holdouts", "holdouts:   ../hold")
+    assert spec_problems(project, "../x/up/hold/scenarios", text) == [HIDDEN]
+
+
+def test_two_folders_of_one_name_in_different_places_are_not_taken_for_one(project, tmp_path):
+    hold(tmp_path / "b", project)
+    (tmp_path / "a" / "hold" / "scenarios").mkdir(parents=True)
+    text = LANES.replace("holdouts:   holdouts", "holdouts:   ../b/hold")
+    assert spec_problems(project, "../a/hold/scenarios", text) == []
+    assert spec_problems(project, "../a/hold", text) == []
+    assert not lanes.inside(tmp_path / "a" / "hold", tmp_path / "b" / "hold")
+    assert not lanes.inside(tmp_path / "nowhere", tmp_path / "b") and lanes.inside(tmp_path / "b" / "hold", tmp_path)
 
 
 def test_the_toy_example_s_spec_holds_nothing_a_worker_may_not_see():

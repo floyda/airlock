@@ -1,6 +1,9 @@
 import json
 import subprocess
+import tempfile
 from pathlib import Path
+
+import pytest
 
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
@@ -433,3 +436,14 @@ def reviewed(origin: Path, branch: str, state: str) -> None:
         if each["branch"] == branch:
             each["state"] = state
     file.write_text(json.dumps(kept, indent=2))
+
+
+def _tells_case_apart() -> bool:
+    """Whether the temporary folders' file system takes `probe` and `PROBE` for two names."""
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "probe").touch()
+        return not (Path(folder) / "PROBE").exists()
+
+
+# For tests of a path that differs from another only in letter case: real only where that is one folder.
+CASELESS = pytest.mark.skipif(_tells_case_apart(), reason="this file system tells letter case apart")

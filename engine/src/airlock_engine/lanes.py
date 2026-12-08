@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -283,22 +284,38 @@ def load(path: Path) -> Config:
     return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw)
 
 
+def inside(child: Path, parent: Path) -> bool:
+    """Whether child is parent or anywhere under it, as the file system sees it: links and `..` followed, and on a
+    file system that ignores letter case, `OPS` taken for `ops`. Comparing the text of resolved paths misses that.
+    A path that does not exist is nothing; never raises."""
+    try:
+        resolved = child.resolve()   # its own parents are then its real ones, with no `..` among them
+    except (OSError, RuntimeError):
+        return False
+    for each in (resolved, *resolved.parents):
+        try:
+            if os.path.samefile(each, parent):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
     """The whole spec folder goes into a worker's sandbox, so it may hold nothing a worker may not see: not the
-    lane file's folder (the run records are there), nor any lane's hidden tests, credential or tickets. Every
-    path is resolved first, so a link or a `..` cannot hide one inside another."""
-    spec = lane.spec.resolve()
-    holdouts = [each.holdouts.resolve() for each in (*config.lanes.values(), *config.joint.values())]
+    lane file's folder (the run records are there), nor any lane's hidden tests, credential or tickets. Each
+    question is asked of the file system (`inside`), so no link, `..` or letter case can hide one in another."""
+    spec = lane.spec
+    holdouts = [each.holdouts for each in (*config.lanes.values(), *config.joint.values())]
     found: list[str] = []
-    if config.dir.resolve().is_relative_to(spec):
+    if inside(config.dir, spec):
         found.append(f"lane {name}: spec holds the lane file's folder; the run records and the lane file would be "
                      "handed to a worker")
-    if any(each.is_relative_to(spec) or spec.is_relative_to(each) for each in holdouts):
+    if any(inside(each, spec) or inside(spec, each) for each in holdouts):
         found.append(f"lane {name}: spec is inside, or holds, hidden tests; a worker would be handed them")
-    if any(each.credential is not None and each.credential.file.resolve().is_relative_to(spec)
-           for each in config.lanes.values()):
+    if any(each.credential is not None and inside(each.credential.file, spec) for each in config.lanes.values()):
         found.append(f"lane {name}: spec holds a credential file")
-    if any(each.tickets.resolve().is_relative_to(spec) for each in config.lanes.values()):
+    if any(inside(each.tickets, spec) for each in config.lanes.values()):
         found.append(f"lane {name}: spec holds a tickets folder")
     return found
 
