@@ -76,7 +76,7 @@ class Runner:
         self.spent = spent                     # dollars, over the whole run
         self.fresh_restarts = fresh_restarts
         self.sleeps = sleeps                   # fresh workers after a heartbeat ended one: faults.SLEEPS a ticket
-        self.endings: dict[str, str] = {}      # loop name -> converged or exhausted
+        self.endings: dict[str, str] = {}      # loop name -> converged, exhausted or stuck
 
     def run(self) -> tuple[str, str]:
         """Walk the graph to an ending. The result is recorded before any clean-up."""
@@ -106,7 +106,11 @@ class Runner:
             elif isinstance(node, Loop):
                 self.endings[node.name] = self._loop(node)
             elif isinstance(node, Choice):
-                self._walk(node.converged if self.endings[node.loop] == "converged" else node.exhausted)
+                ending = self.endings[node.loop]
+                # A choice with no stuck branch takes exhausted for it. The stages of a branch may ask how it ended.
+                self.ctx.ending = ending
+                branch = {"converged": node.converged, "stuck": node.stuck}.get(ending)
+                self._walk(branch if branch is not None else node.exhausted)
             elif isinstance(node, Fail):
                 raise _Failed(node.reason)
 
@@ -131,7 +135,16 @@ class Runner:
                     continue
             if converged:
                 return "converged"
+            if iteration > 1 and self._no_commit(iteration) and self._no_commit(iteration - 1):
+                # The worker has nothing more to try: the iterations left are not spent asking it again.
+                return "stuck"
         return "exhausted"
+
+    def _no_commit(self, iteration: int) -> bool:
+        """collect found no commit in that iteration, and not because it refused one. Read from the run's signals,
+        which hold what was recorded before a resume, so a resumed run counts the same way."""
+        return (self.ctx.signals.get(("collect", iteration)) == "no_commit"
+                and not self.ctx.outputs.get(("collect", iteration), {}).get("refused"))
 
     def _iteration(self, loop: Loop, iteration: int) -> bool:
         until_stage, until_signal = loop.until

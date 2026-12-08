@@ -289,8 +289,8 @@ A Markdown file in the lane's tickets folder: a header between two lines of `---
 A list of these parts:
 
 - `{stage: NAME, ...settings, repeat_on: [...], stop_on: [...]}`. A signal in `stop_on` ends the run as stopped. In a loop, a signal in `repeat_on` ends the iteration there.
-- `{loop: NAME, max: N or a budget's name, body: [stages], until: {STAGE: SIGNAL}}`. It ends `converged` or `exhausted`.
-- `{choice: LOOP, converged: [...], exhausted: [...]}`.
+- `{loop: NAME, max: N or a budget's name, body: [stages], until: {STAGE: SIGNAL}}`. It ends `converged`, `exhausted`, or `stuck` when `collect` gave `no_commit` in two iterations running (a commit refused for changing CI workflows does not count), without using the iterations left. The first `no_commit` sends the worker round once more with "no new commit was found". The count is read from the run's recorded signals, so a resumed run counts the same way.
+- `{choice: LOOP, converged: [...], exhausted: [...], stuck: [...]}`. `stuck` may be left out: a loop that ends stuck then takes `exhausted`.
 - `{fail: REASON}` ends the run as failed.
 
 | Stage | Signals (the first continues) | Settings |

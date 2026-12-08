@@ -23,7 +23,7 @@ def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
         elif isinstance(node, graph.Loop):
             found.extend(node.body)
         elif isinstance(node, graph.Choice):
-            found.extend(each for each in (*node.converged, *node.exhausted) if isinstance(each, graph.StageNode))
+            found.extend(each for _, branch in node.branches() for each in branch if isinstance(each, graph.StageNode))
     return found
 
 

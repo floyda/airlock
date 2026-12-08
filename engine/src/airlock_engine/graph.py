@@ -51,6 +51,12 @@ class Choice:
     loop: str
     converged: tuple[StageNode | Fail, ...]
     exhausted: tuple[StageNode | Fail, ...]
+    stuck: tuple[StageNode | Fail, ...] | None = None   # None: a loop that ends stuck takes exhausted
+
+    def branches(self) -> tuple[tuple[str, tuple[StageNode | Fail, ...]], ...]:
+        """Each branch the choice has, by name."""
+        return (("converged", self.converged), ("exhausted", self.exhausted),
+                *((("stuck", self.stuck),) if self.stuck is not None else ()))
 
 
 Node = StageNode | Loop | Choice | Fail
@@ -115,16 +121,22 @@ def _node(item: object, where: str, problems: list[str], *, top: bool) -> Node:
                 problems.append(f"{where}.body[{j}]: only stages may be in a loop")
         (stage, signal), = until.items()
         return Loop(str(item["loop"]), item.get("max"), tuple(stages), (str(stage), str(signal)))
-    for key in sorted(item.keys() - {"choice", "converged", "exhausted"}):
+    for key in sorted(item.keys() - {"choice", "converged", "exhausted", "stuck"}):
         problems.append(f"{where}: choice has no setting {key}")
     if not isinstance(item.get("converged"), list) or not isinstance(item.get("exhausted"), list):
         problems.append(f"{where}: a choice needs both converged and exhausted, each a list")
         return Fail("invalid")
+    if "stuck" in item and not isinstance(item["stuck"], list):
+        problems.append(f"{where}: stuck must be a list")
+        return Fail("invalid")
     branches = []
-    for name in ("converged", "exhausted"):
+    for name in ("converged", "exhausted", "stuck"):
+        if name not in item:
+            branches.append(None)
+            continue
         nodes = tuple(_node(each, f"{where}.{name}[{j}]", problems, top=False) for j, each in enumerate(item[name]))
         branches.append(tuple(node for node in nodes if isinstance(node, (StageNode, Fail))))
-    return Choice(str(item["choice"]), branches[0], branches[1])
+    return Choice(str(item["choice"]), branches[0], branches[1], branches[2])
 
 
 def check(graph: tuple[Node, ...], specs: Mapping[str, StageSpec], budgets: Collection[str]) -> list[str]:
@@ -173,7 +185,7 @@ def check(graph: tuple[Node, ...], specs: Mapping[str, StageSpec], budgets: Coll
         elif isinstance(node, Choice):
             if node.loop not in loops:
                 problems.append(f"{where}: choice names {node.loop}, which is not an earlier loop")
-            for name, branch in (("converged", node.converged), ("exhausted", node.exhausted)):
+            for name, branch in node.branches():
                 for j, each in enumerate(branch):
                     if isinstance(each, StageNode):
                         stage(each, f"{where}.{name}[{j}]", None)
