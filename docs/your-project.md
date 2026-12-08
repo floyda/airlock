@@ -36,7 +36,7 @@ A hidden-tests folder holds a manifest (`airlock.yaml`) naming the criteria and 
 
 ### How they are written
 
-Every expected result is worked out twice, from the specification alone, by two readers who cannot see each other's answer. A script compares the two. Where they differ, one reader misread, and the case is corrected; or the specification reads both ways, and the specification is fixed, by its owner, before the scenario goes in ([how expected outcomes are agreed](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md#how-expected-outcomes-are-agreed)). The worked example's notebook records 280 cases agreed that way ([the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md)).
+Every expected result is worked out twice, from the specification alone, by two readers who cannot see each other's answer. A reader can be a person or a model; in the worked example both were models, directed by one person. A script compares the two. Where they differ, one reader misread, and the case is corrected; or the specification reads both ways, and the specification is fixed, by its owner, before the scenario goes in ([how expected outcomes are agreed](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md#how-expected-outcomes-are-agreed)). The worked example's notebook records 280 cases agreed that way ([the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md)).
 
 Do not write a hidden reference implementation to check them against: it would be the program written once already, and a misreading shared by both would pass.
 
@@ -97,4 +97,4 @@ Next steps in [the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs
 
 ## The cost found so far: the hidden tests are the work
 
-In the worked example, the model work for both programs cost $0.93. The hidden tests took from 6 to 8 December to write ([what to settle first](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#for-production-use-what-to-settle-first)). Start a project where acceptance tests can be written by someone who will not show them to the worker, and budget for that work first.
+In the worked example, the model work for both programs cost $0.93. The hidden tests took from 6 to 8 December to write, and the model cost of writing them was not recorded, so it is in no figure here ([what to settle first](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#for-production-use-what-to-settle-first)). Start a project where acceptance tests can be written by someone who will not show them to the worker, and budget for that work first.
