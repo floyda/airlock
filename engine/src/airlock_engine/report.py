@@ -25,6 +25,12 @@ def state(summary: Summary, running: bool) -> str:
     return summary.result or ("running" if running else "interrupted")
 
 
+def _heading(run: Run, summary: Summary, running: bool) -> str:
+    """The run's first line: its id, lane and state, and its round once the owner has given feedback."""
+    rounded = f"  round {summary.round} (feedback given)" if summary.round > 1 else ""
+    return f"{run.run_id}  {run.lane}  {state(summary, running)}{rounded}"
+
+
 def _budgets(events: list[Event]) -> dict:
     starts = [event.body.get("budgets") or {} for event in events if event.kind == "run_started"]
     return starts[-1] if starts else {}
@@ -59,7 +65,7 @@ def _left(events: list[Event]) -> list[str]:
 def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     summary = summarise(events)
     now = state(summary, running)
-    lines = [f"{run.run_id}  {run.lane}  {now}"]
+    lines = [_heading(run, summary, running)]
     if now in ("passed", "failed"):
         lines.append(f"time: {clock(summary.duration_s)}   cost: ${summary.cost_usd:.2f}   iterations: {summary.iterations}")
         if now == "failed":
@@ -71,7 +77,11 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
         row = summary.rows[-1]
         where = f"stage: {_label(row)}"
         if row.iteration:
-            where += f", iteration {row.iteration} of {one_line(_budgets(events).get('iterations', '?'), 12)}"
+            # A later round allows the lane's iterations again, so its iteration is counted from the round's first.
+            within = row.iteration - summary.round_from + 1 if summary.round > 1 else row.iteration
+            where += f", iteration {within} of {one_line(_budgets(events).get('iterations', '?'), 12)}"
+            if summary.round > 1:
+                where += f" in round {summary.round}"
         lines.append(where)
     calls = sum(row.calls for row in summary.rows)
     tokens = sum(row.input + row.cache_read + row.cache_write for row in summary.rows)
@@ -162,7 +172,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold.
     For a run on a `cap: meter` lane, the meter's total too, asked of `meter_total` when it is given."""
     summary = summarise(events)
-    lines = [f"{run.run_id}  {run.lane}  {state(summary, running)}", HEAD]
+    lines = [_heading(run, summary, running), HEAD]
     lines += [f"fault (no stage was running): {one_line(fault, FAULT)}" for fault in summary.faults]
     previous = 0
     for row in summary.rows:
@@ -217,8 +227,9 @@ def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
                 continue
             latest = mine[-1]
             running = control.is_locked(control.home(config) / "runs" / latest.run_id)
-            now = state(summarise(ledger.events(latest.run_id)), running)
-            lines.append(f"  {ticket.id}  {title}  {now} ({latest.run_id})")
+            summary = summarise(ledger.events(latest.run_id))
+            rounded = f", round {summary.round}" if summary.round > 1 else ""
+            lines.append(f"  {ticket.id}  {title}  {state(summary, running)} ({latest.run_id}{rounded})")
     for name, lane in config.joint.items():
         lines.append(name)
         mine = [run for run in runs if run.lane == name]

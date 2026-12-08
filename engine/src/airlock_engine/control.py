@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
+import stat
 import secrets
 import time
 from datetime import datetime
@@ -10,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, forge, gitio, graph, lanes, prices, tickets, watch, worker
+from . import checks, crossing, forge, gitio, graph, lanes, prices, tickets, watch, worker
 from .context import Context, Services
 from .faults import Fault
 from .ledger import Event, Ledger
@@ -88,11 +90,21 @@ def recorded(events: list[Event]) -> dict[tuple[str, int], tuple[str, dict]]:
     """The stages a resumed run need not run again, each with the signal and output it gave."""
     found: dict[tuple[str, int], tuple[str, dict]] = {}
     stopped_by: dict | None = None   # the stage of the latest fault that stopped the run
+    looped = False                   # a loop's stage has finished: a stage outside one from here on comes after it
+    after: set[tuple[str, int]] = set()
     for event in events:
         body = event.body
         if event.kind == "stage_finished":
             if body["signal"] is not None:   # a stage cut short says what it spent; it is not done
                 found[(body["stage"], body["iteration"])] = (body["signal"], body["output"])
+                looped = looped or body["iteration"] > 0
+                if looped and body["iteration"] == 0:
+                    after.add((body["stage"], body["iteration"]))
+        elif event.kind == "feedback":
+            # A new round: the stages after the loop (deliver, hand_back) are to run again at its end.
+            for key in after:
+                found.pop(key, None)
+            after.clear()
         elif event.kind == "iteration_restarted" or (event.kind == "fault" and body["response"] == "fresh_worker"):
             # The iteration was started again from its first stage: what its dead worker did is not done.
             for key in [key for key in found if key[1] == body["iteration"] and body["iteration"] > 0]:
@@ -282,11 +294,32 @@ def _settle_killed(ctx: Context, events: list[Event]) -> float:
     return cost
 
 
+def _rounds(events: list[Event], folder: Path) -> tuple[list[int], tuple[tuple[int, str], ...]]:
+    """The first iteration of each round, and each later round's feedback as it was kept in the run's folder. Text
+    that is gone, or is not what the ledger's hash says was given, is never handed to a worker."""
+    starts, given = [1], []
+    for event in events:
+        if event.kind != "feedback":
+            continue
+        body = event.body
+        try:
+            data = (folder / Path(body["file"]).name).read_bytes()
+        except OSError:
+            data = None
+        if data is None or "sha256:" + hashlib.sha256(data).hexdigest() != body["hash"]:
+            raise CannotStart([f"the feedback for round {body['round']} is not in the run's folder as it was given; "
+                               f"put back {body['file']} in {folder}"])
+        starts.append(body["from_iteration"])
+        given.append((body["round"], crossing.feedback_text(data)))
+    return starts, tuple(given)
+
+
 def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: Ledger, services: Services | None,
         before: list[Event] | None) -> tuple[str, str]:
     """Run the graph from where the events say the run got to. The caller holds the run's lock."""
     lane = config.lanes[lane_name]
     ctx = _context(config, lane_name, run_id, file, ledger, services)
+    ctx.rounds, ctx.feedback = _rounds(before or [], ctx.folder)
     if lane.budgets.cap == "meter":
         # Random, and kept with the run: run ids start again in a project made again, and the meter's books do not.
         ctx.meter_key = _meter_key(before or []) or secrets.token_hex(8)
@@ -295,9 +328,10 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     # Sandboxes the run left behind when it was interrupted, and what became of them.
     swept = {"swept": _clean_up(ctx)} if before is not None else {}
     keyed = {"meter_key": ctx.meter_key} if ctx.meter_key is not None else {}
+    rounded = {"round": len(ctx.rounds)} if len(ctx.rounds) > 1 else {}
     ctx.event("run_started", {"ticket": tickets.load(file).id, "lane": lane_name,
                               "graph_hash": config.graph_hash(lane_name), "budgets": lane.budgets.model_dump(),
-                              "resumed": before is not None, **keyed, **swept})
+                              "resumed": before is not None, **keyed, **swept, **rounded})
     # Then whatever any other run on this machine left and will never come back for.
     _sweep(ctx)
     before = before or []
@@ -316,13 +350,17 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
 
 
 def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Ledger, asked: forge.Forge) -> list[str]:
-    """Why this ticket may not start yet: another ticket of the lane passed and its pull request is still open.
-    A ticket builds on reviewed work, so it waits for the review. A merged or a closed one holds nothing back."""
+    """Why this ticket may not start yet: another ticket of the lane passed, or was handed back, and its pull request
+    is still open. A ticket builds on reviewed work, so it waits for the review. A merged or a closed one holds
+    nothing back."""
     found: list[str] = []
     for run in ledger.runs():
         if run.lane != lane_name or run.ticket == starting:
             continue
-        if summarise(ledger.events(run.run_id)).result != "passed":
+        ended = summarise(ledger.events(run.run_id))
+        # A later round that is going or stopped still has the pull request its run carries on.
+        in_round = ended.round > 1 and ended.result in (None, "stopped")
+        if ended.result != "passed" and not (ended.result == "failed" and ended.handed_back) and not in_round:
             continue
         try:
             state = asked.pr_state(lane.repo.name, f"ticket/{run.run_id}")
@@ -330,9 +368,15 @@ def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Le
             said = watch.one_line((str(exc).strip().splitlines() or [type(exc).__name__])[0], watch.LONG)
             return [f"whether the pull request of {run.run_id} is still open could not be asked "
                     f"({said}); nothing was started"]   # the next would be asked the same way
-        if state == "open":
+        if state == "open" and in_round:
+            found.append(f"{run.ticket} is in round {ended.round} as {run.run_id} and its pull request is still open; "
+                         f"let the round end, then merge or close it, then run {starting}")
+        elif state == "open" and ended.result == "passed":
             found.append(f"{run.ticket} passed as {run.run_id} and its pull request is still open; "
                          f"merge or close it, then run {starting}")
+        elif state == "open":
+            found.append(f"{run.ticket} was handed back as {run.run_id} and its pull request is still open; "
+                         f"give it feedback, or merge or close it, then run {starting}")
     return found
 
 
@@ -401,5 +445,127 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
             _meter_ready(_lane(config, run.lane), services, f"{key}:{run_id}" if key is not None else None)
             file = _ticket_file(_lane(config, run.lane), run.lane, run.ticket, None)
             return _go(config, run.lane, run_id, file, ledger, services, events)
+    finally:
+        ledger.close()
+
+
+def _misplaced(path: Path, config: lanes.Config) -> str | None:
+    """Why a feedback file may not be taken from where it is: the owner's words are trusted, but a file that sits
+    among airlock's run records, the hidden tests, the tickets or a credential is a slip, and would cross whole.
+    Asked of the file system, as the spec folder's checks are."""
+    if lanes.inside(path, home(config)):
+        return f"{path} is inside airlock's own run records ({home(config)}); give a file of your own words"
+    holdouts = [each.holdouts for each in (*config.lanes.values(), *config.joint.values())]
+    if any(lanes.inside(path, each) for each in holdouts):
+        return f"{path} is inside the hidden tests; a worker must never be handed them"
+    if any(lanes.inside(path, each.tickets) for each in config.lanes.values()):
+        return f"{path} is inside a tickets folder; give the feedback in a file of its own"
+    if any(each.credential is not None and lanes.inside(path, each.credential.file.parent)
+           for each in config.lanes.values()):
+        return f"{path} is in a credential file's folder; a worker must never be handed a credential"
+    return None
+
+
+def _given(path: Path, config: lanes.Config) -> bytes:
+    """The owner's feedback from the file, as it may cross to a worker, as the bytes that are kept and hashed. Only
+    a regular file is opened, and never more of it than the limit and one byte is read."""
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise CannotStart([f"the feedback file {path} is not a regular file"])
+        if (why := _misplaced(path, config)) is not None:
+            raise CannotStart([why])
+        # Not blocking: a file that became a pipe after the look above is not waited on.
+        handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(handle).st_mode):
+                raise CannotStart([f"the feedback file {path} is not a regular file"])
+            data = os.read(handle, crossing.MAX_FEEDBACK_BYTES + 1)
+        finally:
+            os.close(handle)
+    except OSError as exc:
+        raise CannotStart([f"the feedback file {path} cannot be read ({type(exc).__name__})"]) from None
+    try:
+        return crossing.feedback_text(data).encode()
+    except ValueError as exc:
+        raise CannotStart([f"{path}: {exc}"]) from None
+
+
+def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path, asked: forge.Forge) -> list[str]:
+    """Why the run cannot carry on in its pull request, or nothing when it can."""
+    ended = summarise(events)
+    if ended.result not in ("passed", "failed"):
+        state = "stopped" if ended.result == "stopped" else "interrupted"
+        return [f"run {run_id} has not ended ({state}); resume it first with `airlock resume {run_id}`"]
+    if ended.result == "failed" and not ended.handed_back:
+        return [f"run {run_id} failed ({watch.one_line(ended.reason, watch.LONG)}) with no pull request to carry on; "
+                "name its ticket to run it again"]
+    spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+    if spent >= lane.budgets.ticket_usd:
+        return [f"the ticket's cost limit is spent: ${spent:.2f} of ${lane.budgets.ticket_usd:.2f}; nothing was "
+                "changed; raise ticket_usd in the lane file to allow the feedback"]
+    prepared = recorded(events).get(("prepare", 0))
+    if prepared is None:
+        return [f"run {run_id} has no clone to carry on from; name its ticket to run it again"]
+    branch = prepared[1]["branch"]
+    try:
+        state = asked.pr_state(lane.repo.name, branch)
+        tip = asked.branch_tip(lane.repo.name, branch)
+    except (forge.Unreachable, Fault) as exc:
+        said = watch.one_line((str(exc).strip().splitlines() or [type(exc).__name__])[0], watch.LONG)
+        return [f"whether the pull request of {run_id} is still open could not be asked ({said}); nothing was changed"]
+    if state != "open":
+        return [f"the pull request of {run_id} is {state or 'not there'}; feedback carries on an open pull request only"]
+    try:
+        pushed = gitio.rev(Path(prepared[1]["clone"]), branch)
+    except gitio.GitError:
+        return [f"run {run_id}'s clone in {folder} cannot be read; name its ticket to run it again"]
+    if tip != pushed:
+        return [f"the branch has commits airlock did not make: {branch} is not at {pushed[:12]}, which airlock last "
+                "pushed; nothing was changed"]
+    return []
+
+
+def feedback(config_path: Path, run_id: str, path: Path, *, services: Services | None = None) -> tuple[str, str]:
+    """Give a run that ended with a pull request the owner's answer, and carry it on in a new round: the same ticket,
+    run, branch and pull request. Nothing is changed when it cannot."""
+    config = _checked(config_path)
+    text = _given(path, config)
+    path_db = home(config) / "ledger.db"
+    if not path_db.is_file():
+        raise CannotStart([f"there is no run {run_id}"])
+    ledger = Ledger(path_db)
+    try:
+        run = ledger.run(run_id)
+        if run is None:
+            raise CannotStart([f"there is no run {run_id}"])
+        if run.lane in config.joint:
+            raise CannotStart([f"run {run_id} is a joint lane's; feedback is for a ticket lane's run"])
+        lane = _lane(config, run.lane)
+        folder = home(config) / "runs" / run_id
+        try:
+            with locked(folder):
+                events = ledger.events(run_id)
+                asked = services.forge if services is not None else forge.for_repo(lane.repo.forge)
+                if problems := _carried_on(lane, run_id, events, folder, asked):
+                    raise CannotStart(problems)
+                key = _meter_key(events)
+                _meter_ready(lane, services, f"{key}:{run_id}" if key is not None else None)
+                file = _ticket_file(lane, run.lane, run.ticket, None)
+                ended = summarise(events)
+                if not ended.closed:
+                    # Killed after its result and before its clean-up: that is done before the new round starts.
+                    ctx = _context(config, run.lane, run_id, file, ledger, services)
+                    ctx.event("run_closed", _clean_up(ctx))
+                number = ended.round + 1
+                kept = folder / f"feedback-{number}.md"
+                kept.write_bytes(text)   # the very bytes that are hashed
+                last = max((event.body["iteration"] for event in events
+                            if event.kind in ("stage_started", "stage_finished")), default=0)
+                ledger.add(run_id, "feedback", {"round": number, "file": kept.name,
+                                                "hash": "sha256:" + hashlib.sha256(text).hexdigest(),
+                                                "from_iteration": last + 1})
+                return _go(config, run.lane, run_id, file, ledger, services, ledger.events(run_id))
+        except Busy:
+            raise CannotStart([f"run {run_id} is still going; give it feedback once it has ended"]) from None
     finally:
         ledger.close()

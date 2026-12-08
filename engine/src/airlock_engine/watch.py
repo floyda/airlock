@@ -112,7 +112,10 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
     """The line for a ledger event. None for one that is not shown."""
     body, at = event.body, _time(event.at, zone)
     if event.kind == "run_started":
-        return f"{at}  run {'resumed' if body.get('resumed') else 'started'}: ticket {one_line(body.get('ticket'))}, lane {one_line(body.get('lane'))}"
+        rounded = f", round {one_line(body['round'], 12)}" if body.get("round") else ""
+        return f"{at}  run {'resumed' if body.get('resumed') else 'started'}: ticket {one_line(body.get('ticket'))}, lane {one_line(body.get('lane'))}{rounded}"
+    if event.kind == "feedback":
+        return f"{at}  feedback given: round {one_line(body.get('round'), 12)}"
     if event.kind == "stage_started":
         mode = f" ({one_line(body['mode'])})" if body.get("mode") else ""
         return f"{at}  {_where(body)}{mode}  started"

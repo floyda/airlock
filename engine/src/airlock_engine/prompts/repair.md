@@ -10,7 +10,7 @@ What the project must provide, and where your work runs:
 
 @CONTRACT@
 
-An earlier attempt at this ticket was made on this branch. Each commit is built with `@BUILD@` and tested by an independent test suite that you cannot see. You are told which acceptance criteria are met and how many checks fail under each one that is not. This is the whole of what you may be told about the last attempt:
+@FEEDBACK@An earlier attempt at this ticket was made on this branch. Each commit is built with `@BUILD@` and tested by an independent test suite that you cannot see. You are told which acceptance criteria are met and how many checks fail under each one that is not. This is the whole of what you may be told about the last attempt:
 
 @RESULT@
 

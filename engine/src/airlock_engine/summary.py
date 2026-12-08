@@ -47,6 +47,9 @@ class Summary:
     duration_s: float = 0.0
     faults: list[str] = field(default_factory=list)   # faults raised before any stage had started
     pull_request: object = None    # the address of the pull request a stage opened or found, as its output gave it
+    round: int = 1                 # 1, and one more for each time the owner gave feedback
+    handed_back: bool = False      # the latest round's hand_back stage opened or found a pull request
+    round_from: int = 1            # the latest round's first iteration
 
 
 def _seconds(start: str, end: str) -> float:
@@ -64,6 +67,13 @@ def summarise(events: list[Event]) -> Summary:
     last_call: dict[object, str] = {}   # conversation -> when its latest model call was recorded
     for event in events:
         body = event.body
+        if event.kind == "stage_finished" and (body.get("stage"), body.get("signal")) == ("hand_back", "handed_back"):
+            found.handed_back = True
+        elif event.kind == "feedback":
+            # Feedback reopens the run: from here it is not ended until its new round ends.
+            found.round, found.handed_back = found.round + 1, False
+            found.round_from = body.get("from_iteration", found.round_from)
+            found.result, found.reason, found.closed = None, "", False
         if event.kind == "stage_started":
             row = StageRow(seq=event.seq, stage=body["stage"], iteration=body["iteration"], at=event.at,
                            mode=body.get("mode"), trajectory=body.get("trajectory"))

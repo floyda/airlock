@@ -96,3 +96,13 @@ def test_a_fault_that_belongs_to_no_started_stage_is_not_put_on_the_previous_row
     found = summarise(events)
     assert found.faults == ["budget_spent: ticket_usd; fail"]
     assert [row.faults for row in found.rows] == [[], ["forge_unreachable: push: no route; stop"]]
+
+
+def test_a_run_s_round_and_whether_its_latest_round_was_handed_back():
+    from airlock_engine.summary import summarise
+    ev = lambda seq, kind, body: Event(seq, at(seq), kind, body)
+    log = [ev(1, "stage_finished", {"stage": "hand_back", "iteration": 0, "signal": "handed_back", "output": {}}),
+           ev(2, "graph_result", {"result": "failed", "reason": "worker_stuck"})]
+    assert (summarise(log).round, summarise(log).handed_back) == (1, True)
+    log += [ev(3, "feedback", {"round": 2}), ev(4, "run_started", {"resumed": True, "round": 2})]
+    assert (summarise(log).round, summarise(log).handed_back) == (2, False)

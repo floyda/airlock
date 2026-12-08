@@ -483,3 +483,48 @@ def test_init_s_graph_hands_a_run_that_did_not_pass_back_to_a_person(tmp_path):
     choice = graph.parse(config.graphs["default"])[-1]
     assert choice.exhausted == (graph.StageNode("hand_back", {}), graph.Fail("attempts_exhausted"))
     assert choice.stuck == (graph.StageNode("hand_back", {}), graph.Fail("worker_stuck"))
+
+
+def test_feedback_carries_a_passed_run_on_and_shows_only_what_is_new(airlock, box, project):
+    _passed_run(airlock, box)
+    answer = project.parent / "answer.md"
+    answer.write_text("Also print the total.\n")
+    box.rounds.append(commits("more.py"))
+    box.cards.append(MET)
+    code, out, err = airlock("feedback", "T-001-1", str(answer))
+    lines = out.splitlines()
+    assert code == 0 and lines[-1] == "T-001-1: passed" and err == ""
+    assert "iteration 1  implement (fresh)  started" not in out and "iteration 2  implement (fresh)  started" in out
+    assert any(line.endswith("feedback given: round 2") for line in lines)
+    assert airlock("status")[1].splitlines()[0] == "T-001-1  toy  passed  round 2 (feedback given)"
+    assert airlock("report", "T-001-1")[1].splitlines()[0] == "T-001-1  toy  passed  round 2 (feedback given)"
+    assert "T-001  Write the thing  passed (T-001-1, round 2)" in airlock("list")[1]
+
+
+def test_feedback_that_is_refused_is_a_message_and_exits_2(airlock, box, project):
+    answer = project.parent / "answer.md"
+    answer.write_text("x\n")
+    code, out, err = airlock("feedback", "T-001-1", str(answer))
+    assert (code, out) == (2, "") and "there is no run T-001-1" in err
+    _passed_run(airlock, box)
+    answer.write_bytes(b"")
+    code, out, err = airlock("feedback", "T-001-1", str(answer), "--quiet")
+    assert (code, out) == (2, "") and "it is empty" in err
+
+
+def test_feedback_quiet_prints_only_the_result(airlock, box, project):
+    _passed_run(airlock, box)
+    answer = project.parent / "answer.md"
+    answer.write_text("Again.\n")
+    box.rounds.append(commits("more.py"))
+    box.cards.append(MET)
+    assert airlock("feedback", "T-001-1", str(answer), "--quiet") == (0, "T-001-1: passed\n", "")
+
+
+def test_a_run_of_one_round_shows_no_round():
+    from airlock_engine.ledger import Event, Run
+    log = [Event(1, "2026-12-08T10:00:00+00:00", "run_started", {"ticket": "T-001", "lane": "toy", "resumed": False})]
+    assert report.status_text(Run("T-001-1", "T-001", "toy", "h", "t"), log, running=True).splitlines()[0] == \
+        "T-001-1  toy  running"
+    assert watch.event_line(Event(2, "2026-12-08T10:00:00+00:00", "feedback", {"round": 3}), None).endswith(
+        "feedback given: round 3")

@@ -48,6 +48,11 @@ def _parser() -> argparse.ArgumentParser:
     resume = commands.add_parser("resume", parents=[common], help="carry on a run that stopped or was cut short")
     resume.add_argument("run")
     resume.add_argument("--quiet", action="store_true", help="print only the result")
+    feedback = commands.add_parser("feedback", parents=[common],
+                                   help="give a run that ended with a pull request the owner's answer, and carry it on")
+    feedback.add_argument("run")
+    feedback.add_argument("file", type=Path, help="the owner's words: UTF-8 text, at most 16,000 bytes")
+    feedback.add_argument("--quiet", action="store_true", help="print only the result")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
     meter = commands.add_parser("meter", help="the optional spend meter at the gateway").add_subparsers(
         dest="meter_command", required=True)
@@ -253,13 +258,13 @@ def main(argv: list[str] | None = None) -> int:
     except (control.Busy, tickets.TicketError) as exc:
         return _fail(str(exc))
     except sqlite3.Error as exc:
-        if args.command in ("run", "resume"):
+        if args.command in ("run", "resume", "feedback"):
             return _fail(f"the ledger could not be used: {_plain(exc)}")
         return _fail(f"the ledger cannot be read ({type(exc).__name__})")
     except KeyboardInterrupt:
         if args.command == "watch":
             return 0   # stopping a viewer is not a failure
-        if args.command in ("run", "resume"):
+        if args.command in ("run", "resume", "feedback"):
             return _fail("interrupted; carry on with `airlock resume`")
         return _fail("interrupted")
     finally:
@@ -403,14 +408,17 @@ def _main(args: argparse.Namespace) -> int:
 
 
 def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger | None) -> int:
-    if args.command == "resume":
+    if args.command in ("resume", "feedback"):
         known = ledger is not None and ledger.run(args.run) is not None
         seen = ledger.next_seq(args.run) - 1 if known else 0
         begin, finish = _live(config, args.quiet, after=seen, wait=True)
         if known:
             begin(args.run)
         try:
-            result, reason = control.resume(args.lanes, args.run, services=SERVICES)
+            if args.command == "resume":
+                result, reason = control.resume(args.lanes, args.run, services=SERVICES)
+            else:
+                result, reason = control.feedback(args.lanes, args.run, args.file, services=SERVICES)
         finally:
             finish()
         return _ended(args.run, result, reason)

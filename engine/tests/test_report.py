@@ -258,3 +258,13 @@ def test_status_and_report_give_the_pull_request_s_address(stage, signal):
     assert f"pull request: {url}" in report.status_text(RUN, log, running=False).splitlines()
     assert f"Pull request: {url}" in report.report_text(RUN, log).splitlines()
     assert "pull request" not in report.status_text(RUN, LOG, running=False)
+
+
+def test_status_of_a_later_round_counts_the_iteration_within_the_round():
+    log = [STARTED,
+           Event(2, at(1), "feedback", {"round": 2, "from_iteration": 4}),
+           Event(3, at(1), "run_started", {**STARTED.body, "resumed": True, "round": 2}),
+           Event(4, at(2), "stage_started", {"stage": "implement", "iteration": 5, "mode": "fresh"})]
+    lines = report.status_text(RUN, log, running=True).splitlines()
+    assert lines[0] == "T-001-1  toy  running  round 2 (feedback given)"
+    assert lines[1] == "stage: implement (fresh), iteration 2 of 4 in round 2"

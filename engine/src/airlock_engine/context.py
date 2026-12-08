@@ -40,6 +40,8 @@ class Context:
         self.iteration = 0              # 0 outside a loop
         self.plan: dict = {}            # what a stage's `given` decided, for its `run`
         self.ending: str | None = None  # how the loop ended whose choice branch is being walked
+        self.rounds: list[int] = [1]    # the first iteration of each round: 1, then one for each time feedback was given
+        self.feedback: tuple[tuple[int, str], ...] = ()   # each later round's number and the owner's text for it
         self.spent = 0.0                # dollars the run had spent when the current stage began
         self.stage_cost: Callable[[], float] | None = None   # a worker stage's spend so far, while its worker runs
         self.stage_searches: Callable[[], int] | None = None   # and the web searches it has made
