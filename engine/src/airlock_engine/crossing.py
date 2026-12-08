@@ -1,7 +1,9 @@
 """The only place text for a worker is built. Everything a worker may be told is listed here:
 
 - the ticket's body (and the spec folder, which the sandbox holds);
-- the verdict list: each gate criterion's id and "met" or "not met";
+- the verdict list: each gate criterion's id and "met" or "not met"; for each that is not met, how many of the hidden
+  checks under it fail and how many there are; how many distinct checks fail in all under the gate's criteria, and
+  the same total after the tested attempt before. Whole numbers only: no check's id, input or output;
 - "no new commit was found";
 - "the build failed", with the end of the build log. The build sandbox never holds the hidden tests;
 - "the commit was not taken because it changes CI workflows or actions", in fixed words;
@@ -18,18 +20,40 @@ from pathlib import Path
 PROMPTS = Path(__file__).parent / "prompts"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 WORDS = ("met", "not met")
+MAX_COUNT = 1_000_000
 MAX_TAIL_BYTES = 16_000
 MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT)@")
+
+
+def _whole(value: object) -> bool:
+    return type(value) is int and 0 <= value <= MAX_COUNT
 
 
 @dataclass(frozen=True)
 class Verdicts:
     items: tuple[tuple[str, str], ...]
+    # Only from a filter that counted: (failing, checks) for each item, in its order; the checks failing in all under
+    # the gate's criteria; and that total after the tested attempt before, when there was one that was counted.
+    counts: tuple[tuple[int, int], ...] | None = None
+    failing_all: int | None = None
+    before: int | None = None
 
     def __post_init__(self) -> None:
         for ident, word in self.items:
             if not isinstance(ident, str) or not NAME.fullmatch(ident) or word not in WORDS:
                 raise ValueError("a verdict is a criterion id and met or not met")
+        if self.counts is None:
+            if self.failing_all is not None or self.before is not None:
+                raise ValueError("a total comes only with the counts it is the total of")
+            return
+        if not isinstance(self.counts, tuple) or len(self.counts) != len(self.items):
+            raise ValueError("there is one pair of counts for each verdict")
+        for pair in self.counts:
+            if not (isinstance(pair, tuple) and len(pair) == 2 and _whole(pair[0]) and _whole(pair[1])
+                    and pair[0] <= pair[1]):
+                raise ValueError("counts are two whole numbers, failing and checks, with failing no more than checks")
+        if not _whole(self.failing_all) or (self.before is not None and not _whole(self.before)):
+            raise ValueError("a total is a whole number")
 
 
 @dataclass(frozen=True)
@@ -86,9 +110,28 @@ def _plain(text: str) -> str:
     return "".join(char for char in text if char in "\n\t" or unicodedata.category(char) != "Cc")
 
 
+def results(crossed: Verdicts) -> tuple[tuple[str, str], ...]:
+    """Each criterion's id and what is said of it: met, not met, or not met with its counts."""
+    said = []
+    for n, (ident, word) in enumerate(crossed.items):
+        if crossed.counts is not None and word == "not met":
+            failing, checks = crossed.counts[n]
+            word += f" ({failing} of {checks} check{'' if checks == 1 else 's'} fail{'s' if failing == 1 else ''})"
+        said.append((ident, word))
+    return tuple(said)
+
+
 def _said(crossed: Crossed) -> str:
     if isinstance(crossed, Verdicts):
-        return "".join(f"- {ident}: {word}\n" for ident, word in crossed.items)
+        text = "".join(f"- {ident}: {word}\n" for ident, word in results(crossed))
+        if crossed.failing_all is None:
+            return text
+        total = crossed.failing_all
+        text += (f"\nIn all, {total} check{' fails' if total == 1 else 's fail'} under these criteria. "
+                 "One check can count under more than one criterion.\n")
+        if crossed.before is not None:
+            text += f"After the attempt before this one, {crossed.before} failed.\n"
+        return text
     if isinstance(crossed, NoCommit):
         return "No new commit was found on the branch. Only committed work is tested.\n"
     if isinstance(crossed, Refused):
@@ -113,16 +156,38 @@ def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed, contra
     return _fill("repair.md", ticket_body, build_command, _said(crossed), contract)
 
 
+def from_filter(output: Mapping[str, object], before: int | None = None) -> Verdicts:
+    """A filter stage's output as verdicts, with its counts when it has them (an older filter's has none). Only the
+    id, the verdict and the two numbers are taken from each entry; the constructor refuses anything else."""
+    listed = output.get("verdicts")
+    if not isinstance(listed, list):
+        raise ValueError("the filter output has no verdicts")
+    items = tuple((each["id"], each["verdict"]) for each in listed)
+    if "failing_all" not in output:
+        return Verdicts(items)
+    counts = tuple((each.get("failing"), each.get("checks")) for each in listed)
+    return Verdicts(items, counts, output["failing_all"], before)  # type: ignore[arg-type]
+
+
+def failing_totals(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
+                   upto: int) -> list[tuple[int, object]]:
+    """Each tested attempt up to and including that iteration, in order: its iteration and the checks that failed in
+    all after it, or None when its filter did not count them."""
+    tested = sorted(iteration for stage, iteration in signals if stage == "filter" and 0 < iteration <= upto)
+    return [(iteration, outputs.get(("filter", iteration), {}).get("failing_all")) for iteration in tested]
+
+
 def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
              iteration: int) -> Crossed | None:
     """What crosses to the worker from that iteration, or None when there is nothing."""
     if ("filter", iteration) in signals:
-        listed = outputs.get(("filter", iteration), {}).get("verdicts")
-        if listed is None:
+        output = outputs.get(("filter", iteration), {})
+        if output.get("verdicts") is None:
             # The filter stage writes its verdicts on every signal; a repair must not be mistaken for a first run.
             raise ValueError(f"the filter output of iteration {iteration} has no verdicts")
-        # Only the id and the verdict are taken from each entry; the constructor refuses anything else.
-        return Verdicts(tuple((each["id"], each["verdict"]) for each in listed))
+        earlier = failing_totals(signals, outputs, iteration - 1)
+        before = earlier[-1][1] if earlier and "failing_all" in output else None
+        return from_filter(output, before)  # type: ignore[arg-type]
     if signals.get(("validate", iteration)) == "build_failed":
         log = outputs.get(("validate", iteration), {}).get("build_log")
         return BuildFailed(tail(Path(log)) if log else "(the build log is missing)\n")

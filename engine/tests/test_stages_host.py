@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from airlock_engine import gitio
+from airlock_engine import crossing, gitio
 from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.stages import STAGES
@@ -73,6 +73,41 @@ def test_filter_reduces_a_scorecard_to_the_gate(project, tmp_path, criteria, sig
     assert got == signal and output["untestable"] == untestable and output["holdouts_hash"] == "sha256:abc"
     assert [each["id"] for each in output["verdicts"]] == ["AC-01", "AC-02"]
     assert set(json.dumps(output).split('"')) & {"SCN-secret", "expected 11.70", "AC-03"} == set()
+
+
+def card_with(ctx, tmp_path, criteria, scenarios, iteration=1):
+    card = tmp_path / f"scorecard-{iteration}.json"
+    card.write_text(json.dumps({"criteria": criteria, "holdouts_hash": "sha256:abc", "scenarios": scenarios}))
+    ctx.outputs[("validate", iteration)] = {"scorecard": str(card)}
+
+
+def test_filter_counts_the_failing_checks_under_each_criterion_and_the_distinct_ones_in_all(project, tmp_path):
+    ctx = make_context(project)
+    run(ctx, "intake")
+    scenarios = [{"id": "SCN-a", "criteria": ["AC-01", "AC-02"], "result": "fail"},
+                 {"id": "SCN-b", "criteria": ["AC-02"], "result": "error"},
+                 {"id": "SCN-c", "criteria": ["AC-02"], "result": "pass"},
+                 {"id": "SCN-d", "criteria": ["AC-01"], "result": "pass"},
+                 {"id": "SCN-e", "criteria": ["AC-03"], "result": "fail"}]   # not under the gate
+    card_with(ctx, tmp_path, {"AC-01": "not_met", "AC-02": "not_met", "AC-03": "not_met"}, scenarios)
+    signal, output = run(ctx, "filter", iteration=1)
+    assert signal == "not_passed"
+    assert output["verdicts"] == [{"id": "AC-01", "verdict": "not met", "failing": 1, "checks": 2},
+                                  {"id": "AC-02", "verdict": "not met", "failing": 2, "checks": 3}]
+    assert output["failing_all"] == 2
+
+
+def test_filter_treats_scenarios_it_cannot_count_as_a_scorecard_it_cannot_read(project, tmp_path):
+    ctx = make_context(project)
+    run(ctx, "intake")
+    for scenarios in (None, "SCN-a", [{"id": "SCN-a", "criteria": "AC-01", "result": "fail"}], ["SCN-a"]):
+        card = tmp_path / "card.json"
+        card.write_text(json.dumps({"criteria": {"AC-01": "met", "AC-02": "met"},
+                                    **({"scenarios": scenarios} if scenarios is not None else {})}))
+        ctx.outputs[("validate", 1)] = {"scorecard": str(card)}
+        with pytest.raises(Fault) as caught:
+            run(ctx, "filter", iteration=1)
+        assert caught.value.kind == "holdouts_faulty"
 
 
 def test_filter_never_reads_a_missing_or_broken_scorecard_as_a_verdict(project, tmp_path):
@@ -408,3 +443,37 @@ def test_a_git_failure_while_working_out_the_reviewer_s_note_stops_the_delivery_
     with pytest.raises(gitio.GitError, match="boom"):
         run(ctx, "deliver")
     assert pushed == [] and not (project / "origin.git" / "airlock-pull-requests.json").exists()
+
+
+PLANTED = "PLANTED-7f3a"
+
+
+def planted_card(ctx, tmp_path, iteration):
+    """A scorecard with the marker in every place it has text of its own."""
+    card_with(ctx, tmp_path, {"AC-01": "met", "AC-02": "not_met", f"AC-{PLANTED}": "not_met"}, [
+        {"id": f"SCN-{PLANTED}", "criteria": ["AC-02", f"AC-{PLANTED}"], "result": "fail", "step": 1,
+         "reason": f"expected {PLANTED}", "stdout": PLANTED},
+        {"id": f"SCN-{PLANTED}-2", "criteria": ["AC-01"], "result": "pass", "step": None, "reason": None},
+        {"id": f"SCN-{PLANTED}-3", "criteria": ["AC-02"], "result": f"fail {PLANTED}", "step": 2, "reason": PLANTED},
+    ], iteration=iteration)
+    card = Path(ctx.outputs[("validate", iteration)]["scorecard"])
+    card.write_text(card.read_text()[:-1] + f', "project": "{PLANTED}", "holdouts_hash": "{PLANTED}"}}')
+
+
+def test_a_marker_planted_in_a_scorecard_reaches_no_prompt_and_no_pull_request_body(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    for iteration in (3, 4):
+        planted_card(ctx, tmp_path, iteration)
+        run(ctx, "filter", iteration=iteration)
+    assert ctx.outputs[("filter", 4)]["failing_all"] == 2
+    prompts = [crossing.first_prompt(TICKET, "sh build.sh"),
+               crossing.repair_prompt(TICKET, "sh build.sh", crossing.from_run(ctx.signals, ctx.outputs, 3)),
+               crossing.repair_prompt(TICKET, "sh build.sh", crossing.from_run(ctx.signals, ctx.outputs, 4))]
+    assert "AC-02: not met (2 of 2 checks fail)" in prompts[2] and "After the attempt before this one, 2 failed." in prompts[2]
+    ctx.outputs[("filter", 4)] = {**ctx.outputs[("filter", 4)], "verdicts": [
+        {**each, "verdict": "met"} for each in ctx.outputs[("filter", 4)]["verdicts"]]}
+    run(ctx, "deliver")
+    bodies = [each["body"] for each in json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())]
+    for text in (*prompts, *bodies):
+        assert PLANTED not in text and "SCN" not in text and "scenario" not in text.lower()
+    assert len(bodies) == 1

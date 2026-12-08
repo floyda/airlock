@@ -1,4 +1,5 @@
-"""Reduces a scorecard to the gate's criteria. Its output is all of a scorecard that later stages see."""
+"""Reduces a scorecard to the gate's criteria and counts of their checks. Its output is all of a scorecard that later
+stages see."""
 from __future__ import annotations
 
 import json
@@ -18,18 +19,30 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         criteria = card["criteria"]
         if not isinstance(criteria, dict):
             raise TypeError("criteria is not a mapping")
+        # A check is one scenario: it counts under each criterion it names, and fails unless its result is pass.
+        scenarios = [(each["criteria"], each.get("result") == "pass") for each in card["scenarios"]]
+        if not all(isinstance(named, list) for named, _ in scenarios):
+            raise TypeError("a scenario's criteria is not a list")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         # A scorecard that cannot be read is never a verdict. Only the kind of failure is reported, not its text.
         raise Fault("holdouts_faulty", f"the scorecard could not be read: {type(exc).__name__}") from None
     # error and not_tested are faults in the tests, not in the work.
     untestable = [each for each in gate if criteria.get(each) not in ("met", "not_met")]
     # The ids and words come from the gate and from crossing, never from the scorecard's own text.
-    listed = [{"id": ident, "verdict": word} for ident, word in crossing.verdicts(gate, criteria).items]
+    under = {ident: [passed for named, passed in scenarios if ident in named] for ident in gate}
+    counts = tuple((under[ident].count(False), len(under[ident])) for ident in gate)
+    failing_all = sum(1 for named, passed in scenarios if not passed and any(ident in named for ident in gate))
+    try:
+        crossed = crossing.Verdicts(crossing.verdicts(gate, criteria).items, counts, failing_all)
+    except ValueError:
+        raise Fault("holdouts_faulty", "the scorecard has more checks than can be counted") from None
+    listed = [{"id": ident, "verdict": word, "failing": failing, "checks": checks}
+              for (ident, word), (failing, checks) in zip(crossed.items, counts)]
     if untestable:
         signal = "untestable"
     else:
         signal = "passed" if all(each["verdict"] == "met" for each in listed) else "not_passed"
     held = card.get("holdouts_hash")
     shaped = isinstance(held, str) and re.fullmatch(r"sha256:[0-9a-f]+", held) is not None
-    return signal, {"verdicts": listed, "holdouts_hash": held if shaped else None,
+    return signal, {"verdicts": listed, "failing_all": failing_all, "holdouts_hash": held if shaped else None,
                     "untestable": untestable}

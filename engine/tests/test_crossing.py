@@ -150,7 +150,7 @@ def test_the_list_of_what_may_cross_to_a_worker_is_exactly_four_things():
     assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed", "Refused"]
     assert dataclasses.fields(crossing.NoCommit) == () and dataclasses.fields(crossing.Refused) == ()
     assert [field.name for field in dataclasses.fields(crossing.BuildFailed)] == ["log_tail"]
-    assert [field.name for field in dataclasses.fields(crossing.Verdicts)] == ["items"]
+    assert [field.name for field in dataclasses.fields(crossing.Verdicts)] == ["items", "counts", "failing_all", "before"]
 
 
 def test_the_refusal_sentence_names_workflows_and_actions_and_nothing_else():
@@ -187,3 +187,83 @@ def test_both_prompts_carry_the_contract_brief_once_and_leave_no_marker(tmp_path
 def test_a_marker_inside_the_brief_or_the_ticket_is_never_filled_in():
     prompt = crossing.first_prompt("see @CONTRACT@ and @BUILD@", "sh build.sh", "run @TICKET@ now")
     assert "see @CONTRACT@ and @BUILD@" in prompt and "run @TICKET@ now" in prompt
+
+
+def counted() -> Verdicts:
+    return Verdicts((("AC-01", "met"), ("AC-23", "not met")), ((0, 4), (3, 21)), 4, 5)
+
+
+def test_a_repair_prompt_gives_the_counts_of_failing_checks_and_the_total_before():
+    said = crossing._said(counted())
+    assert said == ("- AC-01: met\n- AC-23: not met (3 of 21 checks fail)\n\n"
+                    "In all, 4 checks fail under these criteria. One check can count under more than one criterion.\n"
+                    "After the attempt before this one, 5 failed.\n")
+    assert said in crossing.repair_prompt(TICKET, "sh build.sh", counted())
+
+
+def test_the_first_tested_attempt_has_no_total_before_and_a_single_check_is_said_so():
+    said = crossing._said(Verdicts((("AC-01", "not met"),), ((1, 1),), 1))
+    assert said == ("- AC-01: not met (1 of 1 check fails)\n\n"
+                    "In all, 1 check fails under these criteria. One check can count under more than one criterion.\n")
+
+
+def test_a_met_criterion_shows_no_numbers():
+    said = crossing._said(Verdicts((("AC-01", "met"),), ((2, 9),), 2))
+    assert "- AC-01: met\n" in said and "9" not in said.splitlines()[0]
+
+
+@pytest.mark.parametrize("counts, failing_all, before", [
+    (((1.0, 3),), 1, None), (((1, 3.5),), 1, None), (((True, 3),), 1, None), (((-1, 3),), 1, None),
+    (((1, 1_000_001),), 1, None), (((4, 3),), 1, None), (((1, 3), (1, 3)), 1, None), (((1,),), 1, None),
+    (((1, 3),), None, None), (((1, 3),), "1", None), (((1, 3),), 1, -2), (((1, 3),), 1, 2.0),
+    (((1, 3),), 1_000_001, None), (((1, "3"),), 1, None), (None, 1, None), (None, None, 3), ([(1, 3)], 1, None),
+])
+def test_numbers_that_are_not_whole_or_out_of_range_are_refused(counts, failing_all, before):
+    with pytest.raises(ValueError):
+        Verdicts((("AC-01", "not met"),), counts, failing_all, before)
+
+
+def test_the_largest_counts_are_taken():
+    assert Verdicts((("AC-01", "not met"),), ((1_000_000, 1_000_000),), 1_000_000, 0).failing_all == 1_000_000
+
+
+def test_counts_cross_from_the_filter_with_the_total_of_the_last_tested_attempt_before():
+    entry = lambda ident, word, failing, checks: {"id": ident, "verdict": word, "failing": failing, "checks": checks}
+    signals = {("filter", 1): "not_passed", ("collect", 2): "no_commit", ("validate", 3): "build_failed",
+               ("filter", 4): "not_passed"}
+    outputs = {("filter", 1): {"verdicts": [entry("AC-01", "not met", 6, 21)], "failing_all": 6},
+               ("filter", 4): {"verdicts": [entry("AC-01", "not met", 4, 21)], "failing_all": 4}}
+    assert crossing.from_run(signals, outputs, 1) == Verdicts((("AC-01", "not met"),), ((6, 21),), 6)
+    assert crossing.from_run(signals, outputs, 4) == Verdicts((("AC-01", "not met"),), ((4, 21),), 4, 6)
+
+
+def test_a_filter_output_from_an_older_airlock_gives_the_lines_of_old_with_no_numbers_or_totals():
+    signals = {("filter", 1): "not_passed", ("filter", 2): "not_passed"}
+    outputs = {("filter", 1): {"verdicts": [{"id": "AC-01", "verdict": "not met", "failing": 6, "checks": 9}],
+                               "failing_all": 6},
+               ("filter", 2): {"verdicts": [{"id": "AC-01", "verdict": "not met"}]}}
+    crossed = crossing.from_run(signals, outputs, 2)
+    assert crossed == Verdicts((("AC-01", "not met"),))
+    assert crossing._said(crossed) == "- AC-01: not met\n"
+    # And an attempt before that was not counted gives no total before.
+    outputs[("filter", 1)], outputs[("filter", 2)] = outputs[("filter", 2)], outputs[("filter", 1)]
+    assert crossing.from_run(signals, outputs, 2).before is None
+
+
+def test_a_filter_output_with_a_total_but_an_entry_without_numbers_is_refused():
+    signals = {("filter", 1): "not_passed"}
+    with pytest.raises(ValueError):
+        crossing.from_run(signals, {("filter", 1): {"verdicts": [{"id": "AC-01", "verdict": "not met"}],
+                                                    "failing_all": 1}}, 1)
+    with pytest.raises(ValueError):
+        crossing.from_run(signals, {("filter", 1): {"verdicts": [{"id": "AC-01", "verdict": "not met", "failing": "3 SCN",
+                                                                  "checks": 4}], "failing_all": 3}}, 1)
+
+
+def test_both_prompts_say_what_the_worker_will_be_told_and_the_repair_prompt_what_a_falling_total_means():
+    first = crossing.first_prompt(TICKET, "sh build.sh")
+    repair = crossing.repair_prompt(TICKET, "sh build.sh", counted())
+    for prompt in (first, repair):
+        assert "which acceptance criteria are met and how many checks fail under each one that is not" in prompt
+    assert "A falling total means your last change helped." in repair
+    assert "making no commit is the right thing to do" in repair
