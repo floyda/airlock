@@ -64,6 +64,8 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
         lines.append(f"time: {clock(summary.duration_s)}   cost: ${summary.cost_usd:.2f}   iterations: {summary.iterations}")
         if now == "failed":
             lines.append(f"failed: {one_line(summary.reason, LONG)}")
+        if summary.pull_request is not None:
+            lines.append(f"pull request: {one_line(summary.pull_request, LONG)}")
         return "\n".join(lines + _left(events)) + "\n"
     if summary.rows:
         row = summary.rows[-1]
@@ -177,6 +179,8 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += [f"Iteration {one_line(event.body.get('iteration'), 12)} was restarted: {one_line(event.body.get('reason'), LONG)}."
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
+    if summary.pull_request is not None:
+        notes.append(f"Pull request: {one_line(summary.pull_request, LONG)}")
     notes += _metered(run, events, summary.cost_usd, meter_total)
     if notes:
         lines += ["", *notes]

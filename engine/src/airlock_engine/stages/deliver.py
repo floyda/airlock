@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from .. import gitio
+from .. import crossing, gitio
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -49,13 +49,19 @@ def specification(given: dict) -> str | None:
     return f"Specification: {short} (not a clean git checkout)."
 
 
-def body(ticket: Ticket, run_id: str, verdicts: list[dict], summary: Summary, said: str,
-         changes: Sequence[str] = (), spec: str | None = None) -> str:
-    rows = "".join(f"| {each['id']} | {each['verdict']} |\n" for each in verdicts)
-    parts = [ticket.body.rstrip(), "## Verdict", f"| Criterion | Result |\n|---|---|\n{rows}".rstrip(),
-             f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}."]
+def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
+         changes: Sequence[str] = (), spec: str | None = None, why: Sequence[str] = ()) -> str:
+    """The pull request's text. verdicts is None when no attempt was tested; why, when given, says in fixed words
+    why the run needs a person. Of a scorecard only the verdicts and their counts are in it."""
+    parts = [ticket.body.rstrip()]
+    if verdicts is not None:
+        rows = "".join(f"| {ident} | {result} |\n" for ident, result in crossing.results(verdicts))
+        parts += ["## Verdict", f"| Criterion | Result |\n|---|---|\n{rows}".rstrip()]
+    parts.append(f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}.")
     if spec is not None:
         parts.append(spec)
+    if why:
+        parts += ["## Why this needs a person", "\n\n".join(why)]
     if changes:
         parts += ["## For the reviewer", "\n\n".join(changes)]
     if said.strip():
@@ -66,7 +72,16 @@ def body(ticket: Ticket, run_id: str, verdicts: list[dict], summary: Summary, sa
     return "\n\n".join(parts) + "\n"
 
 
-def _read(path: Path) -> str:
+def recorded(output: dict) -> crossing.Verdicts:
+    """A recorded filter output as verdicts. One that cannot be read is the fault the implement stage gives for it,
+    in the same fixed words, with the exception's type name only."""
+    try:
+        return crossing.from_filter(output)
+    except Exception as exc:
+        raise Fault("misconfigured", f"what the last iteration found cannot be read: {type(exc).__name__}") from None
+
+
+def worker_said(path: Path) -> str:
     """The start of the worker's summary, as text, whatever bytes it holds."""
     try:
         with open(path, "rb") as file:
@@ -83,10 +98,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     last = max(iteration for stage, iteration in ctx.outputs if stage == "filter")
     worked = ctx.outputs.get(("implement", last), {})
     kept = worked.get("summary")
-    said = _read(Path(kept)) if kept else ""
+    said = worker_said(Path(kept)) if kept else ""
     clone = Path(prepared["clone"])
     listed = changes(clone, prepared["base_commit"], gitio.rev(clone, branch), ctx.lane)
-    text = body(ticket, ctx.run_id, ctx.outputs[("filter", last)]["verdicts"],
+    text = body(ticket, ctx.run_id, recorded(ctx.outputs[("filter", last)]),
                 summarise(ctx.ledger.events(ctx.run_id)), said, listed, specification(worked))
     ctx.services.forge.push(clone, repo.name, branch)
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"{ticket.id}: {ticket.title}", text)

@@ -303,3 +303,31 @@ def test_a_joint_lane_file_inside_a_checkout_of_one_of_its_inputs_is_noted_for_t
     assert inside_notes(project / "lanes.yaml") == [
         "lane together: input second: this lane file is inside a checkout of the repository the lane runs; a "
         "worker's commit could change it: keep the lane file, the tickets and the spec outside that repository"]
+
+
+CHOICE = """    - choice: build
+      converged: [{stage: deliver}]
+      exhausted: [{fail: attempts_exhausted}]
+"""
+
+
+@pytest.mark.parametrize("choice, says", [
+    ("    - choice: build\n      converged: [{stage: hand_back}]\n      exhausted: [{fail: attempts_exhausted}]\n",
+     "graph default: stage hand_back is only for a choice's exhausted or stuck branch"),
+    ("    - choice: build\n      converged: [{stage: deliver}]\n      exhausted: [{stage: deliver}, {fail: x}]\n",
+     "graph default: stage deliver is only for a choice's converged branch"),
+    ("    - choice: build\n      converged: [{stage: deliver}]\n      exhausted: [{fail: x}]\n"
+     "      stuck: [{stage: deliver}]\n", "graph default: stage deliver is only for a choice's converged branch"),
+    (CHOICE + "    - {stage: hand_back}\n", "graph default: stage hand_back is only for a choice's exhausted or stuck branch"),
+])
+def test_hand_back_and_deliver_each_belong_to_their_own_branches(project, choice, says):
+    (project / "lanes.yaml").write_text(LANES.replace(CHOICE, choice))
+    assert says in checks.problems(project / "lanes.yaml")
+
+
+def test_a_choice_that_hands_back_on_exhausted_and_stuck_has_no_problems(project):
+    choice = ("    - choice: build\n      converged: [{stage: deliver}]\n"
+              "      exhausted: [{stage: hand_back}, {fail: attempts_exhausted}]\n"
+              "      stuck:     [{stage: hand_back}, {fail: worker_stuck}]\n")
+    (project / "lanes.yaml").write_text(LANES.replace(CHOICE, choice))
+    assert checks.problems(project / "lanes.yaml") == []

@@ -81,8 +81,9 @@ RULES: tuple[Rule, ...] = (
          "dependencies included, must be in the built folder or in the run image.", _alone),
     Rule("Entry points",
          "The hidden tests start the program by the paths their manifest names, relative to the built folder. The "
-         "worker is told those names and paths, and, after each attempt, which acceptance criteria are met and which "
-         "are not: nothing else about the tests.", _entry),
+         "worker is told those names and paths, and, after each attempt, which acceptance criteria are met and, for "
+         "each that is not, how many of the hidden checks under it fail out of how many: nothing else about the "
+         "tests.", _entry),
     Rule("Package hosts",
          "`packages` lists the hosts the worker sandbox and the build sandbox may download from. They are open on "
          "port 443 for downloads only, to every program in those two sandboxes. Beyond them, the worker reaches "

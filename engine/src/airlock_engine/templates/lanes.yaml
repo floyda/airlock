@@ -34,4 +34,5 @@ graphs:
       until: {filter: passed}
     - choice: build
       converged: [{stage: deliver}]
-      exhausted: [{fail: attempts_exhausted}]
+      exhausted: [{stage: hand_back}, {fail: attempts_exhausted}]
+      stuck:     [{stage: hand_back}, {fail: worker_stuck}]

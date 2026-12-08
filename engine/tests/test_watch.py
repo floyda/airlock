@@ -318,3 +318,9 @@ def test_moving_on_from_a_trajectory_not_read_to_its_end_is_marked(project, monk
     assert notes == [f"{' ' * 8} ~ trajectory-2.jsonl: {8 * size} bytes not read, its remaining actions are not shown",
                      f"{' ' * 8} ~ trajectory-3.jsonl: {size} bytes not read, its remaining actions are not shown"]
     assert sum("> bash" in line for line in lines) == 3          # one from the first, two from the second
+
+
+def test_the_view_gives_a_handed_back_run_s_pull_request_address():
+    assert lines_for(ev("stage_finished", {"stage": "hand_back", "iteration": 0, "signal": "handed_back", "duration_s": 2.0,
+                                           "output": {"url": "https://github.com/o/r/pull/8", "number": 8, "opened": True}})
+                     ) == ["10:41:07  hand_back  handed_back  2 s  https://github.com/o/r/pull/8"]

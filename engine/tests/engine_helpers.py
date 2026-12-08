@@ -280,7 +280,9 @@ class FakeSandboxes:
         if isinstance(card, int):
             return card
         (out / "scorecard.json").write_text(json.dumps({"criteria": card, "holdouts_hash": "sha256:abc", "scenarios": [
-            {"id": "SCN-secret", "criteria": ["AC-01"], "result": "fail", "step": 2, "reason": "expected 11.70"}]}))
+            {"id": "SCN-secret", "criteria": ["AC-01"], "result": "fail", "step": 2, "reason": "expected 11.70"},
+            {"id": "SCN-second", "criteria": ["AC-02"], "result": "pass" if card.get("AC-02") == "met" else "fail",
+             "step": None, "reason": None}]}))
         return 0 if all(value == "met" for value in card.values()) else 1
 
     def validate_joint(self, *, parts, holdouts, out, test_image, label, test_limit, on_start):

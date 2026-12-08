@@ -23,8 +23,28 @@ def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
         elif isinstance(node, graph.Loop):
             found.extend(node.body)
         elif isinstance(node, graph.Choice):
-            found.extend(each for each in (*node.converged, *node.exhausted) if isinstance(each, graph.StageNode))
+            found.extend(each for _, branch in node.branches() for each in branch if isinstance(each, graph.StageNode))
     return found
+
+
+def _placement_problems(parsed: tuple[graph.Node, ...]) -> list[str]:
+    """deliver belongs to a choice's converged branch and hand_back to its exhausted or stuck branch, alone."""
+    placed: list[tuple[str, str]] = []   # (stage, where it is)
+    for node in parsed:
+        if isinstance(node, graph.StageNode):
+            placed.append((node.stage, "outside a choice"))
+        elif isinstance(node, graph.Loop):
+            placed += [(each.stage, "in a loop") for each in node.body]
+        elif isinstance(node, graph.Choice):
+            placed += [(each.stage, name) for name, branch in node.branches() for each in branch
+                       if isinstance(each, graph.StageNode)]
+    found: list[str] = []
+    for stage, where in placed:
+        if stage == "hand_back" and where not in ("exhausted", "stuck"):
+            found.append("stage hand_back is only for a choice's exhausted or stuck branch")
+        elif stage == "deliver" and where in ("exhausted", "stuck"):
+            found.append("stage deliver is only for a choice's converged branch")
+    return list(dict.fromkeys(found))
 
 
 def _model_hosts() -> set[str]:
@@ -62,6 +82,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             found += [f"graph {name}{problem}" for problem in exc.problems]
             continue
         found += [f"graph {name}{problem}" for problem in graph.check(parsed, SPECS, BUDGETS)]
+        found += [f"graph {name}: {problem}" for problem in _placement_problems(parsed)]
         for node in stage_nodes(parsed):
             found += [f"graph {name}: stage {node.stage}: {problem}" for problem in setting_problems(node)]
             if node.stage in JOINT_STAGES:

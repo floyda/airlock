@@ -95,3 +95,18 @@ def test_a_setting_with_a_wrong_value_is_a_problem(settings, says):
 def test_good_settings_have_no_problems():
     good = {"model": "m", "max_turns": 60, "session": "fresh", "fresh_after": 2, "program": ["python3", "w.py"]}
     assert setting_problems(StageNode("implement", good)) == []
+
+
+def test_a_choice_may_have_a_stuck_branch_and_without_one_has_none():
+    raw = changed(lambda g: g[3].update(stuck=[{"fail": "worker_stuck"}]))
+    assert graph.parse(raw)[3] == Choice("build", (StageNode("deliver", {}),), (Fail("attempts_exhausted"),),
+                                         (Fail("worker_stuck"),))
+    assert graph.parse(DEFAULT)[3].stuck is None and problems(raw) == []
+
+
+def test_a_stuck_branch_that_is_not_a_list_does_not_parse_and_its_stages_are_checked():
+    with pytest.raises(GraphError) as caught:
+        graph.parse(changed(lambda g: g[3].update(stuck={"fail": "x"})))
+    assert any("stuck must be a list" in p for p in caught.value.problems)
+    found = problems(changed(lambda g: g[3].update(stuck=[{"stage": "polish"}])))
+    assert any("[3].stuck[0]: unknown stage polish" in p for p in found), found

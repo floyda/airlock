@@ -1,3 +1,4 @@
+import pytest
 from airlock_engine import control, lanes, report
 from airlock_engine.ledger import Event, Ledger, Run
 from test_summary import EVENTS, at
@@ -244,3 +245,16 @@ def test_a_stage_the_engine_was_killed_in_says_so_and_shows_what_its_trajectory_
                                               "duration_s": 95.0, "cost_usd": 2.5, "ended_by": "killed", "searches": 0})]
     row = next(line for line in report.report_text(RUN, log).splitlines() if "implement (fresh)" in line)
     assert "cut short" in row and "$2.50" in row and row.endswith("the engine was killed; counted from its trajectory")
+
+
+@pytest.mark.parametrize("stage, signal", [("deliver", "delivered"), ("hand_back", "handed_back")])
+def test_status_and_report_give_the_pull_request_s_address(stage, signal):
+    url = "https://github.com/o/r/pull/9"
+    log = LOG[:12] + [Event(13, at(9, 20), "stage_started", {"stage": stage, "iteration": 0}),
+                      Event(14, at(9, 21), "stage_finished", {"stage": stage, "iteration": 0, "signal": signal,
+                                                              "output": {"number": 9, "url": url, "opened": True},
+                                                              "duration_s": 1.0, "cost_usd": 0}),
+                      Event(15, at(9, 21), "graph_result", {"result": "failed", "reason": "worker_stuck", "stopped_at": None})]
+    assert f"pull request: {url}" in report.status_text(RUN, log, running=False).splitlines()
+    assert f"Pull request: {url}" in report.report_text(RUN, log).splitlines()
+    assert "pull request" not in report.status_text(RUN, LOG, running=False)

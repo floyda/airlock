@@ -286,3 +286,85 @@ def test_a_restarted_iteration_is_marked_before_its_first_stage(ctx):
     assert events[at_].body == {"iteration": 1, "reason": "worker_lost"}
     assert events[at_ - 1].kind == "fault" and events[at_ - 1].body["response"] == "fresh_worker"
     assert events[at_ + 1].kind == "stage_started" and events[at_ + 1].body["stage"] == "implement"
+
+
+STUCK = {"choice": "build", "converged": [{"stage": "deliver"}], "exhausted": [{"fail": "attempts_exhausted"}],
+         "stuck": [{"fail": "worker_stuck"}]}
+
+
+def go_with(ctx, steps, choice=STUCK, most=None, **settings):
+    raw = lanes.load(ctx.folder.parents[2] / "lanes.yaml").graphs["default"]
+    loop = raw[2] | ({"max": most} if most else {})
+    parsed = graph.parse(raw[:2] + [loop, choice])
+    return Runner(ctx, parsed, stages=scripted(steps), **settings).run()
+
+
+def nothing(refused=False):
+    return {"implement": ["done"], "collect": [("no_commit", {"refused": "workflows"} if refused else {})]}
+
+
+def iterations(ctx) -> int:
+    return max(iteration for _, iteration, _ in trail(ctx))
+
+
+def test_two_no_commits_running_end_the_loop_as_stuck_without_using_the_rest(ctx):
+    steps = script(round_("not_passed"), nothing(), nothing(), round_())
+    assert go_with(ctx, steps, most=4) == ("failed", "worker_stuck")
+    assert iterations(ctx) == 3 and steps["filter"] == ["passed"]
+
+
+def test_one_no_commit_sends_the_worker_round_again(ctx):
+    steps = script(nothing(), round_())
+    assert go_with(ctx, steps) == ("passed", "")
+
+
+def test_a_commit_refused_for_changing_ci_workflows_does_not_count_as_a_plain_no_commit(ctx):
+    steps = script(nothing(), nothing(refused=True), nothing())
+    assert go_with(ctx, steps) == ("failed", "attempts_exhausted")
+    steps = script(nothing(refused=True), nothing(), nothing())
+    assert go_with(make_context(ctx.folder.parents[2], sandboxes=ctx.services.sandboxes), steps) == ("failed", "worker_stuck")
+
+
+def test_a_graph_without_a_stuck_branch_takes_exhausted(ctx):
+    steps = script(round_("not_passed"), nothing(), nothing())
+    plain = {key: value for key, value in STUCK.items() if key != "stuck"}
+    assert go_with(ctx, steps, plain, most=4) == ("failed", "attempts_exhausted")
+    assert iterations(ctx) == 3
+
+
+def test_a_resumed_run_counts_no_commits_from_before_the_resume(ctx):
+    recorded = {("intake", 0): ("accepted", {}), ("prepare", 0): ("ready", {}),
+                ("implement", 1): ("done", {}), ("collect", 1): ("no_commit", {})}
+    steps = script(nothing(), round_())
+    steps["intake"], steps["prepare"] = [], []
+    assert go_with(ctx, steps, recorded=recorded) == ("failed", "worker_stuck")
+    assert steps["filter"] == ["passed"]
+
+
+HANDED = {"choice": "build", "converged": [{"stage": "deliver"}],
+          "exhausted": [{"stage": "hand_back"}, {"fail": "attempts_exhausted"}],
+          "stuck": [{"stage": "hand_back"}, {"fail": "worker_stuck"}]}
+
+
+@pytest.mark.parametrize("rounds, ending, reason", [
+    ((round_("not_passed"),) * 3, "exhausted", "attempts_exhausted"),
+    ((nothing(), nothing()), "stuck", "worker_stuck"),
+])
+def test_a_run_that_did_not_pass_is_handed_back_and_still_fails_with_its_reason(ctx, rounds, ending, reason):
+    steps = script(*rounds)
+    seen = []
+    stages = scripted(steps)
+    stages["hand_back"] = Stage(lambda ctx, node: (seen.append(ctx.ending), ("handed_back", {"url": "u"}))[1])
+    raw = lanes.load(ctx.folder.parents[2] / "lanes.yaml").graphs["default"]
+    assert Runner(ctx, graph.parse(raw[:3] + [HANDED]), stages=stages).run() == ("failed", reason)
+    assert seen == [ending] and trail(ctx)[-1] == ("hand_back", 0, "handed_back")
+
+
+def test_a_no_commit_after_a_failed_build_is_one_plain_no_commit(ctx):
+    failed = {"implement": ["done"], "collect": ["new_commit"], "validate": ["build_failed"]}
+    steps = script(failed, nothing(), round_())
+    assert go_with(ctx, steps) == ("passed", "")
+    steps = script(failed, nothing(), nothing())
+    again = make_context(ctx.folder.parents[2], sandboxes=ctx.services.sandboxes)
+    assert go_with(again, steps, most=4) == ("failed", "worker_stuck")
+    assert iterations(again) == 3

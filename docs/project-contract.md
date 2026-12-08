@@ -12,7 +12,7 @@ Only `build.built_dir` is carried to the test sandbox. That sandbox starts from 
 
 ## Entry points
 
-The hidden tests start the program by the paths their manifest names, relative to the built folder. The worker is told those names and paths, and, after each attempt, which acceptance criteria are met and which are not: nothing else about the tests.
+The hidden tests start the program by the paths their manifest names, relative to the built folder. The worker is told those names and paths, and, after each attempt, which acceptance criteria are met and, for each that is not, how many of the hidden checks under it fail out of how many: nothing else about the tests.
 
 ## Package hosts
 

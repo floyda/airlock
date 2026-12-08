@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from ..context import Context
 from ..graph import StageNode
-from . import assemble, collect, deliver, filter, gather, implement, intake, prepare, validate, verdict
+from . import assemble, collect, deliver, filter, gather, hand_back, implement, intake, prepare, validate, verdict
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,7 @@ STAGES: dict[str, Stage] = {
     "validate": Stage(validate.run),
     "filter": Stage(filter.run),
     "deliver": Stage(deliver.run),
+    "hand_back": Stage(hand_back.run),
     "gather": Stage(gather.run),
     "assemble": Stage(assemble.run),
     "verdict": Stage(verdict.run),
