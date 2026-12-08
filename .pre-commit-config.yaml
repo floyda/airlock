@@ -1,0 +1,23 @@
+# Checks run before each commit: `pre-commit install` once, or `pre-commit run --all-files` by hand.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 43fae355e6fe4d99d2a7b240a224b85e2903aeb4  # frozen: v8.21.2
+    hooks:
+      - id: gitleaks-docker
+        # The hook's own entry names the image without a tag; pin it to the same release.
+        entry: zricethezav/gitleaks:v8.21.2 protect --verbose --redact --staged
+        pass_filenames: false
+  - repo: local
+    hooks:
+      - id: check-generic
+        name: airlock names no product it builds
+        entry: uv run python tools/check_generic.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: check-docs
+        name: every link between pages is there
+        entry: uv run python tools/check_docs.py
+        language: system
+        pass_filenames: false
+        always_run: true
