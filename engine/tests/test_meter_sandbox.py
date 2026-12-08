@@ -17,7 +17,7 @@ import pytest
 
 from airlock_sandbox import openshell, owners, paths, policies, session
 
-from airlock_engine import control, forge, watchdog
+from airlock_engine import control, forge, lanes, watchdog
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.meter import client, install, store
@@ -61,7 +61,7 @@ class Dummied(Real):
 
 
 def dummied() -> Services:
-    return Services(sandboxes=Dummied(), forge=forge.for_repo("local"))
+    return Services(sandboxes=Dummied(), forge=forge.for_repo(lanes.Repo(forge="local", name="origin.git", base="main")))
 
 
 @pytest.fixture(scope="session")

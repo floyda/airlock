@@ -13,6 +13,7 @@ from typing import TypeVar
 
 from . import gitio
 from .faults import Fault
+from .lanes import Repo
 
 DELAYS = (30, 120, 300)   # seconds before the first, second and third retry of a call that could not reach the forge
 T = TypeVar("T")
@@ -269,5 +270,7 @@ class Local(Forge):
         return made
 
 
-def for_repo(forge: str, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> Forge:
-    return {"github": GitHub, "local": Local}[forge](sleep, timeout=timeout)
+def for_repo(repo: Repo, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> Forge:
+    if repo.forge == "gitlab":
+        raise Fault("misconfigured", "gitlab is not built yet")
+    return {"github": GitHub, "local": Local}[repo.forge](sleep, timeout=timeout)

@@ -155,7 +155,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
         def read_from(repo: lanes.Repo) -> Callable[[str], str | None]:
             if files is not None:
                 return lambda path: files(repo, path)
-            return lambda path: forge.for_repo(repo.forge).read_file(repo.name, repo.base, path)
+            return lambda path: forge.for_repo(repo).read_file(repo.name, repo.base, path)
 
         for name, lane in config.lanes.items():
             found += lane_images.resolve(f"lane {name}", lane.images, read_from(lane.repo))[1]

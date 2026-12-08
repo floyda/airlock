@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from airlock_engine import forge, gitio
+from airlock_engine import forge, gitio, lanes
 from airlock_engine.faults import RESPONSES, Fault
 from engine_helpers import git
 
@@ -201,7 +201,19 @@ def test_github_uses_https_and_the_hosts_gh_login_for_git():
     hub = forge.GitHub()
     assert hub._url("o/r") == "https://github.com/o/r.git"
     assert hub._git_options() == ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
-    assert isinstance(forge.for_repo("github"), forge.GitHub) and isinstance(forge.for_repo("local"), forge.Local)
+
+
+def test_a_forge_is_built_from_the_repo_and_github_and_local_give_the_classes_they_always_gave(slept):
+    hub = forge.for_repo(lanes.Repo(forge="github", name="o/r", base="main"), slept, timeout=7)
+    here = forge.for_repo(lanes.Repo(forge="local", name="/x/origin.git", base="main"))
+    assert type(hub) is forge.GitHub and type(here) is forge.Local
+    assert hub._sleep is slept and hub._timeout == 7 and here._timeout == gitio.LIMIT
+
+
+def test_a_gitlab_repo_cannot_be_built_into_a_forge_yet():
+    with pytest.raises(Fault) as caught:
+        forge.for_repo(lanes.Repo(forge="gitlab", name="g/p", base="main"))
+    assert caught.value.kind == "misconfigured" and "gitlab is not built yet" in str(caught.value)
 
 
 def test_a_lost_reply_after_opening_ends_with_the_pull_request_found(slept, project, monkeypatch):

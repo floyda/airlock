@@ -32,9 +32,9 @@ def start(config: lanes.Config, name: str, *, services: Services | None = None,
             on_run(run_id)
         folder = home / "runs" / run_id
         with control.locked(folder):
-            kind = next(iter(lane.inputs.values())).repo.forge
+            repo = next(iter(lane.inputs.values())).repo   # every input is on one kind of forge and one host
             ctx = Context(run_id=run_id, lane=lane, ticket_path=config.path, folder=folder, ledger=ledger,
-                          services=services or Services(sandboxes=Real(), forge=forge.for_repo(kind)))
+                          services=services or Services(sandboxes=Real(), forge=forge.for_repo(repo)))
             ctx.event("run_started", {"ticket": name, "lane": name, "graph_hash": config.joint_hash(name),
                                       "budgets": {"iterations": 1}, "resumed": False, "joint": sorted(lane.inputs)})
             control._sweep(ctx)
