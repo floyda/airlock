@@ -15,10 +15,10 @@ airlock gives a ticket and its specification to a model in a sandbox, a small vi
 
 ## Highlights
 
-From a worked example: two command-line programs, Rust and Python, built to one specification.
+From a worked example: two command-line programs, Rust and Python, built to one specification ([the code and its pull requests](https://github.com/floyda/airlock-lab#the-repositories)).
 
 - **The specification did the work.** A one-line ticket passed all 185 hidden tests, on Sonnet 5.5 and Haiku 5.5 alike.
-- **The cost is the hidden tests, not the model.** Both programs cost $0.93 of model work; writing the tests took from 6 to 8 December.
+- **The cost is the hidden tests, not the model.** Both programs cost $0.93 of model work; the tests took a person and two models from 6 to 8 December, their cost unrecorded.
 - **Nothing failed, so the repair loop went untested.** Every run on the real specification passed first time.
 - **A model told only what fails can still say what is unclear.** Of six statements blurred on purpose, it settled four alone.
 - **An unclear specification costs the wait for its owner, not the rework.** Once the specification was right, the fix took 28 seconds.
@@ -30,12 +30,12 @@ From a worked example: two command-line programs, Rust and Python, built to one 
 
 Sonnet 5.5, 8 December 2026; costs at API prices.
 
-| What was built                               | Result                                     | Time                 | Cost  |
-|----------------------------------------------|--------------------------------------------|----------------------|-------|
-| The Python program                           | 185 of 185 hidden tests; merged            | 4 min 37 s           | $0.41 |
-| The Rust program                             | 105 of 105; merged                         | 5 min 09 s           | $0.52 |
-| The Python program, from a one-line ticket   | 185 of 185                                 | 3 min 03 s           | $0.28 |
-| From an ambiguous specification (second run) | 185 of 185, after the owner answered twice | about 26 min of work | $1.88 |
+| What was built                                                            | Result                                     | Time                 | Cost  |
+|---------------------------------------------------------------------------|--------------------------------------------|----------------------|-------|
+| The Python program                                                        | 185 of 185 hidden tests; merged            | 4 min 37 s           | $0.41 |
+| The Rust program                                                          | 105 of 105; merged                         | 5 min 09 s           | $0.52 |
+| The Python program, from a one-line ticket                                | 185 of 185                                 | 3 min 03 s           | $0.28 |
+| From an ambiguous specification, after a failed first run changed airlock | 185 of 185, after the owner answered twice | about 26 min of work | $1.88 |
 
 [All runs, and what is unproven](docs/results.md#the-runs)
 
@@ -50,13 +50,13 @@ Sonnet 5.5, 8 December 2026; costs at API prices.
 | Weigh a trial at work  | [Trying it at work](docs/trying-it-at-work.md)                                                                                             |
 | See the results        | [What stood out](docs/results.md)                                                                                                          |
 | See how it works       | [How it works](docs/how-it-works.md)                                                                                                       |
-| Read the full record   | [The notebook](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md)                                                            |
+| Read the full record   | [The notebook](https://github.com/floyda/airlock-lab)                                                                                      |
 
 ## Status
 
-- Needs macOS, OpenShell, Docker, Python 3.14 with uv and a Claude subscription; pull requests go to GitHub or a local bare repository.
+- Needs macOS, OpenShell, Docker, Python 3.14 with uv, and a Claude subscription or API key; pull requests go to GitHub through `gh`, or to a local bare repository.
 - Nothing else has been tried; it is not packaged for installation.
-- The worked example's hidden tests are private for now: [why, and what can be checked](docs/results.md#the-hidden-tests-are-private-for-now).
+- The worked example's scenario files are private for now: [why, and what is public](docs/results.md#the-scenario-files-are-private-for-now).
 
 ## Terms
 
