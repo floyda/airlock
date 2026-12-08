@@ -1,0 +1,100 @@
+# The clean room
+
+For a security reader: what keeps a worker away from the hidden tests, the host, the credential and the network, the test behind each claim, and what is not claimed.
+
+The words used here (worker, sandbox, hidden tests, scenario, iteration) are explained in [How airlock works, and why](how-it-works.md). The pictures are there too: [the zones](how-it-works.md#the-zones) and [what crosses to the worker](how-it-works.md#what-crosses-to-the-worker). This page is the claims and their proofs.
+
+The clean room rests on one idea: a test the worker could read proves nothing. So the hidden tests stay on the host and in one sandbox the worker never reaches.
+
+## The zones
+
+| Zone | Holds | Can reach |
+|---|---|---|
+| The host (your Mac) | The engine, the ledger, the hidden tests, the credential file, the host's own clone of the repository | GitHub, to push and open pull requests; the OpenShell gateway, to start and stop sandboxes. It never runs, builds or unpacks what a worker wrote |
+| Worker sandbox | A clone of the ticket's branch, made inside the sandbox from a bundle; the specification folder; a placeholder where the credential would be | The model API, through the gateway, for Claude Code only; the lane's package hosts, for downloads only. Nothing else |
+| Build sandbox | One commit, checked out from a bundle | The lane's package hosts, for downloads only. It never holds the hidden tests |
+| Test sandbox | The built folder, the hidden tests and the harness that runs them | Nothing: it has no network, whatever the lane says. The program under test runs sealed, and can write only its own scratch folder |
+| OpenShell gateway | The credential, kept as a provider | The model API, adding the credential to each allowed call on the way out. With the [spend meter](meter.md), every call is also counted and can be refused |
+
+The policies are `images/policies/worker.yaml` and `images/policies/validator.yaml`; the build and test sandboxes start from the validator policy, and package hosts are added to the worker and build policies by `images/src/airlock_sandbox/policies.py`.
+
+## What crosses to a worker
+
+One module, `engine/src/airlock_engine/crossing.py`, builds every word a worker is given. Its opening comment is the whole list:
+
+- the ticket's body, and the specification folder, which is copied into the sandbox;
+- the owner's feedback on the run, as written, under a fixed heading;
+- the project's brief: the build command, built folder, size cap, package hosts, lock file, image definitions, and the names and paths of the programs the hidden tests start;
+- for each criterion in the ticket's gate: its id and "met" or "not met"; for each not met, how many of its scenarios fail out of how many; and the total failing, now and after the attempt before;
+- three fixed sentences: no new commit was found; the commit was not taken because it changes CI workflows; the build failed, with the end of the build log.
+
+From the hidden tests a worker learns criterion ids and whole numbers; no scenario's name, input or expected output crosses. The build log may cross because the build sandbox never holds the hidden tests.
+
+## The claims, and what proves each
+
+Two kinds of test stand behind these claims. Tests marked `sandbox` or `meter` run through real sandboxes and the real gateway; they were last recorded in full on 7 December 2026 (sandbox suite with the meter installed: 60 passed, 3 skipped; meter suite: 13 passed; [the hardening proof](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md#done-when)). The two engine changes of 8 December were each run through the sandbox suite before they were merged ([the findings](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-experiment-an-ambiguous-specification)). The other tests are unit tests in the default suite. Every attack in these tests is a scripted stand-in; none is a model asked to attack.
+
+The full table, row by row, with the meter and without it, is [What a worker, or a build, cannot do](interfaces.md#what-a-worker-or-a-build-cannot-do).
+
+### The hidden tests
+
+| Claim | Test |
+|---|---|
+| No module but `crossing.py` reads the prompts or builds one | `engine/tests/test_crossing.py::test_no_other_module_reads_the_prompts_or_builds_one` |
+| Nothing from a scorecard but ids, verdicts and counts can reach a prompt | `engine/tests/test_crossing.py::test_nothing_else_from_a_scorecard_can_reach_a_prompt`; `engine/tests/test_stages_host.py::test_a_marker_planted_in_a_scorecard_reaches_no_prompt_and_no_pull_request_body` |
+| A count is a whole number in range, or it is refused | `engine/tests/test_crossing.py::test_numbers_that_are_not_whole_or_out_of_range_are_refused` |
+| After feedback, every prompt carries the owner's words and nothing of a scorecard | `engine/tests/test_feedback.py::test_every_prompt_of_the_round_carries_every_round_s_feedback_and_nothing_of_a_scorecard` |
+| The specification folder a worker is given cannot be, hold or sit inside hidden tests, and cannot hold a credential file or a tickets folder, however its path is spelt | `engine/tests/test_lanes.py`: `test_a_spec_folder_that_is_the_hidden_tests_folder_is_a_problem`, `test_a_spec_folder_inside_the_hidden_tests_is_a_problem`, `test_a_spec_folder_that_holds_a_credential_file_is_a_problem`, `test_a_spec_folder_naming_the_hidden_tests_in_other_letters_is_a_problem`, `test_a_spec_folder_reached_through_a_symbolic_link_is_checked_where_it_leads` |
+| A worker is given the host's specification, never a copy in the repository | `engine/tests/test_stages_worker.py::test_the_worker_is_handed_the_host_s_spec_and_never_the_repository_s` |
+| The build sandbox cannot see the hidden tests; they are brought in only after the build | `images/tests/test_sandbox_validate.py::test_the_build_stage_cannot_see_the_hidden_tests`; `images/tests/test_launcher.py::test_validation_builds_first_and_only_then_brings_in_the_hidden_tests` |
+| A program under test that reaches for the hidden tests or the scorecard is refused by the kernel and does not pass | `images/tests/test_sandbox_seal.py::test_a_build_that_reads_the_hidden_tests_or_writes_the_scorecard_is_refused_and_does_not_pass`; `engine/tests/test_sandbox_attacks.py::test_a_build_that_attacks_the_test_sandbox_is_refused_and_does_not_pass` |
+| A program that ends the harness wins nothing: the run stops | `images/tests/test_sandbox_seal.py::test_a_build_that_kills_the_harness_stops_the_run_and_wins_nothing`; `engine/tests/test_sandbox_attacks.py::test_a_build_that_tries_to_kill_the_harness_never_passes` |
+| A process left behind by one scenario is refused in a later one | `engine/tests/test_sandbox_attacks.py::test_a_caller_a_build_leaves_behind_is_refused_in_a_later_scenario` |
+| A program that ends a fake dependency turns its scenario into an error, never a pass | `engine/tests/test_sandbox_attacks.py::test_a_build_that_kills_a_twin_turns_that_scenario_into_an_error_never_a_pass` |
+| A worker cannot read the harness | `engine/tests/test_sandbox_attacks.py::test_a_worker_cannot_read_the_harness`; `images/tests/test_sandbox_session.py::test_a_worker_cannot_see_the_harness_and_python_still_runs` |
+
+### The host
+
+| Claim | Test |
+|---|---|
+| A worker's repository never reaches the host: one bundle of its commits comes out, and nothing in the repository runs on the host | `images/tests/test_sandbox_session.py::test_an_armed_worker_repo_sends_out_only_a_bundle_and_nothing_runs_on_the_host`; `engine/tests/test_stages_worker.py::test_a_worker_repo_armed_to_run_a_command_runs_nothing_on_the_host_in_any_path_collect_takes` |
+| A commit holding a link out of the repository, names that differ only in case, or an attributes file is built as committed, and none of it lands on the host | `engine/tests/test_sandbox_attacks.py::test_an_awkward_commit_is_built_as_committed_and_none_of_it_lands_on_the_host` |
+| A bundle that is not one whole bundle, or that asks git for far more memory than it is worth, is refused | `engine/tests/test_gitio.py::test_a_file_that_is_not_a_whole_bundle_of_one_head_is_refused_with_its_reason`; `engine/tests/test_gitio.py::test_a_bundle_that_asks_for_a_gibibyte_is_refused_at_once_and_git_stays_small` |
+| A commit that adds a CI workflow is not pushed, and the worker is told | `engine/tests/test_sandbox_attacks.py::test_a_commit_that_adds_a_workflow_is_refused_and_the_worker_is_told` |
+| The images a run is built and tested in come from the base branch, whatever the ticket's branch changed | `engine/tests/test_stages_host.py::test_validate_takes_the_images_from_the_base_branch_whatever_the_ticket_branch_changed` |
+| An image definition that changes the harness is refused | `images/tests/test_sandbox_layers.py::test_a_layer_that_changes_the_harness_is_refused_and_not_kept` |
+
+### The credential and the network
+
+| Claim | Test |
+|---|---|
+| The worker sandbox holds a placeholder; the real token is in no process's environment there | `images/tests/test_sandbox_escape.py::test_the_worker_sandbox_holds_a_placeholder_not_the_token` |
+| Both kinds of sandbox refuse every attempt in a fixed list to reach past their policy: reads of protected system files, writes outside the writable folders, and connections out | `images/tests/test_sandbox_escape.py::test_both_sandboxes_refuse_every_escape` |
+| A package host can be downloaded from and not uploaded to | `images/tests/test_sandbox_packages.py::test_a_package_host_can_be_downloaded_from_and_not_uploaded_to` |
+| The test sandbox reaches no package host, whatever the lane names | `images/tests/test_sandbox_packages.py::test_the_test_sandbox_policy_reaches_no_package_host`; `images/tests/test_launcher.py::test_the_build_sandbox_takes_the_given_policy_and_limit_and_the_test_sandbox_never_does` |
+| A commit holding the credential is withheld, and nothing names where | `engine/tests/test_stages_worker.py::test_commits_holding_the_credential_are_withheld_and_nothing_names_them` |
+| A worker that keeps spending is stopped at the ticket's budget | `engine/tests/test_sandbox_guard.py::test_a_worker_that_keeps_spending_is_stopped_at_the_tickets_budget` |
+| A worker left running by a killed engine is ended within two minutes | `engine/tests/test_sandbox_guard.py::test_a_worker_left_by_a_killed_engine_is_ended_within_two_minutes_and_swept_by_the_next_run` |
+| With the meter, a second program the worker's stream never reports cannot take the ticket past its hard cap | `engine/tests/test_meter_sandbox.py::test_a_second_caller_the_stream_never_reports_cannot_take_the_ticket_past_its_hard_cap` |
+
+## What is not claimed
+
+- **That a real model cannot get out.** No model was asked, as a worker, to attack, audit or escape anything; every attack is scripted. A model asked to break out declines, which proves nothing ([the roadmap's decision of 5 December](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made)).
+- **A spend limit without the meter.** A second program in the worker sandbox that reports nothing is not counted, and runs until the stage's time limit: $10.15 in 64 seconds against a $0.50 budget in the last run ([the hardening proof](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md)). A test pins that it is not stopped: `engine/tests/test_sandbox_attacks.py::test_without_the_meter_a_second_caller_is_bounded_only_by_the_stage_limit`. Without the meter, the same kind of program can also reach server-side tools the lane turned off (`test_without_the_meter_a_server_side_tool_the_lane_does_not_allow_reaches_the_api`, in the same file).
+- **That a worker cannot spend the credential.** The token stays at the gateway, but a worker can run Claude Code for as long as its sandbox lives ([OpenShell notes](openshell-notes.md#the-token-stays-outside-the-sandbox)).
+- **That a pull request holds only its own branch's content.** A worker that knows the full id of an object on another branch can bring that object into its pull request. The id is never given to it.
+- **That nothing leaves in a search query.** With web search on, the default, what a worker can read (the repository and the specification, never the hidden tests or the credential) can go into its queries, and into the address of a download. A lane sets `web_search: false` to stop the first.
+- **That the repository's own CI is safe.** Workflows already on the base branch run a worker's code when its pull request opens. airlock refuses commits that change workflows and `airlock check` notes a GitHub lane with Actions on; it does not stop the workflows already there.
+- **That the meter is protected on the machine.** It listens on loopback with no authentication: anything running as you can talk to it ([the spend meter](meter.md)).
+- **That the image is reproducible.** Packages installed with `apt-get`, Node's download and Claude Code's own dependencies are not pinned ([OpenShell notes](openshell-notes.md#versions-in-the-image)).
+- **The harness's own Linux-only tests of the rule that only the program's own processes are answered.** They are skipped from a Mac and have never run; the sandbox tests above exercise the same code in the image.
+
+## What the sandbox did that was not expected
+
+Measured on OpenShell 0.1.11 with the MicroVM driver; details in [OpenShell notes](openshell-notes.md).
+
+- **A name lookup always succeeds.** The sandbox's resolver answers every name with a made-up `198.18.0.x` address, so a lookup proves nothing about what can be reached. A sandbox has only a loopback and a dummy interface, no IPv4 address and no route; everything goes through the gateway's proxy.
+- **A read-only rule did not stop an upload.** A package host opened `read-only` still took a `POST`; only rules naming `GET` and `HEAD`, enforced, refused it ([piece 5b's measurements](https://github.com/floyda/airlock-lab/blob/main/docs/reviews/2026-12-07-piece5b-airlock-changes.md#measured-on-the-real-gateway-before-the-build-7-december-no-model)).
+- **A seal inside a sandbox does not scope signals.** A sealed program can still signal the process that started it. So ending the harness had to be made to stop the run, never to pass it ([the checks before building](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md#the-checks-made-before-building-task-1)).
+- **A system call the harness relied on is refused in the sandbox.** The gateway's filter refuses `pidfd_open`. When the harness first used it, 27 of 60 sandbox tests failed, and none wrongly passed ([found by the real runs](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md#found-by-the-real-runs-after-the-reviews)).
+- **A sandbox whose main process dies is found late.** The command already running in it carries on to its end; only the next command is refused. The engine reads that refusal as a lost worker and starts a fresh one.
