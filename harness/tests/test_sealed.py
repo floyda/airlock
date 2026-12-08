@@ -48,7 +48,8 @@ def test_the_programs_python_settings_do_not_reach_the_launcher(tmp_path):
 
 def test_the_status_descriptor_does_not_leak_into_the_program(tmp_path):
     reader, writer = os.pipe()
-    argv = sealed.command(["/bin/sh", "-c", f"echo leak >&{writer} 2>/dev/null; echo done"], read=[], write=[],
+    # Through /dev/fd: dash, a Linux /bin/sh, reads `>&N` past 9 as a syntax error and runs nothing.
+    argv = sealed.command(["/bin/sh", "-c", f"echo leak >/dev/fd/{writer} 2>/dev/null; echo done"], read=[], write=[],
                           seal=False, fsize=1 << 20, status_fd=writer)
     proc = subprocess.run(argv, pass_fds=[writer], capture_output=True)
     os.close(writer)

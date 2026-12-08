@@ -231,7 +231,7 @@ def test_a_program_that_kills_its_twin_is_an_error_never_a_pass(run, shell):
     # Landlock does not stop a sealed program signalling (check 1). The twin is the harness's child, as `greet` is;
     # the pattern's [s] keeps pgrep off this shell.
     kill = sh('"$NAMES_CMD" hang </dev/null & sleep 3; harness=$(ps -o ppid= -p $PPID); '
-              'kill -9 -- -$(pgrep -P $harness -f "twins/name[s] hang"); wait; echo ok',
+              'kill -s KILL -- -$(pgrep -P $harness -f "twins/name[s] hang"); wait; echo ok',   # dash: not -9 --
               env={"NAMES_CMD": "{twin:names}"}, expect={"stdout": {"exact": "ok\n"}})
     outcome, _ = run(steps=[kill])
     assert outcome == runner.Outcome("error", 1, "twin names failed")

@@ -126,7 +126,8 @@ def test_changing_the_hidden_tests_during_a_run_makes_everything_an_error(projec
     target = project.holdouts / "fixtures" / "in.txt"
     write_exec(project.build / "bin" / "greet", f"#!/bin/sh\necho tampered > '{target}'\necho '{{\"hello\": \"World\"}}'\n")
     project.add("s1", steps=[{"run": "greet", "expect": {"stdout": {"json": {"hello": "World"}}}}])
-    card = scorecard.run_suite(project.load(), project.build, build_label="", seed=0)
+    # Unsealed: where Landlock is, a seal stops the write and leaves nothing to catch.
+    card = scorecard.run_suite(project.load(), project.build, build_label="", seed=0, seal=False)
     assert card.criteria["AC-01"] == "error"
     assert card.scenarios[0].reason == "the hidden tests changed during the run"
 
@@ -161,7 +162,8 @@ def test_fixtures_are_compared_as_they_were_when_loaded(project, write_exec):
          "expect": {"stdout": {"exact": "fixture text\n"}}},
     ])
     project.add("c", steps=[{"run": "greet", "args": ["c"], "expect": {"exit": 0}}])
-    card = scorecard.run_suite(project.load(), project.build, build_label="", seed=0)
+    # Unsealed: where Landlock is, a seal stops the write and leaves nothing to catch.
+    card = scorecard.run_suite(project.load(), project.build, build_label="", seed=0, seal=False)
     assert [(s.id, s.result, s.reason) for s in card.scenarios] == [
         ("b", "fail", "stdout: differs from the expected file"), ("b2", "pass", None), ("c", "pass", None),
     ]

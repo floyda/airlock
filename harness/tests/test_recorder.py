@@ -295,6 +295,8 @@ def test_the_parent_is_read_after_the_last_bracket_of_the_stat_line(stat, parent
     assert recorder._ppid(stat) == parent
 
 
+@pytest.mark.skipif(LINUX, reason="on Linux the caller is checked while it still runs, and is under the "
+                    "program, so it is let in and sends nothing; only a Mac forgets its pid first")
 def test_a_caller_that_connects_and_goes_at_once_is_refused_and_is_no_fault_of_the_harness(marked):
     """Its pid may be unreadable by then (a Mac's socket forgets it), but the harness can still check callers."""
     held, stand_in, mark = marked
