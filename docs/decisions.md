@@ -1,27 +1,27 @@
 # Decisions
 
-For a contributor, or anyone judging the design: the ten decisions that shape airlock, each with what was chosen, what was turned down and why.
+For a contributor, or anyone judging the design: the ten decisions that shape airlock, each with what was chosen and why. **Turned down** names an option the notebook records as set aside; **Instead of** names the plain alternative where the notebook records none.
 
 The words used here are explained in [How airlock works, and why](how-it-works.md). Each decision links to the notebook page behind it.
 
 ## 1. Tests the worker never sees
 
 - **Chosen:** a project's acceptance tests stay on the host and run in a sandbox the worker cannot reach.
-- **Turned down:** judging the work by tests the worker can read, its own or the project's.
-- **Why:** a test the worker could read proves nothing: work can be fitted to it. A criterion a worker cannot meet from its wording is unclear, and goes back to the specification's owner.
-- [The harness and sandboxes design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-03-piece2-harness-sandboxes-design.md)
+- **Instead of:** judging the work by tests the worker can read.
+- **Why:** it is the premise of the brief airlock began from: correctness judged by tests the builder never sees. A criterion a worker cannot meet from its wording alone is then a fault in the specification, for its owner.
+- [The original brief](https://github.com/floyda/airlock-lab/blob/main/docs/FACTORY_HANDOFF.md#the-goal)
 
 ## 2. A fixed graph, not an agent choosing its next step
 
 - **Chosen:** a ticket's path is a small graph declared in the lane file: stages in order, one loop, and one choice on how the loop ended.
-- **Turned down:** an agent that decides what to do next; and forking an existing engine, zeroshot, whose ideas were borrowed instead.
-- **Why:** a worker can neither add a step nor raise a limit, every run records a hash of the graph it ran, and a lane can run another flow with no change to the runner.
+- **Turned down:** forking an existing engine, zeroshot, whose ideas were borrowed instead.
+- **Why:** a different lane can run a different flow with no change to the runner. It is also true of the code that a worker can neither add a step nor raise a limit, and that every run records a hash of the graph it ran.
 - [The engine design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-04-piece3-engine-design.md#decisions-made-while-designing)
 
 ## 3. One module for every word a worker is given
 
 - **Chosen:** `crossing.py` builds all text for a worker, and its opening comment is the whole list of what may cross.
-- **Turned down:** each stage writing its own part of the prompt.
+- **Instead of:** each stage writing its own part of the prompt.
 - **Why:** what can reach a worker is then one list, which a reviewer can read and a test can hold: it fails if any other module builds a prompt.
 - [What may cross to a worker](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-04-piece3-engine-design.md#what-may-cross-to-a-worker)
 

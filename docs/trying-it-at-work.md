@@ -43,7 +43,7 @@ From the findings' [what to settle first](https://github.com/floyda/airlock-lab/
 - **The repair loop on a real specification.** Every run on the worked example's real specification passed at its first iteration. The loop was exercised only on a copy made ambiguous on purpose ([the experiment](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-experiment-an-ambiguous-specification)).
 - **Feedback on a run that had passed**, such as a review comment, on real GitHub. Tests cover it; no real run has.
 - **A cost stop handed back**, outside tests.
-- **More than one ticket in flight**: two lanes with pull requests in review at once, or a ticket waiting behind a handed-back draft.
+- **More than one ticket in flight**: two pull requests in review at once from separate queues of tickets, or a ticket waiting behind a handed-back draft.
 - **A worker's own change to its image**, built after its merge.
 - **A program that runs as a long-lived service** under test, and a stage that judges code by reading it. Neither is built.
 - **That a smaller model is never cheaper.** On one run, Haiku 5.5 cost $0.42 to Sonnet 5.5's $0.28 on the same ticket. It is one run.
@@ -54,7 +54,7 @@ The full list is the findings' [Not proven](https://github.com/floyda/airlock-la
 ## A first trial
 
 - **One small component with a written contract**: a command-line tool, a library behind a command, a parser or a format. Something whose correct behaviour can be stated as inputs and expected outputs.
-- **Write the hidden tests first**, by someone other than the operator, and prove them before any run: the good build passes and each deliberately broken build fails. The harness does this check (`airlock-harness mutants`).
+- **Write the hidden tests first**, by someone other than the operator, and prove them before any run: a test that passes anything proves nothing. Proving them before a product exists is the project's own work; airlock has no command for it. Once a passing build exists, `airlock-harness mutants` checks that each deliberately wrong build fails every criterion it must ([Your project](your-project.md)).
 - **Keep the specification outside the product's repository**, as airlock expects, and let its owner answer each hand-back in it.
 - **Turn web search off** (`web_search: false` in the lane) if the component's code, or something like it, is public: a worker that searches could find it, and the run would no longer test the specification.
 - **Record the time spent writing the hidden tests beside the model's cost.** On the worked example it was the larger by far, and it is the figure a decision to adopt turns on.

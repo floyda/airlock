@@ -10,7 +10,7 @@ The repository is one `uv` workspace of three packages: `engine`, `images` (the 
 
 ```
 uv run pytest                          # the default suite: every package, no sandbox, no money
-uv run pytest -q harness images tools  # the quick part; the engine's own tests take about ten minutes
+uv run pytest -q harness images tools  # the quick part; the engine's own tests take longest
 ```
 
 The default suite needs nothing but the checkout and `uv`. Three markers set apart the tests that need more, and the default run leaves them out:
@@ -18,7 +18,7 @@ The default suite needs nothing but the checkout and `uv`. Three markers set apa
 | Marker | Needs | Run with |
 |---|---|---|
 | `sandbox` | macOS, a running OpenShell gateway, Docker, and the sandbox image built from this checkout (`uv run airlock-sandbox build-image`). Slow. With a credential file present, the escape test hands it to the gateway | `uv run pytest -m sandbox` |
-| `meter` | The same, and the spend meter installed at the gateway (`uv run airlock meter install`). The tests stop the installed meter while they run and put it back; about twenty minutes. No model is called | `uv run pytest -m meter` |
+| `meter` | The same, and the spend meter installed at the gateway (`uv run airlock meter install`). The tests stop the installed meter while they run and put it back; the file says it takes about twenty minutes. No model is called | `uv run pytest -m meter` |
 | `real` | A credential, a `gh` login, and the GitHub repository the example lane names. It runs a real worker, spends money and opens a pull request | `uv run pytest -m real`, and only when that is meant |
 
 A test file name must be unique across the three packages (`tools/test_unique_test_names.py`). Test names are sentences that say what must hold.
@@ -42,7 +42,7 @@ uv run python -m airlock_engine.contract > docs/project-contract.md
 
 - **What crosses to a worker changes only with a design note.** `engine/src/airlock_engine/crossing.py` builds every word a worker is given, and its opening comment is the list. A change that adds to that list, or to what the filter keeps from a scorecard, is a change to the clean room: say in the pull request what would cross, why, and what it gives away about the hidden tests. Then change the list, `docs/interfaces.md` ("What may cross to a worker") and `engine/tests/test_crossing.py` together.
 - **The host never runs, builds or unpacks what a worker wrote.** Git on the host runs only in the host's own repositories, with the settings in `engine/src/airlock_engine/gitio.py`.
-- **No credential in a sandbox, a log, the ledger or a prompt.** Only `engine/src/airlock_engine/sandboxes.py` reads the credential file.
+- **No credential in a sandbox, a log, the ledger or a prompt.** In the engine, only `engine/src/airlock_engine/sandboxes.py` reads the credential file.
 - **A claim in the docs names its test.** Where [The clean room](docs/clean-room.md) or [Interfaces](docs/interfaces.md) says something holds, it names a test that exists.
 
 A way past the clean room is a security report, not a pull request: see [SECURITY.md](SECURITY.md).

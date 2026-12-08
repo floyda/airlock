@@ -12,7 +12,7 @@ A software factory: a worker codes a ticket in a sandbox, and hidden tests it ne
 ## Before you say a change is done
 
 ```
-uv run pytest                          # default suite; the engine part takes about ten minutes
+uv run pytest                          # default suite; the engine part takes longest
 uv run pytest -q harness images tools  # the quick part
 uv run python tools/check_generic.py
 uv run python tools/check_docs.py
