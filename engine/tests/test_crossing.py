@@ -267,3 +267,58 @@ def test_both_prompts_say_what_the_worker_will_be_told_and_the_repair_prompt_wha
         assert "which acceptance criteria are met and how many checks fail under each one that is not" in prompt
     assert "A falling total means your last change helped." in repair
     assert "making no commit is the right thing to do" in repair
+
+
+OWNER = "Treat a missing amount as zero, as section 4 now says.\n\nKeep the \tusage line as it is.\n"
+
+
+def test_the_owner_s_feedback_is_taken_as_written_when_it_is_plain_text():
+    assert crossing.feedback_text(OWNER.encode()) == OWNER
+
+
+@pytest.mark.parametrize("data, says", [
+    (b"", "empty"), (b" \n\t\n", "empty"), (b"\xff\xfe not text", "UTF-8"), (b"x" * 16_001, "16,000 bytes"),
+    (b"line\r\n", "control character"), (b"bell \x07", "control character"), (b"esc \x1b[31m", "control character"),
+    ("nel \u0085".encode(), "control character"),
+])
+def test_feedback_that_is_not_plain_text_of_at_most_16000_bytes_is_refused_saying_why(data, says):
+    with pytest.raises(ValueError, match=says):
+        crossing.feedback_text(data)
+
+
+def test_the_largest_feedback_is_taken():
+    assert len(crossing.feedback_text(b"x" * 16_000)) == 16_000
+
+
+def test_the_feedback_type_refuses_what_feedback_text_refuses_and_rounds_that_are_not_counted_from_two():
+    assert crossing.Feedback(((2, OWNER), (3, "Again.\n"))).rounds[1] == (3, "Again.\n")
+    for rounds in (((2, ""),), ((2, "a\x00b"),), ((1, "x"),), ((3, "x"),), ((2, "x"), (2, "y")), ((True, "x"),),
+                   ((2, b"x"),), ((2, "x" * 16_001),)):
+        with pytest.raises(ValueError):
+            crossing.Feedback(rounds)
+
+
+def test_a_repair_prompt_with_feedback_gives_every_round_in_order_under_the_owner_s_heading_then_what_crossed():
+    feedback = crossing.Feedback(((2, OWNER), (3, "Also print the total.\n")))
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", NoCommit(), feedback=feedback)
+    part = prompt.split("## Feedback from the ticket's owner\n\n")[1]
+    assert part.startswith("### Round 2\n\n" + OWNER.rstrip("\n") + "\n\n### Round 3\n\nAlso print the total.\n\n"
+                           + crossing.SPEC_CHANGED + "\n\n")
+    assert prompt.index("The ticket:") < prompt.index("## Feedback") < prompt.index("No new commit was found")
+    assert prompt.count("Treat a missing amount") == 1 and TICKET in prompt
+
+
+def test_a_repair_prompt_without_feedback_is_as_it_was():
+    plain = crossing.repair_prompt(TICKET, "sh build.sh", NoCommit(), "The brief.\n")
+    assert plain == crossing.repair_prompt(TICKET, "sh build.sh", NoCommit(), "The brief.\n", crossing.Feedback(()))
+    assert "Feedback" not in plain and "\n\n\n" not in plain
+
+
+def test_a_repair_prompt_with_feedback_and_nothing_found_before_says_so():
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", None, feedback=crossing.Feedback(((2, OWNER),)))
+    assert crossing.NOTHING_BEFORE in prompt and "@" not in prompt
+
+
+def test_markers_in_the_feedback_are_never_filled_in():
+    prompt = crossing.repair_prompt(TICKET, "make", NoCommit(), feedback=crossing.Feedback(((2, "see @TICKET@ and @RESULT@\n"),)))
+    assert "see @TICKET@ and @RESULT@" in prompt and prompt.count(TICKET) == 1

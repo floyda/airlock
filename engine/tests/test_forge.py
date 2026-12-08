@@ -114,7 +114,7 @@ def test_a_local_pull_request_is_opened_once_and_then_found(local, project):
     assert other["number"] == 2
     kept = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
     assert [(pr["branch"], pr["base"], pr["title"], pr["body"]) for pr in kept] == [
-        ("ticket/T-001-1", "main", "T-001: Write the thing", "body"), ("ticket/T-002-1", "main", "T-002: Other", "body")]
+        ("ticket/T-001-1", "main", "T-001: Write the thing", "body two"), ("ticket/T-002-1", "main", "T-002: Other", "body")]
 
 
 @pytest.fixture
@@ -130,11 +130,47 @@ def fake_gh(tmp_path, monkeypatch):
     return install
 
 
-def test_github_finds_the_open_pull_request_for_a_branch(fake_gh, slept):
-    log = fake_gh("""case "$1 $2" in "pr list") echo '[{"number": 7, "url": "https://github.com/o/r/pull/7"}]';; esac\n""")
+def test_github_finds_the_open_pull_request_for_a_branch_and_writes_its_title_and_body_anew(fake_gh, slept):
+    log = fake_gh("""case "$1 $2" in "pr list") echo '[{"number": 7, "url": "https://github.com/o/r/pull/7", "isDraft": false}]';; esac\n""")
     found = forge.GitHub(sleep=slept.append).pull_request("o/r", "ticket/T-001-1", "main", "T-001: x", "body")
     assert found == {"number": 7, "url": "https://github.com/o/r/pull/7", "opened": False}
-    assert log.read_text().splitlines() == ["pr list --repo o/r --head ticket/T-001-1 --state open --json number,url"]
+    said = log.read_text().splitlines()
+    assert said[0] == "pr list --repo o/r --head ticket/T-001-1 --state open --json number,url,isDraft"
+    assert said[1].startswith("pr edit 7 --repo o/r --title T-001: x --body-file ") and len(said) == 2
+
+
+@pytest.mark.parametrize("was, draft, turned", [
+    ("true", False, "pr ready 7 --repo o/r"), ("false", True, "pr ready 7 --repo o/r --undo"),
+    ("true", True, None), ("false", False, None),
+])
+def test_github_turns_a_found_pull_request_into_a_draft_or_ready_only_when_it_is_not_already(fake_gh, slept, was,
+                                                                                               draft, turned):
+    log = fake_gh("""case "$1 $2" in "pr list") echo '[{"number": 7, "url": "https://github.com/o/r/pull/7", "isDraft": """
+                  + was + """}]';; esac\n""")
+    forge.GitHub(sleep=slept.append).pull_request("o/r", "b", "main", "t", "body", draft=draft)
+    said = log.read_text().splitlines()
+    assert said[2:] == ([turned] if turned else [])
+
+
+def test_a_local_pull_request_found_again_takes_the_new_title_body_and_draft_state(local, project):
+    origin = str(project / "origin.git")
+    local.pull_request(origin, "ticket/T-001-1", "main", "[not passing] T-001: x", "first", draft=True)
+    again = local.pull_request(origin, "ticket/T-001-1", "main", "T-001: x", "second", draft=False)
+    assert again == {"number": 1, "url": f"{origin}#1", "opened": False}
+    (kept,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    assert (kept["title"], kept["body"], kept["draft"]) == ("T-001: x", "second", False)
+
+
+def test_a_branch_s_tip_on_the_forge_is_read_and_a_branch_that_is_not_there_has_none(local, project, tmp_path):
+    origin = project / "origin.git"
+    assert local.branch_tip(str(origin), "main") == git(origin, "rev-parse", "main")
+    assert local.branch_tip(str(origin), "ticket/none") is None
+
+
+def test_a_branch_tip_that_cannot_be_asked_is_unreachable_at_once(local, slept, tmp_path):
+    with pytest.raises(forge.Unreachable):
+        local.branch_tip(str(tmp_path / "nowhere.git"), "main")
+    assert slept == []
 
 
 def test_github_opens_a_pull_request_when_there_is_none(fake_gh, slept, tmp_path):

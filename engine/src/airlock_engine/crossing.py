@@ -1,6 +1,8 @@
 """The only place text for a worker is built. Everything a worker may be told is listed here:
 
 - the ticket's body (and the spec folder, which the sandbox holds);
+- the owner's feedback on the run, each round's as written, under a fixed heading that says it is the ticket owner's,
+  and a fixed sentence that the specification may have changed. It is trusted as the ticket's body is;
 - the verdict list: each gate criterion's id and "met" or "not met"; for each that is not met, how many of the hidden
   checks under it fail and how many there are; how many distinct checks fail in all under the gate's criteria, and
   the same total after the tested attempt before. Whole numbers only: no check's id, input or output;
@@ -22,7 +24,10 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 WORDS = ("met", "not met")
 MAX_COUNT = 1_000_000
 MAX_TAIL_BYTES = 16_000
-MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT)@")
+MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT|FEEDBACK)@")
+MAX_FEEDBACK_BYTES = 16_000
+SPEC_CHANGED = "The specification may have changed since the last attempt: read it again where the feedback points."
+NOTHING_BEFORE = "Nothing is known about the last attempt."
 
 
 def whole(value: object) -> bool:
@@ -73,6 +78,41 @@ class Refused:
 
 
 Crossed = Verdicts | NoCommit | BuildFailed | Refused
+
+
+def _feedback_problem(text: str) -> str | None:
+    if not text.strip():
+        return "it is empty"
+    if len(text.encode()) > MAX_FEEDBACK_BYTES:
+        return f"it is over {MAX_FEEDBACK_BYTES:,} bytes"
+    if any(char not in "\n\t" and unicodedata.category(char) == "Cc" for char in text):
+        return "it holds a control character other than newline and tab"
+    return None
+
+
+def feedback_text(data: bytes) -> str:
+    """The owner's feedback as it may cross: UTF-8 text, not empty, at most MAX_FEEDBACK_BYTES, with no control
+    character but newline and tab. Raises ValueError saying, in fixed words, what is wrong."""
+    if len(data) > MAX_FEEDBACK_BYTES:
+        raise ValueError(f"the feedback cannot be used: it is over {MAX_FEEDBACK_BYTES:,} bytes")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("the feedback cannot be used: it is not UTF-8 text") from None
+    if (problem := _feedback_problem(text)) is not None:
+        raise ValueError(f"the feedback cannot be used: {problem}")
+    return text
+
+
+@dataclass(frozen=True)
+class Feedback:
+    """Each later round's number and the owner's text for it, in order: rounds 2, 3 and on."""
+    rounds: tuple[tuple[int, str], ...]
+
+    def __post_init__(self) -> None:
+        for n, (number, text) in enumerate(self.rounds, start=2):
+            if type(number) is not int or number != n or not isinstance(text, str) or _feedback_problem(text):
+                raise ValueError("feedback is the plain text of rounds 2, 3 and on, in order")
 
 
 def verdicts(gate: Sequence[str], criteria: Mapping[str, object]) -> Verdicts:
@@ -142,9 +182,18 @@ def _said(crossed: Crossed) -> str:
     return f"The build failed. The last lines of the build log:\n\n```\n{crossed.log_tail.rstrip()}\n```\n"
 
 
-def _fill(template: str, ticket_body: str, build_command: str, result: str = "", contract: str = "") -> str:
+def _owner(feedback: Feedback | None) -> str:
+    """The feedback block, ending in a blank line, or nothing when there is none."""
+    if feedback is None or not feedback.rounds:
+        return ""
+    rounds = "".join(f"### Round {number}\n\n{text.rstrip(chr(10))}\n\n" for number, text in feedback.rounds)
+    return f"## Feedback from the ticket's owner\n\n{rounds}{SPEC_CHANGED}\n\n"
+
+
+def _fill(template: str, ticket_body: str, build_command: str, result: str = "", contract: str = "",
+          feedback: str = "") -> str:
     values = {"TICKET": ticket_body.rstrip("\n"), "BUILD": build_command, "RESULT": result.rstrip("\n"),
-              "CONTRACT": contract.rstrip("\n")}
+              "CONTRACT": contract.rstrip("\n"), "FEEDBACK": feedback}
     # One pass over the template, so text that was put in is never taken for a marker.
     return MARKER.sub(lambda found: values[found.group(1)], (PROMPTS / template).read_text())
 
@@ -153,8 +202,12 @@ def first_prompt(ticket_body: str, build_command: str, contract: str = "") -> st
     return _fill("implement.md", ticket_body, build_command, contract=contract)
 
 
-def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed, contract: str = "") -> str:
-    return _fill("repair.md", ticket_body, build_command, _said(crossed), contract)
+def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",
+                  feedback: Feedback | None = None) -> str:
+    """The prompt for a worker that follows an earlier attempt. crossed is None only after feedback, when nothing is
+    known about the last attempt."""
+    said = _said(crossed) if crossed is not None else NOTHING_BEFORE + "\n"
+    return _fill("repair.md", ticket_body, build_command, said, contract, _owner(feedback))
 
 
 def from_filter(output: Mapping[str, object], before: int | None = None) -> Verdicts:
