@@ -10,12 +10,15 @@ from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
 from ..summary import summarise
-from .deliver import body, changes, specification, worker_said
+from .deliver import body, changes, recorded, specification, worker_said
 
 ENDED = {"exhausted": "every attempt was used", "stuck": "the worker made no new commit twice running"}
 UNCLEAR = ("The count fell and then stopped. Where a worker makes progress and then cannot find the fault, the "
            "specification is often unclear at the criteria that still stand: read what the worker says below about "
            "what it found unclear.")
+ROSE = "The count fell and then rose: the last change undid some of what had been gained."
+LATER = ("The commit on the branch {}: the table and the counts above are for an earlier commit, the last that was "
+         "tested.")
 
 
 def why(ending: str, signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict]) -> list[str]:
@@ -25,12 +28,21 @@ def why(ending: str, signals: Mapping[tuple[str, int], str], outputs: Mapping[tu
     if not totals:
         return said + ["No attempt was tested: no commit that was collected built."]
     counted = [total for _, total in totals]
-    if not all(crossing.whole(total) for total in counted):
-        return said   # a run begun by an older airlock did not count every attempt: no trend is given
-    said.append(f"Checks failing after each tested attempt: {', '.join(str(total) for total in counted)}.")
-    fell = any(after < before for before, after in zip(counted, counted[1:]))
-    if fell and signals.get(("filter", totals[-1][0])) != "passed":
-        said.append(UNCLEAR)
+    # A run begun by an older airlock did not count every attempt: then no trend is given.
+    if all(crossing.whole(total) for total in counted):
+        said.append(f"Checks failing after each tested attempt: {', '.join(str(total) for total in counted)}.")
+        # A count still falling when the attempts ran out is progress cut short, not a worker that is lost.
+        if any(after < before for before, after in zip(counted, counted[1:])):
+            if ending == "stuck" or counted[-1] == counted[-2]:
+                said.append(UNCLEAR)
+            elif counted[-1] > counted[-2]:
+                said.append(ROSE)
+    # The branch is pushed at the last commit collected, which may be later than the last one tested.
+    taken = max((iteration for (stage, iteration), signal in signals.items()
+                 if stage == "collect" and signal == "new_commit"), default=0)
+    if taken > totals[-1][0]:
+        said.append(LATER.format("did not build" if signals.get(("validate", taken)) == "build_failed"
+                                 else "was not tested"))
     return said
 
 
@@ -46,7 +58,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     if tip == prepared["base_commit"]:
         return "nothing", {}   # no commit was ever collected: there is nothing for a person to look at
     tested = [iteration for stage, iteration in ctx.outputs if stage == "filter"]
-    verdicts = crossing.from_filter(ctx.outputs[("filter", max(tested))]) if tested else None
+    verdicts = recorded(ctx.outputs[("filter", max(tested))]) if tested else None
     # The worker's last word, which in a stuck run is the one that says what it could not find.
     worked = ctx.outputs.get(("implement", max((i for stage, i in ctx.outputs if stage == "implement"), default=0)), {})
     kept = worked.get("summary")

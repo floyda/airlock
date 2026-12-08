@@ -1346,5 +1346,5 @@ def test_a_worker_that_stops_committing_is_handed_back_as_a_draft_and_the_run_fa
     (made,) = pull_requests(project)
     assert made["draft"] is True and made["title"] == "[not passing] T-001: Write the thing"
     assert "This run did not pass: the worker made no new commit twice running." in made["body"]
-    assert "| AC-02 | not met (0 of 0 checks fail) |" in made["body"] and "> Still nothing." in made["body"]
+    assert "| AC-02 | not met (1 of 1 check fails) |" in made["body"] and "> Still nothing." in made["body"]
     assert "SCN-secret" not in made["body"] and "11.70" not in made["body"]

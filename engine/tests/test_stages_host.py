@@ -479,6 +479,7 @@ def test_a_marker_planted_in_a_scorecard_reaches_no_prompt_and_no_pull_request_b
     assert len(bodies) == 1
 
 
+ROSE = "The count fell and then rose: the last change undid some of what had been gained."
 UNCLEAR = ("The count fell and then stopped. Where a worker makes progress and then cannot find the fault, the "
            "specification is often unclear at the criteria that still stand: read what the worker says below about "
            "what it found unclear.")
@@ -526,17 +527,17 @@ def why(body: str) -> list[str]:
 
 
 def test_hand_back_opens_a_draft_that_says_the_count_fell_and_then_stopped(project, tmp_path):
-    ctx = handable(project, tmp_path, [6, 5, 4])
+    ctx = handable(project, tmp_path, [6, 5, 5])
     signal, output = run(ctx, "hand_back")
     assert signal == "handed_back" and output == {"number": 1, "url": f"{project.resolve() / 'origin.git'}#1",
                                                   "opened": True}
     (made,) = opened(project)
     assert (made["title"], made["draft"], made["branch"]) == ("[not passing] T-001: Write the thing", True, "ticket/T-001-1")
     body = made["body"]
-    assert "| AC-01 | met |" in body and "| AC-02 | not met (4 of 21 checks fail) |" in body
+    assert "| AC-01 | met |" in body and "| AC-02 | not met (5 of 21 checks fail) |" in body
     assert "Write the thing described in `spec/SPEC.md`." in body and "Iterations: 3." in body
     assert why(body) == ["This run did not pass: every attempt was used.",
-                         "Checks failing after each tested attempt: 6, 5, 4.", UNCLEAR]
+                         "Checks failing after each tested attempt: 6, 5, 5.", UNCLEAR]
     assert body.index("## Why this needs a person") < body.index("## Worker's summary")
     assert "> I could not find the fault. The spec does not say what happens at zero." in body
     assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == gitio.rev(ctx.folder / "clone.git", "ticket/T-001-1")
@@ -587,3 +588,91 @@ def test_a_marker_planted_in_a_scorecard_reaches_no_handed_back_pull_request(pro
     body = opened(project)[0]["body"]
     assert "Checks failing after each tested attempt: 6, 2, 2." in body
     assert PLANTED not in body and "SCN" not in body and "scenario" not in body.lower()
+
+
+@pytest.mark.parametrize("totals, ending, note", [
+    ([6, 5, 4], "exhausted", []),            # still falling when the attempts ran out
+    ([6, 5, 4], "stuck", [UNCLEAR]),         # fell, then the worker had nothing more to try
+    ([6, 4, 7], "exhausted", [ROSE]),
+    ([4, 6], "exhausted", []),                # rose, never fell
+    ([6], "exhausted", []),                   # a single tested attempt
+    ([6], "stuck", []),
+])
+def test_the_note_on_the_count_follows_how_it_moved_and_how_the_run_ended(project, tmp_path, totals, ending, note):
+    ctx = handable(project, tmp_path, totals, ending=ending)
+    run(ctx, "hand_back")
+    said = why(opened(project)[0]["body"])
+    assert said[1] == f"Checks failing after each tested attempt: {', '.join(map(str, totals))}." and said[2:] == note
+
+
+@pytest.mark.parametrize("after, line", [
+    ("build_failed", "The commit on the branch did not build: the table and the counts above are for an earlier "
+                     "commit, the last that was tested."),
+    (None, "The commit on the branch was not tested: the table and the counts above are for an earlier commit, the "
+           "last that was tested."),
+])
+def test_a_branch_tip_collected_after_the_last_tested_attempt_is_said_not_to_be_the_one_described(
+        project, tmp_path, after, line):
+    ctx = handable(project, tmp_path, [6])
+    ctx.signals[("collect", 2)] = "new_commit"
+    if after is not None:
+        ctx.signals[("validate", 2)] = after
+    run(ctx, "hand_back")
+    assert why(opened(project)[0]["body"])[-1] == line
+
+
+def test_a_branch_tip_that_was_tested_gets_no_such_line(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5])
+    ctx.signals[("collect", 1)] = ctx.signals[("collect", 2)] = "new_commit"
+    ctx.signals[("collect", 3)] = "no_commit"
+    run(ctx, "hand_back")
+    assert not any("commit on the branch" in line for line in why(opened(project)[0]["body"]))
+
+
+def test_a_forge_that_fails_inside_hand_back_raises_its_fault_and_opens_nothing(project, tmp_path, monkeypatch):
+    ctx = handable(project, tmp_path, [6, 5])
+
+    def down(*args, **kwargs):
+        raise Fault("forge_unreachable", "push: no route")
+
+    monkeypatch.setattr(ctx.services.forge, "push", down)
+    with pytest.raises(Fault) as caught:
+        run(ctx, "hand_back")
+    assert caught.value.kind == "forge_unreachable" and opened(project) == []
+
+
+@pytest.mark.parametrize("broken", [{"verdicts": "AC-01"}, {"verdicts": [{"id": "AC 01", "verdict": "met"}]},
+                                    {"verdicts": [["AC-01"]]}, {"verdicts": [{"id": "AC-01", "verdict": "not met",
+                                     "failing": 2.5, "checks": 3}], "failing_all": 2}])
+@pytest.mark.parametrize("stage", ["deliver", "hand_back"])
+def test_a_recorded_filter_output_that_cannot_be_read_is_a_misconfiguration_not_a_crash(project, tmp_path, stage, broken):
+    ctx = deliverable(project, tmp_path) if stage == "deliver" else handable(project, tmp_path, [6])
+    last = max(i for s, i in ctx.outputs if s == "filter")
+    ctx.outputs[("filter", last)] = broken
+    with pytest.raises(Fault) as caught:
+        run(ctx, stage)
+    assert caught.value.kind == "misconfigured" and "cannot be read" in caught.value.detail
+    assert opened(project) == []
+
+
+def test_a_gate_id_that_is_not_plain_is_not_called_too_many_checks(project, tmp_path):
+    ctx = make_context(project)
+    run(ctx, "intake")
+    ctx.outputs[("intake", 0)]["gate"] = ["AC-01", "AC 02"]
+    card_with(ctx, tmp_path, {"AC-01": "met", "AC 02": "met"}, [])
+    with pytest.raises(Fault) as caught:
+        run(ctx, "filter", iteration=1)
+    assert "plain" in caught.value.detail and "more checks" not in caught.value.detail
+
+
+def test_the_planted_marker_reaches_no_prompt_made_by_the_implement_stage(project, tmp_path):
+    from airlock_engine.stages import implement
+    ctx = deliverable(project, tmp_path)
+    for iteration in (3, 4):
+        planted_card(ctx, tmp_path, iteration)
+        run(ctx, "filter", iteration=iteration)
+    ctx.iteration, ctx.seq = 5, ctx.ledger.next_seq(ctx.run_id)
+    implement.given(ctx, StageNode("implement"))
+    text = ctx.plan["text"]
+    assert "AC-02: not met (2 of 2 checks fail)" in text and "After the attempt before this one, 2 failed." in text
+    assert PLANTED not in text and "SCN" not in text and "scenario" not in text.lower()

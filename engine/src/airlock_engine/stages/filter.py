@@ -33,7 +33,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     counts = tuple((under[ident].count(False), len(under[ident])) for ident in gate)
     failing_all = sum(1 for named, passed in scenarios if not passed and any(ident in named for ident in gate))
     try:
-        crossed = crossing.Verdicts(crossing.verdicts(gate, criteria).items, counts, failing_all)
+        items = crossing.verdicts(gate, criteria).items
+    except ValueError:
+        raise Fault("misconfigured", "a gate criterion's id is not a plain name; a worker cannot be told it") from None
+    try:
+        crossed = crossing.Verdicts(items, counts, failing_all)
     except ValueError:
         raise Fault("holdouts_faulty", "the scorecard has more checks than can be counted") from None
     listed = [{"id": ident, "verdict": word, "failing": failing, "checks": checks}

@@ -358,3 +358,13 @@ def test_a_run_that_did_not_pass_is_handed_back_and_still_fails_with_its_reason(
     raw = lanes.load(ctx.folder.parents[2] / "lanes.yaml").graphs["default"]
     assert Runner(ctx, graph.parse(raw[:3] + [HANDED]), stages=stages).run() == ("failed", reason)
     assert seen == [ending] and trail(ctx)[-1] == ("hand_back", 0, "handed_back")
+
+
+def test_a_no_commit_after_a_failed_build_is_one_plain_no_commit(ctx):
+    failed = {"implement": ["done"], "collect": ["new_commit"], "validate": ["build_failed"]}
+    steps = script(failed, nothing(), round_())
+    assert go_with(ctx, steps) == ("passed", "")
+    steps = script(failed, nothing(), nothing())
+    again = make_context(ctx.folder.parents[2], sandboxes=ctx.services.sandboxes)
+    assert go_with(again, steps, most=4) == ("failed", "worker_stuck")
+    assert iterations(again) == 3

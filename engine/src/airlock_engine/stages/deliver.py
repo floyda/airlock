@@ -72,6 +72,15 @@ def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summar
     return "\n\n".join(parts) + "\n"
 
 
+def recorded(output: dict) -> crossing.Verdicts:
+    """A recorded filter output as verdicts. One that cannot be read is the fault the implement stage gives for it,
+    in the same fixed words, with the exception's type name only."""
+    try:
+        return crossing.from_filter(output)
+    except Exception as exc:
+        raise Fault("misconfigured", f"what the last iteration found cannot be read: {type(exc).__name__}") from None
+
+
 def worker_said(path: Path) -> str:
     """The start of the worker's summary, as text, whatever bytes it holds."""
     try:
@@ -92,7 +101,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     said = worker_said(Path(kept)) if kept else ""
     clone = Path(prepared["clone"])
     listed = changes(clone, prepared["base_commit"], gitio.rev(clone, branch), ctx.lane)
-    text = body(ticket, ctx.run_id, crossing.from_filter(ctx.outputs[("filter", last)]),
+    text = body(ticket, ctx.run_id, recorded(ctx.outputs[("filter", last)]),
                 summarise(ctx.ledger.events(ctx.run_id)), said, listed, specification(worked))
     ctx.services.forge.push(clone, repo.name, branch)
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"{ticket.id}: {ticket.title}", text)
