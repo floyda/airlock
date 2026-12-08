@@ -30,7 +30,7 @@ uv run python tools/check_generic.py   # airlock names no product it builds
 uv run python tools/check_docs.py      # every link between pages, and every heading it names, is there
 ```
 
-`pre-commit install` runs both before each commit, with gitleaks (in Docker) over what is staged; `pre-commit run --all-files` runs them by hand. CI runs the two checks, the default suite and gitleaks over the new commits on every push and pull request, on Linux. It is given no secret and never runs the `sandbox`, `meter` or `real` tests.
+`pre-commit install` runs both before each commit, with gitleaks (in Docker) over what is staged; `pre-commit run --all-files` runs them by hand. CI runs the two checks, the default suite and gitleaks over the new commits on every push and pull request, on Linux. It is given no secret and never runs the `sandbox`, `meter` or `real` tests. In a git worktree the gitleaks hook fails, as its `.git` is outside the folder Docker is given: run it from a clone.
 
 `check_generic` fails on any word of the worked example, in a file or in a file name. The files that hold a project's rules (`engine/src/airlock_engine/contract.py`, the templates, the prompts and `docs/project-contract.md`) must also name no language, package manager or toolchain. `check_docs` reads only files git knows about, so add a new page before checking it.
 

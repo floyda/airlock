@@ -90,7 +90,7 @@ The full table, row by row, with the meter and without it, is [What a worker, or
 - **That the repository's own CI is safe.** Workflows already on the base branch run a worker's code when its pull request opens. airlock refuses commits that change workflows and `airlock check` notes a GitHub lane with Actions on; it does not stop the workflows already there.
 - **That the meter is protected on the machine.** It listens on loopback with no authentication: anything running as you can talk to it ([the spend meter](meter.md)).
 - **That the image is reproducible.** Packages installed with `apt-get`, Node's download and Claude Code's own dependencies are not pinned ([OpenShell notes](openshell-notes.md#versions-in-the-image)).
-- **The harness's own Linux-only tests of the rule that only the program's own processes are answered.** They are skipped from a Mac and have never run; the sandbox tests above exercise the same code in the image.
+- **The harness's own Linux-only tests of the rule that only the program's own processes are answered.** They are skipped on a Mac. CI runs them, three tests in `harness/tests/test_recorder.py`, with the default suite on a Linux runner, not inside a sandbox; the sandbox tests above exercise the same code in the image.
 
 ## What the sandbox did that was not expected
 
