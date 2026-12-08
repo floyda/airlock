@@ -14,7 +14,7 @@ Worker, sandbox, hidden tests, scenario, gate, iteration, handed back and round 
 | Tickets, each naming the criteria it must meet | A folder on the host | The worker, the one it is given |
 | A lane file tying them together | The host | No sandbox |
 
-`airlock init` starts one: two image definitions, a build script that fails with `no build yet` and [the project contract](project-contract.md) go into the project; the lane file and an empty tickets folder go outside it. Not run for this page (it writes files):
+`airlock init` starts one: two image definitions, a build script that fails with `no build yet` and [the project contract](project-contract.md) go into the project; the lane file and an empty tickets folder go outside it:
 
 ```
 uv run airlock init <project folder> --lanes <folder outside it>/lanes.yaml --lane main
@@ -44,7 +44,7 @@ Do not write a hidden reference implementation to check them against: it would b
 
 A test that passes anything proves nothing. Proving the scenarios before any program exists is the project's own work: airlock has no command that shows every scenario can fail before a passing build exists. The worked example did it with trivial stub builds and a script of its own ([the hidden tests' design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md#stubs)).
 
-What airlock checks, not run for this page:
+What airlock checks:
 
 ```
 uv run airlock-harness validate <hidden tests>
@@ -77,7 +77,7 @@ A pull request means the hidden tests passed, not that the code is good. Read it
 
 ## Giving feedback
 
-When a run is handed back, or a passed one needs a change (tests cover that case; no real run has yet), answer in the specification first, where every later worker will read it. Then write a short file that points at the change, and give it to the run. Not run for this page:
+When a run is handed back, or a passed one needs a change (tests cover that case; no real run has yet), answer in the specification first, where every later worker will read it. Then write a short file that points at the change, and give it to the run:
 
 ```
 uv run airlock feedback --lanes <lane file> <RUN> answer.md

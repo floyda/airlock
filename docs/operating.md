@@ -28,7 +28,7 @@ Paths are relative to the lane file. `images`, `packages` and `lock` are explain
 
 **A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it must meet), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane.
 
-**A graph** is the fixed path a ticket takes ([A graph](interfaces.md#a-graph)). Use the one `airlock init` writes: its `hand_back` stage opens a draft pull request when a run does not pass. The toy's graph has none, so a failed toy run opens nothing.
+**A graph** is the fixed path a ticket takes ([A graph](interfaces.md#a-graph)). Use the one `airlock init` writes: its `hand_back` stage opens a draft pull request when a run does not pass. The toy's graph has none, so a failed toy run opens nothing. The model is chosen in the graph, by the `implement` stage's `model` setting (`claude-sonnet-5-5` in both).
 
 ## The commands
 

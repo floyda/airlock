@@ -9,12 +9,14 @@ The words used here (worker, sandbox, hidden tests, gate, repair loop, iteration
 | Thing | What airlock expects |
 |---|---|
 | macOS | Nothing else has been tried. |
-| OpenShell | 0.1.11 with the MicroVM driver, its gateway running. What airlock relies on is in [OpenShell notes](openshell-notes.md). |
+| OpenShell | The sandbox runtime airlock drives, 0.1.11, with the MicroVM driver and its gateway running (see below). |
 | Docker | To build the sandbox image. OpenShell starts sandboxes from the local image by name. |
 | `uv` | Runs airlock, which needs Python 3.14 or later. |
 | A Claude subscription token | A file holding the token alone, at `~/.config/airlock/claude-token`. It goes to an OpenShell provider, never into a sandbox. A Console API key works too, at `~/.config/airlock/api-key` (the `toy-key` lane). |
 | `gh`, logged in to GitHub | The host pushes and opens pull requests through it; no GitHub credential enters a sandbox. |
 | A GitHub repository of your own | For the toy to build into (below). |
+
+**OpenShell** runs each sandbox as a small virtual machine with its own kernel, and provides the gateway every sandbox's network traffic passes through, which adds the model's credential on the way out. airlock was used with OpenShell 0.1.11, installed by its official script as the Homebrew formula `nvidia/openshell/openshell`, the gateway running as a Homebrew service, and the MicroVM driver switched on in the gateway's configuration (`compute_driver = "vm"`), which needs `mke2fs` from Homebrew's `e2fsprogs` ([the set-up used](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-03-openshell-sandbox-check.md#set-up)). Installing OpenShell is not covered here. What airlock relies on in it is in [OpenShell notes](openshell-notes.md).
 
 airlock is not packaged. It runs from a clone of this repository, and every command below is run from the clone's top folder.
 
@@ -44,7 +46,7 @@ github.com
 
 ## Build the sandbox image
 
-Every sandbox starts from one local image, `airlock-base:dev`, holding Claude Code and the harness that runs the hidden tests. Build it once, and again when `airlock check` says the harness changed. Not run for this page (it builds an image):
+Every sandbox starts from one local image, `airlock-base:dev`, holding Claude Code and the harness that runs the hidden tests. Build it once, and again when `airlock check` says the harness changed:
 
 ```
 uv run airlock-sandbox build-image
@@ -61,11 +63,11 @@ repo:       {forge: github, name: <owner>/<repo>, base: main}
 commit:     {name: airlock worker, email: <your no-reply address>}
 ```
 
-airlock needs only a repository it can clone with the `base` branch, `main` here, holding at least one commit. The toy runs were made on a repository that also held, on `main`:
+airlock itself needs only a repository it can clone, with the `base` branch (`main` here) holding at least one commit. The toy ticket needs more, because it tells the worker to follow the build rules in `README.md` and to read `spec/SPEC.md`, and the lane builds with `sh build.sh`. Put these three on `main`:
 
-- a `README.md` giving the build rules the ticket points to: Python 3, standard library only, nothing downloaded; `sh build.sh` works from a clean checkout and leaves `out/bin/convert` executable;
+- `README.md`, giving the build rules: Python 3, standard library only, nothing downloaded at build time or run time; `sh build.sh` must work from a clean checkout and leave `out/bin/convert` executable;
 - `build.sh`, copied from `examples/toy/product/build.sh`;
-- a copy of the specification under `spec/`, from `examples/toy/spec/`. The worker is given the specification separately; the ticket's wording names this copy.
+- `spec/SPEC.md`, copied from `examples/toy/spec/SPEC.md`. The worker is also handed the lane's specification folder, beside the repository; this copy is the one the ticket names.
 
 Keep GitHub Actions off for it: workflows already on the base branch run the worker's scripts when its branch is pushed, and `airlock check` says so when Actions is on.
 
@@ -97,7 +99,7 @@ toy-key
 
 ## Run the toy ticket
 
-Not run for this page (it calls a model and opens a pull request):
+This calls the model and opens a pull request:
 
 ```
 uv run airlock run --lanes examples/toy/lanes.yaml --lane toy
@@ -109,11 +111,13 @@ A pass opens a pull request on your repository, with the ticket, a table of the 
 
 Run files go in `examples/toy/.airlock/`, which holds a `.gitignore` of its own so nothing there is committed.
 
+The toy shows the machinery working, not a clean test: its hidden tests are public in this repository, and its lanes leave the worker's web search on.
+
 ## What it costs
 
-On 5 December 2026 the toy ticket passed at its first iteration on both lanes: on the subscription in 1 min 27 s, at $0.09 by Claude Code's own figure at API prices, which a subscription does not bill per run; on an API key in 1 min 16 s, for $0.07 of real spend ([the runs](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-05-piece3-engine-proof.md#the-real-runs)). Each toy lane allows a ticket $2.00 (`ticket_usd`) and four iterations.
+On 5 December 2026 the toy ticket passed at its first iteration on both lanes: on the subscription in 1 min 27 s, at $0.09 by Claude Code's own figure at API prices, which a subscription does not bill per run; on an API key in 1 min 16 s, for $0.07 of real spend ([the runs](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-05-piece3-engine-proof.md#the-real-runs)). The toy ticket last ran end to end on 7 December 2026, five times on the subscription, each passing, for $0.08 to $0.10 at API prices ([the runs](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md#what-the-real-runs-showed)). Each toy lane allows a ticket $2.00 (`ticket_usd`) and four iterations.
 
-To see a run's time, tokens and cost stage by stage (not run for this page; there is no run in this checkout):
+To see a run's time, tokens and cost stage by stage:
 
 ```
 uv run airlock report --lanes examples/toy/lanes.yaml T-001-1
