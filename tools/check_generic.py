@@ -10,8 +10,10 @@ import sys
 from pathlib import Path
 
 BANNED = re.compile(r"licen[cs]e|issuer|verifier|entitlement", re.I)
+# airlock's own MIT licence may be named: the file itself, the words "MIT License" and the file's name, upper case.
+OWN_LICENCE = re.compile(r"MIT License|\bLICENSE\b")
 # The two vendored protocol files carry their owner's SPDX line, which must stay as it is.
-SKIP = {"tools/check_generic.py", "tools/test_check_generic.py", "uv.lock",
+SKIP = {"tools/check_generic.py", "tools/test_check_generic.py", "uv.lock", "LICENSE",
         "engine/proto/supervisor_middleware.proto", "engine/proto/extension.proto"}
 # The project contract is for any project: these files must not name a language, a package manager or a toolchain.
 LANGUAGE = re.compile(r"\b(python|pip|pypi|uv|rust|cargo|crates?|npm|node|nodejs|java|maven|gradle|golang|ruby|gems?|"
@@ -36,7 +38,7 @@ def find(root: Path) -> list[str]:
         except (OSError, UnicodeDecodeError):
             continue
         for number, line in enumerate(text.splitlines(), start=1):
-            match = BANNED.search(line)
+            match = BANNED.search(OWN_LICENCE.sub("", line))
             if match:
                 hits.append(f"{rel}:{number}: mentions '{match.group(0)}'")
             if rel.startswith(GENERIC_ONLY) and (named := LANGUAGE.search(line)):

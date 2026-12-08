@@ -55,3 +55,28 @@ def test_a_language_s_name_elsewhere_is_no_business_of_the_check(tmp_path):
     proc = run(repo(tmp_path, {"images/Dockerfile": "RUN uv python install 3.14\n",
                                "engine/src/airlock_engine/contract.py": "# the groups of rules, uvula, nodes\n"}))
     assert proc.returncode == 0
+
+
+MIT = ("MIT License\n\nCopyright (c) 2026 Andy Floyd\n\nPermission is hereby granted, free of charge, to any person "
+       "obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\n")
+
+
+def test_the_licence_file_is_clean(tmp_path):
+    proc = run(repo(tmp_path, {"LICENSE": MIT}))
+    assert proc.returncode == 0, proc.stdout
+
+
+def test_the_readme_may_name_the_mit_licence_and_its_file(tmp_path):
+    proc = run(repo(tmp_path, {"README.md": "Released under the MIT License; see LICENSE.\n"}))
+    assert proc.returncode == 0, proc.stdout
+
+
+@pytest.mark.parametrize(("files", "reported"), [
+    ({"docs/licence-notes.md": "x\n"}, "docs/licence-notes.md: file name"),
+    ({"a.md": "the license server\n"}, "a.md:1: mentions 'license'"),
+    ({"a.md": "see LICENSES\n"}, "a.md:1: mentions 'LICENSE'"),
+])
+def test_other_mentions_of_a_licence_are_still_reported(tmp_path, files, reported):
+    proc = run(repo(tmp_path, files))
+    assert proc.returncode == 1
+    assert reported in proc.stdout.splitlines()
