@@ -82,6 +82,7 @@ def given(ctx: Context, node: StageNode) -> dict:
              or ctx.session_rounds >= settings.get("fresh_after", ctx.lane.budgets.iterations + 1))
     try:
         crossed = crossing.from_run(ctx.signals, ctx.outputs, ctx.iteration - 1)
+        feedback = crossing.Feedback(ctx.feedback)
     except Exception as exc:
         # A run whose last iteration cannot be read is broken; it must never look like a first round.
         raise Fault("misconfigured", f"what the last iteration found cannot be read: {type(exc).__name__}") from None
@@ -91,8 +92,9 @@ def given(ctx: Context, node: StageNode) -> dict:
     except tickets.TicketError:
         # The manifest's own words are never kept: the fault is fixed text.
         raise Fault("holdouts_faulty", "an entry point in the hidden tests' manifest cannot be told to a worker") from None
-    text = (crossing.first_prompt(body, build, brief) if crossed is None
-            else crossing.repair_prompt(body, build, crossed, brief))
+    # After feedback every worker is told it, with whatever the last attempt found, through the repair prompt.
+    text = (crossing.first_prompt(body, build, brief) if crossed is None and not feedback.rounds
+            else crossing.repair_prompt(body, build, crossed, brief, feedback))
     ctx.plan = {"fresh": fresh, "text": text}
     return {"mode": "fresh" if fresh else "resumed",
             "prompt_hash": "sha256:" + hashlib.sha256(text.encode()).hexdigest(),

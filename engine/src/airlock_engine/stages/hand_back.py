@@ -2,7 +2,7 @@
 draft pull request that says why a person is needed, or finds the one already open. It never merges."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from .. import crossing, gitio
@@ -21,8 +21,20 @@ LATER = ("The commit on the branch {}: the table and the counts above are for an
          "tested.")
 
 
-def why(ending: str, signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict]) -> list[str]:
-    """The paragraphs of "Why this needs a person", in fixed words and whole numbers."""
+def _trend(counted: list[int], ending: str) -> list[str]:
+    """The note on how the count moved in the round, if it says anything."""
+    # A count still falling when the attempts ran out is progress cut short, not a worker that is lost.
+    if not any(after < before for before, after in zip(counted, counted[1:])):
+        return []
+    if ending == "stuck" or counted[-1] == counted[-2]:
+        return [UNCLEAR]
+    return [ROSE] if counted[-1] > counted[-2] else []
+
+
+def why(ending: str, signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
+        starts: Sequence[int] = (1,)) -> list[str]:
+    """The paragraphs of "Why this needs a person", in fixed words and whole numbers. starts is the first
+    iteration of each round: a run given feedback has one list of counts for each round."""
     said = [f"This run did not pass: {ENDED[ending]}."]
     totals = crossing.failing_totals(signals, outputs, max((iteration for _, iteration in signals), default=0))
     if not totals:
@@ -30,13 +42,17 @@ def why(ending: str, signals: Mapping[tuple[str, int], str], outputs: Mapping[tu
     counted = [total for _, total in totals]
     # A run begun by an older airlock did not count every attempt: then no trend is given.
     if all(crossing.whole(total) for total in counted):
-        said.append(f"Checks failing after each tested attempt: {', '.join(str(total) for total in counted)}.")
-        # A count still falling when the attempts ran out is progress cut short, not a worker that is lost.
-        if any(after < before for before, after in zip(counted, counted[1:])):
-            if ending == "stuck" or counted[-1] == counted[-2]:
-                said.append(UNCLEAR)
-            elif counted[-1] > counted[-2]:
-                said.append(ROSE)
+        if len(starts) == 1:
+            said.append(f"Checks failing after each tested attempt: {', '.join(str(total) for total in counted)}.")
+        ends = [*starts[1:], None]
+        rounds = [[total for iteration, total in totals if start <= iteration and (end is None or iteration < end)]
+                  for start, end in zip(starts, ends)]
+        for number, each in enumerate(rounds, start=1) if len(starts) > 1 else ():
+            said.append(f"Checks failing after each tested attempt in round {number}: "
+                        f"{', '.join(str(total) for total in each)}." if each
+                        else f"No attempt was tested in round {number}.")
+        # The note is on the round that has just ended: an earlier round's counts were of other feedback.
+        said += _trend(rounds[-1], ending)
     # The branch is pushed at the last commit collected, which may be later than the last one tested.
     taken = max((iteration for (stage, iteration), signal in signals.items()
                  if stage == "collect" and signal == "new_commit"), default=0)
@@ -65,7 +81,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     said = worker_said(Path(kept)) if kept else ""
     listed = changes(clone, prepared["base_commit"], tip, ctx.lane)
     text = body(ticket, ctx.run_id, verdicts, summarise(ctx.ledger.events(ctx.run_id)), said, listed,
-                specification(worked), why(ctx.ending, ctx.signals, ctx.outputs))
+                specification(worked), why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds), ctx.feedback)
     ctx.services.forge.push(clone, repo.name, branch)
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"[not passing] {ticket.id}: {ticket.title}",
                                            text, draft=True)

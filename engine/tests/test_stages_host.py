@@ -676,3 +676,49 @@ def test_the_planted_marker_reaches_no_prompt_made_by_the_implement_stage(projec
     text = ctx.plan["text"]
     assert "AC-02: not met (2 of 2 checks fail)" in text and "After the attempt before this one, 2 failed." in text
     assert PLANTED not in text and "SCN" not in text and "scenario" not in text.lower()
+
+
+def test_the_planted_marker_reaches_no_prompt_of_a_round_after_feedback_and_the_feedback_does(project, tmp_path):
+    from airlock_engine.stages import implement
+    ctx = deliverable(project, tmp_path)
+    planted_card(ctx, tmp_path, 3)
+    run(ctx, "filter", iteration=3)
+    ctx.rounds, ctx.feedback = [1, 4], ((2, "Read section 4 again.\n"),)
+    for iteration in (4, 5):
+        if iteration == 5:
+            planted_card(ctx, tmp_path, 4)
+            run(ctx, "filter", iteration=4)
+        ctx.iteration, ctx.seq = iteration, ctx.ledger.next_seq(ctx.run_id)
+        implement.given(ctx, StageNode("implement"))
+        text = ctx.plan["text"]
+        assert "### Round 2\n\nRead section 4 again." in text and "AC-02: not met (2 of 2 checks fail)" in text
+        assert PLANTED not in text and "SCN" not in text and "scenario" not in text.lower()
+
+
+def test_a_round_after_feedback_with_nothing_known_before_still_gets_the_repair_prompt(project, tmp_path):
+    from airlock_engine.stages import implement
+    ctx = deliverable(project, tmp_path)
+    ctx.rounds, ctx.feedback = [1, 7], ((2, "Read section 4 again.\n"),)
+    ctx.iteration, ctx.seq = 7, ctx.ledger.next_seq(ctx.run_id)
+    implement.given(ctx, StageNode("implement"))
+    assert "Read section 4 again." in ctx.plan["text"] and crossing.NOTHING_BEFORE in ctx.plan["text"]
+
+
+def test_a_handed_back_draft_after_feedback_has_the_owner_s_words_and_a_trend_for_each_round(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5, 4, None, 3, 3])
+    ctx.rounds, ctx.feedback = [1, 4], ((2, "Section 4 now says what zero means.\n"),)
+    run(ctx, "hand_back")
+    body = opened(project)[0]["body"]
+    assert "## Feedback from the owner\n\n### Round 2\n\nSection 4 now says what zero means.\n" in body
+    assert why(body) == ["This run did not pass: every attempt was used.",
+                         "Checks failing after each tested attempt in round 1: 6, 5, 4.",
+                         "Checks failing after each tested attempt in round 2: 3, 3."]
+    assert body.index("## Feedback from the owner") < body.index("## Why this needs a person")
+
+
+def test_a_round_with_no_tested_attempt_says_so_in_its_own_line(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5, None])
+    ctx.rounds, ctx.feedback = [1, 3], ((2, "Try again.\n"),)
+    run(ctx, "hand_back")
+    assert why(opened(project)[0]["body"])[1:] == ["Checks failing after each tested attempt in round 1: 6, 5.",
+                                                   "No attempt was tested in round 2."]

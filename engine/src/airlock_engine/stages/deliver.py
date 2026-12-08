@@ -50,9 +50,11 @@ def specification(given: dict) -> str | None:
 
 
 def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
-         changes: Sequence[str] = (), spec: str | None = None, why: Sequence[str] = ()) -> str:
+         changes: Sequence[str] = (), spec: str | None = None, why: Sequence[str] = (),
+         feedback: Sequence[tuple[int, str]] = ()) -> str:
     """The pull request's text. verdicts is None when no attempt was tested; why, when given, says in fixed words
-    why the run needs a person. Of a scorecard only the verdicts and their counts are in it."""
+    why the run needs a person; feedback is each later round's number and the owner's words, given as written.
+    Of a scorecard only the verdicts and their counts are in it."""
     parts = [ticket.body.rstrip()]
     if verdicts is not None:
         rows = "".join(f"| {ident} | {result} |\n" for ident, result in crossing.results(verdicts))
@@ -60,6 +62,9 @@ def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summar
     parts.append(f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}.")
     if spec is not None:
         parts.append(spec)
+    if feedback:
+        parts += ["## Feedback from the owner",
+                  "\n\n".join(f"### Round {number}\n\n{text.strip(chr(10))}" for number, text in feedback)]
     if why:
         parts += ["## Why this needs a person", "\n\n".join(why)]
     if changes:
@@ -102,7 +107,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     clone = Path(prepared["clone"])
     listed = changes(clone, prepared["base_commit"], gitio.rev(clone, branch), ctx.lane)
     text = body(ticket, ctx.run_id, recorded(ctx.outputs[("filter", last)]),
-                summarise(ctx.ledger.events(ctx.run_id)), said, listed, specification(worked))
+                summarise(ctx.ledger.events(ctx.run_id)), said, listed, specification(worked), feedback=ctx.feedback)
     ctx.services.forge.push(clone, repo.name, branch)
-    made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"{ticket.id}: {ticket.title}", text)
+    # After feedback the pull request is the one the run opened before: made ready, under its plain title.
+    made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"{ticket.id}: {ticket.title}", text,
+                                           draft=False)
     return "delivered", made

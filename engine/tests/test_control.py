@@ -166,8 +166,8 @@ class DiesAfter(forge.Local):
         super().push(clone, name, branch)
         self._after("push")
 
-    def pull_request(self, name, branch, base, title, body):
-        made = super().pull_request(name, branch, base, title, body)
+    def pull_request(self, name, branch, base, title, body, **kwargs):
+        made = super().pull_request(name, branch, base, title, body, **kwargs)
         self._after("pull_request")
         return made
 
@@ -1348,3 +1348,15 @@ def test_a_worker_that_stops_committing_is_handed_back_as_a_draft_and_the_run_fa
     assert "This run did not pass: the worker made no new commit twice running." in made["body"]
     assert "| AC-02 | not met (1 of 1 check fails) |" in made["body"] and "> Still nothing." in made["body"]
     assert "SCN-secret" not in made["body"] and "11.70" not in made["body"]
+
+
+def test_what_a_run_did_before_feedback_after_its_loop_is_done_again_in_the_new_round():
+    from airlock_engine.ledger import Event
+    finished_ = lambda seq, stage, iteration, signal: Event(seq, "t", "stage_finished", {
+        "stage": stage, "iteration": iteration, "signal": signal, "output": {}})
+    log = [finished_(1, "intake", 0, "accepted"), finished_(2, "prepare", 0, "ready"),
+           finished_(3, "filter", 1, "passed"), finished_(4, "deliver", 0, "delivered"),
+           Event(5, "t", "feedback", {"round": 2, "file": "feedback-2.md", "hash": "sha256:x", "from_iteration": 2}),
+           finished_(6, "filter", 2, "passed")]
+    assert sorted(control.recorded(log)) == [("filter", 1), ("filter", 2), ("intake", 0), ("prepare", 0)]
+    assert ("deliver", 0) in control.recorded(log[:4])

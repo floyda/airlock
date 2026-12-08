@@ -73,6 +73,10 @@ class Runner:
                  fresh_restarts: int = 0, sleeps: int = 0, clock: Callable[[], float] = time.monotonic) -> None:
         self.ctx, self.graph, self.stages, self.specs, self.clock = ctx, graph, stages, specs, clock
         self.recorded = dict(recorded or {})   # stages that finished before a resume: (stage, iteration) -> result
+        self.first = ctx.rounds[-1]            # the round's first iteration; those before are earlier rounds'
+        for key in [key for key in self.recorded if 0 < key[1] < self.first]:
+            # An earlier round's iterations are not run again, but what they found is what crosses next.
+            ctx.signals[key], ctx.outputs[key] = self.recorded.pop(key)
         self.spent = spent                     # dollars, over the whole run
         self.fresh_restarts = fresh_restarts
         self.sleeps = sleeps                   # fresh workers after a heartbeat ended one: faults.SLEEPS a ticket
@@ -126,7 +130,7 @@ class Runner:
 
     def _loop(self, loop: Loop) -> str:
         limit = loop.max if isinstance(loop.max, int) else getattr(self.ctx.lane.budgets, loop.max)
-        for iteration in range(1, limit + 1):
+        for iteration in range(self.first, self.first + limit):
             while True:
                 try:
                     converged = self._iteration(loop, iteration)
@@ -135,7 +139,8 @@ class Runner:
                     continue
             if converged:
                 return "converged"
-            if iteration > 1 and self._no_commit(iteration) and self._no_commit(iteration - 1):
+            # Counted again at each round: the feedback is something new to try.
+            if iteration > self.first and self._no_commit(iteration) and self._no_commit(iteration - 1):
                 # The worker has nothing more to try: the iterations left are not spent asking it again.
                 return "stuck"
         return "exhausted"
