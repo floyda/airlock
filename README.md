@@ -142,7 +142,7 @@ The full list, and what to settle before production use: [Not proven](https://gi
 
 ## The hidden tests are private for now
 
-No test is public: the tests themselves, their inputs and their expected results stay private while the worked example is in use, and will be published, frozen and dated, when it is retired. Meanwhile the method can be checked: every expected result is derived twice, by two readers who cannot see each other's answer ([the hidden tests' design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md)), and the notebook records 280 cases agreed that way and the first two test folders shown to fail on six deliberately trivial builds ([the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md)). The runs above were made before the example's code was public; a later run, by a worker that can search the web, could find the finished code and would not be a clean test.
+No test is public: the tests themselves, their inputs and their expected results stay private while the worked example is in use, and will be published, frozen and dated, when it is retired. A run against tests a worker could find proves nothing. Meanwhile the method can be checked: every expected result is derived twice, by two readers who cannot see each other's answer ([the hidden tests' design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md)), and the notebook records 280 cases agreed that way and the first two test folders shown to fail on six deliberately trivial builds ([the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md)). The runs above were made before the example's code was public; a later run, by a worker that can search the web, could find the finished code and would not be a clean test.
 
 ## Where to go next
 
@@ -155,6 +155,6 @@ No test is public: the tests themselves, their inputs and their expected results
 
 ## Status and terms
 
-airlock runs on macOS with OpenShell (its MicroVM sandboxes) and Docker, Python 3.14 with uv, and a Claude subscription. Pull requests go to GitHub through the GitHub command-line tool, or to a local bare repository. Nothing else has been tried.
+airlock runs on macOS with OpenShell (its MicroVM sandboxes) and Docker, Python 3.14 with uv, and a Claude subscription. Pull requests go to GitHub through the GitHub command-line tool, or to a local bare repository. Nothing else has been tried, and it is not packaged for installation.
 
 Released under the MIT License; see [LICENSE](LICENSE).
