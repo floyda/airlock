@@ -1,5 +1,7 @@
 # airlock
 
+[![CI](https://github.com/floyda/airlock/actions/workflows/ci.yml/badge.svg)](https://github.com/floyda/airlock/actions/workflows/ci.yml) [![MIT License](https://img.shields.io/badge/MIT-blue)](LICENSE)
+
 A software factory on one Mac: a model codes each ticket in a sandbox, and tests it never sees decide whether the work passes.
 
 airlock gives a ticket and its specification to a model in a sandbox, a small virtual machine with no route to the tests. Each commit is built in one sandbox and tested in another against hidden acceptance tests; the model learns only what fails, and tries again. Work that passes becomes a pull request; work that does not is handed back to a person with what the model found unclear.
