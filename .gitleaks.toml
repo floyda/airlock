@@ -1,0 +1,9 @@
+# gitleaks: its own rules, and one value excused.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Made-up values in the tests"
+# The meter key in engine/tests/test_report.py and engine/tests/test_stages_worker.py: sixteen hex digits in order,
+# standing for the key control.py makes with secrets.token_hex. Only this exact value is excused.
+regexes = ['''^0123456789abcdef$''']
