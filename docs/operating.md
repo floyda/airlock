@@ -1,0 +1,96 @@
+# Operating airlock
+
+For whoever runs airlock day to day: after this page you can write a lane file, pick the command for each moment of a run, set its budgets, read the pull requests it opens, and deal with a run that stops.
+
+It assumes [Getting started](getting-started.md) is done. Worker, sandbox, hidden tests, gate, repair loop, iteration, handed back and round are explained in [How airlock works, and why](how-it-works.md); every format is in [Interfaces](interfaces.md).
+
+## The lane file
+
+A lane is one project's settings on the host; a lane file holds lanes and the graphs they follow. The toy's `toy` lane, from `examples/toy/lanes.yaml`, with the repository and commit identity as placeholders and a note on each setting:
+
+```yaml
+version: 1
+lanes:
+  toy:
+    repo:       {forge: github, name: <owner>/<repo>, base: main}   # or forge: local, name: a bare repository's path
+    commit:     {name: airlock worker, email: <a no-reply address>} # who the worker commits as
+    spec:       spec                       # a host folder copied into each worker's sandbox; never the repository's own
+    holdouts:   holdouts                   # the hidden tests; copied only into the test sandbox
+    build:      {command: "sh build.sh", built_dir: out}            # optional max_mb, 200 by default
+    tickets:    tickets                    # the folder of ticket files
+    credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; none: no model
+    budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}   # see "Budgets and the meter"
+    graph:      default                    # the graph of stages, under graphs:
+    # optional: images, packages and lock (see the project contract); web_search: false
+```
+
+Paths are relative to the lane file. `images`, `packages` and `lock` are explained in [the project contract](project-contract.md). Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
+
+**A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it must meet), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane.
+
+**A graph** is the fixed path a ticket takes ([A graph](interfaces.md#a-graph)). Use the one `airlock init` writes: its `hand_back` stage opens a draft pull request when a run does not pass. The toy's graph has none, so a failed toy run opens nothing.
+
+## The commands
+
+Each takes `--lanes FILE` (default `./lanes.yaml`). `RUN` is a run id such as `T-001-1`.
+
+| Command | When to use it |
+|---|---|
+| `check` | After any change to a lane file, ticket or image, and before a run. Starts nothing |
+| `init DIR --lanes FILE` | Once per project: the skeleton into `DIR`, the lane file and `tickets/` at `FILE`, outside it |
+| `images --lane NAME` | Before a lane's first run if it names `images`, and after a change to them is merged |
+| `run --lane NAME [TICKET]` | To run the next ticket, or the one named; `--quiet` prints only the result |
+| `watch [RUN]` | To follow a run from another terminal; Ctrl-C leaves the run alone |
+| `status [RUN]` | Where a run is, its cost so far, and what it needs if it stopped |
+| `list` | Every ticket in every lane and the state of its latest run |
+| `report RUN` | Time, tokens and cost per stage and iteration, faults, and the pull request |
+| `resume RUN` | After a stop is dealt with, or a run was cut short (Ctrl-C, a closed terminal, a crash) |
+| `feedback RUN FILE` | To answer a run that ended with a pull request; it carries on in a new round |
+| `meter ...` | The optional spend meter ([the spend meter](meter.md)) |
+
+`run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person.
+
+A lane waits for review: `run` starts nothing while another of its tickets has a passed or handed-back run with an open pull request, since the next ticket builds on reviewed work.
+
+## Budgets and the meter
+
+| Budget | Limits | When reached |
+|---|---|---|
+| `iterations` | Passes through the repair loop, per round | The loop ends; the graph hands back or fails |
+| `ticket_usd` | The ticket's spend, across rounds and resumes | The run fails, handed back if the graph can |
+| `stage_minutes` | Each stage's time | A worker is stopped and its work collected; a build or test over time is `sandbox_failed` |
+| `cap` | Who holds the hard cap: `engine` (default) or `meter` | |
+| `hard_usd` | With `cap: meter`, where the meter refuses; 1.5 times `ticket_usd` by default | The run's calls are refused |
+
+With `cap: engine` the engine counts spend from what Claude Code prints, and stops the worker at `ticket_usd`. Calls already in flight can still finish: `airlock check` prints that margin per lane, about $1.12 a call on `claude-sonnet-5-5`. A second program in the sandbox that calls the model and reports nothing is not counted at all until the stage's time limit: in a scripted test against a stand-in model it spent $10.15 in 64 seconds against a $0.50 budget ([the measured margins](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md#the-measured-margins)).
+
+With `cap: meter` the spend meter at the OpenShell gateway counts every call, refuses a ticket at `hard_usd`, and keeps a daily limit across lanes. Installing it changes the gateway's configuration; [the spend meter](meter.md) says what it costs to rely on and how to undo it.
+
+## Reading a pull request airlock opened
+
+The body gives the ticket; `## Verdict`, each gate criterion `met` or `not met (F of N checks fail)`; the iterations, time and cost of the whole run; the commit of the specification the last worker was given; after feedback, `## Feedback from the owner`; `## For the reviewer`, when an image definition or the lock file changed; and the worker's summary, quoted as its own words, not checked.
+
+A passed run opens a ready pull request under the ticket's title. A run that did not pass, on a graph with `hand_back`, opens a **draft** titled `[not passing] <id>: <title>` at the last commit collected, with `## Why this needs a person`: every attempt used, no new commit twice running, or the cost limit reached; the failing checks after each tested attempt (`6, 5, 4`); and, where that count fell and then stalled, a note that the specification is often unclear where criteria still stand. The worker's summary says what it found unclear.
+
+airlock rewrites the title and body each round, so edits to them are lost; comments and reviews are kept. The time shown runs from the run's start, waits included. A draft holds the lane like a passed run. To answer it, see [Your project](your-project.md#giving-feedback).
+
+## When a run stops
+
+A fault is something other than the work failing; each kind has one fixed response ([Faults](interfaces.md#faults)). A fresh worker or a retry happens by itself. After a stop, deal with the cause and run `airlock resume RUN`. A fail ends the run.
+
+| Kind | Response | What to do |
+|---|---|---|
+| `worker_lost`, `worker_crashed` | Fresh worker, twice a run between them | Nothing; a third stops the run |
+| `sandbox_failed` | Retried twice, then stop | Check `openshell status`; resume |
+| `forge_unreachable` | Stop, after three retries | Check the network and `gh auth status`; resume |
+| `login_rejected` | Stop | The token or GitHub's login was refused; renew it; resume |
+| `usage_limit` | Stop | Resume once the model's limit resets |
+| `holdouts_faulty` | Stop | Read `harness.log` in the run's folder; fix the tests or rebuild the image; resume |
+| `secret_in_repo` | Stop | The credential is in the worker's commits; replace it before going on |
+| `misconfigured` | Stop | Fix what the lane names; `airlock check`; resume |
+| `budget_spent`, `over_budget` | Fail | Raise `ticket_usd` to give feedback, or rethink the ticket |
+| `meter_unreachable` | Stop | Start the meter; resume |
+| `daily_limit` | Stop | Resume tomorrow, or raise the limit |
+| `meter_fault` | Stop | Restart the meter; resume |
+
+A worker whose heartbeat went quiet, most often because the laptop slept, gets five fresh workers of its own a ticket before the run stops; it never fails the ticket. Sandboxes left by an engine killed outright are deleted by the next `run` or `resume`.
