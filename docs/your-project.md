@@ -1,0 +1,98 @@
+# Your project
+
+For the owner of a project airlock is to build: after this page you will know what your project must supply, how to write hidden tests that can be trusted, and what to do when a pull request reaches you.
+
+Worker, sandbox, hidden tests, scenario, gate, iteration, handed back and round are explained in [How airlock works, and why](how-it-works.md); running airlock is in [Operating airlock](operating.md).
+
+## What a project supplies
+
+| Part | Where it lives | Who sees it |
+|---|---|---|
+| A specification, with numbered acceptance criteria | A folder on the host | Every worker, as a copy |
+| Hidden tests, one or more scenarios for each criterion | A folder on the host | The test sandbox only |
+| A repository, with a build script and two image definitions | GitHub, or a local bare repository | The worker, its own branch only |
+| Tickets, each naming the criteria it must meet | A folder on the host | The worker, the one it is given |
+| A lane file tying them together | The host | No sandbox |
+
+`airlock init` starts one: two image definitions, a build script that fails with `no build yet` and [the project contract](project-contract.md) go into the project; the lane file and an empty tickets folder go outside it. Not run for this page (it writes files):
+
+```
+uv run airlock init <project folder> --lanes <folder outside it>/lanes.yaml --lane main
+```
+
+## The specification
+
+The worker reads the specification; the hidden tests judge its criteria. Write it so that two people who never talk could build the same program from it.
+
+- **Number every criterion** (`AC-01`, `AC-02`, ...) and make each one something a test can judge from outside the program: an exit status, an output, a file.
+- **Make each criterion stand alone.** A worker learns only which criteria are met and how many checks under each fail. A criterion that needs a test to be understood cannot be met.
+- **Decide the arbitrary things.** Which rule is checked first, the exact limit, the exact text of an error. A worker settles what can be inferred: given a copy of a specification with six exact statements blurred on purpose, it settled four alone. The two it could not were choices no reader could infer ([the experiment](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-experiment-an-ambiguous-specification)).
+
+The specification folder is copied whole into each worker's sandbox, so it may hold nothing a worker may not see. `airlock check` refuses one that holds the hidden tests, the tickets, a credential or the run records.
+
+## The hidden tests
+
+A hidden-tests folder holds a manifest (`airlock.yaml`) naming the criteria and the programs under test, one YAML file per scenario, and optionally fixtures, fake dependencies ("twins"), generators and broken builds. The format is in [Interfaces](interfaces.md#a-hidden-tests-folder); the toy's are in `examples/toy/holdouts/`.
+
+### How they are written
+
+Every expected result is worked out twice, from the specification alone, by two readers who cannot see each other's answer. A script compares the two. Where they differ, one reader misread, and the case is corrected; or the specification reads both ways, and the specification is fixed, by its owner, before the scenario goes in ([how expected outcomes are agreed](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md#how-expected-outcomes-are-agreed)). The worked example's notebook records 280 cases agreed that way ([the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md)).
+
+Do not write a hidden reference implementation to check them against: it would be the program written once already, and a misreading shared by both would pass.
+
+### How they are proved
+
+A test that passes anything proves nothing. Before any worker runs, show that each scenario can fail: list builds with no real logic in the manifest under `broken_builds`, each with the criteria it `must_fail`. `validate` checks that the folder is well formed; `mutants` checks that a good build meets every criterion and that each broken build is caught. Not run for this page:
+
+```
+airlock-harness validate <hidden tests>
+airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
+```
+
+`airlock-sandbox validate ... --mutants` does it in sandboxes ([Interfaces](interfaces.md#commands)).
+
+### How they are kept from the worker
+
+They stay on the host and are copied only into the test sandbox, which has no network; no scenario's name, input or expected output crosses to a worker ([what crosses](how-it-works.md#what-crosses-to-the-worker)). Keep them out of the repository and the specification folder, and unpublished while in use: a worker that can search the web could find them.
+
+### Tickets and gates
+
+Every criterion a ticket's gate names must have hidden tests, or the ticket is refused at `intake`. A criterion is met only when every scenario under it passes, and scenarios are often shared between criteria, so a part of a program cannot be gated on its own. Give each program one ticket judged on every criterion ([the tickets](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-tickets)).
+
+## The build script and the two images
+
+The repository holds a build command that leaves the program in one folder, and two image definitions: `images.dev` for the worker and the build, `images.run` for the tests. The built folder must stand alone: the test sandbox holds it, the run image and nothing else. [The project contract](project-contract.md) sets out each rule; the worker is told them too.
+
+The host builds both images from the base branch. A worker's change to one takes effect only once merged and built, so a tool the ticket asks for, such as a linter, must be in the dev image before the run.
+
+## Repository guidelines
+
+Today a project's guidelines reach the worker only through the ticket. Say them there: what to ignore, which linter, formatter and type checker to run, the layout, the style. The ticket decides only what the tests cannot see. A ticket whose whole body was one line passed all 185 hidden scenarios, and lost the linter, the type checker and the worker's own 65 tests that the fuller ticket had asked for ([the tickets](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-tickets)).
+
+## Reviewing a pull request
+
+A pull request means the hidden tests passed, not that the code is good. Read it for what tests cannot judge: the code's structure, its own tests, files it should not have committed; `## For the reviewer`, for a changed image or lock file; and the worker's summary, whose unclear points are questions for you even when the run passed. airlock never merges. [Operating airlock](operating.md#reading-a-pull-request-airlock-opened) explains each part, and the `[not passing]` draft.
+
+## Giving feedback
+
+When a run is handed back, or a passed one needs a change (tests cover that case; no real run has yet), answer in the specification first, where every later worker will read it. Then write a short file that points at the change, and give it to the run. Not run for this page:
+
+```
+uv run airlock feedback --lanes <lane file> <RUN> answer.md
+```
+
+The run carries on in a new round, on the same branch and pull request, with the lane's iterations again; the cost limit counts across rounds. The file, UTF-8 text of at most 16,000 bytes, crosses to the worker as written: never quote a hidden test in it. It is refused while the run is going, once the pull request is merged or closed, if the branch has commits airlock did not make, or when the cost limit is spent.
+
+The wait is the cost. Once the owner had made the specification exact, the last fix in the experiment took 28 seconds ([the experiment](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-experiment-an-ambiguous-specification)).
+
+## Planned
+
+- **Guidelines supplied by the project**, which the contract tells the worker to follow, with an optional lint stage in the graph to check them.
+- **Feedback from an issue tracker**: today it is a file.
+- **A worker that can stop and say the specification does not decide something**, in place of guessing.
+
+These are listed as next steps in [the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md); none is built.
+
+## The cost found so far: the hidden tests are the work
+
+In the worked example, the model work for both programs cost $0.93. The hidden tests took from 6 to 8 December to write ([what to settle first](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#for-production-use-what-to-settle-first)). Start a project where acceptance tests can be written by someone who will not show them to the worker, and budget for that work first.
