@@ -336,3 +336,23 @@ def test_opening_a_local_pull_request_over_a_damaged_file_is_an_unreachable_forg
         local.pull_request(str(origin), "ticket/T-001-1", "main", "T-001: Write the thing", "body")
     assert caught.value.kind == "forge_unreachable" and "the local pull request file cannot be read" in caught.value.detail
     assert (origin / "airlock-pull-requests.json").read_text() == text and slept == [30, 120, 300]
+
+
+def test_a_local_draft_pull_request_is_recorded_as_a_draft_and_an_open_one_is_reused(local, project):
+    origin = str(project / "origin.git")
+    made = local.pull_request(origin, "ticket/T-001-1", "main", "[not passing] T-001: x", "body", draft=True)
+    assert made == {"number": 1, "url": f"{origin}#1", "opened": True}
+    assert local.pull_request(origin, "ticket/T-001-1", "main", "t", "b", draft=True)["opened"] is False
+    local.pull_request(origin, "ticket/T-002-1", "main", "T-002: y", "body")
+    kept = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    assert [pr["draft"] for pr in kept] == [True, False]
+
+
+def test_github_opens_a_draft_with_the_draft_flag(fake_gh, slept):
+    log = fake_gh("""case "$1 $2" in
+  "pr list") echo '[]';;
+  "pr create") echo 'https://github.com/o/r/pull/12';;
+esac\n""")
+    forge.GitHub(sleep=slept.append).pull_request("o/r", "ticket/T-001-1", "main", "t", "body", draft=True)
+    create = log.read_text().splitlines()[1]
+    assert create.startswith("pr create --repo o/r --head ticket/T-001-1 --base main --title t --draft --body-file ")

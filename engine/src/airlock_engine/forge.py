@@ -36,7 +36,8 @@ class Forge:
     def _git_options(self) -> list[str]: return []
     def _login_ok(self) -> bool: return True
     def _find(self, name: str, branch: str) -> dict | None: raise NotImplementedError
-    def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict: raise NotImplementedError
+    def _open(self, name: str, branch: str, base: str, title: str, body: str, draft: bool) -> dict:
+        raise NotImplementedError
 
     def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
     def pr_state(self, name: str, branch: str) -> str | None: raise NotImplementedError
@@ -81,15 +82,16 @@ class Forge:
         ref = f"refs/heads/{branch}"
         self._retry("push", lambda: self._git("push", "--quiet", self._url(name), f"{ref}:{ref}", cwd=clone))
 
-    def pull_request(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
-        """The open pull request for the branch: found if there is one, opened if not. Never merged."""
+    def pull_request(self, name: str, branch: str, base: str, title: str, body: str, *, draft: bool = False) -> dict:
+        """The open pull request for the branch: found if there is one, opened if not (as a draft when asked). Never
+        merged."""
 
         def call() -> dict:
             # Look again on every attempt: a call that succeeded but whose reply was lost must be found, not repeated.
             found = self._find(name, branch)
             if found is not None:
                 return {**found, "opened": False}
-            return {**self._open(name, branch, base, title, body), "opened": True}
+            return {**self._open(name, branch, base, title, body, draft), "opened": True}
 
         return self._retry("the pull request", call)
 
@@ -167,12 +169,12 @@ class GitHub(Forge):
                                      "--json", "number,url"))
         return {"number": listed[0]["number"], "url": listed[0]["url"]} if listed else None
 
-    def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
+    def _open(self, name: str, branch: str, base: str, title: str, body: str, draft: bool) -> dict:
         with tempfile.NamedTemporaryFile("w", suffix=".md") as file:
             file.write(body)
             file.flush()
             url = self._gh("pr", "create", "--repo", name, "--head", branch, "--base", base, "--title", title,
-                           "--body-file", file.name).strip().splitlines()[-1]
+                           *(["--draft"] if draft else []), "--body-file", file.name).strip().splitlines()[-1]
         number = url.rstrip("/").rsplit("/", 1)[-1]
         if not (url.startswith("https://") and "/pull/" in url and number.isdigit()):
             raise ForgeError(f"gh pr create did not print a pull request URL: {url[:200]}")
@@ -229,10 +231,10 @@ class Local(Forge):
         states = {each.get("state", "open") for each in mine}
         return next((each for each in ("open", "merged", "closed") if each in states), None)
 
-    def _open(self, name: str, branch: str, base: str, title: str, body: str) -> dict:
+    def _open(self, name: str, branch: str, base: str, title: str, body: str, draft: bool) -> dict:
         kept = self._entries(name)
         made = {"number": len(kept) + 1, "url": f"{name}#{len(kept) + 1}"}
-        kept.append({**made, "branch": branch, "base": base, "title": title, "body": body})
+        kept.append({**made, "branch": branch, "base": base, "title": title, "body": body, "draft": draft})
         self._requests(name).write_text(json.dumps(kept, indent=2))
         return made
 

@@ -477,3 +477,113 @@ def test_a_marker_planted_in_a_scorecard_reaches_no_prompt_and_no_pull_request_b
     for text in (*prompts, *bodies):
         assert PLANTED not in text and "SCN" not in text and "scenario" not in text.lower()
     assert len(bodies) == 1
+
+
+UNCLEAR = ("The count fell and then stopped. Where a worker makes progress and then cannot find the fault, the "
+           "specification is often unclear at the criteria that still stand: read what the worker says below about "
+           "what it found unclear.")
+
+
+def handable(project, tmp_path, totals, ending="exhausted", commit=True):
+    """A run whose loop ended without passing: a tested attempt for each total (None: its build failed), then the
+    worker's last word. The branch holds a collected commit unless commit is False."""
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "sandboxes"))
+    run(ctx, "intake")
+    run(ctx, "prepare")
+    clone = ctx.folder / "clone.git"
+    if commit:
+        base = git(project / "origin.git", "rev-parse", "main")
+        work = git(clone, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit-tree",
+                   f"{base}^{{tree}}", "-p", base, "-m", "work")
+        gitio.set_branch(clone, "ticket/T-001-1", work)
+    for iteration, total in enumerate(totals, start=1):
+        if total is None:
+            ctx.signals[("validate", iteration)] = "build_failed"
+            continue
+        ctx.signals[("filter", iteration)] = "not_passed"
+        ctx.outputs[("filter", iteration)] = {"verdicts": [
+            {"id": "AC-01", "verdict": "met", "failing": 0, "checks": 3},
+            {"id": "AC-02", "verdict": "not met", "failing": total, "checks": 21}], "failing_all": total}
+    said = tmp_path / "last.md"
+    said.write_text("I could not find the fault. The spec does not say what happens at zero.\n")
+    last = len(totals) + (1 if ending == "stuck" else 0)
+    ctx.outputs[("implement", last)] = {"summary": str(said)}
+    ctx.event("stage_started", {"stage": "implement", "iteration": last, "mode": "resumed"})
+    ctx.event("stage_finished", {"stage": "implement", "iteration": last, "signal": "done", "output": {},
+                                 "duration_s": 20.0, "cost_usd": 0.16})
+    ctx.ending = ending
+    return ctx
+
+
+def opened(project) -> list[dict]:
+    file = project / "origin.git" / "airlock-pull-requests.json"
+    return json.loads(file.read_text()) if file.exists() else []
+
+
+def why(body: str) -> list[str]:
+    part = body.split("## Why this needs a person\n\n")[1]
+    return [line for line in part.split("\n## ")[0].splitlines() if line]
+
+
+def test_hand_back_opens_a_draft_that_says_the_count_fell_and_then_stopped(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5, 4])
+    signal, output = run(ctx, "hand_back")
+    assert signal == "handed_back" and output == {"number": 1, "url": f"{project.resolve() / 'origin.git'}#1",
+                                                  "opened": True}
+    (made,) = opened(project)
+    assert (made["title"], made["draft"], made["branch"]) == ("[not passing] T-001: Write the thing", True, "ticket/T-001-1")
+    body = made["body"]
+    assert "| AC-01 | met |" in body and "| AC-02 | not met (4 of 21 checks fail) |" in body
+    assert "Write the thing described in `spec/SPEC.md`." in body and "Iterations: 3." in body
+    assert why(body) == ["This run did not pass: every attempt was used.",
+                         "Checks failing after each tested attempt: 6, 5, 4.", UNCLEAR]
+    assert body.index("## Why this needs a person") < body.index("## Worker's summary")
+    assert "> I could not find the fault. The spec does not say what happens at zero." in body
+    assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == gitio.rev(ctx.folder / "clone.git", "ticket/T-001-1")
+
+
+def test_hand_back_of_a_stuck_run_with_a_flat_count_gives_the_trend_and_no_word_on_the_specification(project, tmp_path):
+    ctx = handable(project, tmp_path, [5, 5], ending="stuck")
+    run(ctx, "hand_back")
+    assert why(opened(project)[0]["body"]) == ["This run did not pass: the worker made no new commit twice running.",
+                                               "Checks failing after each tested attempt: 5, 5."]
+
+
+def test_hand_back_with_no_tested_attempt_says_so_and_gives_no_trend(project, tmp_path):
+    ctx = handable(project, tmp_path, [None, None])
+    run(ctx, "hand_back")
+    body = opened(project)[0]["body"]
+    assert why(body) == ["This run did not pass: every attempt was used.",
+                         "No attempt was tested: no commit that was collected built."]
+    assert "| Criterion |" not in body and "Checks failing" not in body
+
+
+def test_hand_back_with_no_collected_commit_opens_nothing_and_pushes_nothing(project, tmp_path):
+    ctx = handable(project, tmp_path, [], ending="stuck", commit=False)
+    assert run(ctx, "hand_back") == ("nothing", {})
+    assert opened(project) == [] and git(project / "origin.git", "branch", "--format=%(refname:short)") == "main"
+
+
+def test_hand_back_reuses_the_pull_request_already_open_for_the_branch(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5])
+    run(ctx, "hand_back")
+    assert run(ctx, "hand_back")[1]["opened"] is False and len(opened(project)) == 1
+
+
+def test_hand_back_outside_an_exhausted_or_stuck_branch_is_a_misconfiguration(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5])
+    ctx.ending = None
+    with pytest.raises(Fault) as caught:
+        run(ctx, "hand_back")
+    assert caught.value.kind == "misconfigured" and opened(project) == []
+
+
+def test_a_marker_planted_in_a_scorecard_reaches_no_handed_back_pull_request(project, tmp_path):
+    ctx = handable(project, tmp_path, [6])
+    for iteration in (2, 3):
+        planted_card(ctx, tmp_path, iteration)
+        run(ctx, "filter", iteration=iteration)
+    run(ctx, "hand_back")
+    body = opened(project)[0]["body"]
+    assert "Checks failing after each tested attempt: 6, 2, 2." in body
+    assert PLANTED not in body and "SCN" not in body and "scenario" not in body.lower()

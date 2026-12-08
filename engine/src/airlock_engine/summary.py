@@ -46,6 +46,7 @@ class Summary:
     iterations: int = 0
     duration_s: float = 0.0
     faults: list[str] = field(default_factory=list)   # faults raised before any stage had started
+    pull_request: object = None    # the address of the pull request a stage opened or found, as its output gave it
 
 
 def _seconds(start: str, end: str) -> float:
@@ -86,6 +87,8 @@ def summarise(events: list[Event]) -> Summary:
             row.turns, row.tool_calls = output.get("turns"), output.get("tool_calls")
             row.output, row.summary = output.get("output_tokens") or 0, output.get("summary")
             row.cost_usd = body.get("cost_usd") or 0.0
+            if output.get("url") is not None:
+                found.pull_request = output["url"]
         elif event.kind == "fault":
             detail = (str(body["detail"]).strip().splitlines() or [""])[0]
             detail = detail if len(detail) <= DETAIL else detail[:DETAIL - 3] + "..."   # cut before the response is joined on

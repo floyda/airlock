@@ -25,7 +25,8 @@ MAX_TAIL_BYTES = 16_000
 MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT)@")
 
 
-def _whole(value: object) -> bool:
+def whole(value: object) -> bool:
+    """A whole number that may cross: from 0 to MAX_COUNT, and never a bool or a float."""
     return type(value) is int and 0 <= value <= MAX_COUNT
 
 
@@ -49,10 +50,10 @@ class Verdicts:
         if not isinstance(self.counts, tuple) or len(self.counts) != len(self.items):
             raise ValueError("there is one pair of counts for each verdict")
         for pair in self.counts:
-            if not (isinstance(pair, tuple) and len(pair) == 2 and _whole(pair[0]) and _whole(pair[1])
+            if not (isinstance(pair, tuple) and len(pair) == 2 and whole(pair[0]) and whole(pair[1])
                     and pair[0] <= pair[1]):
                 raise ValueError("counts are two whole numbers, failing and checks, with failing no more than checks")
-        if not _whole(self.failing_all) or (self.before is not None and not _whole(self.before)):
+        if not whole(self.failing_all) or (self.before is not None and not whole(self.before)):
             raise ValueError("a total is a whole number")
 
 

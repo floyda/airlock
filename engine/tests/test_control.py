@@ -14,7 +14,7 @@ from airlock_engine import control, forge, lanes
 from airlock_engine.faults import Fault
 from airlock_engine.context import Context, Services
 from airlock_engine.ledger import Event, Ledger
-from engine_helpers import (LANES, TICKET, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, links_out,
+from engine_helpers import (LANES, TICKET, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, idle, links_out,
                             reviewed, searched, says)
 from test_stages_worker import spends
 
@@ -1327,3 +1327,24 @@ def test_a_passed_run_with_no_pull_request_holds_nothing_back(project, box):
     box.cards += [MET, MET]
     control.start(project / "lanes.yaml", "toy", services=services(box))
     assert control.start(project / "lanes.yaml", "toy", services=services(box, Says(None)))[:2] == ("T-002-1", "passed")
+
+
+HANDING = """    - choice: build
+      converged: [{stage: deliver}]
+      exhausted: [{stage: hand_back}, {fail: attempts_exhausted}]
+      stuck:     [{stage: hand_back}, {fail: worker_stuck}]
+"""
+
+
+def test_a_worker_that_stops_committing_is_handed_back_as_a_draft_and_the_run_fails_stuck(project, box):
+    (project / "lanes.yaml").write_text(LANES.replace(
+        "    - choice: build\n      converged: [{stage: deliver}]\n      exhausted: [{fail: attempts_exhausted}]\n", HANDING))
+    box.rounds += [commits("thing.py"), idle(text="I cannot find the fault."), idle(text="Still nothing.")]
+    box.cards.append(HALF)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box)) == ("T-001-1", "failed", "worker_stuck")
+    assert [each[:2] for each in finished(project)][-3:] == [("implement", 3), ("collect", 3), ("hand_back", 0)]
+    (made,) = pull_requests(project)
+    assert made["draft"] is True and made["title"] == "[not passing] T-001: Write the thing"
+    assert "This run did not pass: the worker made no new commit twice running." in made["body"]
+    assert "| AC-02 | not met (0 of 0 checks fail) |" in made["body"] and "> Still nothing." in made["body"]
+    assert "SCN-secret" not in made["body"] and "11.70" not in made["body"]

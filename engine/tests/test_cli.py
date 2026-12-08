@@ -474,3 +474,12 @@ def test_init_writes_a_lane_file_with_exactly_the_lane_asked_for(tmp_path):
     from airlock_engine import lanes
     assert init(tmp_path, "--lane", "thing-2") == 0
     assert list(lanes.load(tmp_path / "host" / "lanes.yaml").lanes) == ["thing-2"]
+
+
+def test_init_s_graph_hands_a_run_that_did_not_pass_back_to_a_person(tmp_path):
+    from airlock_engine import graph, lanes
+    assert init(tmp_path, "--lane", "thing") == 0
+    config = lanes.load(tmp_path / "host" / "lanes.yaml")
+    choice = graph.parse(config.graphs["default"])[-1]
+    assert choice.exhausted == (graph.StageNode("hand_back", {}), graph.Fail("attempts_exhausted"))
+    assert choice.stuck == (graph.StageNode("hand_back", {}), graph.Fail("worker_stuck"))

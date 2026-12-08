@@ -339,3 +339,22 @@ def test_a_resumed_run_counts_no_commits_from_before_the_resume(ctx):
     steps["intake"], steps["prepare"] = [], []
     assert go_with(ctx, steps, recorded=recorded) == ("failed", "worker_stuck")
     assert steps["filter"] == ["passed"]
+
+
+HANDED = {"choice": "build", "converged": [{"stage": "deliver"}],
+          "exhausted": [{"stage": "hand_back"}, {"fail": "attempts_exhausted"}],
+          "stuck": [{"stage": "hand_back"}, {"fail": "worker_stuck"}]}
+
+
+@pytest.mark.parametrize("rounds, ending, reason", [
+    ((round_("not_passed"),) * 3, "exhausted", "attempts_exhausted"),
+    ((nothing(), nothing()), "stuck", "worker_stuck"),
+])
+def test_a_run_that_did_not_pass_is_handed_back_and_still_fails_with_its_reason(ctx, rounds, ending, reason):
+    steps = script(*rounds)
+    seen = []
+    stages = scripted(steps)
+    stages["hand_back"] = Stage(lambda ctx, node: (seen.append(ctx.ending), ("handed_back", {"url": "u"}))[1])
+    raw = lanes.load(ctx.folder.parents[2] / "lanes.yaml").graphs["default"]
+    assert Runner(ctx, graph.parse(raw[:3] + [HANDED]), stages=stages).run() == ("failed", reason)
+    assert seen == [ending] and trail(ctx)[-1] == ("hand_back", 0, "handed_back")
