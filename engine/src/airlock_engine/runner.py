@@ -20,9 +20,10 @@ class _Stop(Exception):
 
 
 class _Failed(Exception):
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, fault: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.fault = fault   # the fault's kind when a fault's `fail` response ended the run, not the graph's `fail`
 
 
 class _Restart(Exception):
@@ -93,6 +94,8 @@ class Runner:
                 result, reason, stopped_at = "stopped", stop.reason, stop.stopped_at
             except _Failed as failed:
                 result, reason = "failed", failed.reason
+                if failed.fault is not None:
+                    self._hand_back(failed.fault)
             self.ctx.event("graph_result", {"result": result, "reason": reason, "stopped_at": stopped_at})
         except BaseException:
             # A bug is not a result: the run stays open to be resumed, but nothing it started is left running.
@@ -117,6 +120,21 @@ class Runner:
                 self._walk(branch if branch is not None else node.exhausted)
             elif isinstance(node, Fail):
                 raise _Failed(node.reason)
+
+    def _hand_back(self, fault: str) -> None:
+        """A run that a fault fails, outside the graph's choice, is handed back as an exhausted or stuck loop is,
+        when the graph hands back: by its own hand_back stage, told the fault's kind. If that cannot be done (the
+        forge does not answer), its fault is recorded and the run ends as the fault said."""
+        node = next((each for top in self.graph if isinstance(top, Choice) for name, branch in top.branches()
+                     if name in ("exhausted", "stuck") for each in branch
+                     if isinstance(each, StageNode) and each.stage == "hand_back"), None)
+        if node is None:
+            return
+        self.ctx.ending = fault
+        try:
+            self._routed(node, 0)
+        except (_Stop, _Failed):
+            pass
 
     def _routed(self, node: StageNode, iteration: int) -> str:
         """Run the stage; stop the run if its signal is one that needs a person."""
@@ -252,6 +270,7 @@ class Runner:
         if response.action == "fail":
             record("fail")
             # The reason names the limit, not the figures after it; a gateway's refusal carries only its code.
-            raise _Failed(f"{fault.kind}: {fault.detail if fault.ended_by == 'denied' else fault.detail.split(':')[0]}")
+            raise _Failed(f"{fault.kind}: {fault.detail if fault.ended_by == 'denied' else fault.detail.split(':')[0]}",
+                          fault.kind)
         record("stop")
         raise _Stop(f"{fault.kind}: {fault.detail}")

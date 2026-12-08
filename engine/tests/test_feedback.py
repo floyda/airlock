@@ -97,14 +97,28 @@ def test_a_passed_run_given_feedback_passes_again_in_the_same_pull_request(lanes
     assert made["draft"] is False and made["title"] == "T-001: Write the thing" and "### Round 2" in made["body"]
 
 
-def test_a_passed_run_given_feedback_that_ends_stuck_turns_its_pull_request_into_a_draft(lanes_file, box):
+def test_a_passed_run_whose_round_ends_stuck_on_a_commit_that_fails_turns_its_pull_request_into_a_draft(lanes_file, box):
+    project = lanes_file.parent
+    passed(project, box)
+    box.rounds += [commits("worse.py"), idle(text="Nothing to change."), idle(text="Still nothing.")]
+    box.cards.append(HALF)
+    assert give(project, box) == ("failed", "worker_stuck")
+    (made,) = pull_requests(project)
+    assert made["draft"] is True and made["title"] == "[not passing] T-001: Write the thing"
+    assert "the worker made no new commit twice running" in made["body"] and "### Round 2" in made["body"]
+
+
+def test_a_passed_run_whose_worker_changes_nothing_after_feedback_keeps_its_pull_request_ready(lanes_file, box):
     project = lanes_file.parent
     passed(project, box)
     box.rounds += [idle(text="Nothing to change."), idle(text="Still nothing.")]
     assert give(project, box) == ("failed", "worker_stuck")
     (made,) = pull_requests(project)
-    assert made["draft"] is True and made["title"] == "[not passing] T-001: Write the thing"
-    assert "the worker made no new commit twice running" in made["body"] and "### Round 2" in made["body"]
+    assert made["draft"] is False and made["title"] == "T-001: Write the thing"
+    body = made["body"]
+    assert "| AC-01 | met |" in body and "| AC-02 | met |" in body and "### Round 2" in body
+    assert "The worker made no change in answer to the feedback: the branch is still at the commit that passed." in body
+    assert "Why this needs a person" not in body and "[not passing]" not in body
 
 
 def test_every_prompt_of_the_round_carries_every_round_s_feedback_and_nothing_of_a_scorecard(lanes_file, box):
@@ -202,7 +216,7 @@ def refused(project, box, match, text=OWNER, **kwargs):
 
 @pytest.mark.parametrize("text, match", [
     (b"", "it is empty"), (b"\xff\xfe", "not UTF-8"), (b"x" * 16_001, "over 16,000 bytes"),
-    (b"a\r\nb\n", "control character"),
+    (b"a\rb\n", "control character"),
 ])
 def test_feedback_that_is_not_plain_text_is_refused(lanes_file, box, text, match):
     passed(lanes_file.parent, box)
@@ -325,3 +339,177 @@ def test_feedback_is_not_held_by_its_own_run(lanes_file, box):
     box.rounds.append(commits("fixed.py"))
     box.cards.append(MET)
     assert give(project, box) == ("passed", "")
+
+
+# Fix pass.
+
+def raised(project, ticket_usd: str) -> None:
+    lanes_file = project / "lanes.yaml"
+    lanes_file.write_text(lanes_file.read_text().replace("ticket_usd: 2.00", f"ticket_usd: {ticket_usd}"))
+
+
+def test_a_round_that_fails_on_its_cost_limit_is_handed_back_and_can_be_given_feedback_again(lanes_file, box):
+    project = lanes_file.parent
+    (project / "tickets" / "T-002.md").write_text(TICKET.replace("T-001", "T-002"))
+    box.rounds.append(commits("thing.py", cost=1.50))
+    box.cards.append(MET)
+    control.start(lanes_file, "toy", services=services(box))
+    box.rounds += [commits("more.py", cost=1.50)]
+    box.cards += [HALF]
+    assert give(project, box) == ("failed", "budget_spent: ticket_usd")
+    (made,) = pull_requests(project)
+    assert made["draft"] is True and made["title"] == "[not passing] T-001: Write the thing"
+    assert "This run did not pass: the ticket's cost limit was reached." in made["body"]
+    assert "| AC-02 | not met" in made["body"] and "### Round 2" in made["body"]
+    with pytest.raises(control.CannotStart, match="was handed back as T-001-1"):
+        control.start(lanes_file, "toy", services=services(box))
+    before = len(events(project))
+    with pytest.raises(control.CannotStart, match="raise ticket_usd in the lane file"):
+        give(project, box, "Try once more.\n")
+    assert len(events(project)) == before
+    assert not (project / ".airlock" / "runs" / "T-001-1" / "feedback-3.md").exists()
+    raised(project, "9.00")
+    box.rounds.append(commits("fixed.py"))
+    box.cards.append(MET)
+    assert give(project, box, "Try once more.\n") == ("passed", "")
+    assert pull_requests(project)[0]["draft"] is False
+
+
+def test_a_first_round_that_fails_on_its_cost_limit_with_a_commit_is_handed_back(lanes_file, box):
+    project = lanes_file.parent
+    box.rounds.append(commits("thing.py", cost=2.50))
+    box.cards.append(HALF)
+    assert control.start(lanes_file, "toy", services=services(box))[1:] == ("failed", "budget_spent: ticket_usd")
+    (made,) = pull_requests(project)
+    assert made["draft"] is True and "the ticket's cost limit was reached" in made["body"]
+    assert "budget_spent" not in made["body"] and "$" not in made["body"].split("## Why this needs a person")[1]
+
+
+class Down(forge.Local):
+    def pull_request(self, *args, **kwargs):
+        raise forge.Fault("forge_unreachable", "the pull request: no route")
+
+
+def test_a_hand_back_after_a_cost_stop_that_cannot_reach_the_forge_leaves_the_run_failed_as_it_was(lanes_file, box):
+    project = lanes_file.parent
+    box.rounds.append(commits("thing.py", cost=2.50))
+    box.cards.append(HALF)
+    assert control.start(lanes_file, "toy", services=services(box, Down(sleep=lambda s: None)))[1:] == \
+        ("failed", "budget_spent: ticket_usd")
+    assert pull_requests(project) == []
+    assert ("hand_back", 0, "stop") in [(e.body["stage"], e.body["iteration"], e.body["response"])
+                                        for e in events(project) if e.kind == "fault"]
+
+
+def test_a_lane_whose_graph_has_no_hand_back_is_not_handed_back_on_a_cost_stop(project, box):
+    box.rounds.append(commits("thing.py", cost=2.50))
+    box.cards.append(HALF)
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1:] == ("failed", "budget_spent: ticket_usd")
+    assert pull_requests(project) == [] and "hand_back" not in [each[0] for each in finished(project)]
+
+
+def test_an_interruption_between_the_feedback_and_the_round_s_start_is_carried_on_by_resume(lanes_file, box, monkeypatch):
+    project = lanes_file.parent
+    handed_back(project, box)
+    real = control._clean_up
+
+    def cut(ctx):   # the sweep of the run's sandboxes, before the round's run_started
+        monkeypatch.setattr(control, "_clean_up", real)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(control, "_clean_up", cut)
+    with pytest.raises(KeyboardInterrupt):
+        give(project, box)
+    assert events(project)[-1].kind == "feedback"
+    from airlock_engine.summary import summarise
+    assert summarise(events(project)).result is None
+    box.rounds.append(commits("fixed.py"))
+    box.cards.append(MET)
+    assert control.resume(lanes_file, "T-001-1", services=services(box)) == ("passed", "")
+    assert OWNER.rstrip() in prompts(box)[-1] and pull_requests(project)[0]["draft"] is False
+
+
+def test_a_feedback_event_alone_reopens_the_run():
+    from airlock_engine.ledger import Event
+    from airlock_engine.summary import summarise
+    log = [Event(1, "2026-12-08T10:00:00+00:00", "graph_result", {"result": "passed", "reason": ""}),
+           Event(2, "2026-12-08T10:00:01+00:00", "run_closed", {}),
+           Event(3, "2026-12-08T11:00:00+00:00", "feedback", {"round": 2})]
+    ended = summarise(log)
+    assert (ended.result, ended.closed, ended.round) == (None, False, 2)
+
+
+@pytest.mark.parametrize("how", ["stopped", "interrupted"])
+def test_a_run_in_a_later_round_that_is_stopped_or_interrupted_still_holds_its_lane(lanes_file, box, how):
+    project = lanes_file.parent
+    (project / "tickets" / "T-002.md").write_text(TICKET.replace("T-001", "T-002"))
+    passed(project, box)
+    box.rounds.append(commits("more.py"))
+    if how == "stopped":
+        box.cards.append(UNTESTABLE)
+        assert give(project, box)[0] == "stopped"
+    else:
+        box.cards.append(RuntimeError("killed"))
+        with pytest.raises(RuntimeError):
+            give(project, box)
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(lanes_file, "toy", services=services(box))
+    assert caught.value.problems == ["T-001 is in round 2 as T-001-1 and its pull request is still open; "
+                                     "let the round end, then merge or close it, then run T-002"]
+
+
+def test_a_pull_request_closed_during_a_round_is_replaced_by_a_new_one_at_its_end(lanes_file, box):
+    project = lanes_file.parent
+    passed(project, box)
+    made = commits("more.py")
+
+    def close_then_commit(repo, command):
+        reviewed(project / "origin.git", "ticket/T-001-1", "closed")
+        return made(repo, command)
+
+    box.rounds.append(close_then_commit)
+    box.cards.append(MET)
+    assert give(project, box) == ("passed", "")
+    first, second = pull_requests(project)
+    assert first["state"] == "closed" and second.get("state", "open") == "open" and "### Round 2" in second["body"]
+
+
+def test_feedback_with_windows_line_endings_is_kept_with_newlines_and_hashed_so(lanes_file, box):
+    import hashlib
+    project = lanes_file.parent
+    passed(project, box)
+    box.rounds.append(commits("more.py"))
+    box.cards.append(MET)
+    assert give(project, box, "Caf\u00e9 first.\r\nThen the rest.\r\n".encode()) == ("passed", "")
+    (given,) = [e.body for e in events(project) if e.kind == "feedback"]
+    kept = (project / ".airlock" / "runs" / "T-001-1" / given["file"]).read_bytes()
+    assert kept == "Caf\u00e9 first.\nThen the rest.\n".encode()
+    assert given["hash"] == "sha256:" + hashlib.sha256(kept).hexdigest()
+
+
+def test_a_feedback_file_that_is_not_a_regular_file_is_refused_without_waiting(lanes_file, box, tmp_path):
+    import os
+    project = lanes_file.parent
+    passed(project, box)
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    for path in (fifo, tmp_path):
+        with pytest.raises(control.CannotStart, match="not a regular file"):
+            control.feedback(lanes_file, "T-001-1", path, services=services(box))
+
+
+@pytest.mark.parametrize("where, why", [
+    (".airlock/runs/T-001-1/stage-9", "airlock's own run records"),
+    ("holdouts", "hidden tests"),
+    ("tickets", "tickets folder"),
+])
+def test_a_feedback_file_kept_where_airlock_or_the_hidden_tests_are_is_refused(lanes_file, box, where, why):
+    project = lanes_file.parent
+    passed(project, box)
+    (project / where).mkdir(parents=True, exist_ok=True)
+    file = project / where / "notes.txt"   # not a ticket: the tickets folder must still load
+    file.write_text("Some words.\n")
+    before = len(events(project))
+    with pytest.raises(control.CannotStart, match=why):
+        control.feedback(lanes_file, "T-001-1", file, services=services(box))
+    unchanged(project, before)

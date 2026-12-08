@@ -92,11 +92,13 @@ def _feedback_problem(text: str) -> str | None:
 
 def feedback_text(data: bytes) -> str:
     """The owner's feedback as it may cross: UTF-8 text, not empty, at most MAX_FEEDBACK_BYTES, with no control
-    character but newline and tab. Raises ValueError saying, in fixed words, what is wrong."""
+    character but newline and tab; a Windows line ending comes back as a newline. Raises ValueError saying, in fixed
+    words, what is wrong."""
     if len(data) > MAX_FEEDBACK_BYTES:
         raise ValueError(f"the feedback cannot be used: it is over {MAX_FEEDBACK_BYTES:,} bytes")
     try:
-        text = data.decode("utf-8")
+        # A Windows line ending is a newline; a carriage return anywhere else is still a control character.
+        text = data.decode("utf-8").replace("\r\n", "\n")
     except UnicodeDecodeError:
         raise ValueError("the feedback cannot be used: it is not UTF-8 text") from None
     if (problem := _feedback_problem(text)) is not None:

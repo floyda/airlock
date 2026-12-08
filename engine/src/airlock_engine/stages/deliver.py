@@ -51,9 +51,10 @@ def specification(given: dict) -> str | None:
 
 def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
          changes: Sequence[str] = (), spec: str | None = None, why: Sequence[str] = (),
-         feedback: Sequence[tuple[int, str]] = ()) -> str:
+         feedback: Sequence[tuple[int, str]] = (), answered: str | None = None) -> str:
     """The pull request's text. verdicts is None when no attempt was tested; why, when given, says in fixed words
-    why the run needs a person; feedback is each later round's number and the owner's words, given as written.
+    why the run needs a person; feedback is each later round's number and the owner's words, given as written, and
+    answered a fixed sentence on what the last round did about it.
     Of a scorecard only the verdicts and their counts are in it."""
     parts = [ticket.body.rstrip()]
     if verdicts is not None:
@@ -65,6 +66,8 @@ def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summar
     if feedback:
         parts += ["## Feedback from the owner",
                   "\n\n".join(f"### Round {number}\n\n{text.strip(chr(10))}" for number, text in feedback)]
+    if answered is not None:
+        parts.append(answered)
     if why:
         parts += ["## Why this needs a person", "\n\n".join(why)]
     if changes:

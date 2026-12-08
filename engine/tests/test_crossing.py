@@ -278,7 +278,7 @@ def test_the_owner_s_feedback_is_taken_as_written_when_it_is_plain_text():
 
 @pytest.mark.parametrize("data, says", [
     (b"", "empty"), (b" \n\t\n", "empty"), (b"\xff\xfe not text", "UTF-8"), (b"x" * 16_001, "16,000 bytes"),
-    (b"line\r\n", "control character"), (b"bell \x07", "control character"), (b"esc \x1b[31m", "control character"),
+    (b"line\rmore\n", "control character"), (b"bell \x07", "control character"), (b"esc \x1b[31m", "control character"),
     ("nel \u0085".encode(), "control character"),
 ])
 def test_feedback_that_is_not_plain_text_of_at_most_16000_bytes_is_refused_saying_why(data, says):
@@ -322,3 +322,9 @@ def test_a_repair_prompt_with_feedback_and_nothing_found_before_says_so():
 def test_markers_in_the_feedback_are_never_filled_in():
     prompt = crossing.repair_prompt(TICKET, "make", NoCommit(), feedback=crossing.Feedback(((2, "see @TICKET@ and @RESULT@\n"),)))
     assert "see @TICKET@ and @RESULT@" in prompt and prompt.count(TICKET) == 1
+
+
+def test_windows_line_endings_are_taken_as_newlines_and_a_lone_carriage_return_is_not():
+    assert crossing.feedback_text(b"one\r\ntwo\r\n") == "one\ntwo\n"
+    with pytest.raises(ValueError, match="control character"):
+        crossing.feedback_text(b"one\r\ntwo\rthree\n")

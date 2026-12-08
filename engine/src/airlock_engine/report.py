@@ -77,7 +77,11 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
         row = summary.rows[-1]
         where = f"stage: {_label(row)}"
         if row.iteration:
-            where += f", iteration {row.iteration} of {one_line(_budgets(events).get('iterations', '?'), 12)}"
+            # A later round allows the lane's iterations again, so its iteration is counted from the round's first.
+            within = row.iteration - summary.round_from + 1 if summary.round > 1 else row.iteration
+            where += f", iteration {within} of {one_line(_budgets(events).get('iterations', '?'), 12)}"
+            if summary.round > 1:
+                where += f" in round {summary.round}"
         lines.append(where)
     calls = sum(row.calls for row in summary.rows)
     tokens = sum(row.input + row.cache_read + row.cache_write for row in summary.rows)

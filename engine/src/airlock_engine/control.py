@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import stat
 import secrets
 import time
 from datetime import datetime
@@ -357,7 +358,9 @@ def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Le
         if run.lane != lane_name or run.ticket == starting:
             continue
         ended = summarise(ledger.events(run.run_id))
-        if ended.result != "passed" and not (ended.result == "failed" and ended.handed_back):
+        # A later round that is going or stopped still has the pull request its run carries on.
+        in_round = ended.round > 1 and ended.result in (None, "stopped")
+        if ended.result != "passed" and not (ended.result == "failed" and ended.handed_back) and not in_round:
             continue
         try:
             state = asked.pr_state(lane.repo.name, f"ticket/{run.run_id}")
@@ -365,7 +368,10 @@ def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Le
             said = watch.one_line((str(exc).strip().splitlines() or [type(exc).__name__])[0], watch.LONG)
             return [f"whether the pull request of {run.run_id} is still open could not be asked "
                     f"({said}); nothing was started"]   # the next would be asked the same way
-        if state == "open" and ended.result == "passed":
+        if state == "open" and in_round:
+            found.append(f"{run.ticket} is in round {ended.round} as {run.run_id} and its pull request is still open; "
+                         f"let the round end, then merge or close it, then run {starting}")
+        elif state == "open" and ended.result == "passed":
             found.append(f"{run.ticket} passed as {run.run_id} and its pull request is still open; "
                          f"merge or close it, then run {starting}")
         elif state == "open":
@@ -443,14 +449,43 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
         ledger.close()
 
 
-def _given(path: Path) -> str:
-    """The owner's feedback from the file, as it may cross to a worker."""
+def _misplaced(path: Path, config: lanes.Config) -> str | None:
+    """Why a feedback file may not be taken from where it is: the owner's words are trusted, but a file that sits
+    among airlock's run records, the hidden tests, the tickets or a credential is a slip, and would cross whole.
+    Asked of the file system, as the spec folder's checks are."""
+    if lanes.inside(path, home(config)):
+        return f"{path} is inside airlock's own run records ({home(config)}); give a file of your own words"
+    holdouts = [each.holdouts for each in (*config.lanes.values(), *config.joint.values())]
+    if any(lanes.inside(path, each) for each in holdouts):
+        return f"{path} is inside the hidden tests; a worker must never be handed them"
+    if any(lanes.inside(path, each.tickets) for each in config.lanes.values()):
+        return f"{path} is inside a tickets folder; give the feedback in a file of its own"
+    if any(each.credential is not None and lanes.inside(path, each.credential.file.parent)
+           for each in config.lanes.values()):
+        return f"{path} is in a credential file's folder; a worker must never be handed a credential"
+    return None
+
+
+def _given(path: Path, config: lanes.Config) -> bytes:
+    """The owner's feedback from the file, as it may cross to a worker, as the bytes that are kept and hashed. Only
+    a regular file is opened, and never more of it than the limit and one byte is read."""
     try:
-        data = path.read_bytes()[:crossing.MAX_FEEDBACK_BYTES + 1]
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise CannotStart([f"the feedback file {path} is not a regular file"])
+        if (why := _misplaced(path, config)) is not None:
+            raise CannotStart([why])
+        # Not blocking: a file that became a pipe after the look above is not waited on.
+        handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(handle).st_mode):
+                raise CannotStart([f"the feedback file {path} is not a regular file"])
+            data = os.read(handle, crossing.MAX_FEEDBACK_BYTES + 1)
+        finally:
+            os.close(handle)
     except OSError as exc:
         raise CannotStart([f"the feedback file {path} cannot be read ({type(exc).__name__})"]) from None
     try:
-        return crossing.feedback_text(data)
+        return crossing.feedback_text(data).encode()
     except ValueError as exc:
         raise CannotStart([f"{path}: {exc}"]) from None
 
@@ -466,7 +501,8 @@ def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path
                 "name its ticket to run it again"]
     spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
     if spent >= lane.budgets.ticket_usd:
-        return [f"the ticket's cost limit is spent: ${spent:.2f} of ${lane.budgets.ticket_usd:.2f}; nothing was changed"]
+        return [f"the ticket's cost limit is spent: ${spent:.2f} of ${lane.budgets.ticket_usd:.2f}; nothing was "
+                "changed; raise ticket_usd in the lane file to allow the feedback"]
     prepared = recorded(events).get(("prepare", 0))
     if prepared is None:
         return [f"run {run_id} has no clone to carry on from; name its ticket to run it again"]
@@ -492,8 +528,8 @@ def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path
 def feedback(config_path: Path, run_id: str, path: Path, *, services: Services | None = None) -> tuple[str, str]:
     """Give a run that ended with a pull request the owner's answer, and carry it on in a new round: the same ticket,
     run, branch and pull request. Nothing is changed when it cannot."""
-    text = _given(path)
     config = _checked(config_path)
+    text = _given(path, config)
     path_db = home(config) / "ledger.db"
     if not path_db.is_file():
         raise CannotStart([f"there is no run {run_id}"])
@@ -522,11 +558,11 @@ def feedback(config_path: Path, run_id: str, path: Path, *, services: Services |
                     ctx.event("run_closed", _clean_up(ctx))
                 number = ended.round + 1
                 kept = folder / f"feedback-{number}.md"
-                kept.write_text(text)
+                kept.write_bytes(text)   # the very bytes that are hashed
                 last = max((event.body["iteration"] for event in events
                             if event.kind in ("stage_started", "stage_finished")), default=0)
                 ledger.add(run_id, "feedback", {"round": number, "file": kept.name,
-                                                "hash": "sha256:" + hashlib.sha256(text.encode()).hexdigest(),
+                                                "hash": "sha256:" + hashlib.sha256(text).hexdigest(),
                                                 "from_iteration": last + 1})
                 return _go(config, run.lane, run_id, file, ledger, services, ledger.events(run_id))
         except Busy:
