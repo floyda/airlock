@@ -16,7 +16,10 @@ uv run pytest                          # default suite; the engine part takes lo
 uv run pytest -q harness images tools  # the quick part
 uv run python tools/check_generic.py
 uv run python tools/check_docs.py
+pre-commit run --all-files             # gitleaks on what is staged, and the two checks
 ```
+
+In a git worktree the gitleaks hook cannot see the repository (its `.git` is outside the folder Docker is given): run it from a clone. CI runs the checks and the default suite on every push.
 
 After changing `engine/src/airlock_engine/contract.py`: `uv run python -m airlock_engine.contract > docs/project-contract.md`.
 
