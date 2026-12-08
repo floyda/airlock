@@ -10,7 +10,7 @@ Worker, sandbox, hidden tests, scenario, gate, iteration, handed back and round 
 |---|---|---|
 | A specification, with numbered acceptance criteria | A folder on the host | Every worker, as a copy |
 | Hidden tests, one or more scenarios for each criterion | A folder on the host | The test sandbox only |
-| A repository, with a build script and two image definitions | GitHub, or a local bare repository | The worker, its own branch only |
+| A repository, with a build script and, optionally, two image definitions | GitHub, or a local bare repository | The worker, its own branch only |
 | Tickets, each naming the criteria it must meet | A folder on the host | The worker, the one it is given |
 | A lane file tying them together | The host | No sandbox |
 
@@ -25,7 +25,7 @@ uv run airlock init <project folder> --lanes <folder outside it>/lanes.yaml --la
 The worker reads the specification; the hidden tests judge its criteria. Write it so that two people who never talk could build the same program from it.
 
 - **Number every criterion** (`AC-01`, `AC-02`, ...) and make each one something a test can judge from outside the program: an exit status, an output, a file.
-- **Make each criterion stand alone.** A worker learns only which criteria are met and how many checks under each fail. A criterion that needs a test to be understood cannot be met.
+- **Make each criterion stand alone.** A worker learns only which criteria are met and how many scenarios under each fail. A criterion that needs a test to be understood cannot be met.
 - **Decide the arbitrary things.** Which rule is checked first, the exact limit, the exact text of an error. A worker settles what can be inferred: given a copy of a specification with six exact statements blurred on purpose, it settled four alone. The two it could not were choices no reader could infer ([the experiment](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-experiment-an-ambiguous-specification)).
 
 The specification folder is copied whole into each worker's sandbox, so it may hold nothing a worker may not see. `airlock check` refuses one that holds the hidden tests, the tickets, a credential or the run records.
@@ -42,18 +42,20 @@ Do not write a hidden reference implementation to check them against: it would b
 
 ### How they are proved
 
-A test that passes anything proves nothing. Before any worker runs, show that each scenario can fail: list builds with no real logic in the manifest under `broken_builds`, each with the criteria it `must_fail`. `validate` checks that the folder is well formed; `mutants` checks that a good build meets every criterion and that each broken build is caught. Not run for this page:
+A test that passes anything proves nothing. Proving the scenarios before any program exists is the project's own work: airlock has no command that shows every scenario can fail before a passing build exists. The worked example did it with trivial stub builds and a script of its own ([the hidden tests' design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md#stubs)).
+
+What airlock checks, not run for this page:
 
 ```
-airlock-harness validate <hidden tests>
-airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
+uv run airlock-harness validate <hidden tests>
+uv run airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
 ```
 
-`airlock-sandbox validate ... --mutants` does it in sandboxes ([Interfaces](interfaces.md#commands)).
+`validate` checks that the folder is well formed and every generator works. `mutants` needs `--good`, a built folder that passes, so it can be run once one exists (the toy has one). It checks that the good build meets every criterion and that each deliberately wrong build listed under `broken_builds` fails every criterion in its `must_fail`. `airlock-sandbox validate ... --mutants` does the same in sandboxes ([Interfaces](interfaces.md#commands)).
 
 ### How they are kept from the worker
 
-They stay on the host and are copied only into the test sandbox, which has no network; no scenario's name, input or expected output crosses to a worker ([what crosses](how-it-works.md#what-crosses-to-the-worker)). Keep them out of the repository and the specification folder, and unpublished while in use: a worker that can search the web could find them.
+They stay on the host and are copied only into the test sandbox, which has no network; no scenario's name, input or expected output crosses to a worker ([what crosses](how-it-works.md#what-crosses-to-the-worker)). Keep them out of the repository, and unpublished while in use: a worker that can search the web could find them.
 
 ### Tickets and gates
 
@@ -71,7 +73,7 @@ Today a project's guidelines reach the worker only through the ticket. Say them 
 
 ## Reviewing a pull request
 
-A pull request means the hidden tests passed, not that the code is good. Read it for what tests cannot judge: the code's structure, its own tests, files it should not have committed; `## For the reviewer`, for a changed image or lock file; and the worker's summary, whose unclear points are questions for you even when the run passed. airlock never merges. [Operating airlock](operating.md#reading-a-pull-request-airlock-opened) explains each part, and the `[not passing]` draft.
+A pull request means the hidden tests passed, not that the code is good. Read it for what tests cannot judge: the code itself, and the worker's summary, whose unclear points are questions for you even when the run passed. airlock never merges. [Operating airlock](operating.md#reading-a-pull-request-airlock-opened) explains each part of the body.
 
 ## Giving feedback
 
@@ -87,11 +89,11 @@ The wait is the cost. Once the owner had made the specification exact, the last 
 
 ## Planned
 
+Next steps in [the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md); none is built.
+
 - **Guidelines supplied by the project**, which the contract tells the worker to follow, with an optional lint stage in the graph to check them.
 - **Feedback from an issue tracker**: today it is a file.
 - **A worker that can stop and say the specification does not decide something**, in place of guessing.
-
-These are listed as next steps in [the roadmap](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md); none is built.
 
 ## The cost found so far: the hidden tests are the work
 

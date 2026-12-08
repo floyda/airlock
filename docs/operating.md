@@ -6,7 +6,7 @@ It assumes [Getting started](getting-started.md) is done. Worker, sandbox, hidde
 
 ## The lane file
 
-A lane is one project's settings on the host; a lane file holds lanes and the graphs they follow. The toy's `toy` lane, from `examples/toy/lanes.yaml`, with the repository and commit identity as placeholders and a note on each setting:
+A lane file holds lanes ([Getting started](getting-started.md#point-the-toy-lane-at-your-repository) says what a lane is) and the graphs they follow. The toy's `toy` lane, from `examples/toy/lanes.yaml`, with the repository and commit identity as placeholders and a note on each setting:
 
 ```yaml
 version: 1
@@ -46,9 +46,9 @@ Each takes `--lanes FILE` (default `./lanes.yaml`). `RUN` is a run id such as `T
 | `report RUN` | Time, tokens and cost per stage and iteration, faults, and the pull request |
 | `resume RUN` | After a stop is dealt with, or a run was cut short (Ctrl-C, a closed terminal, a crash) |
 | `feedback RUN FILE` | To answer a run that ended with a pull request; it carries on in a new round |
-| `meter ...` | The optional spend meter ([the spend meter](meter.md)) |
+| `meter ...` | The optional spend meter (below) |
 
-`run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person.
+`run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.
 
 A lane waits for review: `run` starts nothing while another of its tickets has a passed or handed-back run with an open pull request, since the next ticket builds on reviewed work.
 
@@ -58,7 +58,7 @@ A lane waits for review: `run` starts nothing while another of its tickets has a
 |---|---|---|
 | `iterations` | Passes through the repair loop, per round | The loop ends; the graph hands back or fails |
 | `ticket_usd` | The ticket's spend, across rounds and resumes | The run fails, handed back if the graph can |
-| `stage_minutes` | Each stage's time | A worker is stopped and its work collected; a build or test over time is `sandbox_failed` |
+| `stage_minutes` | Each stage's time | A worker is stopped and its work collected; a build over time is a failed build, and the worker is told; a test over time is `sandbox_failed` |
 | `cap` | Who holds the hard cap: `engine` (default) or `meter` | |
 | `hard_usd` | With `cap: meter`, where the meter refuses; 1.5 times `ticket_usd` by default | The run's calls are refused |
 
@@ -68,11 +68,11 @@ With `cap: meter` the spend meter at the OpenShell gateway counts every call, re
 
 ## Reading a pull request airlock opened
 
-The body gives the ticket; `## Verdict`, each gate criterion `met` or `not met (F of N checks fail)`; the iterations, time and cost of the whole run; the commit of the specification the last worker was given; after feedback, `## Feedback from the owner`; `## For the reviewer`, when an image definition or the lock file changed; and the worker's summary, quoted as its own words, not checked.
+The body gives the ticket; `## Verdict`, each gate criterion `met` or `not met (F of N checks fail)`, a check being one scenario; the iterations, time and cost of the whole run; the commit of the specification the last worker was given; after feedback, `## Feedback from the owner`; `## For the reviewer`, when an image definition changed, and on a lane with a lock file, whether it changed; and the worker's summary, quoted as its own words, not checked.
 
 A passed run opens a ready pull request under the ticket's title. A run that did not pass, on a graph with `hand_back`, opens a **draft** titled `[not passing] <id>: <title>` at the last commit collected, with `## Why this needs a person`: every attempt used, no new commit twice running, or the cost limit reached; the failing checks after each tested attempt (`6, 5, 4`); and, where that count fell and then stalled, a note that the specification is often unclear where criteria still stand. The worker's summary says what it found unclear.
 
-airlock rewrites the title and body each round, so edits to them are lost; comments and reviews are kept. The time shown runs from the run's start, waits included. A draft holds the lane like a passed run. To answer it, see [Your project](your-project.md#giving-feedback).
+airlock rewrites the title and body each round (edits to them are lost, comments kept), and the time shown includes waits. A draft holds the lane like a passed run. To answer it, see [Your project](your-project.md#giving-feedback).
 
 ## When a run stops
 

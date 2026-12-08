@@ -54,18 +54,18 @@ uv run airlock-sandbox build-image
 
 A **lane** is one project's settings on the host: its repository, the specification folder handed to the worker, the hidden tests, the build command, the tickets, the credential, the budgets and the graph of stages. The toy's lanes are in `examples/toy/lanes.yaml`, beside its specification (`spec/`), hidden tests (`holdouts/`) and one ticket (`tickets/T-001.md`, "Write convert").
 
-Both toy lanes name the toy repository. Change them to a repository of your own, and the commit identity to yours:
+Both toy lanes name the toy repository. Change them to a repository of your own, and the commit identity to yours. Delete the lane you have no credential for: `check` and `run` refuse a lane file in which any lane's credential file is missing.
 
 ```yaml
 repo:       {forge: github, name: <owner>/<repo>, base: main}
 commit:     {name: airlock worker, email: <your no-reply address>}
 ```
 
-The repository needs, on `main`:
+airlock needs only a repository it can clone with the `base` branch, `main` here, holding at least one commit. The toy runs were made on a repository that also held, on `main`:
 
-- a `README.md` that gives the build rules the ticket points to: Python 3, standard library only, nothing downloaded; `sh build.sh` works from a clean checkout and leaves `out/bin/convert` executable;
+- a `README.md` giving the build rules the ticket points to: Python 3, standard library only, nothing downloaded; `sh build.sh` works from a clean checkout and leaves `out/bin/convert` executable;
 - `build.sh`, copied from `examples/toy/product/build.sh`;
-- the specification under `spec/`, copied from `examples/toy/spec/`, since the ticket names `spec/SPEC.md`.
+- a copy of the specification under `spec/`, from `examples/toy/spec/`. The worker is given the specification separately; the ticket's wording names this copy.
 
 Keep GitHub Actions off for it: workflows already on the base branch run the worker's scripts when its branch is pushed, and `airlock check` says so when Actions is on.
 
@@ -103,7 +103,7 @@ Not run for this page (it calls a model and opens a pull request):
 uv run airlock run --lanes examples/toy/lanes.yaml --lane toy
 ```
 
-It runs the first ticket with no run yet, printing a line per event: a time and two spaces for the engine's lines, a time and `>` for the worker's. The run is named after the ticket and a counter, `T-001-1`, and its branch is `ticket/T-001-1`. It ends with one line: `T-001-1: passed`, `T-001-1: failed: REASON` or `T-001-1: stopped: REASON`. Exit status 0 means passed, 1 failed, 2 stopped for a person.
+It runs the first ticket with no run yet, printing a line per event: a time and two spaces for the engine's lines, a time and `>` for the worker's. The run is named after the ticket and a counter, `T-001-1`, and its branch is `ticket/T-001-1`. It ends with one line: `T-001-1: passed`, `T-001-1: failed: REASON` or `T-001-1: stopped: REASON`. Exit status 0 means passed, 1 failed, 2 stopped for a person or could not start.
 
 A pass opens a pull request on your repository, with the ticket, a table of the gate's criteria, the iterations, time and cost, and the worker's own summary. airlock never merges: review it and merge it yourself. [Your project](your-project.md#reviewing-a-pull-request) says what to look for.
 
@@ -124,16 +124,15 @@ uv run airlock report --lanes examples/toy/lanes.yaml T-001-1
 `airlock status` says where a run is, and for a stopped run, what it needs and the command to carry on:
 
 ```
-$ uv run airlock status --lanes examples/toy/lanes.yaml
-there are no runs yet
+uv run airlock status --lanes examples/toy/lanes.yaml
 ```
 
-That is before any run, with exit status 2. Once a run has stopped, the last line reads `needs a person: REASON. Then: airlock resume T-001-1`.
+Before any run it prints `there are no runs yet` and exits 2. Once a run has stopped, the last line reads `needs a person: REASON. Then: airlock resume T-001-1`.
 
 | What you see | What to do |
 |---|---|
 | `check` says the sandbox image is not built, or holds an older harness | `uv run airlock-sandbox build-image`, then `check` again |
-| `check` says `credential file not found` | Put the token at the path the lane names |
+| `check` says `credential file not found` | Put the credential at the path the lane names, or delete that lane |
 | `stopped: login_rejected` | The model's token, or GitHub's login, was refused; the detail says which. Replace the token file's contents, or log in again with `gh`, then `airlock resume RUN` |
 | `stopped: forge_unreachable` | GitHub could not be reached after three retries; check `gh auth status`, then resume |
 | `stopped: usage_limit` | The subscription's usage limit was reached; resume once it resets |
