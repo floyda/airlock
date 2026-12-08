@@ -1,0 +1,32 @@
+# airlock, for an agent working on it
+
+A software factory: a worker codes a ticket in a sandbox, and hidden tests it never sees decide whether the work passes. Map of the code: `docs/architecture.md`. Why it is so: `docs/decisions.md`. Formats and commands: `docs/interfaces.md`.
+
+## Layout
+
+- `engine/src/airlock_engine/`: the `airlock` command, the graph runner, the stages (`stages/`), the ledger, every word a worker is given (`crossing.py`).
+- `images/src/airlock_sandbox/`: everything that touches OpenShell; policies in `images/policies/`.
+- `harness/src/airlock_harness/`: runs hidden tests inside the test sandbox and writes a scorecard.
+- `tools/`: `check_generic.py`, `check_docs.py` and their tests.
+
+## Before you say a change is done
+
+```
+uv run pytest                          # default suite; the engine part takes about ten minutes
+uv run pytest -q harness images tools  # the quick part
+uv run python tools/check_generic.py
+uv run python tools/check_docs.py
+```
+
+After changing `engine/src/airlock_engine/contract.py`: `uv run python -m airlock_engine.contract > docs/project-contract.md`.
+
+## Rules you must not break
+
+- Never read the credential file (`~/.config/airlock/claude-token`, or the file a lane's `credential` names), and never print, log or commit a token.
+- Never run tests marked `sandbox`, `meter` or `real` unless asked: they start sandboxes, stop the installed meter, spend money or open pull requests. Never run `airlock run`, `airlock meter install` or `airlock-sandbox build-image` unasked either.
+- Never put a word of the worked example, or a product's name, in airlock: `check_generic` must stay clean. Say "the worked example".
+- Never widen what crosses to a worker (`crossing.py`, `stages/filter.py`) without a design note the owner has agreed.
+- Never make the host run, build or unpack what a worker wrote.
+- A claim in the docs that something is proven names a test that exists.
+
+Write in plain words, short sentences and British spelling, as the existing pages do. Test names are sentences.
