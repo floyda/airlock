@@ -65,7 +65,7 @@ GITLAB_PART = re.compile(r"(?![-.])[A-Za-z0-9._-]+(?<![.][Gg][Ii][Tt])(?<![.][Aa
 
 class Repo(_Strict):
     forge: Literal["github", "gitlab", "local"]
-    name: str = Field(min_length=1)   # github: owner/name; gitlab: group/.../project; local: the path of a bare repository
+    name: str = Field(min_length=1)   # github: owner/name; gitlab: group/.../project; local: a bare repo's path
     base: str = Field(min_length=1)
     allow_workflows: bool = False     # let a worker's commit change .github/workflows/ (Actions should then be off)
     host: str | None = None           # gitlab only: the instance; none: gitlab.com

@@ -210,12 +210,6 @@ def test_a_forge_is_built_from_the_repo_and_github_and_local_give_the_classes_th
     assert hub._sleep is slept and hub._timeout == 7 and here._timeout == gitio.LIMIT
 
 
-def test_a_gitlab_repo_cannot_be_built_into_a_forge_yet():
-    with pytest.raises(Fault) as caught:
-        forge.for_repo(lanes.Repo(forge="gitlab", name="g/p", base="main"))
-    assert caught.value.kind == "misconfigured" and "gitlab is not built yet" in str(caught.value)
-
-
 def test_a_lost_reply_after_opening_ends_with_the_pull_request_found(slept, project, monkeypatch):
     origin = str(project / "origin.git")
     real, lost = forge.Local._open, [1]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -13,7 +14,7 @@ from typing import TypeVar
 
 from . import gitio
 from .faults import Fault
-from .lanes import Repo
+from .lanes import HOST, Repo
 
 DELAYS = (30, 120, 300)   # seconds before the first, second and third retry of a call that could not reach the forge
 T = TypeVar("T")
@@ -40,6 +41,7 @@ class Forge:
     def _open(self, name: str, branch: str, base: str, title: str, body: str, draft: bool) -> dict:
         raise NotImplementedError
     def _rewrite(self, name: str, found: dict, title: str, body: str, draft: bool) -> None: raise NotImplementedError
+    def push_options(self) -> list[str]: return []   # given to every git push, after its own options
 
     def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
     def pr_state(self, name: str, branch: str) -> str | None: raise NotImplementedError
@@ -92,7 +94,8 @@ class Forge:
     def push(self, clone: Path, name: str, branch: str) -> None:
         """Push one branch. Never forced: a push that would rewrite the branch is refused by the forge."""
         ref = f"refs/heads/{branch}"
-        self._retry("push", lambda: self._git("push", "--quiet", self._url(name), f"{ref}:{ref}", cwd=clone))
+        self._retry("push", lambda: self._git("push", "--quiet", *self.push_options(), self._url(name), f"{ref}:{ref}",
+                                               cwd=clone))
 
     def pull_request(self, name: str, branch: str, base: str, title: str, body: str, *, draft: bool = False) -> dict:
         """The open pull request for the branch: opened if there is none (as a draft when asked), and if there is one,
@@ -270,7 +273,156 @@ class Local(Forge):
         return made
 
 
+class GitLab(Forge):
+    """GitLab, on gitlab.com or another instance, through git over HTTPS and the `glab` login already on the host.
+    Every call is `glab api`: the REST answers are the same on old and new GitLab, where `glab`'s own commands are
+    not."""
+
+    def __init__(self, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT,
+                 host: str = "gitlab.com", pipelines: str = "on_pass") -> None:
+        super().__init__(sleep, timeout=timeout)
+        if not HOST.fullmatch(host):
+            raise Fault("misconfigured", f"{host!r} is not a GitLab host name")   # the lane file checks it first
+        self.host = host
+        self.pipelines = pipelines
+
+    def _url(self, name: str) -> str:
+        return f"https://{self.host}/{name}.git"
+
+    def _git_options(self) -> list[str]:
+        return ["-c", "credential.helper=", "-c", "credential.helper=!glab auth git-credential"]
+
+    def push_options(self) -> list[str]:
+        # A worker's branch is pushed before the hidden tests have judged it: no pipeline runs it unless asked.
+        return [] if self.pipelines == "run" else ["-o", "ci.skip"]
+
+    def _project(self, name: str) -> str:
+        return f"projects/{urllib.parse.quote(name, safe='')}"
+
+    def _api(self, method: str, path: str, *fields: str, body_file: str | None = None) -> bytes:
+        """The one place `glab` is run. fields are key=value, sent as strings; body_file is a JSON body, sent as it is
+        so that nothing in it is converted. Bytes, as for `gh`."""
+        args = ["api", "--hostname", self.host, "-X", method, path]
+        for field in fields:
+            args += ["--raw-field", field]
+        if body_file is not None:
+            args += ["--input", body_file, "-H", "Content-Type: application/json"]
+        try:
+            proc = subprocess.run(["glab", *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=self._timeout)
+        except subprocess.TimeoutExpired:
+            raise Unreachable(f"glab api {method} timed out after {self._timeout:g} seconds") from None
+        except FileNotFoundError:
+            raise Fault("misconfigured", "glab is not installed") from None
+        if proc.returncode != 0:
+            stderr = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+            raise Unreachable(f"glab api {method} failed: {stderr}")
+        return proc.stdout
+
+    def _sent(self, method: str, path: str, body: dict) -> bytes:
+        """`_api` with a JSON body, written to a temporary file as `gh`'s bodies are."""
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
+            file.write(json.dumps(body))
+            file.flush()
+            return self._api(method, path, body_file=file.name)
+
+    def _login_ok(self) -> bool:
+        try:
+            return subprocess.run(["glab", "auth", "status", "--hostname", self.host], capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=self._timeout).returncode == 0
+        except subprocess.TimeoutExpired:
+            return True   # no answer is not a rejection; the call is retried
+
+    def _ours(self, url: object) -> bool:
+        return isinstance(url, str) and url.startswith(f"https://{self.host}/")
+
+    def _listed(self, name: str, branch: str, state: str) -> list[dict]:
+        """The branch's merge requests in the given state, from the project itself: one from a fork with a branch of
+        the same name is not airlock's. Unreachable when the answer is not a list of merge requests."""
+        where = (f"{self._project(name)}/merge_requests?source_branch={urllib.parse.quote(branch, safe='')}"
+                 f"&state={state}&per_page=100")
+        try:
+            listed = json.loads(self._api("GET", where))
+        except ValueError:
+            listed = None
+        if not isinstance(listed, list) or not all(isinstance(each, dict) for each in listed):
+            raise Unreachable("glab api answered with something that cannot be read")
+        return [each for each in listed if each.get("source_project_id") == each.get("target_project_id")]
+
+    def _find(self, name: str, branch: str) -> dict | None:
+        listed = self._listed(name, branch, "opened")
+        if not listed:
+            return None
+        first = listed[0]
+        if not (type(first.get("iid")) is int and self._ours(first.get("web_url"))):
+            raise Unreachable("glab api answered with a merge request that cannot be read")
+        # `draft` since GitLab 13.2; `work_in_progress` before it.
+        return {"number": first["iid"], "url": first["web_url"],
+                "draft": first.get("draft", first.get("work_in_progress")) is True}
+
+    @staticmethod
+    def _titled(title: str, draft: bool) -> str:
+        """GitLab marks a draft by the title's prefix. The engine's own title is kept; the prefix is never doubled."""
+        return f"Draft: {title}" if draft and not title.startswith("Draft: ") else title
+
+    def _rewrite(self, name: str, found: dict, title: str, body: str, draft: bool) -> None:
+        # One call sets both the words and the draft state: the prefix is in the title.
+        self._sent("PUT", f"{self._project(name)}/merge_requests/{int(found['number'])}",
+                   {"title": self._titled(title, draft), "description": body})
+
+    def _open(self, name: str, branch: str, base: str, title: str, body: str, draft: bool) -> dict:
+        try:
+            made = json.loads(self._sent("POST", f"{self._project(name)}/merge_requests",
+                                         {"source_branch": branch, "target_branch": base,
+                                          "title": self._titled(title, draft), "description": body}))
+        except ValueError:
+            made = None
+        if not (isinstance(made, dict) and type(made.get("iid")) is int and self._ours(made.get("web_url"))):
+            raise ForgeError(f"glab api did not answer with a merge request on {self.host}")
+        return {"number": made["iid"], "url": made["web_url"]}
+
+    def pr_state(self, name: str, branch: str) -> str | None:
+        """Where the branch's merge request stands: open, merged or closed, or None when it has none. GitLab's
+        locked (a merge under way) counts as open. An open one counts before a merged one, and a merged one before a
+        closed one. Asked once: starting a run must not wait."""
+        named = {"opened": "open", "locked": "open", "merged": "merged", "closed": "closed"}
+        listed = self._listed(name, branch, "all")
+        if not all(each.get("state") in named for each in listed):
+            raise Unreachable("glab api answered with something that cannot be read")   # not "no merge request"
+        states = {named[each["state"]] for each in listed}
+        return next((each for each in ("open", "merged", "closed") if each in states), None)
+
+    def read_file(self, name: str, base: str, path: str) -> str | None:
+        """A file's text on the base branch exactly as stored, or None when it is not there. Asked once: `check`
+        must not wait. An image's name is a hash of this text, so no line ending or encoding may be changed."""
+        where = (f"{self._project(name)}/repository/files/{urllib.parse.quote(path, safe='')}/raw"
+                 f"?ref={urllib.parse.quote(base, safe='')}")
+        try:
+            raw = self._api("GET", where)
+        except Unreachable as exc:
+            if re.search(r"\b404\b", str(exc)):
+                return None
+            raise
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Unreachable(f"{path} on the base branch is not UTF-8 text") from None
+
+    def ci_settings(self, name: str) -> dict:
+        """Whether pipelines are switched on for the project (None when it cannot be asked), and the path of its
+        configuration: the project's own setting, or .gitlab-ci.yml when it has none."""
+        try:
+            project = json.loads(self._api("GET", self._project(name)))
+        except (Unreachable, Fault, ValueError):
+            project = None
+        if not isinstance(project, dict):
+            project = {}
+        level, jobs = project.get("builds_access_level"), project.get("jobs_enabled")   # jobs_enabled: older GitLab
+        enabled = level != "disabled" if isinstance(level, str) else jobs if isinstance(jobs, bool) else None
+        path = project.get("ci_config_path")
+        return {"enabled": enabled, "config_path": path if isinstance(path, str) and path else ".gitlab-ci.yml"}
+
+
 def for_repo(repo: Repo, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> Forge:
     if repo.forge == "gitlab":
-        raise Fault("misconfigured", "gitlab is not built yet")
+        return GitLab(sleep, timeout=timeout, host=repo.gitlab_host, pipelines=repo.pipeline_rule)
     return {"github": GitHub, "local": Local}[repo.forge](sleep, timeout=timeout)
