@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -221,23 +222,28 @@ def test_a_wrong_first_attempt_is_repaired_on_the_second_iteration(tmp_path, sta
     shown = watch.Follower(Ledger(project / ".airlock" / "ledger.db", readonly=True), "T-001-1", folder).poll()
     assert sum("write  src/convert.py" in line for line in shown) == 2 and shown[-1].endswith("result: passed")
 
-    # What crossed to the worker: the ticket, then only each gate criterion's id with met or not met.
+    # What crossed to the worker: the ticket, then only each gate criterion's id with met or not met, and the counts
+    # of failing checks the filter made.
     ticket = tickets.load(project / "tickets" / "T-001.md")
-    (judged,) = [e.body["output"]["verdicts"] for e in log
+    (judged,) = [e.body["output"] for e in log
                  if e.kind == "stage_finished" and e.body["stage"] == "filter" and e.body["iteration"] == 1]
     first = crossing.first_prompt(ticket.body, "sh build.sh", brief(project))
-    repair = crossing.repair_prompt(ticket.body, "sh build.sh",
-                                    crossing.Verdicts(tuple((each["id"], each["verdict"]) for each in judged)),
-                                    brief(project))
+    repair = crossing.repair_prompt(ticket.body, "sh build.sh", crossing.from_filter(judged, None), brief(project))
+    assert "checks fail" in repair or "check fails" in repair
     given = [(folder / f"stage-{row.seq}" / "stderr.txt").read_text() for row in workers]
     assert given == [first, repair]
     hashes = [e.body["prompt_hash"] for e in log if e.kind == "stage_started" and e.body["stage"] == "implement"]
     assert hashes == ["sha256:" + hashlib.sha256(each.encode()).hexdigest() for each in (first, repair)]
     block = result_block(given[1], crossing.repair_prompt(ticket.body, "sh build.sh", crossing.Verdicts(()),
                                                           brief(project)))
-    lines = block.strip("\n").split("\n")
+    lines, _, totals = block.strip("\n").partition("\n\n")
+    lines = lines.split("\n")
     assert [line.rsplit(": ", 1)[0] for line in lines] == [f"- {each}" for each in ticket.gate]
-    assert all(line.rsplit(": ", 1)[1] in ("met", "not met") for line in lines) and "not met" in block
+    assert all(re.fullmatch(r"met|not met \(\d+ of \d+ checks? fails?\)", line.rsplit(": ", 1)[1]) for line in lines)
+    assert "not met" in block
+    # After the list: the total and its fixed sentence, and nothing else.
+    assert re.fullmatch(r"In all, \d+ checks? fails? under these criteria\. "
+                        r"One check can count under more than one criterion\.", totals)
     assert leftovers(project) == set()
 
 
