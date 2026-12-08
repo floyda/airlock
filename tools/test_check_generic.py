@@ -92,7 +92,10 @@ def test_a_link_into_the_notebook_may_name_the_demo_in_its_address(tmp_path):
 
 @pytest.mark.parametrize("line", [f"[the licence findings]({NOTEBOOK})",
                                   "https://github.com/floyda/licence-spec",
-                                  "https://github.com/floyda/airlock-lab-licence/x"])
+                                  "https://github.com/floyda/airlock-lab-licence/x",
+                                  "https://github.com/floyda/airlock-labx licence",
+                                  f'<a href="{NOTEBOOK}">licence</a>',
+                                  f'PAGES = ["{NOTEBOOK}","licence"]'])
 def test_the_text_of_a_notebook_link_and_other_addresses_are_still_checked(tmp_path, line):
     proc = run(repo(tmp_path, {"README.md": line + "\n"}))
     assert proc.returncode == 1
