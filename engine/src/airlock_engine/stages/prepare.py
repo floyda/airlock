@@ -1,7 +1,7 @@
 """Makes the host's own clean clone of the repo and the ticket's branch in it. Nothing is pushed yet."""
 from __future__ import annotations
 
-from .. import gitio
+from .. import gitio, lane_images
 from ..context import Context
 from ..graph import StageNode
 
@@ -11,6 +11,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     base = ctx.services.forge.clone(ctx.lane.repo.name, ctx.lane.repo.base, clone)
     branch = f"ticket/{ctx.run_id}"
     gitio.set_branch(clone, branch, base)
-    # Which image this run's sandboxes start from, so a result can be traced to the harness that judged it.
+    # The lane's images are named from the base commit in this clone, the same commit the ticket's branch starts
+    # at. `airlock check` asked the forge the same question before the run; this is the answer the run goes by.
+    images = lane_images.for_run(ctx.lane.images, clone, base)
+    # Which image this run's sandboxes start from, so a result can be traced to the harness that judged it. The
+    # lane's images are recorded for the ledger only: each stage works them out again.
     return "ready", {"clone": str(clone), "branch": branch, "base_commit": base,
-                     "image": ctx.services.sandboxes.image()}
+                     "image": ctx.services.sandboxes.image(), "lane_images": images}

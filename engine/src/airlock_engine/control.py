@@ -10,8 +10,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, forge, gitio, graph, lanes, prices, tickets, worker
+from . import checks, forge, gitio, graph, lanes, prices, tickets, watch, worker
 from .context import Context, Services
+from .faults import Fault
 from .ledger import Event, Ledger
 from .meter import client as meter_client
 from .runner import Runner, _clean_up
@@ -39,6 +40,17 @@ class Busy(Exception):
 def home(config: lanes.Config) -> Path:
     """Where run files live: beside lanes.yaml, ignored by git."""
     return config.dir / ".airlock"
+
+
+def made_home(config: lanes.Config) -> Path:
+    """home, made if it is not there, ignoring itself: run files hold the hidden tests' detail, and a project's own
+    .gitignore may not name the folder (a lane file not made by `init`), so a commit of everything must not take them."""
+    folder = home(config)
+    folder.mkdir(parents=True, exist_ok=True)
+    ignore = folder / ".gitignore"
+    if not ignore.exists() and not ignore.is_symlink():
+        ignore.write_text("*\n")
+    return folder
 
 
 @contextmanager
@@ -303,16 +315,47 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     return runner.run()
 
 
+def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Ledger, asked: forge.Forge) -> list[str]:
+    """Why this ticket may not start yet: another ticket of the lane passed and its pull request is still open.
+    A ticket builds on reviewed work, so it waits for the review. A merged or a closed one holds nothing back."""
+    found: list[str] = []
+    for run in ledger.runs():
+        if run.lane != lane_name or run.ticket == starting:
+            continue
+        if summarise(ledger.events(run.run_id)).result != "passed":
+            continue
+        try:
+            state = asked.pr_state(lane.repo.name, f"ticket/{run.run_id}")
+        except (forge.Unreachable, Fault) as exc:
+            said = watch.one_line((str(exc).strip().splitlines() or [type(exc).__name__])[0], watch.LONG)
+            return [f"whether the pull request of {run.run_id} is still open could not be asked "
+                    f"({said}); nothing was started"]   # the next would be asked the same way
+        if state == "open":
+            found.append(f"{run.ticket} passed as {run.run_id} and its pull request is still open; "
+                         f"merge or close it, then run {starting}")
+    return found
+
+
 def start(config_path: Path, lane: str, ticket: str | None = None, *, services: Services | None = None,
           on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
     config = _checked(config_path)
+    if lane in config.joint:
+        if ticket is not None:
+            raise CannotStart([f"lane {lane} is a joint lane and has no tickets; run it without naming one"])
+        from . import joint      # here, not at the top: joint needs this module
+        return joint.start(config, lane, services=services, on_run=on_run)
     _lane(config, lane)
     _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"
     ledger = Ledger(path) if path.is_file() else None
     try:
         file = _ticket_file(config.lanes[lane], lane, ticket, ledger)
+        if ledger is not None:
+            asked = services.forge if services is not None else forge.for_repo(config.lanes[lane].repo.forge)
+            if waiting := _awaiting_review(config.lanes[lane], lane, tickets.load(file).id, ledger, asked):
+                raise CannotStart(waiting)
+        made_home(config)   # also for a folder an older airlock made without its .gitignore
         ledger = ledger or Ledger(path)
         run_id = ledger.new_run(tickets.load(file).id, lane, config.graph_hash(lane))
         if on_run is not None:
@@ -333,11 +376,14 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
     path = home(config) / "ledger.db"
     if not path.is_file():
         raise CannotStart([f"there is no run {run_id}"])
+    made_home(config)
     ledger = Ledger(path)
     try:
         run = ledger.run(run_id)
         if run is None:
             raise CannotStart([f"there is no run {run_id}"])
+        if run.lane in config.joint:
+            raise CannotStart([f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
         with locked(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)

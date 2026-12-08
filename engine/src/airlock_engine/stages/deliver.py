@@ -1,23 +1,67 @@
 """Pushes the ticket's branch and opens the pull request, or finds the one already open. It never merges."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
+from .. import gitio
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
+from ..lanes import Lane
 from ..summary import Summary, clock, summarise
 from ..tickets import Ticket
 
 MAX_SUMMARY_BYTES = 16_000
 
 
-def body(ticket: Ticket, run_id: str, verdicts: list[dict], summary: Summary, said: str) -> str:
+def changes(clone: Path, base: str, tip: str, lane: Lane) -> list[str]:
+    """What a reviewer should look at before the code: a change to the place later work is built and judged in,
+    and whether the dependencies moved. The paths are the lane file's own."""
+    found: list[str] = []
+    for role in ("dev", "run") if lane.images is not None else ():
+        path = getattr(lane.images, role)
+        if gitio.changed(clone, base, tip, path):
+            found.append(f"**This pull request changes the {role} image definition, `{path}`.** This run used the "
+                         "image from the base branch. The change takes effect for later runs once this is merged "
+                         "and `airlock images` has been run.")
+    if lane.lock is not None:
+        if not gitio.changed(clone, base, tip, lane.lock):
+            found.append(f"The lock file `{lane.lock}` did not change.")
+        elif gitio.show(clone, tip, lane.lock) is None:
+            found.append(f"The lock file `{lane.lock}` was deleted.")
+        else:
+            counted = gitio.line_counts(clone, base, tip, lane.lock)
+            found.append(f"The lock file `{lane.lock}` changed" + (
+                f": {counted[0]} lines added, {counted[1]} removed." if counted is not None else "."))
+    return found
+
+
+def specification(given: dict) -> str | None:
+    """Which spec the last worker was handed, as a line for the reviewer; None for a stage that did not say."""
+    digest = given.get("spec_hash")
+    if not isinstance(digest, str):
+        return None
+    short = "sha256:" + digest.removeprefix("sha256:")[:12]
+    commit = given.get("spec_commit")
+    if isinstance(commit, str):
+        return f"Specification: commit {commit[:12]} ({short})."
+    return f"Specification: {short} (not a clean git checkout)."
+
+
+def body(ticket: Ticket, run_id: str, verdicts: list[dict], summary: Summary, said: str,
+         changes: Sequence[str] = (), spec: str | None = None) -> str:
     rows = "".join(f"| {each['id']} | {each['verdict']} |\n" for each in verdicts)
     parts = [ticket.body.rstrip(), "## Verdict", f"| Criterion | Result |\n|---|---|\n{rows}".rstrip(),
              f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}."]
+    if spec is not None:
+        parts.append(spec)
+    if changes:
+        parts += ["## For the reviewer", "\n\n".join(changes)]
     if said.strip():
-        parts += ["## Worker's summary", said.strip()]
+        # Quoted, line by line, so that no heading of the worker's can pass for one of airlock's own.
+        quoted = "\n".join(f"> {line}".rstrip() for line in said.strip().splitlines())
+        parts += ["## Worker's summary (the worker's own words, not checked)", quoted]
     parts.append(f"Opened by airlock, run {run_id}. Review before merging.")
     return "\n\n".join(parts) + "\n"
 
@@ -37,10 +81,13 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     if branch == repo.base:
         raise Fault("misconfigured", "the ticket's branch is the base branch")
     last = max(iteration for stage, iteration in ctx.outputs if stage == "filter")
-    kept = ctx.outputs.get(("implement", last), {}).get("summary")
+    worked = ctx.outputs.get(("implement", last), {})
+    kept = worked.get("summary")
     said = _read(Path(kept)) if kept else ""
+    clone = Path(prepared["clone"])
+    listed = changes(clone, prepared["base_commit"], gitio.rev(clone, branch), ctx.lane)
     text = body(ticket, ctx.run_id, ctx.outputs[("filter", last)]["verdicts"],
-                summarise(ctx.ledger.events(ctx.run_id)), said)
-    ctx.services.forge.push(Path(prepared["clone"]), repo.name, branch)
+                summarise(ctx.ledger.events(ctx.run_id)), said, listed, specification(worked))
+    ctx.services.forge.push(clone, repo.name, branch)
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"{ticket.id}: {ticket.title}", text)
     return "delivered", made

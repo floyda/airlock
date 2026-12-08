@@ -1,0 +1,37 @@
+# Made by `airlock init`. PROJECT-CONTRACT.md says what each setting asks of the project.
+# The hidden tests' folder, the ticket files and every setting are described in airlock's docs/interfaces.md.
+# Keep this file, the tickets folder and the hidden tests outside the project's repository, where no worker's
+# commit can change them.
+#   airlock check  --lanes @FILE@              what is still missing
+#   airlock images --lanes @FILE@ --lane @LANE@   build the two images from the base branch
+#   airlock run    --lanes @FILE@ --lane @LANE@   run the next ticket
+version: 1
+lanes:
+  @LANE@:
+    repo:       {forge: github, name: OWNER/REPO, base: main}   # or {forge: local, name: path/to/bare.git, base: main}
+    commit:     {name: airlock worker, email: worker@example.invalid}   # the identity the worker commits with
+    spec:       ../spec                      # a folder on this machine, outside the project's repository
+    holdouts:   ../holdouts                  # the hidden tests: on the host only, never inside this repository
+    build:      {command: "sh build.sh", built_dir: out}
+    tickets:    tickets
+    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}
+    packages:   []                           # hosts the worker and the build may download from
+    # lock:     PATH                         # the lock file, once the project has one
+    # credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # without one the worker has no model
+    budgets:    {iterations: 4, ticket_usd: 5.00, stage_minutes: 30}
+    graph:      default
+graphs:
+  default:
+    - {stage: intake, stop_on: [refused]}
+    - {stage: prepare}
+    - loop: build
+      max: iterations
+      body:
+        - {stage: implement, model: claude-sonnet-5-5, max_turns: 60, session: continue, fresh_after: 2}
+        - {stage: collect,  repeat_on: [no_commit]}
+        - {stage: validate, repeat_on: [build_failed]}
+        - {stage: filter,   stop_on: [untestable]}
+      until: {filter: passed}
+    - choice: build
+      converged: [{stage: deliver}]
+      exhausted: [{fail: attempts_exhausted}]

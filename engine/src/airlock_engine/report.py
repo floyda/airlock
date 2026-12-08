@@ -215,4 +215,13 @@ def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
             running = control.is_locked(control.home(config) / "runs" / latest.run_id)
             now = state(summarise(ledger.events(latest.run_id)), running)
             lines.append(f"  {ticket.id}  {title}  {now} ({latest.run_id})")
+    for name, lane in config.joint.items():
+        lines.append(name)
+        mine = [run for run in runs if run.lane == name]
+        if not mine:
+            lines.append(f"  {', '.join(lane.inputs)}  none")
+            continue
+        latest = mine[-1]
+        running = control.is_locked(control.home(config) / "runs" / latest.run_id)
+        lines.append(f"  {', '.join(lane.inputs)}  {state(summarise(ledger.events(latest.run_id)), running)} ({latest.run_id})")
     return "\n".join(lines) + "\n"

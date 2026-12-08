@@ -80,3 +80,10 @@ def test_not_empty_takes_only_true():
     for bad in (False, "yes", 1, None):
         with pytest.raises(ValidationError):
             Match.model_validate({"not_empty": bad})
+
+
+def test_json_has_takes_a_json_object_and_nothing_else():
+    assert Match.model_validate({"json_has": {"code": "X"}}).kind == "json_has"
+    for bad in ([1], "text", 1, None, {}, {"a": float("nan")}):
+        with pytest.raises(ValidationError):
+            Match.model_validate({"json_has": bad})

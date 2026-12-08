@@ -33,6 +33,8 @@ class FakeSandboxes:
         self.outputs: dict[str, bytes] = {}  # text found in a command -> its standard output, in place of stdout
         self.ready = True                    # what openshell.ready says of every sandbox
         self.raise_on_pull_capped: BaseException | None = None
+        self.created: list[dict] = []        # each sandbox as it was created: its prefix, image and policy text
+        self.log_timeouts: list[int] = []    # the time limit of each command whose output went to a log
 
     def provider(self, name, *, profile, credential):
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
@@ -44,6 +46,7 @@ class FakeSandboxes:
             on_name(name)
             self.log.append(("named", prefix))
         self.log.append(("create", prefix, Path(policy).name, sorted(env or {}), list(providers)))
+        self.created.append({"prefix": prefix, "image": image, "policy": Path(policy).read_text()})
         self.alive.add(name)
         try:
             yield name
@@ -67,6 +70,7 @@ class FakeSandboxes:
         return subprocess.CompletedProcess(argv, code, out, self.stderr)
 
     def exec_log(self, name, argv, log, *, keep, timeout=600):
+        self.log_timeouts.append(timeout)
         self.log.append(("keep", keep))
         try:
             proc = self.exec(name, argv, timeout=timeout)
@@ -140,6 +144,21 @@ def validate(tmp_path, **over):
     return launcher.validate(**(args | over))
 
 
+def test_the_build_sandbox_takes_the_given_policy_and_limit_and_the_test_sandbox_never_does(fake, tmp_path):
+    validate(tmp_path, build_policy="version: 1\n# open\n", build_limit=42)
+    build, test = fake.created
+    assert (build["prefix"], test["prefix"]) == ("airlock-build", "airlock-test")
+    assert build["policy"] == "version: 1\n# open\n"
+    assert test["policy"] == (launcher.paths.POLICIES / "validator.yaml").read_text()
+    assert fake.log_timeouts == [42]
+
+
+def test_without_a_build_policy_both_sandboxes_take_the_validator_policy(fake, tmp_path):
+    validate(tmp_path)
+    plain = (launcher.paths.POLICIES / "validator.yaml").read_text()
+    assert [each["policy"] for each in fake.created] == [plain, plain] and fake.log_timeouts == [1800]
+
+
 def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, tmp_path):
     assert validate(tmp_path) == 0
     kinds = [entry[:2] for entry in fake.log]
@@ -159,10 +178,11 @@ def test_validation_builds_first_and_only_then_brings_in_the_hidden_tests(fake, 
 def test_the_archive_is_unpacked_under_the_harness_s_own_seal_writing_only_the_built_folder(fake, tmp_path):
     validate(tmp_path)
     (unpack,) = [text for kind, text in (e for e in fake.log if e[0] == "exec") if "tar -xf" in text]
-    assert unpack.startswith(f"sh -c {launcher.UNPACK} sh {launcher.BUILT_IN} {200 * 1024 * 1024}")
+    assert unpack == (f"sh -c {launcher.UNPACK} sh {launcher.BUILT_IN} {200 * 1024 * 1024} {launcher.UNPACK_STATUS} "
+                      "/sandbox/built")
     sealed = unpack[unpack.index(launcher.HARNESS_PYTHON):unpack.index(" -- ")]
-    assert "-I -m airlock_harness.sealed --seal" in sealed and '--write /sandbox/built' in sealed
-    assert '--read "$1"' in sealed and "--write" not in sealed.replace("--write /sandbox/built", "")
+    assert "-I -m airlock_harness.sealed --seal" in sealed and '--write "$4"' in sealed
+    assert '--read "$1"' in sealed and "--write" not in sealed.replace('--write "$4"', "")
     assert "--no-same-owner" in unpack and "--no-same-permissions" in unpack
     kinds = [entry[:2] for entry in fake.log]
     assert kinds.index(("exec", unpack)) < kinds.index(("push", "/sandbox/holdouts"))
@@ -194,9 +214,9 @@ def test_the_unpack_reports_the_launcher_s_own_status_on_its_output(tmp_path):
     fake_python = tmp_path / "python"
     fake_python.write_text('#!/bin/sh\nprintf s >&3\nexit 127\n')
     fake_python.chmod(0o755)
-    script = launcher.UNPACK.replace(launcher.HARNESS_PYTHON, str(fake_python)).replace("/sandbox/built", str(tmp_path / "b"))
-    ran = subprocess.run(["sh", "-c", script, "sh", str(tmp_path / "a.tar"), "100", str(tmp_path / "status")],
-                         capture_output=True)
+    script = launcher.UNPACK.replace(launcher.HARNESS_PYTHON, str(fake_python))
+    ran = subprocess.run(["sh", "-c", script, "sh", str(tmp_path / "a.tar"), "100", str(tmp_path / "status"),
+                          str(tmp_path / "b")], capture_output=True)
     assert (ran.returncode, ran.stdout) == (127, b"s")
 
 
@@ -703,3 +723,75 @@ def test_the_harness_is_always_told_to_seal_the_program_under_test(fake, tmp_pat
     assert validate(tmp_path, mutants=True) == 0
     runs = [entry[1] for entry in fake.log if entry[0] == "exec" and "airlock-harness" in entry[1]]
     assert len(runs) == 2 and all(" --seal" in text for text in runs)
+
+
+def test_the_test_sandbox_starts_from_its_own_image_when_one_is_given(fake, tmp_path):
+    validate(tmp_path, image="airlock-layer:dev0", test_image="airlock-layer:run0")
+    assert [each["image"] for each in fake.created] == ["airlock-layer:dev0", "airlock-layer:run0"]
+    fake.created.clear()
+    validate(tmp_path, image="airlock-layer:dev0")
+    assert [each["image"] for each in fake.created] == ["airlock-layer:dev0", "airlock-layer:dev0"]
+
+
+def parts(tmp_path, *names):
+    return [launcher.Part(name=name, bundle=tmp_path / f"{name}.bundle", build_cmd="sh build.sh", built_dir="out",
+                          image=f"airlock-layer:{name}", policy="version: 1\n# open\n" if name == "first" else None)
+            for name in names]
+
+
+def joint(tmp_path, *names, **over):
+    args = dict(parts=parts(tmp_path, *names), holdouts=tmp_path / "holdouts", out=tmp_path / "result",
+                test_image="airlock-layer:run")
+    return launcher.validate_joint(**(args | over))
+
+
+def test_each_part_is_built_in_its_own_sandbox_and_all_are_tested_in_one(fake, tmp_path):
+    assert joint(tmp_path, "first", "second") == 0
+    assert [(each["prefix"], each["image"]) for each in fake.created] == [
+        ("airlock-build", "airlock-layer:first"), ("airlock-build", "airlock-layer:second"),
+        ("airlock-test", "airlock-layer:run")]
+    plain = (launcher.paths.POLICIES / "validator.yaml").read_text()
+    assert [each["policy"] for each in fake.created] == ["version: 1\n# open\n", plain, plain]
+    unpacks = [text for kind, *rest in fake.log if kind == "exec" for text in rest if "tar -xf" in text]
+    assert len(unpacks) == 2 and "/sandbox/built/first" in unpacks[0] and "/sandbox/built/second" in unpacks[1]
+    pushes = [entry for entry in fake.log if entry[0] == "push"]
+    assert pushes == [("push", "/sandbox/holdouts")]
+    assert fake.log.index(("push", "/sandbox/holdouts")) > max(
+        index for index, entry in enumerate(fake.log) if entry[0] == "exec" and "tar -xf" in entry[1])
+    assert (tmp_path / "result" / "build-first.log").is_file() and (tmp_path / "result" / "build-second.log").is_file()
+
+
+def test_a_part_that_fails_to_build_stops_the_rest_and_no_test_sandbox_is_made(fake, tmp_path):
+    fake.codes["sh build.sh"] = 1
+    with pytest.raises(launcher.BuildFailed) as caught:
+        joint(tmp_path, "first", "second")
+    assert caught.value.part == "first"
+    assert [each["prefix"] for each in fake.created] == ["airlock-build"] and fake.alive == set()
+
+
+@pytest.mark.parametrize("names", [(), ("first", "first"), ("First",), ("a/b",), ("..",)])
+def test_parts_need_distinct_plain_names(fake, tmp_path, names):
+    with pytest.raises(ValueError):
+        joint(tmp_path, *names)
+    assert fake.created == []
+
+
+def test_a_second_part_that_fails_to_build_is_named_and_both_build_sandboxes_are_gone(fake, tmp_path):
+    first, second = parts(tmp_path, "first", "second")
+    fake.codes["sh build-second.sh"] = 1
+    with pytest.raises(launcher.BuildFailed) as caught:
+        joint(tmp_path, parts=[first, launcher.Part(**{**second.__dict__, "build_cmd": "sh build-second.sh"})])
+    assert caught.value.part == "second"
+    assert [each["prefix"] for each in fake.created] == ["airlock-build", "airlock-build"] and fake.alive == set()
+
+
+@pytest.mark.parametrize("blamed, spared", [("first", "second"), ("second", "first")])
+def test_an_unpack_the_build_caused_is_blamed_on_its_own_part_in_its_own_log(fake, tmp_path, blamed, spared):
+    fake.codes[f"/sandbox/built/{blamed}"] = 2
+    fake.outputs[f"/sandbox/built/{blamed}"] = b""
+    with pytest.raises(launcher.BuildFailed, match="could not be unpacked") as caught:
+        joint(tmp_path, "first", "second")
+    assert caught.value.part == blamed
+    assert b"could not be unpacked" in (tmp_path / "result" / f"build-{blamed}.log").read_bytes()
+    assert b"could not be unpacked" not in (tmp_path / "result" / f"build-{spared}.log").read_bytes()
+    assert ("push", "/sandbox/holdouts") not in fake.log and fake.alive == set()

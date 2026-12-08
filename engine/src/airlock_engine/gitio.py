@@ -65,6 +65,24 @@ def rev(clone: Path, ref: str) -> str:
     return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=clone)
 
 
+def show(clone: Path, commit: str, path: str) -> str | None:
+    """A file's text at a commit, exactly as it is stored, or None when the commit has no file there. Not through
+    git(), which strips its output: an image's name is a hash of this text, and the forge gives it unstripped."""
+    try:
+        # A regular file only: a link or a submodule entry is a blob or a commit that is not the file's text.
+        listed = git("ls-tree", commit, "--", path, cwd=clone).split()
+        if not listed or listed[0] not in ("100644", "100755") or listed[1] != "blob":
+            return None
+    except GitError:
+        return None
+    try:
+        proc = subprocess.run(["git", *SAFE, "show", f"{commit}:{path}"], cwd=clone, capture_output=True,
+                              stdin=subprocess.DEVNULL, env=environment(), timeout=LIMIT)
+        return proc.stdout.decode("utf-8") if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return None
+
+
 def set_branch(clone: Path, branch: str, commit: str) -> None:
     git("update-ref", f"refs/heads/{branch}", commit, cwd=clone)
 
@@ -89,6 +107,30 @@ def touched(clone: Path, base: str, tip: str) -> list[str]:
     if proc.returncode != 0:
         raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
     return [each.decode(errors="replace") for each in proc.stdout.split(b"\0") if each]
+
+
+def changed(clone: Path, base: str, tip: str, path: str) -> bool:
+    """Whether anything at this path differs between two commits. The path is taken literally, as the lane file
+    wrote it: git decides what it names, so a folder counts for what is under it and a form like ./a still matches a."""
+    proc = subprocess.run(["git", *SAFE, "--literal-pathspecs", "diff", "--name-only", "-z", "--no-renames", base, tip,
+                           "--", path], cwd=clone, capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT,
+                          env=environment())
+    if proc.returncode != 0:
+        raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+    return bool(proc.stdout)
+
+
+def line_counts(clone: Path, base: str, tip: str, path: str) -> tuple[int, int] | None:
+    """Lines added to and removed from one path between two commits. None for a file git does not take for text."""
+    proc = subprocess.run(["git", *SAFE, "--literal-pathspecs", "diff", "--numstat", "--no-renames", base, tip, "--", path], cwd=clone,
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
+    if proc.returncode != 0:
+        raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+    line = proc.stdout.decode(errors="replace").strip()
+    if not line:
+        return 0, 0
+    added, removed = line.split("\t")[:2]
+    return (int(added), int(removed)) if all(each.isascii() and each.isdigit() for each in (added, removed)) else None
 
 
 def changes_workflows(clone: Path, base: str, tip: str) -> bool:
@@ -221,9 +263,9 @@ def forget_fetch(clone: Path) -> None:
 
 
 def export(clone: Path, commit: str, subdir: str, dest: Path) -> None:
-    """The files of one folder of a commit, with no git data. Used only for the base branch's spec folder, which is
-    the project owner's; a worker's commit is never written out on the host. Unexportable when a link in it points
-    outside the repository (a virtualenv's python, say): written out, it would reach into the host."""
+    """The files of one folder of a commit, with no git data. Never for a worker's commit, which is never written
+    out on the host. Unexportable when a link in it points outside the repository (a virtualenv's python, say):
+    written out, it would reach into the host."""
     tree = f"{commit}:{subdir}" if subdir else commit
     proc = subprocess.run(["git", "archive", "--format=tar", tree], cwd=clone, capture_output=True)
     if proc.returncode != 0:

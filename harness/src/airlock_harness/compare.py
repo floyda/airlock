@@ -30,6 +30,14 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
     return found
 
 
+def _has(got: object, wanted: object) -> bool:
+    """Whether got holds every member wanted names. An object is looked into by the same rule; anything else,
+    a list included, must be equal."""
+    if isinstance(wanted, dict):
+        return isinstance(got, dict) and all(key in got and _has(got[key], value) for key, value in wanted.items())
+    return _same(got, wanted)
+
+
 def matches(match: Match, actual: bytes, fixtures: Mapping[str, bytes]) -> str | None:
     """None when actual matches; otherwise a short reason. Never raises on any actual."""
     if match.kind == "exact":
@@ -42,4 +50,8 @@ def matches(match: Match, actual: bytes, fixtures: Mapping[str, bytes]) -> str |
         got = json.loads(actual.decode("utf-8"), parse_constant=_refuse_constant, object_pairs_hook=_unique_keys)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return "is not JSON"
+    if match.kind == "json_has":
+        if not isinstance(got, dict):
+            return "is not a JSON object"
+        return None if _has(got, match.value) else "differs from the expected JSON members"
     return None if _same(got, match.value) else "differs from the expected JSON"

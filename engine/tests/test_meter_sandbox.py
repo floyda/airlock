@@ -53,7 +53,10 @@ def route() -> str:
 
 
 class Dummied(Real):
-    def policy(self, meter: dict | None) -> str:
+    def policy(self, meter: dict | None, packages=()) -> str:
+        # The stand-in's lanes name no package hosts, and must not: route() writes its own network_policies key,
+        # and a policy can hold only one.
+        assert not packages, "a lane with package hosts cannot be run through the stand-in's route"
         return policies.worker(meter=meter, hosts=[DUMMY_HOST], extra=route())
 
 

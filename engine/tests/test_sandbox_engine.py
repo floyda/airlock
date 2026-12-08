@@ -13,7 +13,7 @@ import pytest
 
 from airlock_sandbox import openshell
 
-from airlock_engine import control, crossing, report, tickets, watch
+from airlock_engine import contract, control, crossing, lanes, report, tickets, watch
 from airlock_engine.ledger import Ledger
 from airlock_engine.summary import summarise
 from engine_helpers import git
@@ -61,6 +61,7 @@ def scripted_project(tmp_path: Path, *, slow: int = 0) -> Path:
     (seed / ".scripted").mkdir()
     shutil.copy(TOY / "product" / "build.sh", seed / "build.sh")
     shutil.copytree(TOY / "spec", seed / "spec")
+    shutil.copytree(TOY / "spec", root / "spec")   # the host's, which the worker is handed
     (seed / "src" / "convert.py").write_text("# to be written\n")
     shutil.copy(SCRIPTED, seed / ".scripted" / "worker.py")
     shutil.copy(TOY / "product" / "src" / "convert.py", seed / ".scripted" / "right.py")
@@ -183,6 +184,12 @@ def in_thread(started: Started, project: Path, services=None) -> dict:
     return outcome
 
 
+def brief(project: Path) -> str:
+    """The contract's brief the engine gives the worker of the toy lane in this project."""
+    lane = lanes.load(project / "lanes.yaml").lanes["toy"]
+    return contract.brief(lane, tickets.entry_points(lane.holdouts))
+
+
 def result_block(prompt: str, empty: str) -> str:
     """The part of a repair prompt that differs from the same prompt with nothing to say about the last attempt."""
     front = len(os.path.commonprefix([prompt, empty]))
@@ -218,14 +225,16 @@ def test_a_wrong_first_attempt_is_repaired_on_the_second_iteration(tmp_path, sta
     ticket = tickets.load(project / "tickets" / "T-001.md")
     (judged,) = [e.body["output"]["verdicts"] for e in log
                  if e.kind == "stage_finished" and e.body["stage"] == "filter" and e.body["iteration"] == 1]
-    first = crossing.first_prompt(ticket.body, "sh build.sh")
+    first = crossing.first_prompt(ticket.body, "sh build.sh", brief(project))
     repair = crossing.repair_prompt(ticket.body, "sh build.sh",
-                                    crossing.Verdicts(tuple((each["id"], each["verdict"]) for each in judged)))
+                                    crossing.Verdicts(tuple((each["id"], each["verdict"]) for each in judged)),
+                                    brief(project))
     given = [(folder / f"stage-{row.seq}" / "stderr.txt").read_text() for row in workers]
     assert given == [first, repair]
     hashes = [e.body["prompt_hash"] for e in log if e.kind == "stage_started" and e.body["stage"] == "implement"]
     assert hashes == ["sha256:" + hashlib.sha256(each.encode()).hexdigest() for each in (first, repair)]
-    block = result_block(given[1], crossing.repair_prompt(ticket.body, "sh build.sh", crossing.Verdicts(())))
+    block = result_block(given[1], crossing.repair_prompt(ticket.body, "sh build.sh", crossing.Verdicts(()),
+                                                          brief(project)))
     lines = block.strip("\n").split("\n")
     assert [line.rsplit(": ", 1)[0] for line in lines] == [f"- {each}" for each in ticket.gate]
     assert all(line.rsplit(": ", 1)[1] in ("met", "not met") for line in lines) and "not met" in block

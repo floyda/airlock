@@ -4,7 +4,8 @@
 - the verdict list: each gate criterion's id and "met" or "not met";
 - "no new commit was found";
 - "the build failed", with the end of the build log. The build sandbox never holds the hidden tests;
-- "the commit was not taken because it changes CI workflows or actions", in fixed words.
+- "the commit was not taken because it changes CI workflows or actions", in fixed words;
+- the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ PROMPTS = Path(__file__).parent / "prompts"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 WORDS = ("met", "not met")
 MAX_TAIL_BYTES = 16_000
-MARKER = re.compile(r"@(TICKET|BUILD|RESULT)@")
+MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT)@")
 
 
 @dataclass(frozen=True)
@@ -97,18 +98,19 @@ def _said(crossed: Crossed) -> str:
     return f"The build failed. The last lines of the build log:\n\n```\n{crossed.log_tail.rstrip()}\n```\n"
 
 
-def _fill(template: str, ticket_body: str, build_command: str, result: str = "") -> str:
-    values = {"TICKET": ticket_body.rstrip("\n"), "BUILD": build_command, "RESULT": result.rstrip("\n")}
+def _fill(template: str, ticket_body: str, build_command: str, result: str = "", contract: str = "") -> str:
+    values = {"TICKET": ticket_body.rstrip("\n"), "BUILD": build_command, "RESULT": result.rstrip("\n"),
+              "CONTRACT": contract.rstrip("\n")}
     # One pass over the template, so text that was put in is never taken for a marker.
     return MARKER.sub(lambda found: values[found.group(1)], (PROMPTS / template).read_text())
 
 
-def first_prompt(ticket_body: str, build_command: str) -> str:
-    return _fill("implement.md", ticket_body, build_command)
+def first_prompt(ticket_body: str, build_command: str, contract: str = "") -> str:
+    return _fill("implement.md", ticket_body, build_command, contract=contract)
 
 
-def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed) -> str:
-    return _fill("repair.md", ticket_body, build_command, _said(crossed))
+def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed, contract: str = "") -> str:
+    return _fill("repair.md", ticket_body, build_command, _said(crossed), contract)
 
 
 def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],

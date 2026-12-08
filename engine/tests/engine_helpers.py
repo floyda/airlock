@@ -1,6 +1,9 @@
 import json
 import subprocess
+import tempfile
 from pathlib import Path
+
+import pytest
 
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
@@ -230,6 +233,7 @@ class FakeSandboxes:
         self.kill_timeouts: list[int] = []
         self.end_misses = 0           # session.end() calls still to come before the run's process has started
         self.names_timeouts: list[int | None] = []
+        self.joined: list[dict] = []
 
     def strays(self) -> list[str]:
         return sorted(self.stray)
@@ -237,7 +241,7 @@ class FakeSandboxes:
     def image(self) -> dict:
         return {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
 
-    def open_worker(self, *, bundle, branch, identity, spec, credential, on_start, meter=None):
+    def open_worker(self, *, bundle, branch, identity, spec, credential, on_start, meter=None, image=None, packages=()):
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")
         name = f"airlock-worker-{len(self.opened)}"
@@ -251,11 +255,12 @@ class FakeSandboxes:
             _git(repo, *args)
         self.opened.append({"name": name, "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
                             "files": sorted(p.name for p in repo.iterdir()), "branch": branch,
-                            "meter": meter})
+                            "meter": meter, "image": image, "packages": tuple(packages)})
         self.alive.add(name)
         return FakeSession(self, name, repo)
 
-    def validate(self, *, bundle, build_cmd, built_dir, holdouts, out, label, test_limit, max_mb, on_start):
+    def validate(self, *, bundle, build_cmd, built_dir, holdouts, out, label, test_limit, max_mb, on_start,
+                 build_image=None, test_image=None, packages=(), build_limit=1800):
         count = len(self.validated)
         # What the build sandbox does inside itself: clone the bundle, without its git data.
         tree = self.tmp / f"build-{count}"
@@ -263,7 +268,8 @@ class FakeSandboxes:
         subprocess.run(["git", "clone", "-q", "-b", "airlock-build", str(bundle), str(tree)], check=True, capture_output=True)
         self.validated.append({"files": sorted(p.name for p in tree.iterdir() if p.name != ".git"), "label": label,
                                "build_cmd": build_cmd, "built_dir": built_dir, "holdouts": holdouts,
-                               "test_limit": test_limit, "max_mb": max_mb})
+                               "test_limit": test_limit, "max_mb": max_mb, "build_image": build_image,
+                               "test_image": test_image, "packages": tuple(packages), "build_limit": build_limit})
         on_start("build", f"airlock-build-{count}")
         out.mkdir(parents=True, exist_ok=True)
         (out / "build.log").write_text("building\ncc: error: no input files\n")
@@ -271,6 +277,27 @@ class FakeSandboxes:
         if isinstance(card, BaseException):
             raise card
         on_start("test", f"airlock-test-{count}")
+        if isinstance(card, int):
+            return card
+        (out / "scorecard.json").write_text(json.dumps({"criteria": card, "holdouts_hash": "sha256:abc", "scenarios": [
+            {"id": "SCN-secret", "criteria": ["AC-01"], "result": "fail", "step": 2, "reason": "expected 11.70"}]}))
+        return 0 if all(value == "met" for value in card.values()) else 1
+
+    def validate_joint(self, *, parts, holdouts, out, test_image, label, test_limit, on_start):
+        self.joined.append({"parts": [(p.name, p.build_cmd, p.built_dir, p.image, p.policy, p.max_mb, p.build_limit)
+                                      for p in parts],
+                            "bundles": [p.bundle.is_file() for p in parts], "holdouts": holdouts,
+                            "test_image": test_image, "label": label, "test_limit": test_limit})
+        out.mkdir(parents=True, exist_ok=True)
+        card = self.cards.pop(0)
+        for index, part in enumerate(parts):
+            on_start("build", f"airlock-build-{index}")
+            (out / f"build-{part.name}.log").write_text("building\n")
+            if isinstance(card, BaseException) and getattr(card, "part", None) == part.name:
+                raise card
+        if isinstance(card, BaseException):
+            raise card
+        on_start("test", "airlock-test-0")
         if isinstance(card, int):
             return card
         (out / "scorecard.json").write_text(json.dumps({"criteria": card, "holdouts_hash": "sha256:abc", "scenarios": [
@@ -357,3 +384,66 @@ def drive(ctx, stage: str, iteration: int = 0, **settings):
                                  "duration_s": 1.0, "cost_usd": output.get("cost_usd")})
     ctx.signals[(stage, iteration)], ctx.outputs[(stage, iteration)] = signal, output
     return signal, output
+
+
+def with_images(project, monkeypatch, *, missing=None):
+    """Give the toy lane two image definitions on its base branch and one package host; no image is really built."""
+    from airlock_engine import lane_images
+    seed = project.parent / "seed"
+    (seed / "images").mkdir()
+    (seed / "images" / "dev.Dockerfile").write_text("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo dev\n")
+    (seed / "images" / "run.Dockerfile").write_text("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "images")
+    git(seed, "push", "-q", str(project / "origin.git"), "main")
+    text = (project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n",
+        "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n"
+        "    packages:   [packages.example]\n    graph:      default\n", 1)
+    (project / "lanes.yaml").write_text(text)
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: missing)
+
+
+def committed_on_the_ticket_branch(ctx, files: dict[str, str]) -> str:
+    """What a worker's commit looks like to the host: files written on the ticket's branch in the run's clone."""
+    prepared = ctx.out("prepare")
+    work = ctx.folder / "worker-copy"
+    subprocess.run(["git", "clone", "-q", "-b", prepared["branch"], prepared["clone"], str(work)], check=True,
+                   capture_output=True)
+    for name, text in files.items():
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(text)
+    git(work, "add", ".")
+    git(work, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", "worker")
+    git(work, "push", "-q", "origin", f"HEAD:refs/heads/{prepared['branch']}")
+    return git(work, "rev-parse", "HEAD")
+
+
+def renamed_layers(monkeypatch, names: dict[str, str]) -> None:
+    """From now on a definition holding a marker (a key) is named so, the first marker that fits; any other keeps its name."""
+    from airlock_engine import lane_images
+    before = lane_images.layers.tag
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text: next(
+        (name for marker, name in names.items() if marker in text), None) or before(text))
+
+
+def reviewed(origin: Path, branch: str, state: str) -> None:
+    """What a person does to a local pull request: merge it or close it."""
+    file = origin / "airlock-pull-requests.json"
+    kept = json.loads(file.read_text())
+    for each in kept:
+        if each["branch"] == branch:
+            each["state"] = state
+    file.write_text(json.dumps(kept, indent=2))
+
+
+def _tells_case_apart() -> bool:
+    """Whether the temporary folders' file system takes `probe` and `PROBE` for two names."""
+    with tempfile.TemporaryDirectory() as folder:
+        (Path(folder) / "probe").touch()
+        return not (Path(folder) / "PROBE").exists()
+
+
+# For tests of a path that differs from another only in letter case: real only where that is one folder.
+CASELESS = pytest.mark.skipif(_tells_case_apart(), reason="this file system tells letter case apart")

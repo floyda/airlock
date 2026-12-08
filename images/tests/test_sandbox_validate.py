@@ -184,13 +184,13 @@ def test_a_crafted_archive_lands_nothing_outside_the_built_folder(tmp_path):
         assert openshell.exec(sb, ["sh", "-c", "echo original > /tmp/outside.txt"]).returncode == 0
         launcher.transfer.push_file(sb, archive, launcher.BUILT_IN)
         unpacked = openshell.exec(sb, ["sh", "-c", launcher.UNPACK, "sh", launcher.BUILT_IN, cap,
-                                       launcher.UNPACK_STATUS], timeout=600)
+                                       launcher.UNPACK_STATUS, launcher.BUILT], timeout=600)
         launcher.transfer.push_file(sb, control_tar, "/tmp/control.tar")
         control = openshell.exec(sb, ["/usr/bin/tar", "-xPf", "/tmp/control.tar", "-C", "/sandbox/built",
                                       "--no-same-owner", "--no-same-permissions"])
         launcher.transfer.push_file(sb, sealed_tar, launcher.BUILT_IN)
-        sealed = openshell.exec(sb, ["sh", "-c", UNPACK_P, "sh", launcher.BUILT_IN, cap, launcher.UNPACK_STATUS],
-                                timeout=600)
+        sealed = openshell.exec(sb, ["sh", "-c", UNPACK_P, "sh", launcher.BUILT_IN, cap, launcher.UNPACK_STATUS,
+                                     launcher.BUILT], timeout=600)
         said = openshell.exec(sb, ["sh", "-c", LOOK]).stdout.decode().splitlines()
     assert "control written outside" in said, (said, control.stderr)              # tar -P alone writes outside
     assert unpacked.stdout == b"" and sealed.stdout == b"", (unpacked, sealed)    # the launcher sealed both times

@@ -6,7 +6,7 @@ from pathlib import Path
 from airlock_sandbox.launcher import BUILD_BRANCH, BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 
-from .. import gitio
+from .. import gitio, lane_images
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -26,12 +26,16 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     folder = ctx.stage_dir()
     out = folder / "validation"
     # A bundle, not an export: the commit's files are written out only inside the build sandbox.
-    gitio.bundle(Path(ctx.out("prepare")["clone"]), commit, BUILD_BRANCH, folder / "source.bundle")
+    prepared = ctx.out("prepare")
+    images = lane_images.for_run(ctx.lane.images, Path(prepared["clone"]), prepared["base_commit"])
+    gitio.bundle(Path(prepared["clone"]), commit, BUILD_BRANCH, folder / "source.bundle")
     try:
         status = ctx.services.sandboxes.validate(
             bundle=folder / "source.bundle", build_cmd=ctx.lane.build.command, built_dir=ctx.lane.build.built_dir,
             holdouts=ctx.lane.holdouts, out=out, label=commit[:12], test_limit=ctx.lane.budgets.stage_minutes * 60,
             max_mb=ctx.lane.build.max_mb,
+            build_image=images["dev"], test_image=images["run"],
+            packages=ctx.lane.packages, build_limit=ctx.lane.budgets.stage_minutes * 60,
             on_start=lambda role, name: ctx.event("sandbox_started", {"name": name, "role": role}))
     except BuildFailed as exc:
         # The work's own fault. build.log holds only the build sandbox's output, which never held the hidden

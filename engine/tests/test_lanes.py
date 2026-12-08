@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from airlock_engine import lanes
-from engine_helpers import LANES
+from engine_helpers import CASELESS, LANES
 
 
 def test_a_lane_file_loads_with_its_paths_resolved_beside_it(project):
@@ -13,7 +13,7 @@ def test_a_lane_file_loads_with_its_paths_resolved_beside_it(project):
     assert lane.holdouts == project.resolve() / "holdouts" and lane.tickets == project.resolve() / "tickets"
     assert lane.repo.name == str(project.resolve() / "origin.git")
     assert lane.budgets.iterations == 3 and lane.budgets.ticket_usd == 2.0 and lane.credential is None
-    assert lane.spec == "spec" and lane.graph == "default" and len(config.graphs["default"]) == 4
+    assert lane.spec == project.resolve() / "spec" and lane.graph == "default" and len(config.graphs["default"]) == 4
 
 
 def test_a_github_repo_name_and_a_home_relative_credential_are_kept_as_meant(project):
@@ -60,6 +60,139 @@ def test_paths_that_do_not_exist_are_problems(project):
     assert lanes.problems(lanes.load(project / "lanes.yaml")) == []
 
 
+@pytest.mark.parametrize("given", ["../shared/spec", "/somewhere/spec"])
+def test_the_spec_is_a_folder_on_the_host_resolved_beside_the_lane_file(project, given):
+    (project / "lanes.yaml").write_text(LANES.replace("    spec:       spec\n", f"    spec:       {given}\n"))
+    lane = lanes.load(project / "lanes.yaml").lanes["toy"]
+    assert lane.spec == project.resolve() / given      # an absolute path stays as it is
+
+
+def test_a_spec_that_is_not_a_folder_is_a_problem(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    spec:       spec\n", "    spec:       nowhere\n"))
+    assert lanes.problems(lanes.load(project / "lanes.yaml")) == [
+        f"lane toy: spec is not a folder: {project.resolve() / 'nowhere'}"]
+
+
+LANE_FOLDER = "lane toy: spec holds the lane file's folder; the run records and the lane file would be handed to a worker"
+HIDDEN = "lane toy: spec is inside, or holds, hidden tests; a worker would be handed them"
+CREDENTIAL = "lane toy: spec holds a credential file"
+TICKETS = "lane toy: spec holds a tickets folder"
+
+
+def spec_problems(project, spec: str, text: str = LANES) -> list[str]:
+    (project / "lanes.yaml").write_text(text.replace("    spec:       spec\n", f"    spec:       {spec}\n"))
+    return lanes.problems(lanes.load(project / "lanes.yaml"))
+
+
+@pytest.mark.parametrize("spec", [".", ".."])
+def test_a_spec_folder_that_is_or_holds_the_lane_file_s_folder_is_a_problem(project, spec):
+    assert spec_problems(project, spec) == [LANE_FOLDER, HIDDEN, TICKETS]
+
+
+def test_a_spec_folder_that_is_the_hidden_tests_folder_is_a_problem(project):
+    assert spec_problems(project, "holdouts") == [HIDDEN]
+
+
+def test_a_spec_folder_inside_the_hidden_tests_is_a_problem(project, tmp_path):
+    (tmp_path / "hold" / "scenarios").mkdir(parents=True)
+    (tmp_path / "hold" / "airlock.yaml").write_text((project / "holdouts" / "airlock.yaml").read_text())
+    text = LANES.replace("holdouts:   holdouts", "holdouts:   ../hold")
+    assert spec_problems(project, "../hold/scenarios", text) == [HIDDEN]
+
+
+def test_a_spec_folder_that_holds_another_lane_s_hidden_tests_is_a_problem(project):
+    (project / "spec" / "joint-tests").mkdir()
+    (project / "spec" / "joint-tests" / "airlock.yaml").write_text("project: x\ncriteria: [AC-01]\n")
+    text = LANES.replace("graphs:\n", "  together:\n    inputs:\n"
+                         "      first: {repo: {forge: local, name: origin.git, base: main}, "
+                         "build: {command: \"sh build.sh\", built_dir: out}}\n"
+                         "    holdouts: spec/joint-tests\ngraphs:\n", 1)
+    assert spec_problems(project, "spec", text) == [HIDDEN]
+
+
+def test_a_spec_folder_that_holds_a_credential_file_is_a_problem(project):
+    (project / "spec" / "token").write_text("x")
+    text = LANES.replace("    budgets:", "    credential: {kind: subscription, file: spec/token}\n    budgets:")
+    assert spec_problems(project, "spec", text) == [CREDENTIAL]
+
+
+def test_a_spec_folder_that_holds_a_tickets_folder_is_a_problem(project):
+    (project / "tickets").rename(project / "spec" / "tickets")
+    text = LANES.replace("tickets:    tickets", "tickets:    spec/tickets")
+    assert spec_problems(project, "spec", text) == [TICKETS]
+
+
+@pytest.mark.parametrize("target, found", [("holdouts", [HIDDEN]), (".", [LANE_FOLDER, HIDDEN, TICKETS])])
+def test_a_spec_folder_reached_through_a_symbolic_link_is_checked_where_it_leads(project, target, found):
+    (project / "look").symlink_to(project / target)
+    assert spec_problems(project, "look") == found
+
+
+def hold(tmp_path, project, name: str = "hold") -> None:
+    """Hidden tests beside the project, with a folder of scenarios in them."""
+    (tmp_path / name / "scenarios").mkdir(parents=True)
+    (tmp_path / name / "airlock.yaml").write_text((project / "holdouts" / "airlock.yaml").read_text())
+
+
+@CASELESS
+def test_a_spec_folder_naming_the_lane_file_s_folder_in_other_letters_is_a_problem(project):
+    assert spec_problems(project, "../PROJECT") == [LANE_FOLDER, HIDDEN, TICKETS]
+
+
+@CASELESS
+@pytest.mark.parametrize("spec", ["../HOLD/scenarios", "../HOLD"])
+def test_a_spec_folder_naming_the_hidden_tests_in_other_letters_is_a_problem(project, tmp_path, spec):
+    hold(tmp_path, project)
+    assert spec_problems(project, spec, LANES.replace("holdouts:   holdouts", "holdouts:   ../hold")) == [HIDDEN]
+
+
+@CASELESS
+def test_a_spec_folder_naming_a_joint_lane_s_hidden_tests_in_other_letters_is_a_problem(project, tmp_path):
+    hold(tmp_path, project, "hold2")
+    text = LANES.replace("graphs:\n", "  together:\n    inputs:\n"
+                         "      first: {repo: {forge: local, name: origin.git, base: main}, "
+                         "build: {command: \"sh build.sh\", built_dir: out}}\n"
+                         "    holdouts: ../hold2\ngraphs:\n", 1)
+    assert spec_problems(project, "../HOLD2", text) == [HIDDEN]
+
+
+@CASELESS
+def test_a_spec_folder_holding_a_credential_file_named_in_other_letters_is_a_problem(project, tmp_path):
+    (tmp_path / "spec2").mkdir()
+    (tmp_path / "spec2" / "token").write_text("x")
+    text = LANES.replace("    budgets:", "    credential: {kind: subscription, file: ../spec2/token}\n    budgets:")
+    assert spec_problems(project, "../SPEC2", text) == [CREDENTIAL]
+
+
+@CASELESS
+def test_a_spec_folder_naming_a_tickets_folder_in_other_letters_is_a_problem(project, tmp_path):
+    (project / "tickets").rename(tmp_path / "tk")
+    assert spec_problems(project, "../TK", LANES.replace("tickets:    tickets", "tickets:    ../tk")) == [TICKETS]
+
+
+def test_a_spec_folder_reached_through_a_link_in_the_middle_of_its_path_is_checked_where_it_leads(project, tmp_path):
+    hold(tmp_path, project)
+    (tmp_path / "x").mkdir()
+    (tmp_path / "x" / "up").symlink_to(tmp_path)
+    text = LANES.replace("holdouts:   holdouts", "holdouts:   ../hold")
+    assert spec_problems(project, "../x/up/hold/scenarios", text) == [HIDDEN]
+
+
+def test_two_folders_of_one_name_in_different_places_are_not_taken_for_one(project, tmp_path):
+    hold(tmp_path / "b", project)
+    (tmp_path / "a" / "hold" / "scenarios").mkdir(parents=True)
+    text = LANES.replace("holdouts:   holdouts", "holdouts:   ../b/hold")
+    assert spec_problems(project, "../a/hold/scenarios", text) == []
+    assert spec_problems(project, "../a/hold", text) == []
+    assert not lanes.inside(tmp_path / "a" / "hold", tmp_path / "b" / "hold")
+    assert not lanes.inside(tmp_path / "nowhere", tmp_path / "b") and lanes.inside(tmp_path / "b" / "hold", tmp_path)
+
+
+def test_the_toy_example_s_spec_holds_nothing_a_worker_may_not_see():
+    toy = Path(__file__).resolve().parents[2] / "examples" / "toy" / "lanes.yaml"
+    assert [each for each in lanes.problems(lanes.load(toy)) if "spec" in each] == []
+
+
 def test_the_hash_changes_with_the_lane_or_its_graph_and_not_with_layout(project):
     first = lanes.load(project / "lanes.yaml").graph_hash("toy")
     (project / "lanes.yaml").write_text(LANES.replace("max_turns: 5", "max_turns:   5"))
@@ -71,8 +204,6 @@ def test_the_hash_changes_with_the_lane_or_its_graph_and_not_with_layout(project
 
 
 @pytest.mark.parametrize("old, new, says", [
-    ("    spec:       spec\n", "    spec:       ../../etc\n", "lanes.toy.spec"),
-    ("    spec:       spec\n", "    spec:       /etc\n", "lanes.toy.spec"),
     ("built_dir: out", "built_dir: ../out", "lanes.toy.build.built_dir"),
     ("built_dir: out", "built_dir: /out", "lanes.toy.build.built_dir"),
     ("forge: local, name: origin.git", "forge: local, name: -oProxy", "lanes.toy.repo"),
@@ -136,3 +267,138 @@ def test_a_ticket_budget_that_is_not_a_finite_number_is_refused(project, bad):
     (project / "lanes.yaml").write_text(LANES.replace("ticket_usd: 2.00", f"ticket_usd: {bad}"))
     with pytest.raises(lanes.LaneError):
         lanes.load(project / "lanes.yaml")
+
+
+def with_line(project, line: str):
+    (project / "lanes.yaml").write_text(LANES.replace("    graph:      default\n", f"    {line}\n    graph:      default\n", 1))
+    return lanes.load(project / "lanes.yaml").lanes["toy"]
+
+
+def test_a_lane_without_images_packages_or_lock_has_none(project):
+    lane = lanes.load(project / "lanes.yaml").lanes["toy"]
+    assert lane.images is None and lane.packages == () and lane.lock is None
+
+
+def test_a_lane_names_its_two_image_definitions_its_package_hosts_and_its_lock_file(project):
+    lane = with_line(project, "images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n"
+                              "    packages:   [packages.example, files.packages.example]\n"
+                              "    lock:       deps.lock")
+    assert (lane.images.dev, lane.images.run) == ("images/dev.Dockerfile", "images/run.Dockerfile")
+    assert lane.packages == ("packages.example", "files.packages.example") and lane.lock == "deps.lock"
+
+
+@pytest.mark.parametrize("line, says", [
+    ("images:     {dev: images/dev.Dockerfile}", "lanes.toy.images.run"),
+    ("images:     {dev: ../dev.Dockerfile, run: run.Dockerfile}", "lanes.toy.images.dev"),
+    ("images:     {dev: /etc/dev.Dockerfile, run: run.Dockerfile}", "lanes.toy.images.dev"),
+    ("lock:       ../deps.lock", "lanes.toy.lock"),
+    ("packages:   [\"https://packages.example\"]", "lanes.toy.packages"),
+    ("packages:   [\"packages.example:443\"]", "lanes.toy.packages"),
+    ("packages:   [\"packages.example/simple\"]", "lanes.toy.packages"),
+    ("packages:   [\"*.example\"]", "lanes.toy.packages"),
+    ("packages:   [\"packages example\"]", "lanes.toy.packages"),
+    ("packages:   [\"localhost\"]", "lanes.toy.packages"),
+    ("packages:   [\"10.0.0.1\"]", "lanes.toy.packages"),
+    ("packages:   [PACKAGES.example, packages.example]", "lanes.toy.packages"),
+    ("packages:   [\"0x7f.0x0.0x0.0x1\"]", "lanes.toy.packages"),
+    ("packages:   [\"0177.0.0.0x1\"]", "lanes.toy.packages"),
+    ("packages:   [\"a.example.\"]", "lanes.toy.packages"),
+    ("packages:   [\"a..example\"]", "lanes.toy.packages"),
+    ("packages:   [\"-a.example\"]", "lanes.toy.packages"),
+    ("packages:   [\"a.example\\n\"]", "lanes.toy.packages"),
+    ("packages:   [1.5]", "lanes.toy.packages"),
+    ("packages:   [packages.example, packages.example]", "lanes.toy.packages"),
+])
+def test_a_bad_image_path_lock_path_or_package_host_is_refused_naming_the_setting(project, line, says):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_line(project, line)
+    assert any(problem.startswith(says) for problem in caught.value.problems), caught.value.problems
+
+
+def test_a_host_named_twice_in_a_lane_is_refused_as_named_more_than_once(project):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_line(project, "packages:   [packages.example, packages.example]")
+    assert any("a host is named more than once" in problem for problem in caught.value.problems), caught.value.problems
+
+
+@pytest.mark.parametrize("form", ["./deps", "a//b", "a/./b", "a/", "."])
+@pytest.mark.parametrize("line, says", [
+    ("images:     {{dev: {form}, run: run.Dockerfile}}", "lanes.toy.images.dev"),
+    ("images:     {{dev: dev.Dockerfile, run: {form}}}", "lanes.toy.images.run"),
+    ("lock:       {form}", "lanes.toy.lock"),
+])
+def test_an_image_or_lock_path_that_is_not_a_plain_file_path_is_refused_naming_the_setting(project, line, says, form):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_line(project, line.format(form=form))
+    assert any(problem.startswith(says) and "plain relative path to a file" in problem
+               for problem in caught.value.problems), caught.value.problems
+
+
+JOINT = """\
+  together:
+    inputs:
+      first:  {repo: {forge: local, name: first.git, base: main}, build: {command: "sh build.sh", built_dir: out},
+               images: {dev: images/dev.Dockerfile, run: images/run.Dockerfile}, packages: [packages.example]}
+      second: {repo: {forge: local, name: second.git, base: main}, build: {command: "sh build.sh", built_dir: out}}
+    run_on:   first
+    holdouts: together
+"""
+
+
+def with_joint(project, text: str = JOINT):
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", text + "graphs:\n", 1))
+    return lanes.load(project / "lanes.yaml")
+
+
+def test_a_lane_with_inputs_is_a_joint_lane_kept_apart_from_the_ticket_lanes(project):
+    config = with_joint(project)
+    assert list(config.lanes) == ["toy"] and list(config.joint) == ["together"]
+    lane = config.joint["together"]
+    assert list(lane.inputs) == ["first", "second"] and lane.run_on == "first" and lane.test_minutes == 30
+    assert lane.holdouts == project.resolve() / "together"
+    assert lane.inputs["first"].repo.name == str(project.resolve() / "first.git")
+    assert lane.inputs["first"].packages == ("packages.example",) and lane.inputs["second"].images is None
+    assert config.joint_hash("together").startswith("sha256:") and config.joint_hash("together") != config.graph_hash("toy")
+
+
+def test_a_lane_file_may_hold_only_a_joint_lane_and_no_graphs(tmp_path):
+    (tmp_path / "lanes.yaml").write_text("version: 1\nlanes:\n" + JOINT)
+    config = lanes.load(tmp_path / "lanes.yaml")
+    assert config.lanes == {} and list(config.joint) == ["together"] and config.graphs == {}
+
+
+@pytest.mark.parametrize("old, new, says", [
+    ("    run_on:   first\n", "    run_on:   third\n", "lanes.together: run_on names third, which is not an input"),
+    ("    run_on:   first\n", "    run_on:   second\n", "lanes.together: run_on names second, which has no images"),
+    ("      second:", "      Second One:", "lanes.together: an input's name is lower-case letters, digits, - and _"),
+    ("{forge: local, name: second.git, base: main}", "{forge: github, name: o/second, base: main}",
+     "lanes.together: every input must be on the same kind of forge"),
+    ("    holdouts: together\n", "", "lanes.together.holdouts"),
+    ("    holdouts: together\n", "    holdouts: together\n    tickets: tickets\n",
+     "lanes.together: a lane with inputs is a joint lane and takes only inputs, run_on, holdouts and test_minutes; "
+     "it has: tickets"),
+    ("    holdouts: together\n", "    holdouts: together\n    repo: {forge: local, name: x.git, base: main}\n"
+     "    graph: default\n",
+     "lanes.together: a lane with inputs is a joint lane and takes only inputs, run_on, holdouts and test_minutes; "
+     "it has: repo, graph"),
+    ("packages: [packages.example]", "packages: [\"https://x\"]", "lanes.together.inputs.first.packages"),
+])
+def test_a_bad_joint_lane_is_refused_naming_the_setting(project, old, new, says):
+    assert old in JOINT
+    with pytest.raises(lanes.LaneError) as caught:
+        with_joint(project, JOINT.replace(old, new))
+    assert any(problem.startswith(says) for problem in caught.value.problems), caught.value.problems
+
+
+@pytest.mark.parametrize("name", ["../../x", "x y"])
+def test_a_joint_lane_s_name_must_be_one_a_run_and_its_folder_can_take(project, name):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_joint(project, JOINT.replace("  together:", f'  "{name}":'))
+    assert caught.value.problems == [f"lanes.{name}: a joint lane's name is 1 to 64 characters from A-Z a-z 0-9 . _ -"]
+
+
+def test_a_ticket_lane_s_errors_are_named_as_before_when_a_joint_lane_is_beside_it(project):
+    (project / "lanes.yaml").write_text(LANES.replace("iterations: 3", "iterations: 0").replace("graphs:\n", JOINT + "graphs:\n", 1))
+    with pytest.raises(lanes.LaneError) as caught:
+        lanes.load(project / "lanes.yaml")
+    assert any(problem.startswith("lanes.toy.budgets.iterations") for problem in caught.value.problems)

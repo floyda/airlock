@@ -9,6 +9,9 @@ import yaml
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 FIELDS = {"id", "title", "gate"}
+MAX_ENTRY_POINTS = 64
+MAX_ENTRY_PATH = 255
+ENTRY_PATH = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
 
 
 class TicketError(ValueError):
@@ -75,3 +78,23 @@ def criteria(holdouts: Path) -> set[str]:
     if not isinstance(found, list) or not all(isinstance(each, str) and each for each in found):
         raise TicketError(f"{manifest}: needs a criteria list of criterion ids")
     return set(found)
+
+
+def entry_points(holdouts: Path) -> tuple[tuple[str, str], ...]:
+    """Each program the hidden tests start: its name, and its path inside the built folder. These cross to a
+    worker, so each must be plain: a name as a ticket id is, and a relative path of plain parts with no `..`."""
+    manifest = holdouts / "airlock.yaml"
+    try:
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        raise TicketError(f"{manifest}: cannot be read") from None
+    found = data.get("entry_points") if isinstance(data, dict) else None
+    if not isinstance(found, dict):
+        raise TicketError(f"{manifest}: needs entry_points")
+    for name, path in found.items():
+        plain = (isinstance(name, str) and NAME.fullmatch(name) and isinstance(path, str)
+                 and ENTRY_PATH.fullmatch(path) and len(path) <= MAX_ENTRY_PATH and path != "."
+                 and ".." not in path.split("/"))
+        if not plain or len(found) > MAX_ENTRY_POINTS:
+            raise TicketError(f"{manifest}: an entry point's name or path is not plain")
+    return tuple(sorted(found.items()))

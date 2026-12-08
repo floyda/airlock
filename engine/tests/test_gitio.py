@@ -430,3 +430,85 @@ def test_the_engine_and_the_guard_limit_git_alike():
     from airlock_sandbox import guard
     assert guard.ALLOC_LIMIT == gitio.ALLOC_LIMIT == "600m"
     assert gitio.environment()["GIT_ALLOC_LIMIT"] == gitio.ALLOC_LIMIT
+
+
+def test_show_gives_a_file_s_text_at_a_commit_and_none_when_it_is_not_there(project):
+    clone = project / "origin.git"
+    commit = gitio.rev(clone, "main")
+    assert gitio.show(clone, commit, "spec/SPEC.md") == "# The thing\n"
+    assert gitio.show(clone, commit, "spec/absent.md") is None
+    assert gitio.show(clone, commit, "spec") is None          # a folder is not a file
+    assert gitio.show(clone, "0" * 40, "spec/SPEC.md") is None
+
+
+def test_show_gives_none_for_a_link(project):
+    seed = project.parent / "seed"
+    (seed / "link.txt").symlink_to("spec/SPEC.md")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "a link")
+    git(seed, "push", "-q", str(project / "origin.git"), "main")
+    clone = project / "origin.git"
+    assert gitio.show(clone, gitio.rev(clone, "main"), "link.txt") is None
+
+
+def test_line_counts_gives_lines_added_and_removed_for_one_path_and_none_for_a_file_that_is_not_text(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    git(work, "config", "user.email", "a@example.invalid")
+    git(work, "config", "user.name", "a")
+    (work / "deps.lock").write_text("a 1\nb 1\n")
+    (work / "blob.bin").write_bytes(b"\0\1\2")
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "one")
+    base = git(work, "rev-parse", "HEAD")
+    (work / "deps.lock").write_text("a 1\nb 2\nc 1\n")
+    (work / "blob.bin").write_bytes(b"\0\1\2\3")
+    git(work, "commit", "-q", "-am", "two")
+    tip = git(work, "rev-parse", "HEAD")
+    assert gitio.line_counts(work, base, tip, "deps.lock") == (2, 1)
+    assert gitio.line_counts(work, base, tip, "blob.bin") is None
+    assert gitio.line_counts(work, base, tip, "absent") == (0, 0)
+
+
+def two_commits(tmp_path, change):
+    """A repo with a.txt, run.sh, a*, ab and one more commit made by change(work); returns it, base and tip."""
+    work = tmp_path / "work"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    git(work, "config", "user.email", "a@example.invalid")
+    git(work, "config", "user.name", "a")
+    for name in ("a.txt", "run.sh", "a*", "ab", "same"):
+        (work / name).write_text("one\n")
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "one")
+    base = git(work, "rev-parse", "HEAD")
+    change(work)
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "two")
+    return work, base, git(work, "rev-parse", "HEAD")
+
+
+def test_changed_is_true_for_a_modified_a_deleted_a_mode_changed_and_a_link_replaced_file(tmp_path):
+    def change(work):
+        (work / "a.txt").write_text("two\n")
+        (work / "ab").unlink()
+        (work / "run.sh").chmod(0o755)
+        (work / "a*").unlink()
+        (work / "a*").symlink_to("same")
+    work, base, tip = two_commits(tmp_path, change)
+    for path in ("a.txt", "ab", "run.sh", "a*"):
+        assert gitio.changed(work, base, tip, path) is True, path
+    assert gitio.changed(work, base, tip, "same") is False
+
+
+def test_changed_takes_a_path_literally_so_a_star_matches_only_the_file_so_named(tmp_path):
+    work, base, tip = two_commits(tmp_path, lambda work: (work / "ab").write_text("two\n"))
+    assert gitio.changed(work, base, tip, "a*") is False
+    assert gitio.changed(work, base, tip, "ab") is True
+
+
+def test_line_counts_refuses_nothing_for_a_digit_that_is_not_ascii_and_takes_a_star_literally(tmp_path):
+    work, base, tip = two_commits(tmp_path, lambda work: (work / "ab").write_text("one\ntwo\n"))
+    assert gitio.line_counts(work, base, tip, "a*") == (0, 0)
+    assert gitio.line_counts(work, base, tip, "ab") == (1, 0)

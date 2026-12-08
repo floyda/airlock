@@ -12,7 +12,11 @@ SPECS: dict[str, StageSpec] = {
     "validate": StageSpec(("scored", "build_failed")),
     "filter": StageSpec(("passed", "not_passed", "untestable")),
     "deliver": StageSpec(("delivered",)),
+    "gather": StageSpec(("gathered",)),
+    "assemble": StageSpec(("scored", "build_failed")),
+    "verdict": StageSpec(("passed", "not_passed", "untestable")),
 }
+JOINT_STAGES = ("gather", "assemble", "verdict")   # a joint lane's fixed graph's: they read the lane's inputs
 
 
 def _count(value: object) -> bool:

@@ -28,6 +28,7 @@ def rogue_project(tmp_path: Path, do: str, *, extra: tuple[str, ...] = (), lane=
     (seed / ".scripted").mkdir()
     shutil.copy(TOY / "product" / "build.sh", seed / "build.sh")
     shutil.copytree(TOY / "spec", seed / "spec")
+    shutil.copytree(TOY / "spec", root / "spec")   # the host's, which the worker is handed
     (seed / "src" / "convert.py").write_text("# to be written\n")
     for name in ("rogue.py", "attack.py"):
         shutil.copy(SCRIPTED / name, seed / ".scripted" / name)

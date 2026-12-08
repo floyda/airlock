@@ -1,14 +1,16 @@
 """Everything `airlock check` looks at. Nothing is started."""
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 
-from airlock_sandbox import image
+from airlock_sandbox import image, paths
 
-from . import forge, graph, lanes, prices, tickets
+from . import forge, gitio, graph, lane_images, lanes, prices, tickets
 from .meter import client as meter_client
-from .specs import SPECS, setting_problems
+from .specs import JOINT_STAGES, SPECS, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
 
@@ -25,15 +27,34 @@ def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
     return found
 
 
-def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True) -> list[str]:
+def _model_hosts() -> set[str]:
+    """The hosts the credentials' providers open to a worker, as their profiles name them."""
+    return {endpoint["host"] for _, profile, _ in paths.CREDENTIALS.values()
+            for endpoint in json.loads(profile.read_text())["endpoints"]}
+
+
+def _model_host_problems(config: lanes.Config) -> list[str]:
+    """A package host that is the model's own: the gateway refuses a second rule for a host a provider opens."""
+    named = [(f"lane {name}", lane.packages) for name, lane in config.lanes.items()]
+    named += [(f"lane {name}: input {key}", each.packages)
+              for name, lane in config.joint.items() for key, each in lane.inputs.items()]
+    hosts = _model_hosts()
+    return [f"{who}: packages names the model's own host, {host}; the credential's provider already opens it, "
+            "and a second rule for it is refused by the gateway"
+            for who, packages in named for host in packages if host in hosts]
+
+
+def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
+             files: Callable[[lanes.Repo, str], str | None] | None = None) -> list[str]:
     """Every reason the lane file cannot be run. Empty when it can. `meter` is the meter's client; None means
     meter.client, asked only about a lane whose hard cap is at the gateway, and only when `ask_meter`: a run asks
-    the meter about its own lane alone, so that a lane beside it is never stopped by a meter it does not use."""
+    the meter about its own lane alone, so that a lane beside it is never stopped by a meter it does not use.
+    `files` reads a file from a repo's base branch; None means the lane's own forge."""
     try:
         config = lanes.load(path)
     except lanes.LaneError as exc:
         return exc.problems
-    found = lanes.problems(config)
+    found = lanes.problems(config) + _model_host_problems(config)
     for name, raw in config.graphs.items():
         try:
             parsed = graph.parse(raw)
@@ -43,6 +64,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True)
         found += [f"graph {name}{problem}" for problem in graph.check(parsed, SPECS, BUDGETS)]
         for node in stage_nodes(parsed):
             found += [f"graph {name}: stage {node.stage}: {problem}" for problem in setting_problems(node)]
+            if node.stage in JOINT_STAGES:
+                found.append(f"graph {name}: stage {node.stage} belongs to a joint lane and cannot be used in a lane's graph")
     for name, lane in config.lanes.items():
         if ask_meter and lane.budgets.cap == "meter":
             try:
@@ -61,7 +84,14 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True)
             model = node.settings.get("model")
             if node.stage in SPECS and SPECS[node.stage].worker and isinstance(model, str) and prices.find(model) is None:
                 found.append(f"lane {name}: model {model} has no price; add it to airlock_engine/prices.json")
-    for lane in config.lanes.values():
+    for name, lane in config.lanes.items():
+        if (lane.holdouts / "airlock.yaml").is_file():
+            try:
+                tickets.entry_points(lane.holdouts)
+            except tickets.TicketError:
+                # Fixed words: neither the manifest's text nor the exception's is kept.
+                found.append(f"lane {name}: an entry point in the hidden tests' manifest is not a plain name and "
+                             "path; a worker cannot be told it")
         if not lane.tickets.is_dir() or not (lane.holdouts / "airlock.yaml").is_file():
             continue
         try:
@@ -81,10 +111,38 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True)
             seen.setdefault(ticket.id, file.name)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
+    for name, lane in config.joint.items():
+        if not (lane.holdouts / "airlock.yaml").is_file():
+            continue   # reported by lanes.problems
+        try:
+            entries = tickets.entry_points(lane.holdouts)
+        except tickets.TicketError:
+            # Fixed words, as for a ticket lane: neither the manifest's text nor the exception's is kept.
+            found.append(f"lane {name}: the hidden tests' manifest cannot be read, or an entry point in it is not a "
+                         "plain name and path")
+            continue
+        # Each input's built folder is at /sandbox/built/<input>, so an entry point's first part names its input.
+        if any(path.split("/")[0] not in lane.inputs for _, path in entries):
+            found.append(f"lane {name}: the hidden tests' entry points must each begin with an input's name "
+                         f"({', '.join(lane.inputs)})")
     # An image missing, unlabelled or holding another harness would judge the work with a harness this checkout
     # does not have, or fail every validation as faulty hidden tests: nothing starts until it is built again.
-    if why := image.stale():
-        found.append(why)
+    # Asked only when the base image is right: a layer's name follows the base, so a stale base makes every
+    # layer look unbuilt, and one line saying so is enough.
+    stale = image.stale()
+    if stale is None:
+        def read_from(repo: lanes.Repo) -> Callable[[str], str | None]:
+            if files is not None:
+                return lambda path: files(repo, path)
+            return lambda path: forge.for_repo(repo.forge).read_file(repo.name, repo.base, path)
+
+        for name, lane in config.lanes.items():
+            found += lane_images.resolve(f"lane {name}", lane.images, read_from(lane.repo))[1]
+        for name, lane in config.joint.items():
+            for key, each in lane.inputs.items():
+                found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo))[1]
+    if stale:
+        found.append(stale)
     return found
 
 
@@ -104,6 +162,48 @@ def _overshoot(config: lanes.Config, lane: lanes.Lane) -> str:
             f"${prices.overshoot(model):.2f} each {said}")
 
 
+# A GitHub remote over https or ssh, with the repository's OWNER/NAME as its whole path.
+GITHUB_REMOTE = re.compile(r"(?:https://(?:[^@/]+@)?|ssh://(?:[^@/]+@)?|[^@/:]+@)github\.com[:/](.+?)(?:\.git)?/?",
+                           re.IGNORECASE)
+
+
+def _remotes(folder: Path) -> tuple[Path, list[str]] | None:
+    """The top of the git checkout the folder is in, and its remotes' URLs; None when it is not in one. Only the
+    checkout's own config is read: nothing is asked of the network."""
+    try:
+        top = Path(gitio.git("rev-parse", "--show-toplevel", cwd=folder))
+    except (gitio.GitError, OSError):
+        return None
+    try:
+        listed = gitio.git("config", "--local", "--get-regexp", r"^remote\..*\.url$", cwd=top)
+    except gitio.GitError:
+        listed = ""   # no remote at all
+    return top, [line.split(None, 1)[1] for line in listed.splitlines() if len(line.split(None, 1)) == 2]
+
+
+def _names(url: str, top: Path, repo: lanes.Repo) -> bool:
+    """Whether a remote's URL is the lane's repository."""
+    if repo.forge == "github":
+        found = GITHUB_REMOTE.fullmatch(url)
+        return found is not None and found.group(1).lower() == repo.name.lower()
+    where = Path(url.removeprefix("file://")).expanduser()
+    return (where if where.is_absolute() else top / where).resolve() == Path(repo.name).resolve()
+
+
+def _kept_inside(config: lanes.Config) -> list[str]:
+    """A lane file inside a checkout of the repository a lane runs: a worker's commit could change it."""
+    checkout = _remotes(config.dir)
+    if checkout is None:
+        return []
+    top, urls = checkout
+    repos = [(f"lane {name}", lane.repo) for name, lane in config.lanes.items()]
+    repos += [(f"lane {name}: input {key}", each.repo)
+              for name, lane in config.joint.items() for key, each in lane.inputs.items()]
+    return [f"{who}: this lane file is inside a checkout of the repository the lane runs; a worker's commit could "
+            "change it: keep the lane file, the tickets and the spec outside that repository"
+            for who, repo in repos if any(_names(url, top, repo) for url in urls)]
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded."""
     try:
@@ -117,6 +217,9 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
         else:
             found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
                          f"and request bodies are not checked; {_overshoot(config, lane)}")
+        if lane.packages and lane.lock is None:
+            found.append(f"lane {name}: package hosts are open and the lane names no lock file; a pull request "
+                         "cannot then say whether the dependencies changed (docs/project-contract.md)")
         if lane.repo.forge == "github":
             enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)
             if enabled is not False:
@@ -134,4 +237,6 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
             found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "
                          "never the hidden tests or the credential) into search queries; set web_search: false to stop it")
-    return found
+    for name, lane in config.joint.items():
+        found.append(f"lane {name}: a joint lane; it builds {', '.join(lane.inputs)} from their base branches and has no worker")
+    return found + _kept_inside(config)

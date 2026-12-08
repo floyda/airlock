@@ -1,10 +1,14 @@
-You are the developer on one ticket. You are in a git checkout of the project, on the branch for this ticket. The specification is also at /sandbox/spec.
+You are the developer on one ticket. You are in a git checkout of the project, on the branch for this ticket. The specification is at /sandbox/spec.
 
 The ticket:
 
 ---
 @TICKET@
 ---
+
+What the project must provide, and where your work runs:
+
+@CONTRACT@
 
 How the work is judged: after you finish, your commit is built with `@BUILD@` and tested by an independent test suite that you cannot see. You will be told only which acceptance criteria are met and which are not. So read the specification closely and test your own work thoroughly before you finish; you may add tests of your own to the repository.
 

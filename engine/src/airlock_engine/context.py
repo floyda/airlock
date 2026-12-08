@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import tickets
 from .forge import Forge
-from .lanes import Lane
+from .lanes import Joint, Lane
 from .ledger import Ledger
 
 
@@ -21,7 +21,7 @@ class Services:
 class Context:
     """One run. Stages read earlier stages' outputs from it and leave their own to the runner to record."""
 
-    def __init__(self, *, run_id: str, lane: Lane, ticket_path: Path, folder: Path, ledger: Ledger,
+    def __init__(self, *, run_id: str, lane: Lane | Joint, ticket_path: Path, folder: Path, ledger: Ledger,
                  services: Services) -> None:
         self.run_id = run_id
         self.lane = lane
@@ -35,6 +35,7 @@ class Context:
         self.session_id: str | None = None   # Claude Code's id for the conversation in it
         self.session_cost = 0.0         # the running cost that conversation last reported
         self.session_rounds = 0         # iterations that conversation has worked
+        self.spec_given: dict = {}      # which spec that sandbox was handed: spec_hash and spec_commit
         self.seq = 0                    # the number of the current stage's stage_started event
         self.iteration = 0              # 0 outside a loop
         self.plan: dict = {}            # what a stage's `given` decided, for its `run`

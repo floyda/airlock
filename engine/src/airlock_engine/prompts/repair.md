@@ -1,10 +1,14 @@
-You are the developer on one ticket. You are in a git checkout of the project, on the branch for this ticket. The specification is also at /sandbox/spec.
+You are the developer on one ticket. You are in a git checkout of the project, on the branch for this ticket. The specification is at /sandbox/spec.
 
 The ticket:
 
 ---
 @TICKET@
 ---
+
+What the project must provide, and where your work runs:
+
+@CONTRACT@
 
 An earlier attempt at this ticket was made on this branch. Each commit is built with `@BUILD@` and tested by an independent test suite that you cannot see. This is the whole of what you may be told about the last attempt:
 

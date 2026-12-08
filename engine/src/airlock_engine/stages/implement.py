@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from .. import crossing, gitio, prices, watchdog, worker
+from .. import contract, crossing, gitio, lane_images, prices, tickets, watchdog, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
+from ..lanes import inside
 from ..meter import client as meter_client
 
 
@@ -83,27 +86,119 @@ def given(ctx: Context, node: StageNode) -> dict:
         # A run whose last iteration cannot be read is broken; it must never look like a first round.
         raise Fault("misconfigured", f"what the last iteration found cannot be read: {type(exc).__name__}") from None
     body, build = ctx.ticket().body, ctx.lane.build.command
-    text = crossing.first_prompt(body, build) if crossed is None else crossing.repair_prompt(body, build, crossed)
+    try:
+        brief = contract.brief(ctx.lane, tickets.entry_points(ctx.lane.holdouts))
+    except tickets.TicketError:
+        # The manifest's own words are never kept: the fault is fixed text.
+        raise Fault("holdouts_faulty", "an entry point in the hidden tests' manifest cannot be told to a worker") from None
+    text = (crossing.first_prompt(body, build, brief) if crossed is None
+            else crossing.repair_prompt(body, build, crossed, brief))
     ctx.plan = {"fresh": fresh, "text": text}
     return {"mode": "fresh" if fresh else "resumed",
             "prompt_hash": "sha256:" + hashlib.sha256(text.encode()).hexdigest(),
             "trajectory": f"trajectory-{ctx.seq}.jsonl"}
 
 
+SPEC_MAX_FILES = 10_000        # a spec folder is read whole at each fresh worker: `spec: ~` must not be
+SPEC_MAX_BYTES = 64 * 2 ** 20
+
+
+class _Unfit(Exception):
+    """The spec folder cannot be handed over; the message is the fixed reason."""
+
+
+class _TooLarge(_Unfit):
+    """The spec folder is past a limit; the message says which."""
+
+
+def _spec_files(source: Path) -> list[tuple[str, Path]]:
+    """Every file in the spec folder, by relative path, sorted. A link anywhere is refused, not followed: it
+    could reach anything on the host. So is anything that is neither a file nor a folder."""
+    found: list[tuple[str, Path]] = []
+    total = 0
+    try:
+        if not stat.S_ISDIR(os.stat(source).st_mode):
+            raise _Unfit("it cannot be read")
+        for top, folders, files in os.walk(source, onerror=_raise):
+            for name in (*folders, *files):
+                held = os.lstat(Path(top) / name)
+                if stat.S_ISLNK(held.st_mode):
+                    raise _Unfit("it holds a link")
+                if not (stat.S_ISDIR(held.st_mode) or stat.S_ISREG(held.st_mode)):
+                    raise _Unfit("it cannot be read")
+                if stat.S_ISREG(held.st_mode):
+                    total += held.st_size
+            found += [((Path(top) / name).relative_to(source).as_posix(), Path(top) / name) for name in files]
+            # Counted as the walk goes, so a folder far past a limit is not walked to its end.
+            if len(found) > SPEC_MAX_FILES:
+                raise _TooLarge(f"over {SPEC_MAX_FILES} files")
+            if total > SPEC_MAX_BYTES:
+                raise _TooLarge(f"over {SPEC_MAX_BYTES // 2 ** 20} MB")
+    except OSError:
+        raise _Unfit("it cannot be read") from None
+    return sorted(found)
+
+
+def _raise(exc: OSError) -> None:
+    raise exc
+
+
+def spec_hash(source: Path) -> str:
+    """Identifies a spec folder: every file by relative path and bytes, the harness's own construction."""
+    digest = hashlib.sha256()
+    for relative, path in _spec_files(source):
+        digest.update(relative.encode() + b"\0")
+        digest.update(path.read_bytes() + b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def spec_commit(source: Path) -> str | None:
+    """The commit of the checkout the spec folder is in, when nothing in the folder differs from it; else None."""
+    try:
+        # Ignored files are handed over too, so they count against the commit; asking writes nothing to the index.
+        if gitio.git("--no-optional-locks", "status", "--porcelain", "--ignored", "--", ".", cwd=source):
+            return None
+        return gitio.git("rev-parse", "HEAD", cwd=source)
+    except gitio.GitError:
+        return None   # not in a checkout, or one with no commit yet
+
+
+def _copy_spec(source: Path, dest: Path) -> str:
+    """Copy the host's spec folder to dest, and return the hash of exactly what was copied."""
+    digest = hashlib.sha256()
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        for relative, path in _spec_files(source):
+            data = path.read_bytes()
+            digest.update(relative.encode() + b"\0")
+            digest.update(data + b"\0")
+            (dest / relative).parent.mkdir(parents=True, exist_ok=True)
+            (dest / relative).write_bytes(data)
+    except OSError:
+        raise _Unfit("it cannot be read") from None
+    return "sha256:" + digest.hexdigest()
+
+
 def _open(ctx: Context, folder: Path, prepared: dict) -> None:
-    """Start a fresh worker: the branch as it was last pushed, and the spec as it is on the base branch.
+    """Start a fresh worker: the branch as it was last pushed, and the spec as the host keeps it.
 
     The branch travels as a bundle and is cloned inside the sandbox; the host keeps no working copy of it.
-    The spec folder is the project owner's, from the base branch, and is the one thing still written out here.
+    The spec folder is on the host, outside the repository a worker commits to, so no commit can change what a
+    later worker is told; it is the one thing written out here.
     On a metered lane the sandbox is named to the meter before it exists, and its policy carries the run's cap."""
     ctx.drop_session()
     clone, meter = Path(prepared["clone"]), _meter(ctx)
+    if inside(ctx.folder, ctx.lane.spec):
+        # `airlock check` refuses this; a lane file changed since, or a run folder kept elsewhere, is caught here.
+        raise Fault("misconfigured", "the spec folder holds this run's records; nothing was handed to a worker")
     try:
-        gitio.export(clone, prepared["base_commit"], ctx.lane.spec, folder / "spec")
-    except gitio.GitError as exc:
-        # A link out of the repo in the spec folder, or no such folder: the lane's own fault, for a person.
-        raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} on the base branch cannot be handed to "
-                                     f"a worker: {_line(exc)}") from None
+        given = _copy_spec(ctx.lane.spec, folder / "spec")
+    except _TooLarge as exc:
+        raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} is too large to hand to a worker: {exc}") from None
+    except _Unfit as exc:
+        # The lane's own fault, for a person.
+        raise Fault("misconfigured", f"the spec folder {ctx.lane.spec} cannot be handed to a worker: {exc}") from None
+    ctx.spec_given = {"spec_hash": given, "spec_commit": spec_commit(ctx.lane.spec)}
     gitio.bundle(clone, gitio.rev(clone, prepared["branch"]), prepared["branch"], folder / "work.bundle")
 
     def named(name: str) -> None:
@@ -111,11 +206,13 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
         if meter is not None:
             meter.beat(name, ctx.run_key)   # the meter refuses a sandbox nobody named
 
+    images = lane_images.for_run(ctx.lane.images, clone, prepared["base_commit"])
     try:
         ctx.session = ctx.services.sandboxes.open_worker(
             bundle=folder / "work.bundle", branch=prepared["branch"],
             identity=(ctx.lane.commit.name, ctx.lane.commit.email), spec=folder / "spec",
             credential=ctx.lane.credential, on_start=named,
+            image=images["dev"], packages=ctx.lane.packages,
             meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": ctx.lane.web_search}
             if meter is not None else None)
     except meter_client.MeterDown:
@@ -251,7 +348,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         ctx.session_id = _clean(ctx, reader.session_id)
     output = {"session": ctx.session_id, "mode": "fresh" if plan["fresh"] else "resumed", "exit": ran.exit_code,
               "turns": None, "tool_calls": reader.tool_calls, "output_tokens": 0, "trajectory": str(trajectory),
-              "summary": None, "cost_usd": 0.0, "session_cost_usd": ctx.session_cost, "start_commit": start}
+              "summary": None, "cost_usd": 0.0, "session_cost_usd": ctx.session_cost, "start_commit": start,
+              **ctx.spec_given}
     if not answered:
         output["meter_total"] = "unknown"   # the cost is the larger of the stage's figure and the meter's last
     if ran.timed_out:

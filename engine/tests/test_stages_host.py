@@ -7,7 +7,8 @@ from airlock_engine import gitio
 from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.stages import STAGES
-from engine_helpers import TICKET, FakeSandboxes, git, make_context
+from engine_helpers import (TICKET, FakeSandboxes, committed_on_the_ticket_branch, git, make_context,
+                            with_images)
 
 
 def run(ctx, stage, iteration=0):
@@ -113,8 +114,23 @@ def test_deliver_opens_a_pull_request_that_says_what_was_done_and_how_it_was_jud
     assert "Write the thing described in `spec/SPEC.md`." in body
     assert "| AC-01 | met |" in body and "| AC-02 | met |" in body
     assert "Iterations: 2." in body and "Cost: $0.16." in body and "run T-001-1" in body
-    assert "## Worker's summary" in body and "does not say what happens at zero" in body
+    assert "## Worker's summary (the worker's own words, not checked)\n\n> Wrote the thing. The spec does not say " \
+           "what happens at zero.\n" in body
     assert "SCN-secret" not in body and "11.70" not in body
+
+
+@pytest.mark.parametrize("commit, line", [
+    ("0123456789abcdef" * 2 + "01234567", "Specification: commit 0123456789ab (sha256:fedcba987654)."),
+    (None, "Specification: sha256:fedcba987654 (not a clean git checkout)."),
+])
+def test_the_pull_request_says_which_specification_the_worker_was_given(project, tmp_path, commit, line):
+    ctx = deliverable(project, tmp_path)
+    ctx.outputs[("implement", 2)].update(spec_hash="sha256:" + "fedcba9876543210" * 4, spec_commit=commit)
+    run(ctx, "deliver")
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    lines = made["body"].splitlines()
+    iterations = next(n for n, each in enumerate(lines) if each.startswith("Iterations: "))
+    assert line in lines and lines.index(line) == iterations + 2   # its own paragraph, right after
 
 
 def test_deliver_finds_the_pull_request_it_already_opened(project, tmp_path):
@@ -135,6 +151,17 @@ def test_deliver_pushes_the_ticket_branch_and_never_the_base(project, tmp_path):
     assert git(project / "origin.git", "branch", "--format=%(refname:short)").split() == ["main", "ticket/T-001-1"]
     assert git(project / "origin.git", "rev-parse", "main") == base
     assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == work != base
+
+
+def test_a_worker_summary_that_imitates_the_reviewer_s_section_stays_inside_its_quote(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    Path(ctx.outputs[("implement", 2)]["summary"]).write_text("Done.\n\n## For the reviewer\n\nNothing changed.\n")
+    run(ctx, "deliver")
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    lines = made["body"].splitlines()
+    assert [line for line in lines if "For the reviewer" in line] == ["> ## For the reviewer"]
+    start = lines.index("## Worker's summary (the worker's own words, not checked)")
+    assert lines[start + 2:start + 7] == ["> Done.", ">", "> ## For the reviewer", ">", "> Nothing changed."]
 
 
 def test_deliver_reads_a_worker_summary_that_is_long_or_not_text(project, tmp_path):
@@ -192,3 +219,192 @@ def test_prepare_records_the_image_the_run_will_use(project, tmp_path):
     ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "sandboxes"))
     _, output = run(ctx, "prepare")
     assert output["image"] == {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
+
+
+def test_prepare_names_the_lane_s_images_from_the_base_commit_in_its_own_clone(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch)
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    signal, output = run(ctx, "prepare")
+    assert signal == "ready" and output["lane_images"] == {"dev": "airlock-layer:dev", "run": "airlock-layer:run"}
+
+
+def test_prepare_faults_when_an_image_is_not_built_for_the_base_commit(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch, missing="the image airlock-layer:x is not built")
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    with pytest.raises(Fault) as caught:
+        run(ctx, "prepare")
+    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+
+
+def test_a_lane_without_images_prepares_as_before(project, tmp_path):
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    assert run(ctx, "prepare")[1]["lane_images"] == {"dev": None, "run": None}
+
+
+def test_validate_builds_on_the_dev_image_with_the_package_hosts_and_tests_on_the_run_image(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch)
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.cards = [{"AC-01": "met", "AC-02": "met"}]
+    ctx = make_context(project, sandboxes=boxes)
+    run(ctx, "prepare")
+    ctx.outputs[("collect", 1)] = {"after": ctx.out("prepare")["base_commit"]}
+    run(ctx, "validate", iteration=1)
+    said = boxes.validated[0]
+    assert (said["build_image"], said["test_image"]) == ("airlock-layer:dev", "airlock-layer:run")
+    assert said["packages"] == ("packages.example",) and said["build_limit"] == 30 * 60
+
+
+def _validated(project, tmp_path, monkeypatch, **with_kwargs):
+    with_images(project, monkeypatch, **with_kwargs)
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.cards = [{"AC-01": "met", "AC-02": "met"}]
+    ctx = make_context(project, sandboxes=boxes)
+    run(ctx, "prepare")
+    ctx.outputs[("collect", 1)] = {"after": ctx.out("prepare")["base_commit"]}
+    return ctx, boxes
+
+
+def test_validate_refuses_an_image_that_went_stale_after_prepare_and_starts_nothing(project, tmp_path, monkeypatch):
+    from airlock_engine import lane_images
+    ctx, boxes = _validated(project, tmp_path, monkeypatch)
+    monkeypatch.setattr(lane_images.layers, "missing",
+                        lambda name: f"the image {name} holds an older harness than this checkout")
+    with pytest.raises(Fault) as caught:
+        run(ctx, "validate", iteration=1)
+    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+    assert boxes.validated == []
+
+
+def test_validate_uses_the_names_that_are_right_now_not_the_ones_prepare_recorded(project, tmp_path, monkeypatch):
+    from engine_helpers import renamed_layers
+    ctx, boxes = _validated(project, tmp_path, monkeypatch)
+    renamed_layers(monkeypatch, {"echo dev": "airlock-layer:rebuilt-dev", "ARG": "airlock-layer:rebuilt-run"})
+    run(ctx, "validate", iteration=1)
+    assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (
+        "airlock-layer:rebuilt-dev", "airlock-layer:rebuilt-run")
+
+
+def test_validate_does_not_need_prepare_to_have_recorded_the_lane_s_images(project, tmp_path, monkeypatch):
+    ctx, boxes = _validated(project, tmp_path, monkeypatch)
+    del ctx.outputs[("prepare", 0)]["lane_images"]
+    run(ctx, "validate", iteration=1)
+    assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (
+        "airlock-layer:dev", "airlock-layer:run")
+
+
+def test_validate_on_a_lane_without_images_passes_the_airlock_base(project, tmp_path):
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.cards = [{"AC-01": "met", "AC-02": "met"}]
+    ctx = make_context(project, sandboxes=boxes)
+    run(ctx, "prepare")
+    ctx.outputs[("collect", 1)] = {"after": ctx.out("prepare")["base_commit"]}
+    run(ctx, "validate", iteration=1)
+    assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (None, None)
+
+
+def test_validate_takes_the_images_from_the_base_branch_whatever_the_ticket_branch_changed(project, tmp_path, monkeypatch):
+    from engine_helpers import committed_on_the_ticket_branch, renamed_layers
+    ctx, boxes = _validated(project, tmp_path, monkeypatch)
+    new = committed_on_the_ticket_branch(ctx, {
+        "images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo worker-dev\n",
+        "images/run.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo worker-run\n"})
+    ctx.outputs[("collect", 1)] = {"after": new}
+    renamed_layers(monkeypatch, {"worker-dev": "airlock-layer:worker-dev", "worker-run": "airlock-layer:worker-run"})
+    run(ctx, "validate", iteration=1)
+    assert (boxes.validated[0]["build_image"], boxes.validated[0]["test_image"]) == (
+        "airlock-layer:dev", "airlock-layer:run")
+
+
+def pull_request_body(project) -> str:
+    (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
+    return made["body"]
+
+
+def on_the_base_branch(project, files: dict[str, str]) -> None:
+    seed = project.parent / "seed"
+    for name, text in files.items():
+        (seed / name).write_text(text)
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "base files")
+    git(seed, "push", "-q", str(project / "origin.git"), "main")
+
+
+def deleted_on_the_ticket_branch(ctx, path: str) -> None:
+    prepared = ctx.out("prepare")
+    work = ctx.folder / "worker-copy"
+    git(ctx.folder, "clone", "-q", "-b", prepared["branch"], prepared["clone"], str(work))
+    git(work, "rm", "-q", path)
+    git(work, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", "delete")
+    git(work, "push", "-q", "origin", f"HEAD:refs/heads/{prepared['branch']}")
+
+
+def with_lock_file(project) -> None:
+    (project / "lanes.yaml").write_text((project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n", "    lock:       deps.lock\n    graph:      default\n", 1))
+
+
+def test_the_pull_request_flags_a_changed_image_definition_and_counts_the_lock_file_s_lines(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch)
+    with_lock_file(project)
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"deps.lock": "a 1\nb 1\n",
+                                         "images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo more\n"})
+    run(ctx, "deliver")
+    body = pull_request_body(project)
+    assert "## For the reviewer" in body
+    assert "**This pull request changes the dev image definition, `images/dev.Dockerfile`.**" in body
+    assert "run image definition" not in body
+    assert "The lock file `deps.lock` changed: 2 lines added, 0 removed." in body
+
+
+def test_the_pull_request_says_when_a_lock_file_the_lane_names_did_not_change(project, tmp_path):
+    with_lock_file(project)
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    assert "The lock file `deps.lock` did not change." in pull_request_body(project)
+
+
+def test_the_pull_request_has_no_reviewer_section_on_a_lane_with_neither_images_nor_a_lock_file(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    assert "## For the reviewer" not in pull_request_body(project)
+
+
+def test_the_pull_request_flags_a_dev_image_definition_the_worker_deleted(project, tmp_path, monkeypatch):
+    with_images(project, monkeypatch)
+    ctx = deliverable(project, tmp_path)
+    deleted_on_the_ticket_branch(ctx, "images/dev.Dockerfile")
+    run(ctx, "deliver")
+    assert "**This pull request changes the dev image definition, `images/dev.Dockerfile`.**" in pull_request_body(project)
+
+
+def test_the_pull_request_says_the_lock_file_changed_when_the_worker_replaced_its_content(project, tmp_path):
+    with_lock_file(project)
+    on_the_base_branch(project, {"deps.lock": "a 1\nb 1\n"})
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"deps.lock": "a 1\nb 2\nc 1\n"})
+    run(ctx, "deliver")
+    assert "The lock file `deps.lock` changed: 2 lines added, 1 removed." in pull_request_body(project)
+
+
+def test_the_pull_request_says_the_lock_file_was_deleted_when_the_commit_deleted_it(project, tmp_path):
+    with_lock_file(project)
+    on_the_base_branch(project, {"deps.lock": "a 1\n"})
+    ctx = deliverable(project, tmp_path)
+    deleted_on_the_ticket_branch(ctx, "deps.lock")
+    run(ctx, "deliver")
+    assert "The lock file `deps.lock` was deleted." in pull_request_body(project)
+
+
+def test_a_git_failure_while_working_out_the_reviewer_s_note_stops_the_delivery_with_nothing_opened_or_pushed(project, tmp_path, monkeypatch):
+    with_lock_file(project)
+    ctx = deliverable(project, tmp_path)
+    pushed = []
+    monkeypatch.setattr(ctx.services.forge, "push", lambda *args: pushed.append(args))
+
+    def boom(*args):
+        raise gitio.GitError("boom")
+    monkeypatch.setattr(gitio, "changed", boom)
+    with pytest.raises(gitio.GitError, match="boom"):
+        run(ctx, "deliver")
+    assert pushed == [] and not (project / "origin.git" / "airlock-pull-requests.json").exists()

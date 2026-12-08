@@ -11,7 +11,7 @@ from airlock_sandbox.session import Ran
 
 from airlock_engine import gitio, worker
 from airlock_engine.faults import Fault
-from engine_helpers import git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
+from engine_helpers import CASELESS, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -64,33 +64,128 @@ def test_the_first_round_starts_a_worker_from_a_bundle_of_the_tickets_branch(ctx
     assert box.timeouts == [30 * 60]
 
 
-def test_a_link_out_of_the_repo_in_the_base_branchs_spec_folder_is_misconfigured_not_a_traceback(ctx, box, project, tmp_path):
-    seed = tmp_path / "again"
-    git(tmp_path, "clone", "-q", str(project / "origin.git"), str(seed))
-    (seed / "spec" / "outside").symlink_to("/etc/hostname")
-    for args in (["config", "user.email", "seed@example.invalid"], ["config", "user.name", "seed"],
-                 ["add", "-A"], ["commit", "-q", "-m", "a link in the spec"], ["push", "-q", "origin", "main"]):
-        git(seed, *args)
-    drive(ctx, "prepare")                       # the clone again, with the new base commit
-    with pytest.raises(Fault) as caught:
-        drive(ctx, "implement", 1, **IMPLEMENT)
-    assert caught.value.kind == "misconfigured" and "spec" in caught.value.detail and box.opened == []
+def test_the_worker_is_handed_the_host_s_spec_and_never_the_repository_s(ctx, box, project):
+    (project / "spec" / "notes").mkdir()
+    (project / "spec" / "notes" / "zero.md").write_text("zero is refused\n")
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    copied = ctx.folder / "stage-5" / "spec"
+    assert {p.relative_to(copied).as_posix(): p.read_text() for p in copied.rglob("*") if p.is_file()} == {
+        "SPEC.md": "# The thing, as the host keeps it\n", "notes/zero.md": "zero is refused\n"}
 
 
-def test_a_spec_folder_the_base_branch_does_not_have_is_misconfigured(ctx, box, project):
-    ctx.lane = ctx.lane.model_copy(update={"spec": "no-such-folder"})
+def test_a_link_in_the_host_s_spec_folder_is_misconfigured_and_opens_nothing(ctx, box, project):
+    (project / "spec" / "deep").mkdir()
+    (project / "spec" / "deep" / "outside").symlink_to("/etc/hostname")
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert caught.value.kind == "misconfigured" and box.opened == []
+    assert caught.value.detail == (f"the spec folder {project.resolve() / 'spec'} cannot be handed to a worker: "
+                                   "it holds a link")
+
+
+def test_a_spec_folder_that_is_not_there_is_misconfigured_and_opens_nothing(ctx, box, project):
+    ctx.lane = ctx.lane.model_copy(update={"spec": project / "no-such-folder"})
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "misconfigured" and box.opened == []
+    assert caught.value.detail == (f"the spec folder {project / 'no-such-folder'} cannot be handed to a worker: "
+                                   "it cannot be read")
+
+
+def test_a_spec_folder_holding_this_run_s_records_is_misconfigured_and_opens_nothing(ctx, box, project):
+    ctx.lane = ctx.lane.model_copy(update={"spec": project})
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.detail) == (
+        "misconfigured", "the spec folder holds this run's records; nothing was handed to a worker")
+    assert box.opened == [] and not (ctx.folder / "stage-5" / "spec").exists()
+
+
+@CASELESS
+def test_a_spec_folder_naming_this_run_s_folder_in_other_letters_is_misconfigured_and_opens_nothing(ctx, box, project):
+    ctx.lane = ctx.lane.model_copy(update={"spec": project.parent / project.name.upper()})
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.detail) == (
+        "misconfigured", "the spec folder holds this run's records; nothing was handed to a worker")
+    assert box.opened == []
+
+
+@pytest.mark.parametrize("limit, value, says", [("SPEC_MAX_FILES", 1, "over 1 files"),
+                                                ("SPEC_MAX_BYTES", 40, "over 0 MB")])
+def test_a_spec_folder_past_its_size_limits_is_misconfigured_and_nothing_is_copied(ctx, box, project, monkeypatch,
+                                                                                  limit, value, says):
+    from airlock_engine.stages import implement
+    (project / "spec" / "more.md").write_text("x" * 30)
+    monkeypatch.setattr(implement, limit, value)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert (caught.value.kind, caught.value.detail) == (
+        "misconfigured", f"the spec folder {project.resolve() / 'spec'} is too large to hand to a worker: {says}")
+    assert box.opened == [] and not any((ctx.folder / "stage-5" / "spec").glob("*"))
+
+
+def test_the_spec_s_hash_changes_with_a_file_s_content_or_name(tmp_path):
+    from airlock_engine.stages import implement
+    folder = tmp_path / "spec"
+    (folder / "a").mkdir(parents=True)
+    (folder / "a" / "one.md").write_text("one\n")
+    first = implement.spec_hash(folder)
+    assert first.startswith("sha256:") and len(first) == 7 + 64 and implement.spec_hash(folder) == first
+    (folder / "a" / "one.md").write_text("one!\n")
+    second = implement.spec_hash(folder)
+    (folder / "a" / "one.md").rename(folder / "a" / "two.md")
+    assert len({first, second, implement.spec_hash(folder)}) == 3
+
+
+def test_the_spec_s_commit_is_recorded_only_for_a_clean_checkout(tmp_path):
+    from airlock_engine.stages import implement
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "SPEC.md").write_text("x\n")
+    assert implement.spec_commit(plain) is None
+    repo = tmp_path / "repo"
+    (repo / "spec").mkdir(parents=True)
+    (repo / "spec" / "SPEC.md").write_text("x\n")
+    (repo / "other.md").write_text("y\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "add", ".")
+    git(repo, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "spec")
+    head = git(repo, "rev-parse", "HEAD")
+    assert implement.spec_commit(repo / "spec") == head and len(head) == 40
+    (repo / "other.md").write_text("changed outside the spec folder\n")
+    assert implement.spec_commit(repo / "spec") == head
+    (repo / "spec" / "SPEC.md").write_text("changed\n")
+    assert implement.spec_commit(repo / "spec") is None
+    git(repo, "checkout", "-q", "--", "spec")
+    (repo / "spec" / "new.md").write_text("not committed\n")
+    assert implement.spec_commit(repo / "spec") is None
+    (repo / "spec" / "new.md").unlink()
+    (repo / ".git" / "info" / "exclude").write_text("*.tmp\n")
+    (repo / "spec" / "scratch.tmp").write_text("ignored by git, handed over all the same\n")
+    assert implement.spec_commit(repo / "spec") is None
+    (repo / "spec" / "scratch.tmp").unlink()
+    assert implement.spec_commit(repo / "spec") == head
+
+
+def test_a_resumed_worker_stage_records_the_spec_its_conversation_was_given(ctx, box, project):
+    one_round(ctx, box, 1, commits("thing.py", cost=0.10), HALF)
+    (project / "spec" / "SPEC.md").write_text("changed after the worker started\n")
+    box.rounds.append(commits("fix.py", cost=0.16, message="m-2"))
+    _, output = drive(ctx, "implement", 2, **IMPLEMENT)
+    assert output["mode"] == "resumed" and output["spec_hash"] == ctx.outputs[("implement", 1)]["spec_hash"]
 
 
 def test_what_a_worker_stage_records(ctx, box):
+    from airlock_engine.stages import implement
     box.rounds.append(commits("thing.py", cost=0.10, turns=9, text="Wrote it.", tools=3))
     _, output = drive(ctx, "implement", 1, **IMPLEMENT)
     assert output == {
         "session": "s-1", "mode": "fresh", "exit": 0, "turns": 9, "tool_calls": 3, "output_tokens": 200,
         "trajectory": str(ctx.folder / "trajectory-5.jsonl"), "summary": str(ctx.folder / "stage-5" / "summary.md"),
-        "cost_usd": 0.10, "session_cost_usd": 0.10, "start_commit": ctx.outputs[("prepare", 0)]["base_commit"]}
+        "cost_usd": 0.10, "session_cost_usd": 0.10, "start_commit": ctx.outputs[("prepare", 0)]["base_commit"],
+        "spec_hash": implement.spec_hash(ctx.lane.spec), "spec_commit": None}
     assert (ctx.folder / "stage-5" / "summary.md").read_text() == "Wrote it."
     assert len((ctx.folder / "trajectory-5.jsonl").read_text().splitlines()) == 5
     events = ctx.ledger.events(ctx.run_id)
@@ -243,7 +338,7 @@ def test_validate_is_given_exactly_the_collected_commit_without_its_git_data(ctx
     (seen,) = box.validated
     assert seen == {"files": ["build.sh", "spec", "thing.py"], "label": collected["after"][:12], "build_cmd": "sh build.sh",
                     "built_dir": "out", "holdouts": project.resolve() / "holdouts", "test_limit": 30 * 60,
-                    "max_mb": 200}
+                    "max_mb": 200, "build_image": None, "test_image": None, "packages": (), "build_limit": 30 * 60}
     assert (folder / "source.bundle").is_file() and not (folder / "source").exists()
     started = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "sandbox_started"][1:]
     assert started == [{"name": "airlock-build-0", "role": "build"}, {"name": "airlock-test-0", "role": "test"}]
@@ -823,7 +918,7 @@ def test_the_watchdogs_delete_is_openshells_with_the_short_limit(monkeypatch):
 
 def test_a_prompt_holding_a_nul_is_a_named_fault_not_a_traceback(ctx, box, monkeypatch):
     from airlock_engine import crossing
-    monkeypatch.setattr(crossing, "first_prompt", lambda body, build: "do it\0now")
+    monkeypatch.setattr(crossing, "first_prompt", lambda body, build, brief: "do it\0now")
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert caught.value.kind == "misconfigured" and "NUL" in caught.value.detail and box.commands == []
@@ -898,3 +993,79 @@ def test_an_end_that_came_before_the_run_had_started_is_caught_by_the_next_tick(
     assert (caught.value.kind, caught.value.ended_by) == ("worker_crashed", "supervisor")
     assert ctx.stage_cost() < 0.30 and "still there" not in caught.value.detail   # its output stopped there
     assert box.names_timeouts[-2:] == [KILL_DELETE_S, KILL_DELETE_S]
+
+
+def test_the_worker_sandbox_starts_from_the_dev_image_with_the_lane_s_package_hosts(project, tmp_path, monkeypatch):
+    from engine_helpers import with_images
+    with_images(project, monkeypatch)
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.rounds = [commits("a.txt")]
+    ctx = make_context(project, sandboxes=boxes)
+    drive(ctx, "intake")
+    drive(ctx, "prepare")
+    drive(ctx, "implement", 1)
+    assert boxes.opened[0]["image"] == "airlock-layer:dev" and boxes.opened[0]["packages"] == ("packages.example",)
+
+
+def _prepared_with_images(project, tmp_path, monkeypatch):
+    from engine_helpers import with_images
+    with_images(project, monkeypatch)
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.rounds = [commits("a.txt"), commits("b.txt")]
+    ctx = make_context(project, sandboxes=boxes)
+    drive(ctx, "intake")
+    drive(ctx, "prepare")
+    return ctx, boxes
+
+
+def test_implement_refuses_an_image_that_went_stale_after_prepare_and_opens_nothing(project, tmp_path, monkeypatch):
+    from airlock_engine import lane_images
+    ctx, boxes = _prepared_with_images(project, tmp_path, monkeypatch)
+    monkeypatch.setattr(lane_images.layers, "missing",
+                        lambda name: f"the image {name} holds an older harness than this checkout")
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1)
+    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+    assert boxes.opened == []
+
+
+def test_implement_uses_the_names_that_are_right_now_not_the_ones_prepare_recorded(project, tmp_path, monkeypatch):
+    from engine_helpers import renamed_layers
+    ctx, boxes = _prepared_with_images(project, tmp_path, monkeypatch)
+    renamed_layers(monkeypatch, {"echo dev": "airlock-layer:rebuilt-dev"})
+    drive(ctx, "implement", 1)
+    assert boxes.opened[0]["image"] == "airlock-layer:rebuilt-dev"
+
+
+def test_implement_does_not_need_prepare_to_have_recorded_the_lane_s_images(project, tmp_path, monkeypatch):
+    ctx, boxes = _prepared_with_images(project, tmp_path, monkeypatch)
+    del ctx.outputs[("prepare", 0)]["lane_images"]
+    drive(ctx, "implement", 1)
+    assert boxes.opened[0]["image"] == "airlock-layer:dev"
+
+
+def test_implement_on_a_lane_without_images_passes_the_airlock_base(project, tmp_path):
+    boxes = FakeSandboxes(tmp_path / "boxes")
+    boxes.rounds = [commits("a.txt")]
+    ctx = make_context(project, sandboxes=boxes)
+    drive(ctx, "intake")
+    drive(ctx, "prepare")
+    drive(ctx, "implement", 1)
+    assert boxes.opened[0]["image"] is None
+
+
+def test_the_next_worker_still_takes_its_image_from_the_base_branch_after_the_ticket_branch_changed_it(project, tmp_path, monkeypatch):
+    from engine_helpers import committed_on_the_ticket_branch, renamed_layers
+    ctx, boxes = _prepared_with_images(project, tmp_path, monkeypatch)
+    committed_on_the_ticket_branch(ctx, {"images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN echo worker-dev\n"})
+    renamed_layers(monkeypatch, {"worker-dev": "airlock-layer:worker-dev"})
+    drive(ctx, "implement", 2)
+    assert boxes.opened[0]["image"] == "airlock-layer:dev"
+
+
+def test_the_worker_is_told_the_contract_for_its_lane_and_the_entry_points_by_name_and_path_only(ctx, box):
+    box.rounds.append(commits("a.txt"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    told = box.commands[0][2]           # the prompt, as this file's other tests read it
+    assert "- `thing`: `out/bin/thing`" in told and "there is no network" in told
+    assert "AC-03" not in told           # a criterion outside the gate is not named

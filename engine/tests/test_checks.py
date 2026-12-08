@@ -1,5 +1,7 @@
+import pytest
+
 from airlock_engine import checks
-from engine_helpers import LANES, TICKET
+from engine_helpers import LANES, TICKET, git
 
 
 def test_a_good_project_has_no_problems(project):
@@ -168,3 +170,136 @@ def test_the_engine_count_note_gives_the_overshoot_for_the_lanes_own_model(proje
     (project / "lanes.yaml").write_text(LANES.replace("model: test-model", "model: claude-sonnet-5-5"))
     (mode,) = checks.notes(project / "lanes.yaml")
     assert mode.endswith("up to about $1.12 each for claude-sonnet-5-5")
+
+
+def test_a_lane_whose_image_is_not_built_for_the_base_branch_is_a_problem(project, monkeypatch):
+    from airlock_engine import lane_images
+    text = LANES.replace("    graph:      default\n",
+                         "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n    graph:      default\n", 1)
+    (project / "lanes.yaml").write_text(text)
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:feedfeedfeedfeedfeed")
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: f"the image {name} is not built")
+    good = "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n"
+    found = checks.problems(project / "lanes.yaml", files=lambda repo, path: good)
+    assert found == [f"lane toy: images.{role}: the image airlock-layer:feedfeedfeedfeedfeed is not built for the "
+                     f"base branch's images/{role}.Dockerfile; run `airlock images`" for role in ("dev", "run")]
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
+    assert checks.problems(project / "lanes.yaml", files=lambda repo, path: good) == []
+
+
+def test_the_default_reader_asks_the_lane_s_own_forge_for_the_base_branch_s_file(project, monkeypatch):
+    from airlock_engine import lane_images
+    seed = project.parent / "seed"
+    (seed / "images").mkdir()
+    for role in ("dev", "run"):
+        (seed / "images" / f"{role}.Dockerfile").write_text("ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n")
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "images")
+    git(seed, "push", "-q", str(project / "origin.git"), "main")
+    text = LANES.replace("    graph:      default\n",
+                         "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n    graph:      default\n", 1)
+    (project / "lanes.yaml").write_text(text)
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:0")
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
+    assert checks.problems(project / "lanes.yaml") == []
+
+
+def test_package_hosts_with_no_lock_file_named_is_a_note_not_a_problem(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    graph:      default\n",
+                                                      "    packages:   [packages.example]\n    graph:      default\n", 1))
+    assert checks.problems(project / "lanes.yaml") == []
+    assert any("names no lock file" in each for each in checks.notes(project / "lanes.yaml"))
+
+
+def test_an_entry_point_a_worker_cannot_be_told_is_a_problem_in_fixed_words(project):
+    manifest = project / "holdouts" / "airlock.yaml"
+    assert checks.problems(project / "lanes.yaml") == []
+    manifest.write_text("project: thing\ncriteria: [AC-01, AC-02, AC-03]\nentry_points:\n  x: \"bin/`id`\"\n")
+    assert checks.problems(project / "lanes.yaml") == [
+        "lane toy: an entry point in the hidden tests' manifest is not a plain name and path; a worker cannot be told it"]
+
+
+@pytest.mark.parametrize("stage", ["gather", "assemble", "verdict"])
+def test_a_joint_lane_s_stage_in_a_lane_s_graph_is_a_problem(project, stage):
+    (project / "lanes.yaml").write_text(LANES.replace("- {stage: prepare}", f"- {{stage: {stage}}}"))
+    found = checks.problems(project / "lanes.yaml")
+    assert f"graph default: stage {stage} belongs to a joint lane and cannot be used in a lane's graph" in found
+
+
+def test_a_lane_that_names_the_model_s_own_host_as_a_package_host_is_a_problem(project):
+    import json
+    from airlock_sandbox import paths
+    (host,) = [each["host"] for each in json.loads(paths.PROFILE.read_text())["endpoints"]]
+    (project / "lanes.yaml").write_text(LANES.replace("    graph:      default\n",
+                                                      f"    packages:   [packages.example, {host}]\n"
+                                                      "    graph:      default\n", 1))
+    assert checks.problems(project / "lanes.yaml") == [
+        f"lane toy: packages names the model's own host, {host}; the credential's provider already opens it, "
+        "and a second rule for it is refused by the gateway"]
+
+
+def test_a_joint_input_that_names_the_model_s_own_host_as_a_package_host_is_a_problem(project):
+    import json
+    from airlock_sandbox import paths
+    (host,) = [each["host"] for each in json.loads(paths.PROFILE.read_text())["endpoints"]]
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", (
+        "  together:\n    inputs:\n"
+        "      first: {repo: {forge: local, name: origin.git, base: main}, build: {command: \"sh build.sh\", "
+        f"built_dir: out}}, packages: [{host}]}}\n"
+        "    holdouts: holdouts\ngraphs:\n"), 1))
+    assert (f"lane together: input first: packages names the model's own host, {host}; the credential's provider "
+            "already opens it, and a second rule for it is refused by the gateway") in checks.problems(project / "lanes.yaml")
+
+
+INSIDE = ("lane toy: this lane file is inside a checkout of the repository the lane runs; a worker's commit could "
+          "change it: keep the lane file, the tickets and the spec outside that repository")
+
+
+def checkout(folder, *remotes: str) -> None:
+    git(folder, "init", "-q", "-b", "main")
+    for number, url in enumerate(remotes):
+        git(folder, "remote", "add", f"r{number}", url)
+
+
+def inside_notes(path) -> list[str]:
+    return [note for note in checks.notes(path, actions=lambda name: False) if "inside a checkout" in note]
+
+
+@pytest.mark.parametrize("url", ["https://github.com/o/r.git", "https://github.com/o/r", "git@github.com:o/r.git",
+                                 "ssh://git@github.com/o/r.git", "https://someone@github.com/O/R.git"])
+def test_a_lane_file_inside_a_checkout_of_its_own_github_repository_is_noted(project, url):
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    checkout(project, "https://github.com/o/elsewhere.git", url)
+    assert inside_notes(project / "lanes.yaml") == [INSIDE]
+
+
+def test_a_lane_file_in_a_subfolder_of_a_checkout_of_its_own_local_repository_is_noted(project, tmp_path):
+    (project / "host").mkdir()
+    (project / "host" / "lanes.yaml").write_text(LANES.replace("name: origin.git", f"name: {project / 'origin.git'}"))
+    checkout(project, str(project / "x" / ".." / "origin.git"))
+    assert inside_notes(project / "host" / "lanes.yaml") == [INSIDE]
+
+
+@pytest.mark.parametrize("remotes", [("https://github.com/o/other.git", "git@github.com:someone/o/r.git",
+                                      "https://example.invalid/o/r.git"), ()])
+def test_a_lane_file_in_a_checkout_of_another_repository_or_of_none_is_not_noted(project, remotes):
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    checkout(project, *remotes)
+    assert inside_notes(project / "lanes.yaml") == []
+
+
+def test_a_lane_file_in_a_folder_that_is_not_a_checkout_is_not_noted(project):
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    assert inside_notes(project / "lanes.yaml") == []
+
+
+def test_a_joint_lane_file_inside_a_checkout_of_one_of_its_inputs_is_noted_for_that_input(project):
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", (
+        "  together:\n    inputs:\n"
+        "      first:  {repo: {forge: github, name: o/first, base: main}, build: {command: \"sh build.sh\", built_dir: out}}\n"
+        "      second: {repo: {forge: github, name: o/second, base: main}, build: {command: \"sh build.sh\", built_dir: out}}\n"
+        "    holdouts: holdouts\ngraphs:\n"), 1))
+    checkout(project, "git@github.com:o/second.git")
+    assert inside_notes(project / "lanes.yaml") == [
+        "lane together: input second: this lane file is inside a checkout of the repository the lane runs; a "
+        "worker's commit could change it: keep the lane file, the tickets and the spec outside that repository"]

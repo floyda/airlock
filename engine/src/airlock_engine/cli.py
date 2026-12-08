@@ -11,8 +11,12 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import checks, control, lanes, report, tickets, watch
+import yaml
+from airlock_sandbox import layers
+
+from . import checks, contract, control, forge, lanes, report, tickets, watch
 from .context import Services
+from .faults import Fault
 from .ledger import Ledger, Run
 
 SERVICES: Services | None = None   # tests put fakes here; None means the real sandboxes and forge
@@ -26,6 +30,14 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airlock")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", parents=[common], help="check the lane file, its graphs and its tickets; start nothing")
+    images = commands.add_parser("images", parents=[common], help="build a lane's images from its base branch")
+    images.add_argument("--lane", required=True)
+    init = commands.add_parser("init", help="write a new project's skeleton (image definitions, contract) and, "
+                                            "outside it, a lane file and a tickets folder")
+    init.add_argument("dir", type=Path)
+    init.add_argument("--lanes", type=Path, required=True,
+                      help="where the lane file goes: outside the project's repository")
+    init.add_argument("--lane", default="main", help="the lane's name (default: main)")
     run = commands.add_parser("run", parents=[common], help="run the named ticket, or the next one")
     run.add_argument("--lane", required=True)
     run.add_argument("ticket", nargs="?")
@@ -63,6 +75,109 @@ def _parser() -> argparse.ArgumentParser:
 
 def _say(line: str) -> None:
     print(line, flush=True)
+
+
+def _images(config: lanes.Config, name: str) -> int:
+    """Build the lane's dev and run images from the definitions on its base branch; on a joint lane, those of each
+    input that names images."""
+    if name in config.joint:
+        named = [(f"lane {name}: input {key}", f"{key} ", each.images, each.repo)
+                 for key, each in config.joint[name].inputs.items() if each.images is not None]
+        if not named:
+            _say(f"lane {name}: no input names images; its sandboxes start from the airlock base")
+            return 0
+    elif name in config.lanes:
+        lane = config.lanes[name]
+        if lane.images is None:
+            _say(f"lane {name} names no images; its sandboxes start from the airlock base")
+            return 0
+        named = [(f"lane {name}", "", lane.images, lane.repo)]
+    else:
+        return _fail(f"there is no lane {name}")
+    for where, prefix, images, repo in named:
+        source = forge.for_repo(repo.forge)
+        for role in ("dev", "run"):
+            path = getattr(images, role)
+            try:
+                text = source.read_file(repo.name, repo.base, path)
+            except (forge.Unreachable, Fault) as exc:
+                return _fail(f"{where}: images.{role}: {path} could not be read from the base branch: "
+                             f"{watch.one_line(exc, watch.LONG)}")
+            if text is None:
+                return _fail(f"{where}: images.{role}: {path} is not on the base branch")
+            try:
+                _say(f"{prefix}{role}: {layers.build(text)}")
+            except layers.LayerError as exc:
+                return _fail(f"{where}: images.{role}: {watch.one_line(exc, watch.LONG)}")
+    return 0
+
+
+TEMPLATES = Path(__file__).parent / "templates"
+
+
+def _init(target: Path, lane_file: Path, lane: str) -> int:
+    """Write a project's skeleton into target, and the host's files (the lane file and a tickets folder beside it)
+    outside it, where no worker's commit can change them. All of it or none: nothing is written in either place
+    unless every file can be, and nothing already there is written over or followed through a symbolic link."""
+    try:
+        reads_back = yaml.safe_load(lane) == lane
+    except yaml.YAMLError:
+        reads_back = False
+    if not reads_back:
+        return _fail(f"a lane's name must read as text in YAML: {lane} does not")
+    if not tickets.NAME.fullmatch(lane):
+        return _fail("a lane's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
+    if lane_file.name in ("", ".", "..") or lane_file.is_dir():
+        return _fail("the lane file's path must name a file")
+    if lane_file.resolve().is_relative_to(target.resolve()):
+        return _fail(f"{lane_file} is inside the project {target}; keep the lane file outside the project's "
+                     "repository; nothing was written")
+    image = (TEMPLATES / "image.Dockerfile").read_text()
+    project = {"images/dev.Dockerfile": image, "images/run.Dockerfile": image,
+               "build.sh": (TEMPLATES / "build.sh").read_text(), "PROJECT-CONTRACT.md": contract.document(),
+               ".gitignore": ".airlock/\nout/\n"}   # run files and the build's output must never reach the base branch
+    host = {lane_file.name: (TEMPLATES / "lanes.yaml").read_text().replace("@LANE@", lane)
+            .replace("@FILE@", lane_file.name), "tickets/.gitkeep": ""}
+    problems = _init_problems(target, project) + _init_problems(lane_file.parent, host)
+    tickets_folder = lane_file.parent / "tickets"
+    if tickets_folder.is_dir() and not tickets_folder.is_symlink():
+        problems.append(f"{tickets_folder} is already there; nothing was written")
+    if problems := sorted(set(problems)):
+        return _fail(*problems)
+    for folder, files in ((target, project), (lane_file.parent, host)):
+        for name, text in files.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(text)
+    _say(f"wrote {len(project)} files into {target}, and {lane_file} with a tickets folder beside it")
+    _say(f"next: build the base image once with `airlock-sandbox build-image`, then fill in {lane_file} and put "
+         f"the spec and the hidden tests where it points, add what the project needs to the two image definitions "
+         f"in {target}, commit and push the project, and run `airlock images --lanes {lane_file} --lane {lane}` "
+         f"and `airlock check --lanes {lane_file}`")
+    return 0
+
+
+def _init_problems(target: Path, files: dict[str, str]) -> list[str]:
+    """Why the files cannot all be written into target, one line each; empty when they can."""
+    if target.is_symlink():
+        return [f"{target} is a symbolic link; nothing was written"]
+    if target.exists() and not target.is_dir():
+        return [f"{target} is not a folder; nothing was written"]
+    found: list[str] = []
+    for name in files:
+        here = target
+        for part in Path(name).parts:
+            here = here / part
+            if here.is_symlink():
+                found.append(f"{here} is a symbolic link; nothing was written")
+                break
+            if not here.exists():
+                break   # nothing below it exists either
+            if here == target / name:
+                found.append(f"{here} is already there; nothing was written")
+            elif not here.is_dir():
+                found.append(f"{here} is not a folder; nothing was written")
+                break
+    return sorted(set(found))
 
 
 def _fail(*lines: str) -> int:
@@ -267,7 +382,11 @@ def _main(args: argparse.Namespace) -> int:
         for note in checks.notes(args.lanes):
             _say(f"note: {note}")
         return 0
+    if args.command == "init":
+        return _init(args.dir, args.lanes, args.lane)
     config = lanes.load(args.lanes)
+    if args.command == "images":
+        return _images(config, args.lane)
     if args.command == "run":
         begin, finish = _live(config, args.quiet)
         try:
