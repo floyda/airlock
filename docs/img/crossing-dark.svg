@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 806 548" width="806" height="548" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+  <title id="title">What crosses to the worker: the ticket and the owner's feedback, the project brief, fixed sentences, the end of the build log and, from the scorecard through the filter, only met or not met and counts all pass through one module, crossing.py, which builds the prompt; each scenario's id, input and output is kept back on the host.</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198a1"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
+  </defs>
+  <rect x="16" y="16" width="590" height="516" rx="10" fill="#121e2e" stroke="#4493f8" stroke-width="1.5"/>
+  <text x="28" y="37" fill="#4493f8" font-size="13" text-anchor="start" font-weight="600">On the host</text>
+  <polyline points="282,82 470,82" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="282,166 470,166" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="282,250 470,250" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="282,318 470,318" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="152,402 212,402" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="312,402 470,402" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="92,424 92,486 200,486" fill="none" stroke="#d29922" stroke-width="1.5" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#w)"/>
+  <polyline points="590,238 690,238" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <rect x="32" y="52" width="250" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="157" y="78" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">The ticket and</text>
+  <text x="157" y="95" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">the owner's feedback</text>
+  <rect x="32" y="128" width="250" height="76" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="157" y="153.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Project brief</text>
+  <text x="157" y="170.5" fill="#9198a1" font-size="13" text-anchor="middle">build command, folders, hosts,</text>
+  <text x="157" y="187.5" fill="#9198a1" font-size="13" text-anchor="middle">the tests' entry points</text>
+  <rect x="32" y="220" width="250" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="157" y="246" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Fixed sentences</text>
+  <text x="157" y="263" fill="#9198a1" font-size="13" text-anchor="middle">no new commit; commit refused</text>
+  <rect x="32" y="296" width="250" height="44" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="157" y="322.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Build log</text>
+  <rect x="32" y="380" width="120" height="44" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="92" y="406.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Scorecard</text>
+  <rect x="212" y="380" width="100" height="44" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="262" y="406.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">filter</text>
+  <rect x="200" y="456" width="290" height="60" rx="6" fill="#211f18" stroke="#d29922" stroke-width="1.5"/>
+  <text x="345" y="482" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Kept back</text>
+  <text x="345" y="499" fill="#9198a1" font-size="13" text-anchor="middle">each scenario's id, input and output</text>
+  <rect x="470" y="52" width="120" height="372" rx="6" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
+  <text x="530" y="242.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">crossing.py</text>
+  <rect x="690" y="214" width="100" height="48" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="740" y="242.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Worker</text>
+  <text x="376" y="74" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">as written</text>
+  <text x="376" y="310" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">its end, as plain text</text>
+  <text x="391" y="371" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">met or not met,</text>
+  <text x="391" y="388" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">and counts</text>
+  <text x="146" y="478" fill="#d29922" font-size="13" text-anchor="middle" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">never crosses</text>
+  <text x="648" y="230" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">the prompt</text>
+</svg>
