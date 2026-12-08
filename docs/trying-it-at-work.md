@@ -23,10 +23,10 @@ Tickets are Markdown files in a folder, and pull requests go to GitHub or a loca
 | Model work for both programs | $0.93 |
 | A build in its sandbox, nothing cached | 4 to 5 seconds (Python); 12 to 14 seconds (Rust) |
 | Running the hidden tests | about 75 seconds for 185 scenarios; 47 for 105 |
-| Writing the hidden tests | from 6 to 8 December, with 280 cases each agreed by two readers working apart |
+| Writing the hidden tests | from 6 to 8 December, elapsed; 280 cases, each agreed by two readers working apart |
 | A run on a specification made ambiguous on purpose | 185 of 185 after the owner answered twice; about 26 minutes of work, 217 minutes from start to end; $1.88 |
 
-Costs are Claude Code's own figure at API prices; the runs were made on a subscription. The model is the cheap part. The hidden tests took days, the building took minutes, and on the ambiguous run most of the time was spent waiting for the specification's owner.
+Costs are Claude Code's own figure at API prices; the runs were made on a subscription. The hidden tests were written by models, directed by one person: the two readers were models, the second on a different model from the first ([how expected outcomes are agreed](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md#how-expected-outcomes-are-agreed)). The model cost of writing them, and the person's hours, were not recorded, and are in no figure here. The model work of building is the cheap part. The hidden tests took days, the building took minutes, and on the ambiguous run most of the time was spent waiting for the specification's owner.
 
 ## What to settle first
 
@@ -34,9 +34,9 @@ From the findings' [what to settle first](https://github.com/floyda/airlock-lab/
 
 1. **Repository guidelines.** A project should supply what to ignore, its linter, formatter and type-checker settings and its style, and the worker should be told to follow them. Today they come from the ticket or not at all; the worked example's one-line ticket produced correct code with none of them.
 2. **Where feedback comes from.** `airlock feedback` takes a file. A comment on a Jira ticket or a merge request has to become that file by hand.
-3. **A worker that cannot decide something should be able to stop and say so.** On the ambiguous run it guessed instead; each guess was a commit, so the rule that hands back a stuck run never fired.
+3. **A worker that cannot decide something should be able to stop and say so.** On the ambiguous run, the first round ended stuck and was handed back. In the second round the worker named the last gap and then guessed instead; each guess was a commit, so the stuck rule did not fire and the round used every iteration.
 4. **The hidden tests are the set-up cost.** Start where acceptance tests can be written by someone who will not show them to the worker, and budget for that work first.
-5. **The spend meter reports a code change after every merge** when there has been none. Reinstalling it clears the report; that is the owner's call. See [the spend meter](meter.md).
+5. **If the optional spend meter is used, it reports a code change after every merge** when there has been none. Reinstalling it clears the report; that is the owner's call. See [the spend meter](meter.md).
 
 ## What is not proven
 

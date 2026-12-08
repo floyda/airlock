@@ -18,7 +18,7 @@ The default suite needs nothing but the checkout and `uv`. Three markers set apa
 | Marker | Needs | Run with |
 |---|---|---|
 | `sandbox` | macOS, a running OpenShell gateway, Docker, and the sandbox image built from this checkout (`uv run airlock-sandbox build-image`). Slow. With a credential file present, the escape test hands it to the gateway | `uv run pytest -m sandbox` |
-| `meter` | The same, and the spend meter installed at the gateway (`uv run airlock meter install`). The tests stop the installed meter while they run and put it back; the file says it takes about twenty minutes. No model is called | `uv run pytest -m meter` |
+| `meter` | The same, and the spend meter installed at the gateway (`uv run airlock meter install`). The tests stop the installed meter while they run and put it back; `engine/tests/test_meter_sandbox.py` says the whole file takes about twenty minutes. No model is called | `uv run pytest -m meter` |
 | `real` | A credential, a `gh` login, and the GitHub repository the example lane names. It runs a real worker, spends money and opens a pull request | `uv run pytest -m real`, and only when that is meant |
 
 A test file name must be unique across the three packages (`tools/test_unique_test_names.py`). Test names are sentences that say what must hold.

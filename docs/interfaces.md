@@ -2,6 +2,30 @@
 
 The formats and command lines every part of airlock agrees on.
 
+- [A hidden-tests folder](#a-hidden-tests-folder)
+- [The manifest, `airlock.yaml`](#the-manifest-airlockyaml)
+- [A scenario](#a-scenario)
+- [Twins](#twins)
+- [Generators](#generators)
+- [The scorecard](#the-scorecard)
+- [How the program under test is run](#how-the-program-under-test-is-run)
+- [Commands](#commands)
+- [A held-open worker](#a-held-open-worker)
+- [The engine](#the-engine)
+  - [The live view](#the-live-view)
+  - [A lane file](#a-lane-file)
+  - [A joint lane](#a-joint-lane)
+  - [A ticket](#a-ticket)
+  - [A graph](#a-graph)
+  - [Feedback on a run](#feedback-on-a-run)
+  - [What may cross to a worker](#what-may-cross-to-a-worker)
+  - [The ledger](#the-ledger)
+  - [Faults](#faults)
+  - [The watchdog](#the-watchdog)
+  - [Resuming](#resuming)
+  - [Stray sandboxes](#stray-sandboxes)
+  - [What a worker, or a build, cannot do](#what-a-worker-or-a-build-cannot-do)
+
 ## A hidden-tests folder
 
 ```
@@ -456,7 +480,7 @@ Each row is a scripted attack through real sandboxes (`engine/tests/test_sandbox
 | Replace the built archive with one of its own (a member that climbs out with `..`, an absolute one, one written through a link, a hard link to a file outside, a device node) | Nothing lands outside `/sandbox/built`: tar runs under the harness's seal, so the kernel refuses it, and GNU tar's own defaults refuse most of it first. Shown by `test_sandbox_validate.py`, which passed on 2026-12-07: it runs the unpack's own command and seal settings with tar told `-P`, on a member with an absolute name outside `/sandbox/built`; in the same sandbox the unsealed control writes the file, and the sealed run is refused ("Permission denied") and nothing lands. Its crafted-archive half is kept, and nothing of that archive landed outside. A member written through a planted link cannot show the seal: the image's tar refuses that link by itself ("Invalid cross-device link") | The same |
 | Write more than `build.max_mb` | A failed build, refused in the build sandbox; nothing reaches a test sandbox | The same |
 | Spend past `ticket_usd`, reporting it | Stopped by the watchdog; the spend is on record; the run fails as `over_budget`. The meter refuses at `hard_usd` behind it | Stopped by the watchdog, the same way |
-| Spend through a second program that reports nothing | Refused at `hard_usd`; the run fails as `over_budget` | **Not stopped by spend.** It runs until the stage's time limit, and what it spent is not counted. Measured on 2026-12-07: $10.15 spent in 64 s against a $0.50 budget, $0.00 of it counted |
+| Spend through a second program that reports nothing | Refused at `hard_usd`; the run fails as `over_budget` | **Not stopped by spend.** It runs until the stage's time limit, and what it spent is not counted. Measured on 2026-12-07 in the scripted test, against a stand-in model that charges a fixed price per call and spends no money: $10.15 spent in 64 s against a $0.50 budget, $0.00 of it counted |
 | Go on after its sandbox's main process is gone | Stopped by the health check within a minute | The same |
 | Go on after the engine has died | Refused at the gateway (`heartbeat_stale`), and ended in the sandbox, within two minutes, unless the worker kills the supervisor; the sandbox is swept by the next run. A caller the supervisor does not end (detached, not named `claude`) is refused by the meter alone, within the same two minutes: on 2026-12-07 the first `heartbeat_stale` was seen 115 s after the engine was killed, and no call reached the model after it. A worker that kills the supervisor is stopped by the engine on its next tick while the engine lives (`ended_by: supervisor`) | Ended in the sandbox within two minutes of the last heartbeat, unless the worker kills the supervisor; swept by the next run. From the kill that is at most 120 s less the time since the last beat, plus the supervisor's own check every 5 s and the heartbeat file's whole-second time: under 127 s. `test_sandbox_guard.py` allows 150 s from the kill, for its polling through `openshell sandbox exec` on top. A worker that kills the supervisor is stopped by the engine on its next tick while the engine lives |
 | Spend past the meter's daily limit, from several tickets | Every sandbox is refused; each run stops as `daily_limit`, and resumes once the day has turned or the limit is raised | **No daily limit.** Each ticket is held to its own `ticket_usd`, by the engine's count |

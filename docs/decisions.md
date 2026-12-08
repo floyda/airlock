@@ -14,7 +14,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 ## 2. A fixed graph, not an agent choosing its next step
 
 - **Chosen:** a ticket's path is a small graph declared in the lane file: stages in order, one loop, and one choice on how the loop ended.
-- **Turned down:** forking an existing engine, zeroshot, whose ideas were borrowed instead.
+- **Turned down:** forking zeroshot, an existing open-source engine that runs agents through a declared graph; its ideas were borrowed instead ([the study of it](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-04-zeroshot-study.md)).
 - **Why:** a different lane can run a different flow with no change to the runner. It is also true of the code that a worker can neither add a step nor raise a limit, and that every run records a hash of the graph it ran.
 - [The engine design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-04-piece3-engine-design.md#decisions-made-while-designing)
 
@@ -37,7 +37,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Chosen:** a worker's commits leave its sandbox as one bundle, fetched into the host's own repository, then built in one sandbox and tested in another. Only the host pushes.
 - **Turned down:** copying the worker's `.git` folder out to the host, the rule before 7 December; and a worker that pushes with a deploy key, as first briefed.
 - **Why:** a review showed that git, run on the host in a folder a worker wrote, could be made to run a command there. A worker that pushes needs a write key, and GitHub's free plan cannot stop that key pushing to the base branch.
-- [What the reviews found](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md#what-the-reviews-found-and-what-was-fixed)
+- [What the reviews found](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md#what-the-reviews-found-and-what-was-fixed); for the write key, [the engine design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-04-piece3-engine-design.md#decisions-made-while-designing)
 
 ## 6. The specification is handed over from the host
 

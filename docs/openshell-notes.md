@@ -12,7 +12,7 @@ Sandboxes start from the local Docker image by name:
 
 The MicroVM driver exports the image's root filesystem itself ("Exporting local image rootfs"). The first start from a new image took about 30 seconds; later starts took about 2 seconds.
 
-Starting from an exported archive (`--from /path/airlock-base.tar`) does not work with the gateway as installed. It fails with "caller driver config is disabled; a gateway administrator must enable allow_driver_config". We do not use archives.
+Starting from an exported archive (`--from /path/airlock-base.tar`) does not work with the gateway as installed. It fails with "caller driver config is disabled; a gateway administrator must enable allow_driver_config". airlock does not use archives.
 
 After rebuilding the image under the same name, check that a new sandbox has the new content before trusting it: the driver keeps a cached root disk.
 
@@ -61,7 +61,7 @@ The image carries the label `airlock.harness_hash`: a hash of the harness source
 
 Claude Code 2.1.314 runs headless in a worker sandbox with the subscription token.
 
-- The only host it needs is `api.anthropic.com:443`. No other host was added. The first check set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`; the launcher does not, and Claude Code runs without it.
+- The only host it needs is `api.anthropic.com:443`. No other host was added. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` is not needed: the launcher does not set it, and Claude Code runs without it.
 - Claude Code is a native program, not a node script. The policy must name `/usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe`; a policy naming `/usr/local/bin/node` lets nothing through.
 - Command: `claude -p "<prompt>" --output-format json --dangerously-skip-permissions --max-turns N </dev/null`, with `HOME=/tmp/home` and the working folder `/sandbox`. Without `</dev/null` it waits on stdin.
 - The JSON result has `total_cost_usd` (about $0.02 for a one-word reply on a first run), `num_turns`, `usage` and `modelUsage`.
@@ -102,9 +102,9 @@ The redaction of worker output and the scan of the returned repo are kept as a b
 
 ## The sandbox's main process
 
-Every sandbox is created with `tail -f /dev/null` as its main process. It used to be `sleep infinity`, and a worker that ran `pkill -x sleep` killed it. OpenShell then reported the sandbox with phase `Error`, `exit_code` 143 and a condition `Ready`, status `False`, reason `MainProcessFailed` ("Canonical main process exited with status 143"), and refused every later `sandbox exec` with "is not ready (phase: Error)". `openshell sandbox get NAME -o json` shows this; the launcher reads it into the error before it deletes the sandbox. `exec -a` does not hide a process from `pkill`, which matches the executable's name. A worker that kills `tail` would still do the same.
+Every sandbox is created with `tail -f /dev/null` as its main process. A process inside the sandbox can end that main process; nothing in the sandbox protects it. OpenShell then reports the sandbox with phase `Error`, `exit_code` 143 and a condition `Ready`, status `False`, reason `MainProcessFailed` ("Canonical main process exited with status 143"), and refuses every later `sandbox exec` with "is not ready (phase: Error)". `openshell sandbox get NAME -o json` shows this; the launcher reads it into the error before it deletes the sandbox, and the engine answers with a fresh worker.
 
-What happens to a command already running when the main process dies (checked on 5 December 2026 by `engine/tests/test_sandbox_engine.py`, which runs `pkill -x tail` in a worker sandbox while the scripted worker sleeps): the running `sandbox exec` is not ended. The worker went on, committed, printed its closing line and exited 0 about 30 seconds later, and the stage finished as if nothing had happened. Only the next command into the sandbox failed: the collect stage's `sandbox exec` was refused at once with "is not ready (phase: Error)", which the engine reads as `worker_lost` and answers with a fresh worker. So the loss is found at the next exec, not by the one in flight, and nothing waits for the stage's time limit.
+What happens to a command already running when the main process dies (checked on 5 December 2026 by `engine/tests/test_sandbox_engine.py`, which ends the main process from inside a worker sandbox while the scripted worker sleeps): the running `sandbox exec` is not ended. The worker went on, committed, printed its closing line and exited 0 about 30 seconds later, and the stage finished as if nothing had happened. Only the next command into the sandbox failed: the collect stage's `sandbox exec` was refused at once with "is not ready (phase: Error)", which the engine reads as `worker_lost` and answers with a fresh worker. So the loss is found at the next exec, not by the one in flight, and nothing waits for the stage's time limit.
 
 ## A second provider, for an API key
 
