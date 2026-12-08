@@ -87,3 +87,10 @@ def test_untracked_pages_are_not_checked(tmp_path):
     (root / "draft.md").write_text("[x](nowhere.md)\n")
     assert run(root).returncode == 0
 
+
+
+def test_a_link_out_of_the_repository_is_one_line_and_no_traceback(tmp_path):
+    proc = run(repo(tmp_path, {"README.md": "[x](../outside.md)\n"}))
+    assert proc.returncode == 1
+    assert proc.stdout.splitlines() == ["README.md:1: ../outside.md leaves the repository"]
+    assert proc.stderr == ""

@@ -95,8 +95,18 @@ def test_a_link_into_the_notebook_may_name_the_demo_in_its_address(tmp_path):
                                   "https://github.com/floyda/airlock-lab-licence/x",
                                   "https://github.com/floyda/airlock-labx licence",
                                   f'<a href="{NOTEBOOK}">licence</a>',
-                                  f'PAGES = ["{NOTEBOOK}","licence"]'])
+                                  f'PAGES = ["{NOTEBOOK}","licence"]',
+                                  "https://github.com/floyda/airlock-lab/../licence-spec",
+                                  "[ok](https://github.com/floyda/airlock-lab/blob/main/docs/x.md]licence",
+                                  "| https://github.com/floyda/airlock-lab/blob/main/docs/x.md|licence |",
+                                  "`https://github.com/floyda/airlock-lab/blob/main/docs/x.md`licence",
+                                  "https://github.com/floyda/airlock-lab/blob/main/docs/x.md,licence"])
 def test_the_text_of_a_notebook_link_and_other_addresses_are_still_checked(tmp_path, line):
     proc = run(repo(tmp_path, {"README.md": line + "\n"}))
     assert proc.returncode == 1
     assert proc.stdout.startswith("README.md:1: mentions")
+
+
+def test_a_notebook_address_is_excused_only_in_a_page(tmp_path):
+    proc = run(repo(tmp_path, {"code.py": 'x = "https://github.com/floyda/airlock-lab/blob/main/docs/x.md/issuer"\n'}))
+    assert proc.stdout.splitlines() == ["code.py:1: mentions 'issuer'"]

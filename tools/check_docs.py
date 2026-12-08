@@ -85,7 +85,11 @@ def find(root: Path) -> list[str]:
                     dest = root / path.lstrip("/")
                 else:
                     dest = page.parent / path
-                shown = Path(os.path.normpath(dest)).relative_to(root.resolve()).as_posix()
+                try:
+                    shown = Path(os.path.normpath(dest)).relative_to(root).as_posix()
+                except ValueError:
+                    hits.append(f"{rel}:{number}: {target} leaves the repository")
+                    continue
                 if not dest.exists():
                     hits.append(f"{rel}:{number}: no file {shown}")
                 elif anchor and dest.suffix == ".md" and dest.is_file():

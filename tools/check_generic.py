@@ -12,9 +12,10 @@ from pathlib import Path
 BANNED = re.compile(r"licen[cs]e|issuer|verifier|entitlement", re.I)
 # airlock's own MIT licence may be named: the file itself, the words "MIT License" and the file's name, upper case.
 OWN_LICENCE = re.compile(r"MIT License|\bLICENSE\b")
-# The notebook, the one repository airlock links to, names the demo in its file names: its addresses are not searched,
-# the words of the link are. File names are never excused.
-NOTEBOOK = re.compile(r"https://github\.com/floyda/airlock-lab/[^\s)>\"']*")
+# The notebook, the one repository airlock links to, names the demo in its file names: in a page, an address into it is
+# not searched, and the words of the link are. The address holds path characters only and never `..`, so nothing
+# glued after it, and no way out of the notebook, is excused. File names are never excused.
+NOTEBOOK = re.compile(r"https://github\.com/floyda/airlock-lab/(?![\w\-./#%~]*\.\.)[\w\-./#%~]*")
 # The two vendored protocol files carry their owner's SPDX line, which must stay as it is.
 SKIP = {"tools/check_generic.py", "tools/test_check_generic.py", "uv.lock", "LICENSE",
         "engine/proto/supervisor_middleware.proto", "engine/proto/extension.proto"}
@@ -41,7 +42,10 @@ def find(root: Path) -> list[str]:
         except (OSError, UnicodeDecodeError):
             continue
         for number, line in enumerate(text.splitlines(), start=1):
-            match = BANNED.search(NOTEBOOK.sub("", OWN_LICENCE.sub("", line)))
+            searched = OWN_LICENCE.sub("", line)
+            if rel.endswith(".md"):
+                searched = NOTEBOOK.sub("", searched)
+            match = BANNED.search(searched)
             if match:
                 hits.append(f"{rel}:{number}: mentions '{match.group(0)}'")
             if rel.startswith(GENERIC_ONLY) and (named := LANGUAGE.search(line)):
