@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 620" width="780" height="620" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+  <title id="title">The zones: the host holds the hidden tests and is the only one to push to GitHub; the worker, build and test sandboxes each get only what is drawn; the test sandbox has no network; the worker and the build reach the outside only through the OpenShell gateway, which holds the model token.</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#59636e"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a6700"/></marker>
+  </defs>
+  <rect x="16" y="88" width="740" height="108" rx="10" fill="#f0f6fd" stroke="#0969da" stroke-width="1.5"/>
+  <text x="28" y="109" fill="#0969da" font-size="13" text-anchor="start" font-weight="600">The host: your Mac</text>
+  <polyline points="46,170 46,330" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="246,330 246,170" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="310,170 310,330" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="470,330 470,170" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="522,170 522,330" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="687,182 687,330" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="618,330 618,170" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="200,390 200,480" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="340,390 340,480" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="400,500 520,500" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="270,540 270,582 520,582" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="360,120 360,60" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <rect x="280" y="16" width="160" height="44" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="360" y="42.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">GitHub</text>
+  <rect x="32" y="120" width="594" height="50" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="329" y="149.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Engine</text>
+  <path d="M640,113 v60 a47,9 0 0,0 94,0 v-60" fill="#e1edfb" stroke="#0969da" stroke-width="1.5"/>
+  <ellipse cx="687" cy="113" rx="47" ry="9" fill="#e1edfb" stroke="#0969da" stroke-width="1.5"/>
+  <text x="687" y="148" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Hidden</text>
+  <text x="687" y="165" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">tests</text>
+  <rect x="16" y="330" width="260" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="146" y="356" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Worker sandbox</text>
+  <text x="146" y="373" fill="#59636e" font-size="13" text-anchor="middle">its branch and the specification</text>
+  <rect x="292" y="330" width="196" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="390" y="364.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Build sandbox</text>
+  <rect x="504" y="330" width="252" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="630" y="356" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Test sandbox</text>
+  <text x="630" y="373" fill="#59636e" font-size="13" text-anchor="middle">no network</text>
+  <rect x="140" y="480" width="260" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="270" y="506" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">OpenShell gateway</text>
+  <text x="270" y="523" fill="#59636e" font-size="13" text-anchor="middle">holds the model token</text>
+  <rect x="520" y="478" width="200" height="44" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="620" y="504.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Model API</text>
+  <rect x="520" y="560" width="200" height="44" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="620" y="586.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Package hosts</text>
+  <text x="54" y="214" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">its branch, the</text>
+  <text x="54" y="231" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">specification,</text>
+  <text x="54" y="248" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">the prompt</text>
+  <text x="238" y="272" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">its commits,</text>
+  <text x="238" y="289" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">as one file</text>
+  <text x="318" y="214" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">the commit</text>
+  <text x="462" y="272" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">built archive,</text>
+  <text x="462" y="289" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">never opened</text>
+  <text x="462" y="306" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">on the host</text>
+  <text x="530" y="214" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">the archive</text>
+  <text x="695" y="214" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">copied in</text>
+  <text x="610" y="272" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">scorecard</text>
+  <text x="192" y="440" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">model calls, downloads</text>
+  <text x="348" y="440" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">downloads</text>
+  <text x="460" y="491" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">token added</text>
+  <text x="400" y="573" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">GET and HEAD only</text>
+  <text x="368" y="79" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">push, pull request</text>
+</svg>

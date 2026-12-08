@@ -6,20 +6,10 @@ A software factory on one Mac: a model codes each ticket in a sandbox, and tests
 
 airlock gives a ticket and its specification to a model in a sandbox, a small virtual machine with no route to the tests. Each commit is built in one sandbox and tested in another against hidden acceptance tests; the model learns only what fails, and tries again. Work that passes becomes a pull request; work that does not is handed back to a person with what the model found unclear.
 
-```mermaid
-flowchart LR
-    ticket["Ticket and<br/>specification"] --> engine
-    subgraph host["Your Mac"]
-        engine["airlock"]
-        tests[("Hidden<br/>tests")]
-    end
-    engine <-->|"ticket, failures in;<br/>commits out"| worker["Coding sandbox<br/>a model writes code"]
-    engine <-->|"commit in;<br/>program out"| build["Build sandbox"]
-    engine <-->|"program in;<br/>results out"| test["Test sandbox<br/>no network"]
-    tests -->|"copied in"| test
-    engine -->|"passes"| pr["Pull request<br/>for review"]
-    engine -->|"still failing"| back["Handed back<br/>to a person"]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/overview-dark.svg">
+  <img alt="airlock in one picture: the host holds the hidden tests; a model writes code in one sandbox, the code is built in a second and tested in a third with no network; work that passes becomes a pull request, and work that does not is handed back to a person." src="docs/img/overview-light.svg" width="760">
+</picture>
 
 [How it works, in four diagrams](docs/how-it-works.md)
 

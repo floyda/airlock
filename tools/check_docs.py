@@ -20,6 +20,9 @@ NOT_FOLLOWED = re.compile(r"^(https?:|mailto:)", re.I)
 ATX = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
 SETEXT = re.compile(r"^\s{0,3}(=+|-+)\s*$")
 HTML_ANCHOR = re.compile(r"<a\s[^>]*(?:id|name)=\"([^\"]+)\"", re.I)
+# An image in HTML, as a page embeds a picture with a light and a dark source: src holds one path, srcset a list of
+# paths, each perhaps with a size after it.
+IMAGE_SOURCE = re.compile(r"<(?:img|source)\s[^>]*?\b(src|srcset)=\"([^\"]+)\"", re.I)
 
 
 def lines_outside_code(text: str, inline: bool = False) -> list[tuple[int, str]]:
@@ -75,7 +78,9 @@ def find(root: Path) -> list[str]:
         except (OSError, UnicodeDecodeError):
             continue
         for number, line in lines_outside_code(text):
-            for target in INLINE_LINK.findall(line) + REFERENCE.findall(line):
+            sources = [path.split()[0] for kind, value in IMAGE_SOURCE.findall(line)
+                       for path in (value.split(",") if kind.lower() == "srcset" else [value]) if path.strip()]
+            for target in INLINE_LINK.findall(line) + REFERENCE.findall(line) + sources:
                 if not target or NOT_FOLLOWED.match(target):
                     continue
                 path, _, anchor = unquote(target).partition("#")

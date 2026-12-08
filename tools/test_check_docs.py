@@ -94,3 +94,18 @@ def test_a_link_out_of_the_repository_is_one_line_and_no_traceback(tmp_path):
     assert proc.returncode == 1
     assert proc.stdout.splitlines() == ["README.md:1: ../outside.md leaves the repository"]
     assert proc.stderr == ""
+
+
+def test_image_sources_in_html_are_checked_like_links(tmp_path):
+    page = ('<picture>\n'
+            '  <source media="(prefers-color-scheme: dark)" srcset="img/a-dark.svg">\n'
+            '  <img alt="A" src="img/a-light.svg" width="760">\n'
+            '</picture>\n'
+            '<img alt="B" src="img/missing.svg">\n'
+            '<source srcset="img/a-dark.svg 2x, img/gone.svg 1x">\n'
+            '<img src="https://example.com/x.svg">\n')
+    proc = run(repo(tmp_path, {"docs/page.md": page, "docs/img/a-dark.svg": "<svg/>\n",
+                               "docs/img/a-light.svg": "<svg/>\n"}))
+    assert proc.returncode == 1
+    assert proc.stdout.splitlines() == ["docs/page.md:5: no file docs/img/missing.svg",
+                                        "docs/page.md:6: no file docs/img/gone.svg"]
