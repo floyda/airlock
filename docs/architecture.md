@@ -1,0 +1,77 @@
+# Architecture
+
+For a contributor: the map of the code. The three packages and what each owns, the module behind each stage of a run, the ledger, and where each rule of the clean room is kept.
+
+What airlock does, and the four pictures of it, are in [How airlock works, and why](how-it-works.md); this page does not repeat them. The formats and command lines are in [Interfaces](interfaces.md); why things are as they are is in [Decisions](decisions.md).
+
+## Three packages
+
+The repository is one `uv` workspace with three Python packages. Each has its own tests beside it.
+
+| Package | Folder | Command | Owns |
+|---|---|---|---|
+| `airlock-engine` | `engine/src/airlock_engine/` | `airlock` | The lane file, the graph and its runner, the stages, the ledger, the forge (GitHub or a local bare repository), the watchdog and the spend meter, and every word a worker is given |
+| `airlock-sandbox` | `images/src/airlock_sandbox/` | `airlock-sandbox` | Everything that touches OpenShell: starting and deleting sandboxes, the policies, the worker session, copying files in and out, building the images, the credential's provider, and the scan for the credential |
+| `airlock-harness` | `harness/src/airlock_harness/` | `airlock-harness` | Running a project's hidden tests against a built folder and writing a scorecard; sealing the program under test; the fake dependencies (twins) and their broker; checking that broken builds are caught |
+
+The engine imports the sandbox package and nothing else of airlock. Neither imports the harness: it is installed into the sandbox image (`images/Dockerfile`) and runs only inside a test sandbox. The sandbox package reads the harness's source only to hash it, so that an image can be told apart from the checkout it was built from (`images/src/airlock_sandbox/image.py`).
+
+```mermaid
+flowchart LR
+    engine["airlock-engine<br/>runs on the host"] -->|"imports"| sandbox["airlock-sandbox<br/>runs on the host"]
+    sandbox -->|"openshell command"| gateway["OpenShell gateway"]
+    gateway --> boxes["Sandboxes"]
+    harness["airlock-harness"] -->|"installed in the image"| boxes
+    sandbox -.->|"hashes its source"| harness
+```
+
+## One run, stage by stage
+
+`airlock run --lane NAME` is `engine/src/airlock_engine/cli.py`, which calls `control.start`. That loads and checks the lane file (`lanes.py`, `checks.py`), refuses to start while the image is stale or another ticket's pull request is waiting for review, opens a run in the ledger, deletes sandboxes left by a killed engine (`images/src/airlock_sandbox/owners.py`) and hands the lane's graph to the runner.
+
+`runner.py` walks the graph that `graph.py` parsed from the lane file. `specs.py` lists each stage's signals and settings; `faults.py` gives each kind of fault its one fixed response (retry, a fresh worker, stop for a person, or fail). Every stage is a function in `engine/src/airlock_engine/stages/` that is given the run so far (`context.py`) and returns one signal and an output. The runner records both and routes on the signal.
+
+| Stage | Module | What it does | What it uses |
+|---|---|---|---|
+| intake | `stages/intake.py` | Reads the ticket and checks that every criterion in its gate has hidden tests | `tickets.py` |
+| prepare | `stages/prepare.py` | Makes the host's own clean clone and the ticket's branch; records the image | `forge.py`, `gitio.py`, `lane_images.py` |
+| implement | `stages/implement.py` | Starts or resumes the worker with the text for this iteration, and watches it | `crossing.py`, `contract.py`, `worker.py`, `watchdog.py`, `prices.py`, `sandboxes.py` → `airlock_sandbox/session.py` |
+| collect | `stages/collect.py` | Takes the worker's commits out as one bundle, fetches it into the host's clone, scans it for the credential, refuses CI workflow changes, pushes the branch | `airlock_sandbox/session.py`, `gitio.py`, `airlock_sandbox/guard.py`, `forge.py` |
+| validate | `stages/validate.py` | Has the commit built in one sandbox and tested in another | `gitio.bundle`, `airlock_sandbox/launcher.py`, which runs `airlock-harness run --seal` |
+| filter | `stages/filter.py` | Reduces the scorecard to the gate's criteria, met or not, and counts | `crossing.py` |
+| deliver | `stages/deliver.py` | Opens the pull request, or marks a draft ready. Never merges | `forge.py` |
+| hand_back | `stages/hand_back.py` | Opens or updates a draft pull request marked `[not passing]`, saying why a person is needed | `forge.py` |
+
+A joint lane, which builds several repositories and tests them together with no worker, runs `gather`, `assemble` and `verdict` instead (`joint.py`).
+
+`airlock resume` and `airlock feedback` are `control.resume` and `control.feedback`: both read the ledger to find where the run got to and carry it on through the same runner. `status`, `report`, `list` and `watch` (`report.py`, `summary.py`, `watch.py`) only read.
+
+## The ledger
+
+`ledger.py` keeps one SQLite file, `.airlock/ledger.db` beside the lane file, with two tables: `runs` and `events`. The `Ledger` class can add a run and add an event; it has no way to change or delete one. A run's status, its cost and where it stopped are worked out from its events each time they are asked for (`summary.py`), never stored.
+
+Only appending gives three things. A run can be resumed at the first stage that did not finish, because every finished stage, with its signal and output, is on record (`control.recorded`). A viewer can read while the runner writes, without blocking it. And no stored total can disagree with the events it came from. The events and their bodies are listed in [Interfaces](interfaces.md#the-ledger).
+
+The `.airlock` folder also holds each run's files: clones, bundles, build logs, scorecards and worker trajectories. Scorecards hold detail of the hidden tests, so the folder ignores itself in git (`control.made_home`), and nothing in it is handed to a worker.
+
+## Where each rule lives
+
+| Rule | Where |
+|---|---|
+| Every word a worker is given is built in one place, from a fixed list | `engine/src/airlock_engine/crossing.py`; the prompts are `engine/src/airlock_engine/prompts/` |
+| Nothing of a scorecard goes on but ids, verdicts and counts | `stages/filter.py`, through `crossing.Verdicts` |
+| The specification folder holds nothing a worker may not see | `lanes.py` (`_spec_problems`) |
+| The build sandbox never holds the hidden tests; the test sandbox has no network | `images/src/airlock_sandbox/launcher.py`; `images/policies/validator.yaml` |
+| The program under test is sealed | `harness/src/airlock_harness/sealed.py`; the launcher always passes `--seal` |
+| Only the program's own processes reach the twins | `harness/src/airlock_harness/recorder.py` |
+| The credential is read in one engine module and goes to a provider, never a sandbox | `engine/src/airlock_engine/sandboxes.py`; `images/src/airlock_sandbox/session.py`; `images/providers/` |
+| A worker's output and commits are checked for the credential | `images/src/airlock_sandbox/guard.py` |
+| Host git never reads a worker's folder and takes in only a checked bundle | `engine/src/airlock_engine/gitio.py` (`SAFE`, `FROM_BUNDLE`, `fetch_bundle`) |
+| A commit that changes CI workflows is not pushed | `stages/collect.py`, `gitio.changes_workflows` |
+| Images come from the base branch and are named by content | `engine/src/airlock_engine/lane_images.py`; `images/src/airlock_sandbox/layers.py` |
+| Package hosts are open for downloads only | `images/src/airlock_sandbox/policies.py` |
+| A worker's spend is counted and stopped | `watchdog.py`, `prices.py`; at the gateway, `engine/src/airlock_engine/meter/` ([the spend meter](meter.md)) |
+| A sandbox no live process owns is deleted | `images/src/airlock_sandbox/owners.py` |
+| airlock names no project, language or toolchain where a project's rules are kept | `tools/check_generic.py`; `engine/src/airlock_engine/contract.py` |
+
+What each of these rules is proven by is in [The clean room](clean-room.md).

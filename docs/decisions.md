@@ -1,0 +1,79 @@
+# Decisions
+
+For a contributor, or anyone judging the design: the ten decisions that shape airlock, each with what was chosen, what was turned down and why.
+
+The words used here are explained in [How airlock works, and why](how-it-works.md). Each decision links to the notebook page behind it.
+
+## 1. Tests the worker never sees
+
+- **Chosen:** a project's acceptance tests stay on the host and run in a sandbox the worker cannot reach.
+- **Turned down:** judging the work by tests the worker can read, its own or the project's.
+- **Why:** a test the worker could read proves nothing: work can be fitted to it. A criterion a worker cannot meet from its wording is unclear, and goes back to the specification's owner.
+- [The harness and sandboxes design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-03-piece2-harness-sandboxes-design.md)
+
+## 2. A fixed graph, not an agent choosing its next step
+
+- **Chosen:** a ticket's path is a small graph declared in the lane file: stages in order, one loop, and one choice on how the loop ended.
+- **Turned down:** an agent that decides what to do next; and forking an existing engine, zeroshot, whose ideas were borrowed instead.
+- **Why:** a worker can neither add a step nor raise a limit, every run records a hash of the graph it ran, and a lane can run another flow with no change to the runner.
+- [The engine design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-04-piece3-engine-design.md#decisions-made-while-designing)
+
+## 3. One module for every word a worker is given
+
+- **Chosen:** `crossing.py` builds all text for a worker, and its opening comment is the whole list of what may cross.
+- **Turned down:** each stage writing its own part of the prompt.
+- **Why:** what can reach a worker is then one list, which a reviewer can read and a test can hold: it fails if any other module builds a prompt.
+- [What may cross to a worker](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-04-piece3-engine-design.md#what-may-cross-to-a-worker)
+
+## 4. Counts cross, test content never does
+
+- **Chosen:** for each criterion not met, the worker is told how many of its scenarios fail out of how many, and the total, now and after the attempt before.
+- **Turned down:** "met" or "not met" alone, the first rule; and anything of a scenario: its name, input or expected output.
+- **Why:** with verdicts alone a worker could not see progress, and one misreading showed as several unmet criteria, since criteria share scenarios. Counts give away how many checks there are and whether a change moved them; no test. A widening of the clean room, made on purpose.
+- [Counts cross to the worker](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-08-airlock-feedback-loop-fixes-design.md#fix-1-counts-cross-to-the-worker)
+
+## 5. The host never runs what a worker wrote
+
+- **Chosen:** a worker's commits leave its sandbox as one bundle, fetched into the host's own repository, then built in one sandbox and tested in another. Only the host pushes.
+- **Turned down:** copying the worker's `.git` folder out to the host, the rule before 7 December; and a worker that pushes with a deploy key, as first briefed.
+- **Why:** a review showed that git, run on the host in a folder a worker wrote, could be made to run a command there. A worker that pushes needs a write key, and GitHub's free plan cannot stop that key pushing to the base branch.
+- [What the reviews found](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-07-piece4-hardening-proof.md#what-the-reviews-found-and-what-was-fixed)
+
+## 6. The specification is handed over from the host
+
+- **Chosen:** the specification is a folder on the host, outside the product's repository, copied into each worker's sandbox. Each run records its hash. A folder that holds, or sits inside, anything a worker may not see is refused.
+- **Turned down:** a copy of the specification kept in the product's repository.
+- **Why:** a worker's commit could otherwise change the rules of later runs. In real use the specification is a contract shared beyond one repository, and its owner is not the worker.
+- [Changed during the build](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-07-piece5-licence-demo-design.md#changed-during-the-build)
+
+## 7. Images named by their content, read from the base branch
+
+- **Chosen:** the host builds a lane's two images from definitions on the base branch, with no build context. Each is named by a hash of its definition, the base image and the harness, and gets its name only once the harness inside has been checked.
+- **Turned down:** images named by lane, as first designed.
+- **Why:** a worker cannot change where its own work is built or judged; a change it proposes takes effect once a person merges it. Two lanes with one definition share an image, and a stale one is found before a run starts.
+- [Two images per lane](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-07-piece5-licence-demo-design.md#2-two-images-per-lane)
+
+## 8. A run that cannot pass is handed back to a person
+
+- **Chosen:** a run that is stuck, out of iterations or over its cost limit opens a draft pull request marked `[not passing]`, with the counts, their trend and what the worker found unclear. airlock never merges.
+- **Turned down:** ending such a run as a plain failure with no pull request, as it first did.
+- **Why:** the first run sent back ended that way, and nothing told the operator that a person was needed or that the specification was the likely cause.
+- [A run that is exhausted or stuck is handed back](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-08-airlock-feedback-loop-fixes-design.md#fix-3-a-run-that-is-exhausted-or-stuck-is-handed-back-to-a-person)
+
+## 9. Feedback goes to the run, the answer into the specification
+
+- **Chosen:** `airlock feedback RUN FILE` carries the same run on in a new round, on its branch and pull request. The answer goes into the specification; the feedback points at it.
+- **Turned down:** a new ticket for each answer.
+- **Why:** a ticket starts from the base branch, so handed-back work had to be merged while failing or thrown away. An answer kept in the specification is read by every later worker, not only this one.
+- [Feedback on a run](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-08-airlock-feedback-on-a-run-design.md#why)
+
+## 10. The tool stays generic
+
+- **Chosen:** airlock names no project it builds, and its rules for a project name no language or toolchain. Its machinery was proven on a small example of its own first, and every change the worked example then forced was recorded as a finding. `tools/check_generic.py` keeps it so.
+- **Turned down:** building airlock and its first real project together.
+- **Why:** a tool shaped around its first project is tuned to it, and what it needs from any project stays unstated. Here that is one generated page, [What a project provides](project-contract.md).
+- [The harness and sandboxes design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-03-piece2-harness-sandboxes-design.md#decisions-made-while-designing)
+
+## Every decision, by date
+
+The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.
