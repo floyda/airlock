@@ -103,9 +103,7 @@ def test_a_gitignore_already_in_the_run_folder_is_left_as_it_is(project, box):
 
 
 def test_a_ticket_that_has_run_is_not_picked_up_again_unless_named(project, box):
-    # The second commit differs from the first: made in the same second, the two would be one commit, which the
-    # host's clone already has from the first run's branch, and a worker may not name a commit it did not bring.
-    box.rounds += [commits("thing.py"), commits("thing.py", "y")]
+    box.rounds += [commits("thing.py"), commits("thing.py")]
     box.cards += [MET, MET]
     control.start(project / "lanes.yaml", "toy", services=services(box))
     with pytest.raises(control.CannotStart, match="no ticket is waiting"):

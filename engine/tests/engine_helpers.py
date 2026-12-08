@@ -1,4 +1,6 @@
+import itertools
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -85,8 +87,15 @@ def says(*, session="s-1", cost=0.10, turns=3, text="Done.", message="m-1", read
     return [json.dumps(each).encode() + b"\n" for each in lines]
 
 
+# Each fake worker's commit a second after the last: on a fast machine two runs' identical commits would otherwise
+# fall in one second and be one commit, which the host's clone already has and a worker may not bring.
+STAMPS = itertools.count(1_700_000_000)
+
+
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    stamp = f"@{next(STAMPS)} +0000"
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
 
 
 def commits(name: str, content: str = "x", subject: str | None = None, **said):
