@@ -1,9 +1,10 @@
+import dataclasses
 import json
 from pathlib import Path
 
 import pytest
 
-from airlock_engine import crossing, gitio
+from airlock_engine import crossing, forge, gitio
 from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.stages import STAGES
@@ -722,3 +723,88 @@ def test_a_round_with_no_tested_attempt_says_so_in_its_own_line(project, tmp_pat
     run(ctx, "hand_back")
     assert why(opened(project)[0]["body"])[1:] == ["Checks failing after each tested attempt in round 1: 6, 5.",
                                                    "No attempt was tested in round 2."]
+
+
+class Piped(forge.Local):
+    """The local forge, with a pipeline as a GitLab lane's would answer, and a count of what it was asked."""
+
+    def __init__(self, answer, *, fail_rewrite=False):
+        super().__init__(sleep=lambda seconds: None)
+        self.answer, self.fail_rewrite = answer, fail_rewrite
+        self.asked: list[tuple] = []
+        self.requests = 0
+
+    def pipeline_for(self, name, branch, commit):
+        self.asked.append((name, branch, commit))
+        return self.answer
+
+    def pull_request(self, *args, **kwargs):
+        self.requests += 1
+        if self.fail_rewrite and self.requests > 1:
+            raise Fault("forge_unreachable", "the pull request: down")
+        return super().pull_request(*args, **kwargs)
+
+
+def piped_deliver(project, tmp_path, answer, **kwargs):
+    ctx = deliverable(project, tmp_path)
+    ctx.services = dataclasses.replace(ctx.services, forge=Piped(answer, **kwargs))
+    return ctx
+
+
+def pipeline_events(ctx) -> list[dict]:
+    return [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "pipeline"]
+
+
+def test_deliver_asks_for_one_pipeline_after_the_pull_request_and_writes_its_address_under_the_verdicts(project,
+                                                                                                         tmp_path):
+    ctx = piped_deliver(project, tmp_path, {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True})
+    signal, output = run(ctx, "deliver")
+    tip = gitio.rev(ctx.folder / "clone.git", "ticket/T-001-1")
+    assert signal == "delivered" and output["opened"] is True
+    assert ctx.services.forge.asked == [(str(project.resolve() / "origin.git"), "ticket/T-001-1", tip)]
+    assert ctx.services.forge.requests == 2
+    assert pipeline_events(ctx) == [{"commit": tip, "url": "https://gitlab.com/g/p/-/pipelines/5", "started": True}]
+    assert "| AC-02 | met |\n\nPipeline: https://gitlab.com/g/p/-/pipelines/5\n\nIterations: 2." in pull_request_body(project)
+
+
+def test_a_pipeline_that_was_not_started_is_said_so_with_its_reason(project, tmp_path):
+    ctx = piped_deliver(project, tmp_path, {"url": None, "why": forge.PIPELINE_WHY["refused"]})
+    assert run(ctx, "deliver")[0] == "delivered"
+    assert f"Pipeline: not started ({forge.PIPELINE_WHY['refused']})" in pull_request_body(project)
+
+
+def test_a_lane_whose_forge_starts_no_pipeline_writes_the_body_it_always_wrote_once(project, tmp_path):
+    ctx = piped_deliver(project, tmp_path, None)
+    run(ctx, "deliver")
+    assert ctx.services.forge.requests == 1 and pipeline_events(ctx) == []
+    assert "Pipeline" not in pull_request_body(project)
+
+
+def test_a_resumed_delivery_does_not_ask_for_a_pipeline_again_for_the_same_commit(project, tmp_path):
+    ctx = piped_deliver(project, tmp_path, {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True})
+    run(ctx, "deliver")
+    run(ctx, "deliver")
+    assert len(ctx.services.forge.asked) == 1 and len(pipeline_events(ctx)) == 1
+    assert "Pipeline: https://gitlab.com/g/p/-/pipelines/5" in pull_request_body(project)
+
+
+def test_a_body_rewrite_that_fails_after_the_pipeline_does_not_fail_the_delivery(project, tmp_path):
+    ctx = piped_deliver(project, tmp_path, {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True},
+                        fail_rewrite=True)
+    signal, output = run(ctx, "deliver")
+    assert signal == "delivered" and output["number"] == 1 and len(pipeline_events(ctx)) == 1
+    assert "Pipeline" not in pull_request_body(project)
+
+
+def test_a_handed_back_draft_asks_for_no_pipeline(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5, 5])
+    ctx.services = dataclasses.replace(ctx.services, forge=Piped({"url": "x", "started": True}))
+    assert run(ctx, "hand_back")[0] == "handed_back"
+    assert ctx.services.forge.asked == [] and pipeline_events(ctx) == [] and opened(project)[0]["draft"] is True
+
+
+def test_a_reason_not_in_airlock_s_own_list_never_reaches_the_body(project, tmp_path):
+    ctx = piped_deliver(project, tmp_path, {"url": None, "why": "the forge says: secret words"})
+    run(ctx, "deliver")
+    assert "Pipeline: not started (the reason is not known)" in pull_request_body(project)
+    assert "secret" not in pull_request_body(project)

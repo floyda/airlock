@@ -513,3 +513,54 @@ def test_a_feedback_file_kept_where_airlock_or_the_hidden_tests_are_is_refused(l
     with pytest.raises(control.CannotStart, match=why):
         control.feedback(lanes_file, "T-001-1", file, services=services(box))
     unchanged(project, before)
+
+
+class Piped(forge.Local):
+    """The local forge, with a pipeline as a GitLab lane's would answer, and what it was asked."""
+
+    def __init__(self):
+        super().__init__(sleep=lambda seconds: None)
+        self.asked: list[tuple] = []
+
+    def pipeline_for(self, name, branch, commit):
+        self.asked.append(commit)
+        return {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True}
+
+
+def test_feedback_that_turns_a_draft_into_a_pass_asks_for_one_pipeline_and_a_draft_asks_for_none(lanes_file, box):
+    project, lab = lanes_file.parent, Piped()
+    box.rounds += [commits("thing.py"), idle(text="I cannot find the fault."), idle(text="Still nothing.")]
+    box.cards.append(HALF)
+    assert control.start(lanes_file, "toy", services=services(box, lab))[1:] == ("failed", "worker_stuck")
+    assert lab.asked == []
+    box.rounds.append(commits("fixed.py"))
+    box.cards.append(MET)
+    assert control.feedback(lanes_file, "T-001-1", said(project), services=services(box, lab)) == ("passed", "")
+    (made,) = pull_requests(project)
+    assert lab.asked == [git(project / "origin.git", "rev-parse", "ticket/T-001-1")]
+    assert made["draft"] is False and "Pipeline: https://gitlab.com/g/p/-/pipelines/5" in made["body"]
+
+
+def test_a_passed_run_whose_worker_changes_nothing_after_feedback_keeps_its_pipeline_and_asks_for_no_second(
+        lanes_file, box):
+    project, lab = lanes_file.parent, Piped()
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.start(lanes_file, "toy", services=services(box, lab))[1] == "passed"
+    box.rounds += [idle(text="Nothing to change."), idle(text="Still nothing.")]
+    assert control.feedback(lanes_file, "T-001-1", said(project), services=services(box, lab)) == \
+        ("failed", "worker_stuck")
+    (made,) = pull_requests(project)
+    assert len(lab.asked) == 1 and made["draft"] is False
+    assert "Pipeline: https://gitlab.com/g/p/-/pipelines/5" in made["body"]
+
+
+def test_a_passed_run_that_passes_again_on_a_new_commit_asks_for_a_pipeline_for_that_commit(lanes_file, box):
+    project, lab = lanes_file.parent, Piped()
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    assert control.start(lanes_file, "toy", services=services(box, lab))[1] == "passed"
+    box.rounds.append(commits("more.py"))
+    box.cards.append(MET)
+    assert control.feedback(lanes_file, "T-001-1", said(project), services=services(box, lab)) == ("passed", "")
+    assert len(set(lab.asked)) == 2 and lab.asked[-1] == git(project / "origin.git", "rev-parse", "ticket/T-001-1")

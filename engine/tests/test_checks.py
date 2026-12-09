@@ -386,10 +386,12 @@ def test_a_gitlab_lane_is_told_what_its_pipeline_rule_lets_run(project, rule):
 
 def test_the_pipeline_notes_say_truthfully_what_runs(project):
     on_pass, skip, run = (checks.PIPELINE_NOTES[each] for each in ("on_pass", "skip", "run"))
-    for said in (on_pass, skip):
-        assert "airlock starts none" in said   # until airlock starts one on a pass
-        assert "starts no pipeline" in said and "opening the merge request starts whatever" in said
-        assert "handed-back draft" in said and "airlock does not stop that" in said
+    assert on_pass == ("pipelines: on_pass; pushes start no pipeline; opening a merge request starts the project's "
+                       "own merge-request pipeline if it has one, a handed-back draft's too, and that pipeline runs "
+                       "the worker's scripts; on a pass airlock makes sure one pipeline has run for the final commit")
+    assert "airlock starts none" in skip and "makes sure" not in skip
+    assert "starts no pipeline" in skip and "opening the merge request starts whatever" in skip
+    assert "handed-back draft" in skip and "airlock does not stop that" in skip
     assert "at every push" in run and "unprotected branches" in run and "airlock does not stop that" in run
     assert checks.PIPELINE_LIMITS == ("a pipeline a person starts runs the worker's build and test scripts too; airlock "
                                       "guards the CI configuration files, not the scripts they call, and does not "

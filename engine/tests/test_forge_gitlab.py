@@ -621,3 +621,138 @@ def test_a_dot_in_the_host_is_matched_as_a_dot_in_an_address_gitlab_gives(fake_g
     fake_glab(f"""case "$5 $6" in "GET "*) echo '[]';; "POST "*) echo '{reply}';; esac\n""")
     with pytest.raises(forge.ForgeError):
         forge.GitLab(sleep=slept.append, host="gitlab.example.com").pull_request("g/p", "b", "main", "t", "body")
+
+
+COMMIT = "a" * 40
+PIPE = '{"id": 5, "status": "running", "web_url": "https://gitlab.com/g/p/-/pipelines/5"}'
+SKIPPED = '{"id": 4, "status": "skipped", "web_url": "https://gitlab.com/g/p/-/pipelines/4"}'
+LOOK = f"GET projects/g%2Fp/pipelines?sha={COMMIT}"
+OPEN = "GET projects/g%2Fp/merge_requests?"
+ON_MR = "POST projects/g%2Fp/merge_requests/7/pipelines"
+ON_BRANCH = "POST projects/g%2Fp/pipeline?ref=ticket%2FT-001-1"
+
+
+def piped(fake_glab, script: str, slept, rule="on_pass", **kwargs):
+    log = fake_glab(script)
+    found = forge.GitLab(sleep=slept.append, pipelines=rule, **kwargs).pipeline_for("g/p", "ticket/T-001-1", COMMIT)
+    return found, (log.read_text().splitlines() if log.exists() else [])
+
+
+def test_a_pipeline_the_merge_request_started_is_found_and_none_is_started_again(fake_glab, slept):
+    found, said = piped(fake_glab, f"""case "$5 $6" in "{LOOK}") echo '[{SKIPPED}, {PIPE}]';; *) exit 1;; esac\n""",
+                        slept)
+    assert found == {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": False}
+    assert said == [f"api --hostname gitlab.com -X {LOOK}"] and slept == []
+
+
+def test_with_only_a_skipped_pipeline_one_is_started_on_the_merge_request(fake_glab, slept):
+    found, said = piped(fake_glab, f"""case "$5 $6" in
+  "{LOOK}") echo '[{SKIPPED}]';;
+  "{OPEN}"*) echo '[{MR}]';;
+  "{ON_MR}") echo '{PIPE}';;
+  *) exit 1;;
+esac\n""", slept)
+    assert found == {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True}
+    assert slept == [2, 2] and [line.split()[4] for line in said] == ["GET", "GET", "GET", "GET", "POST"]
+    assert said[-1] == f"api --hostname gitlab.com -X {ON_MR}"
+
+
+def test_a_pipeline_found_on_the_second_look_is_not_started_again(fake_glab, slept, tmp_path):
+    count = tmp_path / "looks"
+    found, said = piped(fake_glab, f"""case "$5 $6" in
+  "{LOOK}") echo x >> {count}; if [ "$(wc -l < {count})" -ge 2 ]; then echo '[{PIPE}]'; else echo '[]'; fi;;
+  *) exit 1;;
+esac\n""", slept)
+    assert found == {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": False} and slept == [2]
+    assert not any("POST" in line for line in said)
+
+
+def test_with_no_open_merge_request_a_pipeline_is_started_on_the_branch(fake_glab, slept):
+    found, said = piped(fake_glab, f"""case "$5 $6" in
+  "{LOOK}"|"{OPEN}"*) echo '[]';;
+  "{ON_BRANCH}") echo '{PIPE}';;
+  *) exit 1;;
+esac\n""", slept)
+    assert found == {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True}
+    assert said[-1] == f"api --hostname gitlab.com -X {ON_BRANCH}" and not any(ON_MR in line for line in said)
+
+
+def test_a_merge_request_pipeline_refused_is_started_on_the_branch_instead(fake_glab, slept):
+    found, said = piped(fake_glab, f"""case "$5 $6" in
+  "{LOOK}") echo '[]';;
+  "{OPEN}"*) echo '[{MR}]';;
+  "{ON_MR}") echo 'glab: 400 Bad request (HTTP 400)' >&2; exit 1;;
+  "{ON_BRANCH}") echo '{PIPE}';;
+esac\n""", slept)
+    assert found == {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True}
+    assert [line.split()[-1] for line in said[-2:]] == [ON_MR.split()[1], ON_BRANCH.split()[1]]
+
+
+@pytest.mark.parametrize("refusal", ["glab: 400 secret words from the forge (HTTP 400)",
+                                     "glab: 403 Forbidden - pipelines are disabled (HTTP 403)"])
+def test_a_pipeline_that_cannot_be_started_says_so_in_airlock_s_own_words_and_raises_nothing(fake_glab, slept, refusal):
+    found, _ = piped(fake_glab, f"""case "$5 $6" in
+  "{LOOK}") echo '[]';;
+  "{OPEN}"*) echo '[{MR}]';;
+  *) echo '{refusal}' >&2; exit 1;;
+esac\n""", slept)
+    assert found == {"url": None, "why": forge.PIPELINE_WHY["refused"]}
+    assert "secret" not in found["why"] and "403" not in found["why"]
+
+
+@pytest.mark.parametrize("answer", ["not json", "{}", "[1]", '[{"status": 1}]', '[{"status": "running", "web_url": 5}]',
+                                    '[{"status": "running"}]', '[{"web_url": "https://gitlab.com/x"}]',
+                                    '[{"status": "running", "web_url": "https://elsewhere.example/x"}]'])
+def test_a_look_that_cannot_be_read_says_so_and_starts_nothing(fake_glab, slept, answer):
+    found, said = piped(fake_glab, f"""case "$5 $6" in "{LOOK}") echo '{answer}';; *) exit 1;; esac\n""", slept)
+    assert found == {"url": None, "why": forge.PIPELINE_WHY["unasked"]}
+    assert not any("POST" in line for line in said)
+
+
+@pytest.mark.parametrize("answer", ["not json", "[]", '{"web_url": 5}', '{"status": "running"}',
+                                    '{"web_url": "https://elsewhere.example/p/5"}'])
+def test_a_start_whose_answer_cannot_be_read_says_so(fake_glab, slept, answer):
+    found, said = piped(fake_glab, f"""case "$5 $6" in
+  "{LOOK}") echo '[]';;
+  "{OPEN}"*) echo '[{MR}]';;
+  *) echo '{answer}';;
+esac\n""", slept)
+    assert found == {"url": None, "why": forge.PIPELINE_WHY["unread"]}
+    assert [line.split()[4] for line in said].count("POST") == 2
+
+
+def test_a_look_that_times_out_says_so_and_raises_nothing(fake_glab, slept):
+    found, _ = piped(fake_glab, """exec sleep 5\n""", slept, timeout=0.2)
+    assert found == {"url": None, "why": forge.PIPELINE_WHY["unasked"]}
+
+
+def test_without_glab_a_pipeline_says_so_and_raises_nothing(monkeypatch, tmp_path, slept):
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    assert forge.GitLab(sleep=slept.append).pipeline_for("g/p", "b", COMMIT) == {
+        "url": None, "why": forge.PIPELINE_WHY["unasked"]}
+
+
+def test_an_unreadable_merge_request_list_still_starts_one_on_the_branch(fake_glab, slept):
+    found, _ = piped(fake_glab, f"""case "$5 $6" in
+  "{LOOK}") echo '[]';;
+  "{OPEN}"*) echo 'garbage';;
+  "{ON_BRANCH}") echo '{PIPE}';;
+  *) exit 1;;
+esac\n""", slept)
+    assert found == {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True}
+
+
+@pytest.mark.parametrize("rule", ["skip", "run"])
+def test_no_pipeline_is_looked_for_or_started_under_skip_or_run(fake_glab, slept, rule):
+    found, said = piped(fake_glab, """echo '[]'\n""", slept, rule=rule)
+    assert found is None and said == [] and slept == []
+
+
+def test_the_reasons_a_pipeline_was_not_started_are_a_closed_list_of_plain_words():
+    assert set(forge.PIPELINE_WHY) == {"unasked", "refused", "unread"}
+    assert all(each and "\n" not in each and "(" not in each for each in forge.PIPELINE_WHY.values())
+
+
+def test_github_and_local_start_no_pipeline(tmp_path):
+    assert forge.GitHub().pipeline_for("o/r", "b", COMMIT) is None
+    assert forge.Local().pipeline_for(str(tmp_path), "b", COMMIT) is None

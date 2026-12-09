@@ -22,6 +22,14 @@ from .lanes import HOST, Repo
 DELAYS = (30, 120, 300)   # seconds before the first, second and third retry of a call that could not reach the forge
 T = TypeVar("T")
 
+PIPELINE_LOOKS = 3   # times a forge is asked for a pipeline already made for a commit: a merge request's comes a moment late
+PIPELINE_WAIT = 2    # seconds between two looks
+# Why no pipeline was started, in airlock's own words: a line of the pull request's body, where nothing the forge
+# said may go.
+PIPELINE_WHY = {"unasked": "GitLab could not be asked whether one had run",
+                "refused": "GitLab would not start one; pipelines may be off for the project, or nothing in its "
+                           "configuration runs for this branch",
+                "unread": "GitLab's answer could not be read"}
 GITLAB_CI = ".gitlab-ci.yml"   # where GitLab looks for a project's configuration unless its settings say otherwise
 INCLUDE_DEPTH = 10             # how deep `include: local:` is followed, file within file
 CONFIG_MAX = 1 << 20           # a configuration file larger than this is not parsed
@@ -56,6 +64,11 @@ class Forge:
         raise NotImplementedError
     def _rewrite(self, name: str, found: dict, title: str, body: str, draft: bool) -> None: raise NotImplementedError
     def push_options(self) -> list[str]: return []   # given to every git push, after its own options
+
+    def pipeline_for(self, name: str, branch: str, commit: str) -> dict | None:
+        """Make sure one pipeline has run for a commit that passed: {"url", "started"}, or {"url": None, "why"}. None
+        when this forge starts none. Never raises: a pipeline never fails a run."""
+        return None
 
     def ci_rule(self, name: str, clone: Path, base_commit: str) -> dict | None:
         """What CI configuration a worker's commit may not change, worked out once from the base commit: folders,
@@ -426,6 +439,55 @@ class GitLab(Forge):
             raise Unreachable("glab api answered with something that cannot be read")   # not "no merge request"
         states = {named[each["state"]] for each in listed}
         return next((each for each in ("open", "merged", "closed") if each in states), None)
+
+    def pipeline_for(self, name: str, branch: str, commit: str) -> dict | None:
+        """Under on_pass: the pipeline already made for the commit (opening the merge request may have made one),
+        looked for PIPELINE_LOOKS times; else one started on the branch's open merge request, else on the branch.
+        A record GitLab made for a push with ci.skip, `skipped`, is not one. Under skip or run: None, nothing asked."""
+        if self.pipelines != "on_pass":
+            return None
+        try:
+            for look in range(PIPELINE_LOOKS):
+                if look:
+                    self._sleep(PIPELINE_WAIT)
+                if (found := self._pipeline_at(name, commit)) is not None:
+                    return {"url": found, "started": False}
+        except (Unreachable, Fault):
+            return {"url": None, "why": PIPELINE_WHY["unasked"]}
+        try:
+            opened = self._find(name, branch)
+        except (Unreachable, Fault):
+            opened = None   # the branch's own pipeline will do
+        why = "refused"
+        for where in ([f"merge_requests/{int(opened['number'])}/pipelines"] if opened else []) + [
+                f"pipeline?ref={urllib.parse.quote(branch, safe='')}"]:
+            try:
+                made = json.loads(self._api("POST", f"{self._project(name)}/{where}"))
+            except (Unreachable, Fault):
+                continue
+            except (ValueError, RecursionError):
+                made = None
+            if isinstance(made, dict) and self._ours(made.get("web_url")):
+                return {"url": made["web_url"], "started": True}
+            why = "unread"
+        return {"url": None, "why": PIPELINE_WHY[why]}
+
+    def _pipeline_at(self, name: str, commit: str) -> str | None:
+        """The address of a pipeline GitLab made for the commit on any ref (a merge request's is on its own), not
+        counting a skipped one. Unreachable when the answer cannot be read."""
+        try:
+            listed = json.loads(self._api("GET", f"{self._project(name)}/pipelines?sha={urllib.parse.quote(commit)}"))
+        except (ValueError, RecursionError):
+            listed = None
+        if not (isinstance(listed, list) and all(isinstance(each, dict) and isinstance(each.get("status"), str)
+                                                 for each in listed)):
+            raise Unreachable("glab api answered with pipelines that cannot be read")
+        for each in listed:
+            if each["status"] != "skipped":
+                if not self._ours(each.get("web_url")):
+                    raise Unreachable("glab api answered with a pipeline that cannot be read")
+                return each["web_url"]
+        return None
 
     def read_file(self, name: str, base: str, path: str) -> str | None:
         """A file's text on the base branch exactly as stored, or None when it is not there. Asked once: `check`

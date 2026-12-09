@@ -1,10 +1,10 @@
 """Pushes the ticket's branch and opens the pull request, or finds the one already open. It never merges."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from .. import crossing, gitio
+from .. import crossing, forge, gitio
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -51,15 +51,17 @@ def specification(given: dict) -> str | None:
 
 def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
          changes: Sequence[str] = (), spec: str | None = None, why: Sequence[str] = (),
-         feedback: Sequence[tuple[int, str]] = (), answered: str | None = None) -> str:
+         feedback: Sequence[tuple[int, str]] = (), answered: str | None = None, pipeline: str | None = None) -> str:
     """The pull request's text. verdicts is None when no attempt was tested; why, when given, says in fixed words
     why the run needs a person; feedback is each later round's number and the owner's words, given as written, and
-    answered a fixed sentence on what the last round did about it.
+    answered a fixed sentence on what the last round did about it; pipeline the line on the pipeline run for it.
     Of a scorecard only the verdicts and their counts are in it."""
     parts = [ticket.body.rstrip()]
     if verdicts is not None:
         rows = "".join(f"| {ident} | {result} |\n" for ident, result in crossing.results(verdicts))
         parts += ["## Verdict", f"| Criterion | Result |\n|---|---|\n{rows}".rstrip()]
+    if pipeline is not None:
+        parts.append(pipeline)
     parts.append(f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}.")
     if spec is not None:
         parts.append(spec)
@@ -78,6 +80,39 @@ def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summar
         parts += ["## Worker's summary (the worker's own words, not checked)", quoted]
     parts.append(f"Opened by airlock, run {run_id}. Review before merging.")
     return "\n\n".join(parts) + "\n"
+
+
+def pipeline(ctx: Context, clone: Path, branch: str) -> str | None:
+    """Make sure one pipeline has run for the commit that passed, once the pull request is open and ready (opening it
+    may have started one): the line for the body, or None when the lane's forge starts none. The answer is kept in
+    the ledger, so a resumed run does not ask again for the same commit."""
+    commit = gitio.rev(clone, branch)
+    found = next((event.body for event in ctx.ledger.events(ctx.run_id)
+                  if event.kind == "pipeline" and event.body.get("commit") == commit), None)
+    if found is None:
+        found = ctx.services.forge.pipeline_for(ctx.lane.repo.name, branch, commit)
+        if found is None:
+            return None
+        ctx.event("pipeline", {"commit": commit, **found})
+    if isinstance(found.get("url"), str):
+        return f"Pipeline: {found['url']}"
+    # Only airlock's own words: a reason not in the closed list is not given.
+    why = found.get("why") if found.get("why") in forge.PIPELINE_WHY.values() else "the reason is not known"
+    return f"Pipeline: not started ({why})"
+
+
+def ready(ctx: Context, clone: Path, branch: str, title: str, text: Callable[[str | None], str]) -> dict:
+    """The pull request opened or found, ready, with text(None) as its body; then, when the lane's forge runs a
+    pipeline for it, the body once more with the pipeline's line. That last rewrite failing does not fail the run:
+    the ledger has the pipeline."""
+    repo = ctx.lane.repo
+    made = ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text(None), draft=False)
+    if (line := pipeline(ctx, clone, branch)) is not None:
+        try:
+            ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text(line), draft=False)
+        except (Fault, forge.ForgeError):
+            pass
+    return made
 
 
 def recorded(output: dict) -> crossing.Verdicts:
@@ -109,10 +144,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     said = worker_said(Path(kept)) if kept else ""
     clone = Path(prepared["clone"])
     listed = changes(clone, prepared["base_commit"], gitio.rev(clone, branch), ctx.lane)
-    text = body(ticket, ctx.run_id, recorded(ctx.outputs[("filter", last)]),
-                summarise(ctx.ledger.events(ctx.run_id)), said, listed, specification(worked), feedback=ctx.feedback)
+    verdicts, summary = recorded(ctx.outputs[("filter", last)]), summarise(ctx.ledger.events(ctx.run_id))
+
+    def text(line: str | None) -> str:
+        return body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), feedback=ctx.feedback,
+                    pipeline=line)
+
     ctx.services.forge.push(clone, repo.name, branch)
     # After feedback the pull request is the one the run opened before: made ready, under its plain title.
-    made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"{ticket.id}: {ticket.title}", text,
-                                           draft=False)
-    return "delivered", made
+    return "delivered", ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text)

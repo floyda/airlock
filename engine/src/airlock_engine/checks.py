@@ -14,14 +14,13 @@ from .specs import JOINT_STAGES, SPECS, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
 
-# What a GitLab lane's pipeline rule lets run, said by `check`. Measured on gitlab.com: a push with ci.skip starts
-# no pipeline, but opening a merge request starts the project's merge-request pipelines whatever airlock sends.
+# What a GitLab lane's pipeline rule lets run, said by `check`. Measured on gitlab.com: a push with ci.skip leaves
+# only a skipped record, but opening a merge request starts the project's merge-request pipelines whatever airlock
+# sends; on a pass, airlock makes sure one has run (forge.GitLab.pipeline_for).
 PIPELINE_NOTES = {
-    "on_pass": ("pipelines: on_pass; pushes carry ci.skip, so a push while the worker iterates starts no pipeline, "
-                "and airlock starts none itself; "
-                "opening the merge request starts whatever the project's configuration starts for a merge request, "
-                "a handed-back draft's too, running the worker's build and test scripts on the instance's runners; "
-                "airlock does not stop that"),
+    "on_pass": ("pipelines: on_pass; pushes start no pipeline; opening a merge request starts the project's own "
+                "merge-request pipeline if it has one, a handed-back draft's too, and that pipeline runs the "
+                "worker's scripts; on a pass airlock makes sure one pipeline has run for the final commit"),
     "skip": ("pipelines: skip; pushes carry ci.skip, so a push starts no pipeline and airlock starts none; "
              "opening the merge request starts whatever the project's configuration starts for a merge request, "
              "a handed-back draft's too, running the worker's build and test scripts on the instance's runners; "
