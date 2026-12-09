@@ -460,8 +460,7 @@ def _misplaced(path: Path, config: lanes.Config) -> str | None:
         return f"{path} is inside the hidden tests; a worker must never be handed them"
     if any(lanes.inside(path, each.tickets) for each in config.lanes.values()):
         return f"{path} is inside a tickets folder; give the feedback in a file of its own"
-    if any(each.credential is not None and lanes.inside(path, each.credential.file.parent)
-           for each in config.lanes.values()):
+    if any(lanes.inside(path, each.parent) for each in lanes.credential_files(config)):
         return f"{path} is in a credential file's folder; a worker must never be handed a credential"
     return None
 

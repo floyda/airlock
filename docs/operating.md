@@ -19,12 +19,14 @@ lanes:
     build:      {command: "sh build.sh", built_dir: out}            # optional max_mb, 200 by default
     tickets:    tickets                    # the folder of ticket files
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # or kind: api_key; none: no model
+    # or a command that prints the secret, in place of file:
+    # credential: {kind: subscription, command: [security, find-generic-password, -s, airlock-claude, -w]}
     budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}   # see "Budgets and the meter"
     graph:      default                    # the graph of stages, under graphs:
     # optional: images, packages and lock (see the project contract); web_search: false
 ```
 
-Paths are relative to the lane file. `images`, `packages` and `lock` are explained in [the project contract](project-contract.md).
+Paths are relative to the lane file. A credential `command` is run with no shell each time a worker starts, and what it prints is the secret; `check` only looks its program up on `PATH` and never runs it ([a lane file](interfaces.md#a-lane-file)). `images`, `packages` and `lock` are explained in [the project contract](project-contract.md).
 
 **A GitLab project**, on gitlab.com or an instance of your own: `repo: {forge: gitlab, host: gitlab.example.com, name: group/sub/project, base: main}`. `host` is `gitlab.com` when left out. The host needs `glab`, logged in to that host (`glab auth login --hostname gitlab.example.com`); `check` says so if it is not. No GitLab credential enters a sandbox. `pipelines` says what runs on the instance's runners:
 

@@ -28,7 +28,7 @@ The worker reads the specification; the hidden tests judge its criteria. Write i
 - **Make each criterion stand alone.** A worker learns only which criteria are met and how many scenarios under each fail. A criterion that needs a test to be understood cannot be met.
 - **Decide the arbitrary things.** Which rule is checked first, the exact limit, the exact text of an error. A worker settles what can be inferred: given a copy of a specification with six exact statements blurred on purpose, it settled four alone. The two it could not were choices no reader could infer ([the experiment](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-experiment-an-ambiguous-specification)).
 
-The specification folder is copied whole into each worker's sandbox, so it may hold nothing a worker may not see. `airlock check` refuses one that holds the hidden tests, the tickets, a credential or the run records.
+The specification folder is copied whole into each worker's sandbox, so it may hold nothing a worker may not see. `airlock check` refuses one that holds the hidden tests, the tickets, a credential file or the run records.
 
 ## The hidden tests
 

@@ -57,7 +57,7 @@ uv run airlock-sandbox build-image
 
 A **lane** is one project's settings on the host: its repository, the specification folder handed to the worker, the hidden tests, the build command, the tickets, the credential, the budgets and the graph of stages. The toy's lanes are in `examples/toy/lanes.yaml`, beside its specification (`spec/`), hidden tests (`holdouts/`) and one ticket (`tickets/T-001.md`, "Write convert").
 
-Both toy lanes name the toy repository. Change them to a repository of your own, and the commit identity to yours. Delete the lane you have no credential for: `check` and `run` refuse a lane file in which any lane's credential file is missing.
+Both toy lanes name the toy repository. Change them to a repository of your own, and the commit identity to yours. Delete the lane you have no credential for: `check` and `run` refuse a lane file in which any lane's credential file is missing. If you keep the secret in a store, such as the macOS Keychain or `pass`, name a command that prints it in place of the file: `credential: {kind: subscription, command: [security, find-generic-password, -s, airlock-claude, -w]}`. It runs each time a worker starts.
 
 ```yaml
 repo:       {forge: github, name: <owner>/<repo>, base: main}
@@ -140,6 +140,8 @@ Before any run it prints `there are no runs yet` and exits 2. Once a run has sto
 |---|---|
 | `check` says the sandbox image is not built, or holds an older harness | `uv run airlock-sandbox build-image`, then `check` again |
 | `check` says `credential file not found` | Put the credential at the path the lane names, or delete that lane |
+| `check` says `credential command's program not found` | Install the program, put it on `PATH`, or name it by its absolute path |
+| A run stops `misconfigured` naming the credential command | Run the command yourself to see what it prints; airlock never shows its output |
 | `stopped: login_rejected` | The model's token, or GitHub's login, was refused; the detail says which. Replace the token file's contents, or log in again with `gh`, then `airlock resume RUN` |
 | `stopped: forge_unreachable` | GitHub could not be reached after three retries; check `gh auth status`, then resume |
 | `stopped: usage_limit` | The subscription's usage limit was reached; resume once it resets |
