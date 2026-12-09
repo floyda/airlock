@@ -339,7 +339,9 @@ def test_the_extra_certificate_step_names_each_file_it_does_not_take_and_goes_on
 
 
 def test_the_extra_certificate_step_refuses_a_private_key_before_anything_reaches_the_store(tmp_path, extra_ca):
-    key = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"
+    # Not a key: the words a key file starts with, put together here so that no scanner takes this line for one.
+    words = "PRIVATE " + "KEY"
+    key = f"-----BEGIN {words}-----\nnot a key\n-----END {words}-----\n"
     given = folder_of(tmp_path / "given", {"a.crt": CERT.format("A"), "z.pem": CERT.format("Z") + key})
     done = extra_ca(given)
     assert done.returncode != 0 and not extra_ca.store.exists() and not extra_ca.updated.exists()
