@@ -206,8 +206,8 @@ def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledg
              services: Services | None) -> Context:
     lane = config.lanes[lane_name]
     return Context(run_id=run_id, lane=lane, ticket_path=file, folder=home(config) / "runs" / run_id, ledger=ledger,
-                   services=services or Services(sandboxes=Real(config.base_image), forge=forge.for_repo(lane.repo)),
-                   base_image=config.base_image)
+                   services=services or Services(sandboxes=Real(config.base), forge=forge.for_repo(lane.repo)),
+                   base_image=config.base)
 
 
 def _sweep(ctx: Context) -> None:

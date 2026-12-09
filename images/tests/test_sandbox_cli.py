@@ -106,6 +106,16 @@ def test_build_image_passes_its_name_and_every_build_argument_through(monkeypatc
     assert capsys.readouterr().out.splitlines() == ["mine/airlock-base:3", "default:1"]
 
 
+def test_with_no_lane_file_build_image_with_no_name_goes_by_airlock_image(monkeypatch, capsys):
+    import subprocess
+    seen: list[list[str]] = []
+    monkeypatch.setattr(launcher.image.subprocess, "run", lambda argv, **kwargs: seen.append(argv) or subprocess.CompletedProcess(argv, 0))
+    monkeypatch.setenv("AIRLOCK_IMAGE", "registry.example.com/owner/airlock-base:2")
+    assert cli.main(["build-image"]) == 0
+    assert seen[0][seen[0].index("-t") + 1] == "registry.example.com/owner/airlock-base:2"
+    assert capsys.readouterr().out == "registry.example.com/owner/airlock-base:2\n"
+
+
 def test_build_image_with_a_bad_build_argument_is_a_usage_error(monkeypatch, capsys):
     monkeypatch.setattr(launcher.image.subprocess, "run", lambda argv, **kwargs: pytest.fail("docker was run"))
     assert cli.main(["build-image", "--build-arg", "HARNESS_HASH=x"]) == 2

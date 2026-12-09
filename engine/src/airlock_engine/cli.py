@@ -111,7 +111,7 @@ def _images(config: lanes.Config, name: str) -> int:
             if text is None:
                 return _fail(f"{where}: images.{role}: {path} is not on the base branch")
             try:
-                _say(f"{prefix}{role}: {layers.build(text, config.base_image)}")
+                _say(f"{prefix}{role}: {layers.build(text, config.base)}")
             except layers.LayerError as exc:
                 return _fail(f"{where}: images.{role}: {watch.one_line(exc, watch.LONG)}")
     return 0

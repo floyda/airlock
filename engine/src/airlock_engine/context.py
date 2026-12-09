@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from airlock_sandbox import paths
+
 from . import tickets
 from .forge import Forge
 from .lanes import Joint, Lane
@@ -22,14 +24,14 @@ class Context:
     """One run. Stages read earlier stages' outputs from it and leave their own to the runner to record."""
 
     def __init__(self, *, run_id: str, lane: Lane | Joint, ticket_path: Path, folder: Path, ledger: Ledger,
-                 services: Services, base_image: str | None = None) -> None:
+                 services: Services, base_image: str = paths.DEFAULT_IMAGE) -> None:
         self.run_id = run_id
         self.lane = lane
         self.ticket_path = ticket_path
         self.folder = folder            # .airlock/runs/<run id>
         self.ledger = ledger
         self.services = services
-        self.base_image = base_image    # the lane file's base_image, if it names one
+        self.base_image = base_image    # the base image the lane file goes by: its base_image, else the default
         self.signals: dict[tuple[str, int], str] = {}    # (stage, iteration) -> its latest signal
         self.outputs: dict[tuple[str, int], dict] = {}   # (stage, iteration) -> its latest output
         self.session = None             # the open worker session, if there is one

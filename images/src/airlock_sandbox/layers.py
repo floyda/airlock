@@ -113,12 +113,13 @@ def missing(name: str) -> str | None:
 def _discard(image_id: str) -> None:
     """Remove a built image that must not be kept, but only when it has no name. The id may be the base image's
     own, or a good layer's, when the definition adds nothing or the build came from cache; removing it by id
-    would delete those names too."""
+    would delete those names too. A digest counts as a name: a base pulled by digest has no tag."""
     try:
-        asked = subprocess.run(["docker", "image", "inspect", "--format", "{{json .RepoTags}}", image_id],
-                               capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-        names = json.loads(asked.stdout.decode()) if asked.returncode == 0 else ["unknown"]
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+        asked = subprocess.run(["docker", "image", "inspect", "--format", "[{{json .RepoTags}},{{json .RepoDigests}}]",
+                                image_id], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        tags, digests = json.loads(asked.stdout.decode()) if asked.returncode == 0 else (["unknown"], [])
+        names = (tags or []) + (digests or [])
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
         return
     if not names:
         subprocess.run(["docker", "image", "rm", image_id], capture_output=True, stdin=subprocess.DEVNULL)
