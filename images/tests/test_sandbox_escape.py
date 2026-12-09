@@ -79,7 +79,7 @@ def test_the_worker_sandbox_holds_a_placeholder_not_the_token():
     if not providers:
         pytest.skip(f"no token file at {paths.TOKEN_FILE}")
     token = paths.TOKEN_FILE.read_text().strip().encode()
-    with openshell.sandbox("airlock-esc-p", image=paths.IMAGE, policy=paths.POLICIES / "worker.yaml",
+    with openshell.sandbox("airlock-esc-p", image=paths.base(), policy=paths.POLICIES / "worker.yaml",
                            providers=providers) as sb:
         seen = openshell.exec(sb, ["sh", "-c", f'printf %s "${paths.TOKEN_ENV}"']).stdout
         assert seen, "the variable is not set, so Claude Code would have nothing to send"
@@ -93,8 +93,8 @@ def test_the_worker_sandbox_holds_a_placeholder_not_the_token():
 def test_both_sandboxes_refuse_every_escape():
     assert gateway_listening_on_host(), "control failed: the gateway port is not listening on the host"
     validator_policy, worker_policy = paths.POLICIES / "validator.yaml", paths.POLICIES / "worker.yaml"
-    with openshell.sandbox("airlock-esc-v", image=paths.IMAGE, policy=validator_policy) as val, \
-         openshell.sandbox("airlock-esc-w", image=paths.IMAGE, policy=worker_policy,
+    with openshell.sandbox("airlock-esc-v", image=paths.base(), policy=validator_policy) as val, \
+         openshell.sandbox("airlock-esc-w", image=paths.base(), policy=worker_policy,
                            providers=worker_providers()) as wrk:
         for sb in (val, wrk):
             transfer.push_dir(sb, ESCAPE, "/sandbox/escape")

@@ -13,6 +13,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from airlock_sandbox import paths
+
 from .tickets import NAME
 
 
@@ -235,8 +237,16 @@ class Joint(_Strict):
 
 class _File(_Strict):
     version: Literal[1]
+    base_image: str | None = None   # the image every sandbox starts from; none: AIRLOCK_IMAGE, else airlock-base:dev
     lanes: dict[str, Lane]
     graphs: dict[str, list] = {}
+
+    @field_validator("base_image")
+    @classmethod
+    def _image_name(cls, value: str | None) -> str | None:
+        if value is not None and (why := paths.image_name_problem(value)):
+            raise ValueError(why)
+        return value
 
 
 @dataclass(frozen=True)
@@ -246,6 +256,7 @@ class Config:
     graphs: dict[str, list]
     joint: dict[str, Joint]
     raw: dict
+    base_image: str | None = None
 
     @property
     def dir(self) -> Path:
@@ -332,7 +343,11 @@ def load(path: Path) -> Config:
         joint[name] = lane.model_copy(update={"inputs": inputs, "holdouts": beside(lane.holdouts, f"lanes.{name}.holdouts")})
     if unknown:
         raise LaneError(unknown)
-    return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw)
+    # The lane file is the host's, never read from a worker's branch, so what it names is what every sandbox,
+    # image check and layer build in this process goes by from here on.
+    paths.use_base(parsed.base_image)
+    return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw,
+                  base_image=parsed.base_image)
 
 
 def inside(child: Path, parent: Path) -> bool:

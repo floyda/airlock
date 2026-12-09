@@ -13,7 +13,7 @@ def test_a_folder_survives_the_round_trip(tmp_path):
     (src / "data.bin").write_bytes(bytes(range(256)))
     (src / ".gitignore").write_text("data.bin\n")  # must not filter the copy
 
-    with openshell.sandbox("airlock-rt", image=paths.IMAGE, policy=paths.POLICIES / "validator.yaml") as sb:
+    with openshell.sandbox("airlock-rt", image=paths.base(), policy=paths.POLICIES / "validator.yaml") as sb:
         transfer.push_dir(sb, src, "/sandbox/in")
         assert openshell.exec(sb, ["/sandbox/in/bin/tool"]).stdout == b"hi\n"
         transfer.pull_dir(sb, "/sandbox/in", tmp_path / "back")
@@ -28,7 +28,7 @@ def test_a_folder_survives_the_round_trip(tmp_path):
 def test_a_single_file_goes_in_and_comes_out_byte_for_byte(tmp_path):
     data = bytes(range(256)) * 4096                      # about a megabyte
     (tmp_path / "in.bin").write_bytes(data)
-    with openshell.sandbox("airlock-rt", image=paths.IMAGE, policy=paths.POLICIES / "validator.yaml") as sb:
+    with openshell.sandbox("airlock-rt", image=paths.base(), policy=paths.POLICIES / "validator.yaml") as sb:
         transfer.push_file(sb, tmp_path / "in.bin", "/tmp/deep/er/in.bin")
         seen = openshell.exec(sb, ["sh", "-c", "wc -c < /tmp/deep/er/in.bin; ls /tmp/deep/er; "
                                                "mkdir -p /sandbox/.airlock-out && cp /tmp/deep/er/in.bin /sandbox/.airlock-out/o"])

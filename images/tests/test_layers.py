@@ -196,3 +196,13 @@ def test_an_image_is_missing_until_it_is_built_on_this_checkout_s_harness(monkey
     assert layers.missing("airlock-layer:abc") is None
     monkeypatch.setattr(image, "_ask", lambda name: ({"name": name, "id": None, "harness_hash": None}, False))
     assert "cannot ask Docker" in layers.missing("airlock-layer:abc")
+
+
+def test_a_layer_is_built_on_the_configured_base_image(monkeypatch):
+    from airlock_sandbox import paths
+    paths.use_base("registry.example.com/owner/airlock-base:2")
+    run, calls = docker([(0, b""), (0, b"sha256:cafe\n"), (0, b"")])
+    monkeypatch.setattr(layers.subprocess, "run", run)
+    layers.build(GOOD)
+    build = calls[0][0]
+    assert build[4:] == ["--build-arg", "AIRLOCK_BASE=registry.example.com/owner/airlock-base:2", "-"]

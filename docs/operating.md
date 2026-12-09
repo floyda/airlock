@@ -38,6 +38,17 @@ Paths are relative to the lane file. A credential `command` is run with no shell
 
 Whatever the rule, a pipeline runs the worker's build and test scripts with what the project gives it; [Pipelines on GitLab](interfaces.md#pipelines-on-gitlab) has the detail. Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
 
+**A base image from a registry.** By default every sandbox starts from `airlock-base:dev`, built on this machine with `airlock-sandbox build-image`. A team that builds its own base, for example one that adds its own certificates or tools, names it at the top of the lane file:
+
+```yaml
+version: 1
+base_image: registry.example.com/owner/airlock-base:1
+lanes:
+  ...
+```
+
+airlock never pulls it. Pull it yourself (`docker pull registry.example.com/owner/airlock-base:1`), then run `airlock-sandbox check-image registry.example.com/owner/airlock-base:1`: it must say the image holds this checkout's harness, both by its label and by the harness run inside it. To build such an image here instead, run `airlock-sandbox build-image --name registry.example.com/owner/airlock-base:1`, adding `--build-arg KEY=VALUE` for any argument the build needs. The lane file's `base_image` wins over `AIRLOCK_IMAGE` ([the base image](interfaces.md#the-base-image)).
+
 **A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it must meet), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane.
 
 **A graph** is the fixed path a ticket takes ([A graph](interfaces.md#a-graph)). Use the one `airlock init` writes: its `hand_back` stage opens a draft pull request when a run does not pass. The toy's graph has none, so a failed toy run opens nothing. The model is chosen in the graph, by the `implement` stage's `model` setting (`claude-sonnet-5-5` in both).

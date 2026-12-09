@@ -95,3 +95,28 @@ def test_sigterm_runs_cleanup_before_exiting(monkeypatch):
         cli.main(VALIDATE)
     assert ran == ["cleanup"] and stop.value.code == 143
     assert signal.getsignal(signal.SIGTERM) is previous
+
+
+def test_build_image_passes_its_name_and_every_build_argument_through(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(launcher.image, "build", lambda name, args: seen.append((name, list(args))) or name or "default:1")
+    assert cli.main(["build-image", "--name", "mine/airlock-base:3", "--build-arg", "A=1", "--build-arg", "B=x y"]) == 0
+    assert cli.main(["build-image"]) == 0
+    assert seen == [("mine/airlock-base:3", ["A=1", "B=x y"]), (None, [])]
+    assert capsys.readouterr().out.splitlines() == ["mine/airlock-base:3", "default:1"]
+
+
+def test_build_image_with_a_bad_build_argument_is_a_usage_error(monkeypatch, capsys):
+    monkeypatch.setattr(launcher.image.subprocess, "run", lambda argv, **kwargs: pytest.fail("docker was run"))
+    assert cli.main(["build-image", "--build-arg", "HARNESS_HASH=x"]) == 2
+    assert "usage error" in capsys.readouterr().err
+
+
+def test_check_image_exits_0_when_the_image_holds_this_checkouts_harness_and_1_with_the_reason_when_not(monkeypatch, capsys):
+    from airlock_sandbox import image
+    monkeypatch.setattr(image, "check", lambda name: None)
+    assert cli.main(["check-image", "mine:1"]) == 0
+    assert capsys.readouterr().out == "mine:1: holds this checkout's harness\n"
+    monkeypatch.setattr(image, "check", lambda name: f"the image {name} has no harness label")
+    assert cli.main(["check-image", "mine:1"]) == 1
+    assert capsys.readouterr().err == "the image mine:1 has no harness label\n"

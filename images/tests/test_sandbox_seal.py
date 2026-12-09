@@ -35,7 +35,7 @@ RUN = ('mkdir -p /sandbox/secret /sandbox/work /sandbox/prog && echo 42 > /sandb
 def test_a_sealed_program_is_refused_everything_but_its_scratch_folder(tmp_path):
     import json
     import subprocess
-    with openshell.sandbox("airlock-seal", image=paths.IMAGE, policy=paths.POLICIES / "validator.yaml") as sb:
+    with openshell.sandbox("airlock-seal", image=paths.base(), policy=paths.POLICIES / "validator.yaml") as sb:
         proc = subprocess.run(["openshell", "sandbox", "exec", "-n", sb, "--no-tty", "--no-login-shell", "--",
                                "sh", "-c", RUN], input=PEEK.encode(), capture_output=True, timeout=120)
     lines = proc.stdout.decode().strip().splitlines()

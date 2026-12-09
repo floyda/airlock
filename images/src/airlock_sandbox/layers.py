@@ -14,14 +14,6 @@ REPO = "airlock-layer"
 BASE_ARG = "AIRLOCK_BASE"
 FROM_BASE = ("${AIRLOCK_BASE}", "$AIRLOCK_BASE")
 DIRECTIVE = re.compile(r"^#\s*[A-Za-z_]+\s*=")
-HARNESS_PYTHON = "/opt/airlock/venv/bin/python"
-# Run in the built image with no network: the harness's own figure for its own source, as it is installed there.
-# Two limits. The Python inside the image reports on itself, so this guards against an accident in merged
-# content, not against a definition written to deceive it. And the figure covers the harness package's own
-# source files, not everything under /opt/airlock.
-INSIDE = ["-I", "-c", "from airlock_harness.scorecard import source_hash; print(source_hash())"]
-
-
 class LayerError(Exception):
     """The image cannot be built, or was built and may not be used."""
 
@@ -143,17 +135,12 @@ def build(text: str) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         iidfile = Path(tmp) / "id"
         built = subprocess.run(["docker", "build", "--iidfile", str(iidfile), "--build-arg",
-                                f"{BASE_ARG}={paths.IMAGE}", "-"], input=text.encode())
+                                f"{BASE_ARG}={paths.base()}", "-"], input=text.encode())
         if built.returncode != 0:
             raise LayerError(f"docker build ended with exit status {built.returncode}")
         built_id = iidfile.read_text().strip()
     try:
-        try:
-            said = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", HARNESS_PYTHON,
-                                   built_id, *INSIDE], capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
-            inside = said.stdout.decode(errors="replace").strip() if said.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired):
-            inside = None
+        inside = image.inside_hash(built_id)
         if inside != image.harness_hash():
             raise LayerError("the harness package inside the built image is not the one this checkout ships: "
                              "the definition must leave /opt/airlock alone. The image was not kept")

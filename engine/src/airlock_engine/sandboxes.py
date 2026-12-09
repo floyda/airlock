@@ -59,7 +59,7 @@ class Real:
             held = session.Credential(credential.kind, secret(credential))
         return session.open_worker(bundle=bundle, branch=branch, identity=identity, spec=spec, credential=held,
                                    on_start=on_start, policy=self.policy(meter, packages),
-                                   image=image or paths.IMAGE)
+                                   image=image or paths.base())
 
     def policy(self, meter: dict | None, packages: Sequence[str] = ()) -> str | None:
         """The worker policy's text when it differs from the file: with the meter attached, or package hosts open."""
@@ -71,7 +71,7 @@ class Real:
                  build_limit: int = 1800) -> int:
         return launcher.validate(bundle=bundle, build_cmd=build_cmd, built_dir=built_dir, holdouts=holdouts,
                                  out=out, label=label, test_limit=test_limit, max_mb=max_mb, on_start=on_start,
-                                 image=build_image or paths.IMAGE, test_image=test_image,
+                                 image=build_image or paths.base(), test_image=test_image,
                                  build_policy=policies.build(packages) if packages else None,
                                  build_limit=build_limit)
 

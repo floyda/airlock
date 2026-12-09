@@ -93,7 +93,7 @@ class WorkerResult:
 
 
 def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, source: Path | None = None,
-             bundle: Path | None = None, branch: str = BUILD_BRANCH, image: str = paths.IMAGE,
+             bundle: Path | None = None, branch: str = BUILD_BRANCH, image: str | None = None,
              label: str = "unlabelled", seed: int = 0, mutants: bool = False,
              on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600, max_mb: int = 200,
              build_policy: str | None = None, build_limit: int = 1800, test_image: str | None = None) -> int:
@@ -104,8 +104,10 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
     the host. on_start(role, name) is called before each sandbox is created; role is "build" or "test".
     build_policy is the text of the policy the build sandbox is created with, in place of the validator's; the
     test sandbox's never changes. build_limit is the build command's time limit in seconds. image is the build
-    sandbox's; the test sandbox starts from test_image when one is given.
+    sandbox's, the configured base image when none is given; the test sandbox starts from test_image when one is
+    given.
     """
+    image = image or paths.base()
     rel = PurePosixPath(built_dir)
     if not built_dir or rel.is_absolute() or ".." in rel.parts:
         raise ValueError(f"built_dir must be a relative path inside the source: {built_dir!r}")
@@ -259,13 +261,13 @@ class Part:
     bundle: Path
     build_cmd: str
     built_dir: str
-    image: str = paths.IMAGE
+    image: str | None = None     # none: the configured base image
     policy: str | None = None    # the build sandbox's policy text; none: the validator's
     max_mb: int = 200
     build_limit: int = 1800
 
 
-def validate_joint(*, parts: Sequence[Part], holdouts: Path, out: Path, test_image: str = paths.IMAGE,
+def validate_joint(*, parts: Sequence[Part], holdouts: Path, out: Path, test_image: str | None = None,
                    label: str = "unlabelled", seed: int = 0, on_start: Callable[[str, str], None] | None = None,
                    test_limit: int = 3600) -> int:
     """Build each part in a sandbox of its own, then test them all in one. Returns the harness's exit status.
@@ -293,12 +295,12 @@ def validate_joint(*, parts: Sequence[Part], holdouts: Path, out: Path, test_ima
                 policy = Path(tmp) / f"policy-{part.name}.yaml"
                 policy.write_text(part.policy)
             log = out / f"build-{part.name}.log"
-            built = _build(Path(tmp), key=part.name, image=part.image, policy=policy, source=None,
+            built = _build(Path(tmp), key=part.name, image=part.image or paths.base(), policy=policy, source=None,
                            bundle=part.bundle, branch=BUILD_BRANCH, build_cmd=part.build_cmd,
                            built_dir=part.built_dir, max_mb=part.max_mb, build_limit=part.build_limit,
                            log=log, on_start=on_start, part=part.name)
             archives.append((built, f"{BUILT}/{part.name}", part.max_mb * 1024 * 1024, part.name, log))
-        return _test(archives, tmp=Path(tmp), image=test_image, policy=validator, holdouts=holdouts, out=out,
+        return _test(archives, tmp=Path(tmp), image=test_image or paths.base(), policy=validator, holdouts=holdouts, out=out,
                      label=label, seed=seed, mutants=False, test_limit=test_limit, on_start=on_start)
 
 
@@ -359,7 +361,7 @@ def _beating(sb: session.WorkerSession) -> Iterator[None]:
         beater.join(30)
 
 
-def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str = paths.IMAGE,
+def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str | None = None,
            token_file: Path | None = paths.TOKEN_FILE, timeout: int = 3600) -> WorkerResult:
     """Run a command in a worker sandbox holding one repo and its spec.
 
@@ -376,7 +378,7 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
     credential = session.Credential("subscription", token) if token else None
     ran: session.Ran | None = None
     try:
-        with session.open_worker(repo=repo, spec=spec, credential=credential, image=image) as sb:
+        with session.open_worker(repo=repo, spec=spec, credential=credential, image=image or paths.base()) as sb:
             with _beating(sb):
                 ran = sb.run(command, timeout=timeout)
             if ran.timed_out:
@@ -397,6 +399,6 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
     return WorkerResult(ran.exit_code, token_seen=ran.secret_seen or withheld is not None, withheld=withheld)
 
 
-def build_image() -> str:
-    """Build the local Docker image OpenShell starts sandboxes from."""
-    return image.build()
+def build_image(name: str | None = None, build_args: Sequence[str] = ()) -> str:
+    """Build the local Docker image OpenShell starts sandboxes from: `name`, or the configured base image."""
+    return image.build(name, build_args)

@@ -138,7 +138,7 @@ Before any run it prints `there are no runs yet` and exits 2. Once a run has sto
 
 | What you see | What to do |
 |---|---|
-| `check` says the sandbox image is not built, or holds an older harness | `uv run airlock-sandbox build-image`, then `check` again |
+| `check` says the sandbox image is not built, or holds an older harness | `uv run airlock-sandbox build-image` (with `--name` and the image's name, if the lane file names a `base_image`), then `check` again |
 | `check` says `credential file not found` | Put the credential at the path the lane names, or delete that lane |
 | `check` says `credential command's program not found` | Install the program, put it on `PATH`, or name it by its absolute path |
 | A run stops `misconfigured` naming the credential command | Run the command yourself to see what it prints; airlock never shows its output |

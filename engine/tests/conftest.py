@@ -45,3 +45,11 @@ def the_image_is_not_asked_about(request, monkeypatch):
     if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
         from airlock_sandbox import image
         monkeypatch.setattr(image, "stale", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_base_image_chosen_beforehand(monkeypatch):
+    """A lane file that names a base image chooses it for the rest of the process: each test starts with none."""
+    from airlock_sandbox import paths
+    monkeypatch.setattr(paths, "_chosen", None)
+    monkeypatch.delenv("AIRLOCK_IMAGE", raising=False)

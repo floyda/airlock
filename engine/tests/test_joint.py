@@ -72,7 +72,7 @@ def test_a_joint_lane_builds_each_input_from_its_base_branch_and_passes_when_eve
         ("first", "sh build.sh", "out", "airlock-layer:dev", said["parts"][0][4], 200, 7 * 60),
         ("second", "make all", "dist", said["parts"][1][3], None, 50, 7 * 60)]
     assert "packages.example" in said["parts"][0][4]           # the first input's build may reach its package host
-    assert said["parts"][1][3] == paths.IMAGE                  # no images of its own: the airlock base
+    assert said["parts"][1][3] == paths.base()                  # no images of its own: the airlock base
     assert said["bundles"] == [True, True] and said["test_image"] == "airlock-layer:run" and said["test_limit"] == 7 * 60
     assert box.opened == []                                    # no worker, ever
 

@@ -6,14 +6,19 @@ import signal
 import sys
 from pathlib import Path
 
-from . import launcher, paths
+from . import image, launcher, paths
 from .openshell import SandboxError
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airlock-sandbox")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("build-image", help="build the sandbox image")
+    build = commands.add_parser("build-image", help="build the sandbox image")
+    build.add_argument("--name", default=None, help="the image to build (default: the configured base image)")
+    build.add_argument("--build-arg", dest="build_args", action="append", default=[], metavar="KEY=VALUE",
+                       help="passed to docker build as it is; may be given more than once")
+    check = commands.add_parser("check-image", help="check that an image holds this checkout's harness")
+    check.add_argument("name")
 
     validate = commands.add_parser("validate", help="build, then run the hidden tests, in sandboxes")
     validate.add_argument("--source", type=Path, required=True)
@@ -53,7 +58,13 @@ def _run(argv: list[str] | None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "build-image":
-            print(launcher.build_image())
+            print(launcher.build_image(args.name, args.build_args))
+            return 0
+        if args.command == "check-image":
+            if why := image.check(args.name):
+                print(why, file=sys.stderr)
+                return 1
+            print(f"{args.name}: holds this checkout's harness")
             return 0
         if args.command == "validate":
             return launcher.validate(

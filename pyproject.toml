@@ -24,5 +24,6 @@ markers = [
     "sandbox: needs a running OpenShell gateway (slow)",
     "real: spends money or touches GitHub; run only on request",
     "meter: needs the meter registered at the OpenShell gateway; run only on request",
+    "docker: builds and runs small local Docker images; run with -m docker",
 ]
-addopts = "-m 'not sandbox and not real and not meter'"
+addopts = "-m 'not sandbox and not real and not meter and not docker'"

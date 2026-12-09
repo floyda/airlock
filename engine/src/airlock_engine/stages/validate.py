@@ -16,7 +16,7 @@ NO_RESULTS = {
     "seal_unavailable": "the harness refused to run: it could not seal the program under test (seal_unavailable); "
                         "its words are in harness.log beside the build log",
     "seal_unknown": "the sandbox image's harness does not know --seal: the image is older than this checkout; "
-                    "run `airlock-sandbox build-image`",
+                    "build the base image again with `airlock-sandbox build-image --name NAME`",
     "no_results": "the test stage produced no results; the harness's words are in harness.log beside the build log",
 }
 
