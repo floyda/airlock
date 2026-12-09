@@ -85,7 +85,7 @@ def authority(tmp_path_factory, docker_ready) -> Path:
     openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost", "-keyout", "server.key", "-out", "server.csr")
     # Python checks a chain strictly: a certificate with no authority key identifier is refused whoever signed it.
     (where / "san.ext").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\n"
-                                   "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n")
+                                   "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
     openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-days", "1",
             "-extfile", "san.ext", "-out", "server.crt")
     return where
