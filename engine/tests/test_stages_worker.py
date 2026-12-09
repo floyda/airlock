@@ -702,7 +702,7 @@ def test_a_lane_can_allow_workflows(ctx, box):
     assert drive(ctx, "collect", 1)[0] == "new_commit"
 
 
-GITLAB_RULE = {"folders": [], "files": [".gitlab-ci.yml"], "what": "`.gitlab-ci.yml` or a file it includes"}
+GITLAB_RULE = {"forge": "gitlab", "folders": [], "files": [".gitlab-ci.yml"]}
 
 
 class GitLabRuled(forge.Local):
@@ -724,8 +724,8 @@ def adds_gitlab_ci(repo: Path, command: list[str]):
 
 
 def test_the_prepared_record_holds_the_ci_rule_the_run_goes_by(ctx):
-    assert ctx.out("prepare")["ci_rule"] == {"folders": [".github/workflows/", ".github/actions/"], "files": [],
-                                            "what": "`.github/workflows/` or `.github/actions/`"}
+    assert ctx.out("prepare")["ci_rule"] == {"forge": "github", "folders": [".github/workflows/", ".github/actions/"],
+                                            "files": []}
     json.dumps(ctx.out("prepare"))   # plain JSON for the ledger
 
 
@@ -744,9 +744,15 @@ def test_a_gitlab_lane_refuses_a_commit_that_adds_its_configuration_and_tells_th
     assert "`.gitlab-ci.yml`" in told and ".github" not in told and "No new commit was found" not in told
 
 
-def test_a_gitlab_lane_that_allows_workflows_lets_its_configuration_through(ctx, box):
+class Unasked(forge.Local):
+    def ci_rule(self, name, clone, base_commit):
+        raise AssertionError("a lane that allows workflows guards nothing, so the forge is not asked")
+
+
+def test_a_gitlab_lane_that_allows_workflows_is_not_asked_for_a_rule_and_lets_its_configuration_through(ctx, box):
     ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"allow_workflows": True})})
-    gitlab_prepared(ctx)
+    ctx.services = dataclasses.replace(ctx.services, forge=Unasked(sleep=lambda seconds: None))
+    assert drive(ctx, "prepare")[1]["ci_rule"] is None
     box.rounds.append(adds_gitlab_ci)
     drive(ctx, "implement", 1, **IMPLEMENT)
     assert drive(ctx, "collect", 1)[0] == "new_commit"

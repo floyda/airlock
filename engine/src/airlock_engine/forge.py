@@ -14,7 +14,7 @@ from typing import TypeVar
 
 import yaml
 
-from . import crossing, gitio
+from . import gitio
 from .faults import Fault
 from .lanes import HOST, Repo
 
@@ -25,12 +25,11 @@ GITLAB_CI = ".gitlab-ci.yml"   # where GitLab looks for a project's configuratio
 INCLUDE_DEPTH = 10             # how deep `include: local:` is followed, file within file
 CONFIG_MAX = 1 << 20           # a configuration file larger than this is not parsed
 LOCAL_TEXT = re.compile(r"""local['"]?\s*:\s*['"]?([^'"\s,{}\[\]#]+)""")   # a `local:` found by a plain search
-PLAIN_PATH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 
 
 def github_ci_rule() -> dict:
     """GitHub's: its workflows and the local actions they use."""
-    return {"folders": list(gitio.CI_FOLDERS), "files": [], "what": crossing.GITHUB_CI}
+    return {"forge": "github", "folders": list(gitio.CI_FOLDERS), "files": []}
 
 
 class Unreachable(Exception):
@@ -58,7 +57,8 @@ class Forge:
 
     def ci_rule(self, name: str, clone: Path, base_commit: str) -> dict | None:
         """What CI configuration a worker's commit may not change, worked out once from the base commit: folders,
-        files, and in `what` the plain words a worker is told. GitHub's unless a kind of forge says otherwise."""
+        files, and the kind of forge, which chooses the words a worker is told. GitHub's unless a kind of forge says
+        otherwise."""
         return github_ci_rule()
 
     def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
@@ -417,7 +417,7 @@ class GitLab(Forge):
         try:
             raw = self._api("GET", where)
         except Unreachable as exc:
-            if re.search(r"\b404\b", str(exc)):
+            if "404 File Not Found" in str(exc):   # a missing branch or project is "Commit" or "Project Not Found"
                 return None
             raise
         try:
@@ -457,13 +457,7 @@ class GitLab(Forge):
         config = self._ci_from(self._retry("the CI settings", lambda: self._settings(name)))["config_path"]
         own = _rooted(config) if "@" not in config and "://" not in config else None
         files, folders = _ci_files(clone, base_commit, [each for each in (own, GITLAB_CI) if each])
-        if own is None or own == GITLAB_CI:
-            what = f"`{GITLAB_CI}` or a file it includes"
-        elif PLAIN_PATH.fullmatch(own):
-            what = f"`{own}`, `{GITLAB_CI}` or a file they include"
-        else:
-            what = f"the configuration file the project's settings name, `{GITLAB_CI}` or a file they include"
-        return {"folders": sorted(folders), "files": sorted(files), "what": what}
+        return {"forge": "gitlab", "folders": sorted(folders), "files": sorted(files)}
 
 
 def _rooted(path: str) -> str:
@@ -471,13 +465,20 @@ def _rooted(path: str) -> str:
     return "/".join(part for part in path.split("/") if part not in ("", "."))
 
 
+class _Lenient(yaml.SafeLoader):
+    """safe_load's loader, with any tag it does not know (GitLab's `!reference`, say) read as None, so that such a
+    tag does not stop the includes being followed. Still no object is built."""
+
+
+_Lenient.add_constructor(None, lambda loader, node: None)
+
+
 def _includes(text: str) -> list[str] | None:
-    """The `include: local:` paths of a configuration, as written; None when it cannot be read as one. Only
-    safe_load: a configuration with a tag it does not know (`!reference`) is read by the plain search instead."""
+    """The `include: local:` paths of a configuration, as written; None when it cannot be read as one."""
     if len(text.encode()) > CONFIG_MAX:
         return None
     try:
-        document = yaml.safe_load(text)
+        document = yaml.load(text, Loader=_Lenient)   # a SafeLoader: no object is ever built
     except (yaml.YAMLError, RecursionError, ValueError):
         return None
     given = document.get("include") if isinstance(document, dict) else None

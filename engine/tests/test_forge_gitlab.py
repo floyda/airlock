@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 
 from airlock_engine import forge, gitio, lanes
 from airlock_engine.faults import Fault
@@ -207,9 +208,16 @@ def test_gitlab_reads_a_file_byte_for_byte_with_its_path_and_branch_encoded(fake
 
 
 def test_gitlab_takes_a_404_for_a_file_that_is_not_there(fake_glab):
-    # What `glab api` prints for a missing file is to be confirmed against the real one; it names the status.
-    fake_glab("""echo 'glab: 404 Not Found (HTTP 404)' >&2; exit 1\n""")
+    # As the real `glab api` was measured to answer on gitlab.com.
+    fake_glab("""echo '{"message":"404 File Not Found"}'; echo 'glab: 404 File Not Found (HTTP 404)' >&2; exit 1\n""")
     assert forge.GitLab().read_file("g/p", "main", "absent") is None
+
+
+@pytest.mark.parametrize("missing", ["404 Commit Not Found", "404 Project Not Found", "404 Not Found"])
+def test_gitlab_says_a_missing_branch_or_project_is_an_error_not_a_missing_file(fake_glab, missing):
+    fake_glab(f"""echo '{{"message":"{missing}"}}'; echo 'glab: {missing} (HTTP 404)' >&2; exit 1\n""")
+    with pytest.raises(forge.Unreachable, match=missing):
+        forge.GitLab().read_file("g/p", "gone", "there")
 
 
 def test_gitlab_says_a_file_that_is_not_text_cannot_be_read_and_is_not_absent(fake_glab):
@@ -309,7 +317,7 @@ def ruled(fake_glab, tmp_path, files: dict[str, str], settings: dict | None = No
 
 def test_gitlab_guards_the_default_configuration_file(fake_glab, tmp_path):
     rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "test: {script: [x]}\n"})
-    assert rule == {"folders": [], "files": [".gitlab-ci.yml"], "what": "`.gitlab-ci.yml` or a file it includes"}
+    assert rule == {"forge": "gitlab", "folders": [], "files": [".gitlab-ci.yml"]}
 
 
 def test_gitlab_guards_the_default_file_even_where_the_base_has_no_configuration_so_none_can_be_added(fake_glab,
@@ -321,7 +329,6 @@ def test_gitlab_guards_a_renamed_configuration_path_and_the_default_name_as_well
     rule = ruled(fake_glab, tmp_path, {"ci/pipeline.yml": "include: ci/more.yml\n", "ci/more.yml": "a: 1\n"},
                  {"ci_config_path": "ci/pipeline.yml"})
     assert rule["files"] == [".gitlab-ci.yml", "ci/more.yml", "ci/pipeline.yml"] and rule["folders"] == []
-    assert rule["what"] == "`ci/pipeline.yml`, `.gitlab-ci.yml` or a file they include"
 
 
 @pytest.mark.parametrize("elsewhere", ["ci.yml@group/other", "ci.yml@group/other:main",
@@ -331,7 +338,7 @@ def test_gitlab_takes_no_file_from_a_configuration_in_another_project_or_at_an_a
     # read; only the default name stays guarded, so that a worker cannot make one live here.
     rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: local-only.yml\n"},
                  {"ci_config_path": elsewhere})
-    assert rule["files"] == [".gitlab-ci.yml", "local-only.yml"] and rule["what"].startswith("`.gitlab-ci.yml`")
+    assert rule["files"] == [".gitlab-ci.yml", "local-only.yml"]
 
 
 @pytest.mark.parametrize("include", ["ci/a.yml", "/ci/a.yml", "[ci/a.yml]", "{local: ci/a.yml}", "{local: /ci/a.yml}",
@@ -376,13 +383,23 @@ def test_gitlab_counts_only_local_includes_from_a_list_of_every_kind(fake_glab, 
 
 
 @pytest.mark.parametrize("config", ["include:\n  - local: lib/a.yml\n  bad: [\n",
-                                    "include: [{local: lib/a.yml}]\ntest: !reference [.x, script]\n",
                                     "include: 5\nlocal: 'lib/a.yml'\n",
                                     "#" + "x" * (1 << 20) + "\ninclude: {local: lib/a.yml}\n"])
 def test_a_gitlab_configuration_that_cannot_be_read_guards_itself_and_the_folder_of_every_local_it_names(
         fake_glab, tmp_path, config):
     rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": config})
     assert rule["files"] == [".gitlab-ci.yml"] and rule["folders"] == ["lib/"]
+
+
+@pytest.mark.parametrize("tags", ["test: !reference [.x, script]\n", "a: !custom {b: 1}\nb: !custom scalar\n",
+                                  "c: !!python/object/apply:os.system [echo pwned]\n"])
+def test_a_gitlab_configuration_with_tags_safe_load_does_not_know_is_still_followed_and_builds_no_object(
+        fake_glab, tmp_path, tags):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": tags + "include: [{local: lib/a.yml}]\n",
+                                       "lib/a.yml": "include: lib/b.yml\n"})
+    assert rule["files"] == [".gitlab-ci.yml", "lib/a.yml", "lib/b.yml"] and rule["folders"] == []
+    with pytest.raises(yaml.YAMLError):
+        yaml.safe_load(tags)   # safe_load itself is left as it was
 
 
 def test_an_unreadable_gitlab_configuration_naming_a_local_file_at_the_top_guards_that_file(fake_glab, tmp_path):
@@ -400,7 +417,6 @@ def test_gitlab_s_ci_rule_is_not_guessed_when_the_project_cannot_be_asked(fake_g
 
 
 def test_github_and_local_guard_github_s_workflows_and_actions(tmp_path):
-    rule = {"folders": [".github/workflows/", ".github/actions/"], "files": [],
-            "what": "`.github/workflows/` or `.github/actions/`"}
+    rule = {"forge": "github", "folders": [".github/workflows/", ".github/actions/"], "files": []}
     assert forge.GitHub().ci_rule("o/r", tmp_path, "0" * 40) == rule
     assert forge.Local().ci_rule("/x/origin.git", tmp_path, "0" * 40) == rule
