@@ -249,9 +249,13 @@ def test_extra_certificates_are_trusted_after_ca_certificates_is_installed_and_b
     assert apt < listed.index("COPY images/extra-ca/ /tmp/extra-ca/") < trust
     downloads = [i for i, line in enumerate(listed) if "uv python install" in line or "curl -" in line or "npm install" in line]
     assert downloads and trust < min(downloads) and trust < listed.index("COPY --from=uv /uv /usr/local/bin/uv")
-    env = next(line for line in listed if line.startswith("ENV SSL_CERT_FILE="))
-    assert listed.index(env) == trust + 1
-    assert "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" in env and "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt" in env
+    assert listed[trust + 1:trust + 3] == ["ARG SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+                                           "ARG NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt"]
+
+
+def test_the_trust_settings_are_for_the_build_s_steps_and_never_in_the_image_s_environment():
+    env = [line for line in instructions(DOCKERFILE) if line.startswith("ENV ")]
+    assert env and not any(word in line for line in env for word in ("SSL_CERT", "CA_CERTS", "CA_BUNDLE"))
 
 
 def test_no_certificate_in_the_extra_ca_folder_can_be_committed_and_the_folder_reaches_the_build():

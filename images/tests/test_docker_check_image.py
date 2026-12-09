@@ -25,7 +25,7 @@ RUN python3 -m venv /opt/airlock/venv && /opt/airlock/venv/bin/pip install --no-
 def docker_with_small_image():
     if shutil.which("docker") is None:
         pytest.skip("docker is not installed")
-    asked = subprocess.run(["docker", "image", "inspect", SMALL], capture_output=True)
+    asked = subprocess.run(["docker", "image", "inspect", SMALL], capture_output=True, timeout=60)
     if asked.returncode != 0:
         if b"no such image" in asked.stderr.lower():
             pytest.skip(f"the small image {SMALL} is not on this machine; pull it, or name another in "
@@ -43,7 +43,7 @@ def build(tmp: Path, harness: Path, label: str) -> str:
     (context / "Dockerfile").write_text(DEFINITION)
     name = f"airlock-check-test:{uuid.uuid4().hex[:12]}"
     subprocess.run(["docker", "build", "-q", "-t", name, "--label", f"{image.LABEL}={label}", str(context)],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, timeout=600)
     return name
 
 
@@ -57,7 +57,7 @@ def built(tmp_path, docker_with_small_image):
 
     yield make
     for name in names:
-        subprocess.run(["docker", "image", "rm", "-f", name], capture_output=True)
+        subprocess.run(["docker", "image", "rm", "-f", name], capture_output=True, timeout=60)
 
 
 def test_an_image_holding_this_checkouts_harness_passes_the_check(built):

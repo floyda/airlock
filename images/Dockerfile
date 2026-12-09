@@ -20,11 +20,14 @@ RUN apt-get update \
 
 # Extra certificate authorities, for a network that replaces public certificates with its own: any *.crt or *.pem
 # file in images/extra-ca/ (git ignores all but .gitkeep there). It must come after ca-certificates is installed.
-# uv, Python and curl are pointed at the system store, and Node (so npm) is given it as extra trust.
+# uv, Python and curl are pointed at the system store, and Node (so npm) is given it as extra trust, for the
+# build's own steps only: these are build arguments, not ENV, so the image's environment is what it was before and
+# nothing here can meet whatever a sandbox's supervisor sets for the commands it runs.
 COPY images/extra-ca/ /tmp/extra-ca/
 COPY images/extra-ca.sh /usr/local/sbin/airlock-extra-ca
 RUN /usr/local/sbin/airlock-extra-ca /tmp/extra-ca
-ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+ARG SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+ARG NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_LINK_MODE=copy
