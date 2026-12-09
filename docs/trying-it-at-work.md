@@ -8,11 +8,11 @@ The words used here (worker, sandbox, hidden tests, scenario, handed back, round
 
 - **A specification exact enough to test.** Acceptance criteria, each with an id, that two people could implement without talking. On the worked example this mattered more than anything else: a ticket whose whole body was one line passed every hidden scenario, because the specification carried the detail.
 - **Someone to write the hidden tests who is not the worker's operator.** The tests are worth something only while the worker cannot see them. The operator writes the tickets and the feedback the worker reads, so the tests are best written by someone else, kept out of the repository, and read only by the test sandbox. Their format is in [Interfaces](interfaces.md#a-hidden-tests-folder).
-- **A repository**, on GitHub or as a local bare repository, with a build that runs from one command and needs nothing from the network but named package hosts. What a project must provide is one page: [What a project provides](project-contract.md).
+- **A repository**, on GitHub, on GitLab (gitlab.com or an instance of your own, through `glab`) or as a local bare repository, with a build that runs from one command and needs nothing from the network but named package hosts. What a project must provide is one page: [What a project provides](project-contract.md).
 - **A reviewer for every pull request.** airlock never merges. A run that passes opens a pull request; one that does not is handed back as a draft that says what the worker found unclear. Someone who owns the specification answers it.
 - **One Mac** with OpenShell, Docker, Python 3.14 with `uv`, and a Claude subscription or API key. Nothing else has been tried, and airlock is not packaged for installation.
 
-Tickets are Markdown files in a folder, and pull requests go to GitHub or a local repository. Jira, GitLab and a lane where a person approves each merge are planned, not built.
+Tickets are Markdown files in a folder, and pull requests go to GitHub, GitLab or a local repository. On GitLab, pushes start no pipeline, but opening a merge request starts the project's own merge-request pipeline if it has one, and it runs the worker's scripts on the instance's runners: decide first whether that is acceptable ([pipelines on GitLab](interfaces.md#pipelines-on-gitlab)). Jira and a lane where a person approves each merge are planned, not built.
 
 ## What it cost here
 
@@ -47,6 +47,7 @@ From the findings' [what to settle first](https://github.com/floyda/airlock-lab/
 - **A worker's own change to its image**, built after its merge.
 - **A program that runs as a long-lived service** under test, and a stage that judges code by reading it. Neither is built.
 - **That a smaller model is never cheaper.** On one run, Haiku 5.5 cost $0.42 to Sonnet 5.5's $0.28 on the same ticket. It is one run.
+- **A self-hosted GitLab.** The toy ticket ran end to end on gitlab.com; an instance of a team's own, an older GitLab and a pipeline whose jobs really execute have not been tried. The first run at work is the first proof.
 - **That a real model cannot get out of its sandbox.** Every attack in the tests is scripted. What is claimed, and what is not, is in [The clean room](clean-room.md).
 
 The full list is the findings' [Not proven](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#not-proven).
