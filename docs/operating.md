@@ -30,7 +30,7 @@ Paths are relative to the lane file. `images`, `packages` and `lock` are explain
 
 | `pipelines` | What runs |
 |---|---|
-| `on_pass` (default) | Pushes start none. Opening the merge request starts the project's own merge-request pipeline if it has one, a handed-back draft's too. On a pass airlock makes sure one pipeline has run for the final commit, and the pull request's body gives its address or why none was started |
+| `on_pass` (default) | Pushes start none. Opening the merge request starts the project's own merge-request pipeline if it has one, a handed-back draft's too. On a pass airlock makes sure one pipeline has run for the final commit, and the pull request's body gives its address or why none was started (or that it is not known) |
 | `skip` | Pushes start none, and airlock starts none |
 | `run` | A pipeline at every push, as GitLab does by default |
 

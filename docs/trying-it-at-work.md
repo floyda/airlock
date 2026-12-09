@@ -47,7 +47,7 @@ From the findings' [what to settle first](https://github.com/floyda/airlock-lab/
 - **A worker's own change to its image**, built after its merge.
 - **A program that runs as a long-lived service** under test, and a stage that judges code by reading it. Neither is built.
 - **That a smaller model is never cheaper.** On one run, Haiku 5.5 cost $0.42 to Sonnet 5.5's $0.28 on the same ticket. It is one run.
-- **A self-hosted GitLab.** The toy ticket ran end to end on gitlab.com; an instance of a team's own, an older GitLab and a pipeline whose jobs really execute have not been tried. The first run at work is the first proof.
+- **A self-hosted GitLab.** The toy ticket, a handed-back draft and `airlock feedback` ran on gitlab.com; an instance of a team's own, an older GitLab and a pipeline whose jobs really execute have not been tried. The first run at work is the first proof.
 - **That a real model cannot get out of its sandbox.** Every attack in the tests is scripted. What is claimed, and what is not, is in [The clean room](clean-room.md).
 
 The full list is the findings' [Not proven](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#not-proven).

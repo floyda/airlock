@@ -728,20 +728,27 @@ def test_a_round_with_no_tested_attempt_says_so_in_its_own_line(project, tmp_pat
 class Piped(forge.Local):
     """The local forge, with a pipeline as a GitLab lane's would answer, and a count of what it was asked."""
 
-    def __init__(self, answer, *, fail_rewrite=False):
+    def __init__(self, answer, *, fail_rewrite=None):
         super().__init__(sleep=lambda seconds: None)
         self.answer, self.fail_rewrite = answer, fail_rewrite
         self.asked: list[tuple] = []
         self.requests = 0
+        self.order: list[str] = []
 
     def pipeline_for(self, name, branch, commit):
         self.asked.append((name, branch, commit))
+        self.order.append("pipeline")
         return self.answer
+
+    def pipeline_address(self, name, url):
+        # As a GitLab lane on gitlab.com for the project g/p would judge it.
+        return forge.GitLab().pipeline_address("g/p", url)
 
     def pull_request(self, *args, **kwargs):
         self.requests += 1
-        if self.fail_rewrite and self.requests > 1:
-            raise Fault("forge_unreachable", "the pull request: down")
+        self.order.append("pull_request")
+        if self.fail_rewrite is not None and self.requests > 1:
+            raise self.fail_rewrite
         return super().pull_request(*args, **kwargs)
 
 
@@ -788,12 +795,14 @@ def test_a_resumed_delivery_does_not_ask_for_a_pipeline_again_for_the_same_commi
     assert "Pipeline: https://gitlab.com/g/p/-/pipelines/5" in pull_request_body(project)
 
 
-def test_a_body_rewrite_that_fails_after_the_pipeline_does_not_fail_the_delivery(project, tmp_path):
+@pytest.mark.parametrize("failure", [Fault("forge_unreachable", "the pull request: down"), forge.ForgeError("odd")])
+def test_a_body_rewrite_that_fails_after_the_pipeline_does_not_fail_the_delivery(project, tmp_path, failure):
     ctx = piped_deliver(project, tmp_path, {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True},
-                        fail_rewrite=True)
+                        fail_rewrite=failure)
     signal, output = run(ctx, "deliver")
     assert signal == "delivered" and output["number"] == 1 and len(pipeline_events(ctx)) == 1
     assert "Pipeline" not in pull_request_body(project)
+    assert [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "pipeline_line"] == [{"written": False}]
 
 
 def test_a_handed_back_draft_asks_for_no_pipeline(project, tmp_path):
@@ -806,5 +815,30 @@ def test_a_handed_back_draft_asks_for_no_pipeline(project, tmp_path):
 def test_a_reason_not_in_airlock_s_own_list_never_reaches_the_body(project, tmp_path):
     ctx = piped_deliver(project, tmp_path, {"url": None, "why": "the forge says: secret words"})
     run(ctx, "deliver")
-    assert "Pipeline: not started (the reason is not known)" in pull_request_body(project)
+    assert "Pipeline: not known (the reason is not known)" in pull_request_body(project)
     assert "secret" not in pull_request_body(project)
+
+
+
+def test_the_pipeline_is_asked_for_only_after_the_pull_request_is_open_and_ready(project, tmp_path):
+    ctx = piped_deliver(project, tmp_path, {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True})
+    run(ctx, "deliver")
+    assert ctx.services.forge.order == ["pull_request", "pipeline", "pull_request"]
+
+
+@pytest.mark.parametrize("url", [5, ["https://gitlab.com/g/p/-/pipelines/5"], "https://gitlab.com/x)[click](https://e.example/)",
+                                 "https://gitlab.com/g/other/-/pipelines/5", "https://gitlab.com/g/p/-/pipelines/5x"])
+def test_an_address_that_is_not_one_airlock_makes_never_reaches_the_body_even_from_the_ledger(project, tmp_path, url):
+    ctx = piped_deliver(project, tmp_path, None)
+    tip = gitio.rev(ctx.folder / "clone.git", "ticket/T-001-1")
+    ctx.event("pipeline", {"commit": tip, "url": url, "started": True})
+    run(ctx, "deliver")
+    body = pull_request_body(project)
+    assert "Pipeline: not known (the reason is not known)" in body and "click" not in body and "other" not in body
+    assert ctx.services.forge.asked == []
+
+
+def test_when_gitlab_could_not_be_asked_the_body_says_not_known_rather_than_not_started(project, tmp_path):
+    ctx = piped_deliver(project, tmp_path, {"url": None, "why": forge.PIPELINE_WHY["unasked"]})
+    run(ctx, "deliver")
+    assert f"Pipeline: not known ({forge.PIPELINE_WHY['unasked']})" in pull_request_body(project)

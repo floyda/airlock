@@ -20,7 +20,8 @@ BUDGETS = {"iterations"}   # the budgets a loop's max may name
 PIPELINE_NOTES = {
     "on_pass": ("pipelines: on_pass; pushes start no pipeline; opening a merge request starts the project's own "
                 "merge-request pipeline if it has one, a handed-back draft's too, and that pipeline runs the "
-                "worker's scripts; on a pass airlock makes sure one pipeline has run for the final commit"),
+                "worker's scripts; on a pass airlock makes sure one pipeline has run for the final commit, or says in "
+                "the pull request why not"),
     "skip": ("pipelines: skip; pushes carry ci.skip, so a push starts no pipeline and airlock starts none; "
              "opening the merge request starts whatever the project's configuration starts for a merge request, "
              "a handed-back draft's too, running the worker's build and test scripts on the instance's runners; "

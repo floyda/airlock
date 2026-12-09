@@ -94,11 +94,14 @@ def pipeline(ctx: Context, clone: Path, branch: str) -> str | None:
         if found is None:
             return None
         ctx.event("pipeline", {"commit": commit, **found})
-    if isinstance(found.get("url"), str):
+    # Only airlock's own words: an address it did not make, or a reason not in its closed list, is not given.
+    if ctx.services.forge.pipeline_address(ctx.lane.repo.name, found.get("url")):
         return f"Pipeline: {found['url']}"
-    # Only airlock's own words: a reason not in the closed list is not given.
-    why = found.get("why") if found.get("why") in forge.PIPELINE_WHY.values() else "the reason is not known"
-    return f"Pipeline: not started ({why})"
+    if found.get("url") is None and found.get("why") in forge.PIPELINE_WHY.values():
+        # When GitLab could not be asked, opening the merge request may have started one: not known, not "not started".
+        state = "not known" if found["why"] == forge.PIPELINE_WHY["unasked"] else "not started"
+        return f"Pipeline: {state} ({found['why']})"
+    return "Pipeline: not known (the reason is not known)"
 
 
 def ready(ctx: Context, clone: Path, branch: str, title: str, text: Callable[[str | None], str]) -> dict:
@@ -111,7 +114,7 @@ def ready(ctx: Context, clone: Path, branch: str, title: str, text: Callable[[st
         try:
             ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text(line), draft=False)
         except (Fault, forge.ForgeError):
-            pass
+            ctx.event("pipeline_line", {"written": False})   # the body lacks the line; the pipeline event stands
     return made
 
 

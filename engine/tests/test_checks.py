@@ -388,7 +388,8 @@ def test_the_pipeline_notes_say_truthfully_what_runs(project):
     on_pass, skip, run = (checks.PIPELINE_NOTES[each] for each in ("on_pass", "skip", "run"))
     assert on_pass == ("pipelines: on_pass; pushes start no pipeline; opening a merge request starts the project's "
                        "own merge-request pipeline if it has one, a handed-back draft's too, and that pipeline runs "
-                       "the worker's scripts; on a pass airlock makes sure one pipeline has run for the final commit")
+                       "the worker's scripts; on a pass airlock makes sure one pipeline has run for the final commit, or says "
+                       "in the pull request why not")
     assert "airlock starts none" in skip and "makes sure" not in skip
     assert "starts no pipeline" in skip and "opening the merge request starts whatever" in skip
     assert "handed-back draft" in skip and "airlock does not stop that" in skip

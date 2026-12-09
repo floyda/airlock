@@ -526,6 +526,9 @@ class Piped(forge.Local):
         self.asked.append(commit)
         return {"url": "https://gitlab.com/g/p/-/pipelines/5", "started": True}
 
+    def pipeline_address(self, name, url):
+        return forge.GitLab().pipeline_address("g/p", url)
+
 
 def test_feedback_that_turns_a_draft_into_a_pass_asks_for_one_pipeline_and_a_draft_asks_for_none(lanes_file, box):
     project, lab = lanes_file.parent, Piped()

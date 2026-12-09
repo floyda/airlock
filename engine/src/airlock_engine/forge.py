@@ -70,6 +70,10 @@ class Forge:
         when this forge starts none. Never raises: a pipeline never fails a run."""
         return None
 
+    def pipeline_address(self, name: str, url: object) -> bool:
+        """Whether a recorded address is one airlock makes for a pipeline of the project. None on a forge without."""
+        return False
+
     def ci_rule(self, name: str, clone: Path, base_commit: str) -> dict | None:
         """What CI configuration a worker's commit may not change, worked out once from the base commit: folders,
         files, and the kind of forge, which chooses the words a worker is told. GitHub's unless a kind of forge says
@@ -443,40 +447,73 @@ class GitLab(Forge):
     def pipeline_for(self, name: str, branch: str, commit: str) -> dict | None:
         """Under on_pass: the pipeline already made for the commit (opening the merge request may have made one),
         looked for PIPELINE_LOOKS times; else one started on the branch's open merge request, else on the branch.
-        A record GitLab made for a push with ci.skip, `skipped`, is not one. Under skip or run: None, nothing asked."""
+        A record GitLab made for a push with ci.skip, `skipped`, is not one. A start whose answer was lost may have
+        made one, so it is looked for again before the branch's is started. The address is airlock's own, built from
+        the pipeline's number. Under skip or run: None, nothing asked. Never raises."""
         if self.pipelines != "on_pass":
             return None
-        try:
-            for look in range(PIPELINE_LOOKS):
-                if look:
-                    self._sleep(PIPELINE_WAIT)
-                if (found := self._pipeline_at(name, commit)) is not None:
-                    return {"url": found, "started": False}
-        except (Unreachable, Fault):
-            return {"url": None, "why": PIPELINE_WHY["unasked"]}
+        found = self._looked(name, commit, PIPELINE_LOOKS)
+        if found is not False:
+            return {"url": None, "why": PIPELINE_WHY["unasked"]} if found is None else {"url": found, "started": False}
         try:
             opened = self._find(name, branch)
-        except (Unreachable, Fault):
+        except (Unreachable, Fault, OSError):
             opened = None   # the branch's own pipeline will do
         why = "refused"
         for where in ([f"merge_requests/{int(opened['number'])}/pipelines"] if opened else []) + [
                 f"pipeline?ref={urllib.parse.quote(branch, safe='')}"]:
+            if where.startswith("pipeline?") and why == "unread":
+                # The merge request's may have been made: look once more, and start nothing if that cannot be known.
+                again = self._looked(name, commit, 1)
+                if again is None:
+                    return {"url": None, "why": PIPELINE_WHY["unread"]}
+                if again is not False:
+                    return {"url": again, "started": True}
             try:
                 made = json.loads(self._api("POST", f"{self._project(name)}/{where}"))
-            except (Unreachable, Fault):
+            except Unreachable as exc:
+                # GitLab's plain no (a 4xx) made nothing; anything else may have made one.
+                why = "refused" if re.search(r"\(HTTP 4[0-9][0-9]\)", str(exc)) else "unread"
+                continue
+            except (Fault, OSError):
                 continue
             except (ValueError, RecursionError):
                 made = None
-            if isinstance(made, dict) and self._ours(made.get("web_url")):
-                return {"url": made["web_url"], "started": True}
+            if isinstance(made, dict) and self._iid(made.get("id")):
+                return {"url": self._pipeline_url(name, made["id"]), "started": True}
             why = "unread"
         return {"url": None, "why": PIPELINE_WHY[why]}
+
+    def pipeline_address(self, name: str, url: object) -> bool:
+        return isinstance(url, str) and re.fullmatch(
+            rf"https://{re.escape(self.host)}/{re.escape(name)}/-/pipelines/[1-9][0-9]*", url) is not None
+
+    def _pipeline_url(self, name: str, number: int) -> str:
+        """A pipeline's address, made by airlock from its number: nothing of GitLab's text goes into a body."""
+        return f"https://{self.host}/{name}/-/pipelines/{number}"
+
+    def _looked(self, name: str, commit: str, times: int) -> str | None | bool:
+        """The address of a pipeline made for the commit, looked for up to `times` times; False when every look
+        found none, None when the last look could not be made or read."""
+        found: str | None | bool = None
+        for look in range(times):
+            if look:
+                self._sleep(PIPELINE_WAIT)
+            try:
+                found = self._pipeline_at(name, commit) or False
+            except (Unreachable, Fault, OSError):
+                found = None
+                continue
+            if found:
+                return found
+        return found
 
     def _pipeline_at(self, name: str, commit: str) -> str | None:
         """The address of a pipeline GitLab made for the commit on any ref (a merge request's is on its own), not
         counting a skipped one. Unreachable when the answer cannot be read."""
         try:
-            listed = json.loads(self._api("GET", f"{self._project(name)}/pipelines?sha={urllib.parse.quote(commit)}"))
+            listed = json.loads(self._api("GET", f"{self._project(name)}/pipelines"
+                                                 f"?sha={urllib.parse.quote(commit)}&per_page=100"))
         except (ValueError, RecursionError):
             listed = None
         if not (isinstance(listed, list) and all(isinstance(each, dict) and isinstance(each.get("status"), str)
@@ -484,9 +521,9 @@ class GitLab(Forge):
             raise Unreachable("glab api answered with pipelines that cannot be read")
         for each in listed:
             if each["status"] != "skipped":
-                if not self._ours(each.get("web_url")):
+                if not self._iid(each.get("id")):
                     raise Unreachable("glab api answered with a pipeline that cannot be read")
-                return each["web_url"]
+                return self._pipeline_url(name, each["id"])
         return None
 
     def read_file(self, name: str, base: str, path: str) -> str | None:
