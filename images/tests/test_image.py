@@ -238,15 +238,26 @@ def test_a_build_with_no_arguments_starts_from_the_same_pinned_base_and_uv_as_be
     assert "COPY --from=uv /uv /usr/local/bin/uv" in listed
 
 
+TRUST = "RUN /usr/local/sbin/airlock-extra-ca /tmp/extra-ca && rm /usr/local/sbin/airlock-extra-ca"
+CERT = "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n"
+
+
 def test_extra_certificates_are_trusted_after_ca_certificates_is_installed_and_before_anything_is_downloaded():
     listed = instructions(DOCKERFILE)
     apt = next(i for i, line in enumerate(listed) if "apt-get install" in line and "ca-certificates" in line)
-    trust = listed.index("RUN /usr/local/sbin/airlock-extra-ca /tmp/extra-ca")
+    trust = listed.index(TRUST)
     assert apt < listed.index("COPY images/extra-ca/ /tmp/extra-ca/") < trust
+    assert apt < listed.index("COPY images/extra-ca.sh /usr/local/sbin/airlock-extra-ca") < trust
+    # Nothing can fetch before the trust step: its only RUN is the one that installs ca-certificates, and there is no ADD.
+    assert [line for line in listed[:trust] if line.startswith("RUN ")] == [listed[apt]]
+    assert not any(line.startswith("ADD ") for line in listed[:trust])
     downloads = [i for i, line in enumerate(listed) if "uv python install" in line or "curl -" in line or "npm install" in line]
     assert downloads and trust < min(downloads) and trust < listed.index("COPY --from=uv /uv /usr/local/bin/uv")
     assert listed[trust + 1:trust + 3] == ["ARG SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
                                            "ARG NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt"]
+    # Set once: a later line could not change what the downloads trust.
+    for name in ("SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS"):
+        assert sum(1 for line in listed if re.match(rf"(ARG|ENV) .*\b{name}\b", line)) == 1, name
 
 
 def test_the_trust_settings_are_for_the_build_s_steps_and_never_in_the_image_s_environment():
@@ -260,31 +271,75 @@ def test_no_certificate_in_the_extra_ca_folder_can_be_committed_and_the_folder_r
     kept = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "images/extra-ca/.gitkeep"])
     assert ignored.returncode == 0 and kept.returncode == 1
     dockerignore = (root / ".dockerignore").read_text().splitlines()
-    assert "!images/extra-ca" in dockerignore and "!images/extra-ca.sh" in dockerignore
+    # Of images/, the build is given the folder and the script and nothing else.
+    assert [line for line in dockerignore if line.startswith("!")] == ["!harness", "!images/extra-ca", "!images/extra-ca.sh"]
+    assert [line for line in dockerignore if "images" in line] == ["!images/extra-ca", "!images/extra-ca.sh"]
 
 
-def test_the_extra_certificate_step_copies_crt_and_pem_files_as_crt_and_adds_nothing_when_there_are_none(tmp_path):
-    script = (paths.HERE / "extra-ca.sh").read_text()
+@pytest.fixture
+def extra_ca(tmp_path):
+    """The extra-certificate step, writing into a store under tmp_path, with a fake update-ca-certificates. Called
+    with a folder, it returns the finished process; the store and whether the fake ran are beside it."""
     store = tmp_path / "store"
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     (fake_bin / "update-ca-certificates").write_text(f"#!/bin/sh\necho ran > {tmp_path}/updated\n")
     (fake_bin / "update-ca-certificates").chmod(0o755)
     runnable = tmp_path / "extra-ca.sh"
-    runnable.write_text(script.replace("/usr/local/share/ca-certificates/airlock-extra", str(store)))
-    env = {"PATH": f"{fake_bin}:/usr/bin:/bin"}
+    runnable.write_text((paths.HERE / "extra-ca.sh").read_text().replace("/usr/local/share/ca-certificates/airlock-extra", str(store)))
 
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    (empty / ".gitkeep").write_text("")
-    subprocess.run(["sh", str(runnable), str(empty)], check=True, env=env)
-    assert not store.exists() and not (tmp_path / "updated").exists() and not empty.exists()
+    def run(folder):
+        return subprocess.run(["sh", str(runnable), str(folder)], env={"PATH": f"{fake_bin}:/usr/bin:/bin"},
+                              capture_output=True, text=True)
 
-    given = tmp_path / "given"
-    given.mkdir()
-    (given / "one.crt").write_text("ONE")
-    (given / "two.pem").write_text("TWO")
-    (given / "notes.txt").write_text("not a certificate")
-    subprocess.run(["sh", str(runnable), str(given)], check=True, env=env, capture_output=True)
-    assert sorted(p.name for p in store.iterdir()) == ["one.crt", "two.crt"]
-    assert (store / "two.crt").read_text() == "TWO" and (tmp_path / "updated").exists() and not given.exists()
+    run.store, run.updated = store, tmp_path / "updated"
+    return run
+
+
+def folder_of(where, files: dict[str, str]):
+    where.mkdir()
+    for name, text in files.items():
+        (where / name).write_text(text)
+    return where
+
+
+def test_the_extra_certificate_step_adds_nothing_when_the_folder_holds_only_gitkeep(tmp_path, extra_ca):
+    empty = folder_of(tmp_path / "empty", {".gitkeep": ""})
+    done = extra_ca(empty)
+    assert done.returncode == 0 and done.stdout == "" and done.stderr == ""
+    assert not extra_ca.store.exists() and not extra_ca.updated.exists() and not empty.exists()
+
+
+def test_the_extra_certificate_step_keeps_every_crt_and_pem_file_under_its_own_name_and_counts_them(tmp_path, extra_ca):
+    given = folder_of(tmp_path / "given", {"one.crt": CERT.format("ONE"), "one.pem": CERT.format("PEM"),
+                                           "two.pem": CERT.format("TWO")})
+    done = extra_ca(given)
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in extra_ca.store.iterdir()) == ["one.crt", "one.pem.crt", "two.pem.crt"]
+    assert (extra_ca.store / "one.pem.crt").read_text() == CERT.format("PEM")
+    assert "trusted 3 extra certificate file(s)" in done.stdout
+    assert extra_ca.updated.exists() and not given.exists()
+
+
+def test_the_extra_certificate_step_names_each_file_it_does_not_take_and_goes_on(tmp_path, extra_ca):
+    given = folder_of(tmp_path / "given", {".gitkeep": "", "corp.cer": CERT.format("CER"), "CORP.CRT": CERT.format("UP"),
+                                           "binary.crt": "\x30\x82 not PEM", "kept.crt": CERT.format("KEPT")})
+    done = extra_ca(given)
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in extra_ca.store.iterdir()) == ["kept.crt"]
+    assert "trusted 1 extra certificate file(s)" in done.stdout
+    refused = [line for line in done.stderr.splitlines() if "not taken" in line]
+    assert len(refused) == 3 and ".gitkeep" not in done.stderr
+    for name in ("corp.cer", "CORP.CRT", "binary.crt"):
+        (line,) = [line for line in refused if line.startswith(name + ":")]
+        assert "*.crt" in line and "*.pem" in line and "PEM" in line
+
+
+def test_the_extra_certificate_step_refuses_a_private_key_before_anything_reaches_the_store(tmp_path, extra_ca):
+    key = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\n"
+    given = folder_of(tmp_path / "given", {"a.crt": CERT.format("A"), "z.pem": CERT.format("Z") + key})
+    done = extra_ca(given)
+    assert done.returncode != 0 and not extra_ca.store.exists() and not extra_ca.updated.exists()
+    (line,) = done.stderr.strip().splitlines()
+    assert line.startswith("z.pem:") and "private key" in line and "certificate authority's certificate" in line
+    assert "SECRET" not in done.stdout + done.stderr

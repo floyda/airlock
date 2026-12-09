@@ -22,10 +22,13 @@ RUN apt-get update \
 # file in images/extra-ca/ (git ignores all but .gitkeep there). It must come after ca-certificates is installed.
 # uv, Python and curl are pointed at the system store, and Node (so npm) is given it as extra trust, for the
 # build's own steps only: these are build arguments, not ENV, so the image's environment is what it was before and
-# nothing here can meet whatever a sandbox's supervisor sets for the commands it runs.
+# nothing here can meet whatever a sandbox's supervisor sets for the commands it runs. The COPY below puts the folder
+# in a layer of its own before the script reads it: the script refuses a file holding a private key, and a refused
+# build leaves no image, but a key never belongs in that folder. The script and the folder are removed as they are
+# used, so with an empty folder the finished image's files are what they were; the two COPY layers still hold them.
 COPY images/extra-ca/ /tmp/extra-ca/
 COPY images/extra-ca.sh /usr/local/sbin/airlock-extra-ca
-RUN /usr/local/sbin/airlock-extra-ca /tmp/extra-ca
+RUN /usr/local/sbin/airlock-extra-ca /tmp/extra-ca && rm /usr/local/sbin/airlock-extra-ca
 ARG SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 ARG NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
