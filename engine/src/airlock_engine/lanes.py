@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -116,8 +117,27 @@ class Build(_Strict):
 
 
 class Credential(_Strict):
+    """Where the secret comes from: a file that holds it, or a command that prints it. Never both."""
     kind: Literal["subscription", "api_key"]
-    file: Path   # holds the secret; never read into a log, a ledger or a prompt
+    file: Path | None = None                 # holds the secret; never read into a log, a ledger or a prompt
+    command: tuple[str, ...] | None = None   # run with no shell when a worker starts; what it prints is the secret
+
+    @field_validator("command")
+    @classmethod
+    def _program(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        if value is None:
+            return None
+        if not value or not value[0]:
+            raise ValueError("must name a program, then its arguments")
+        if "/" in value[0] and not value[0].startswith("/"):
+            raise ValueError("the program is a name looked up on PATH, or an absolute path")
+        return value
+
+    @model_validator(mode="after")
+    def _one_source(self) -> Credential:
+        if (self.file is None) == (self.command is None):
+            raise ValueError("a credential names a file or a command, and not both")
+        return self
 
 
 class Budgets(_Strict):
@@ -296,7 +316,7 @@ def load(path: Path) -> Config:
         changes: dict[str, object] = {"holdouts": beside(lane.holdouts, f"lanes.{name}.holdouts"),
                                    "tickets": beside(lane.tickets, f"lanes.{name}.tickets"),
                                    "spec": beside(lane.spec, f"lanes.{name}.spec")}
-        if lane.credential is not None:
+        if lane.credential is not None and lane.credential.file is not None:
             changes["credential"] = lane.credential.model_copy(update={"file": beside(lane.credential.file, f"lanes.{name}.credential.file")})
         if lane.repo.forge == "local":
             changes["repo"] = lane.repo.model_copy(update={"name": str(beside(Path(lane.repo.name), f"lanes.{name}.repo.name"))})
@@ -332,6 +352,24 @@ def inside(child: Path, parent: Path) -> bool:
     return False
 
 
+def credential_files(config: Config) -> list[Path]:
+    """The credential files the lanes name. A credential that comes from a command has none."""
+    return [each.credential.file for each in config.lanes.values()
+            if each.credential is not None and each.credential.file is not None]
+
+
+def _credential_problems(name: str, credential: Credential | None) -> list[str]:
+    """A credential file that is not there, or a credential command whose program is not found. The command is
+    never run here: it may ask for a passphrase or unlock a store, and `check` starts nothing."""
+    if credential is None:
+        return []
+    if credential.file is not None:
+        return [] if credential.file.is_file() else [f"lane {name}: credential file not found: {credential.file}"]
+    assert credential.command is not None
+    program = credential.command[0]
+    return [] if shutil.which(program) else [f"lane {name}: credential command's program not found: {program}"]
+
+
 def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
     """The whole spec folder goes into a worker's sandbox, so it may hold nothing a worker may not see: not the
     lane file's folder (the run records are there), nor any lane's hidden tests, credential or tickets. Each
@@ -344,7 +382,7 @@ def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
                      "handed to a worker")
     if any(inside(each, spec) or inside(spec, each) for each in holdouts):
         found.append(f"lane {name}: spec is inside, or holds, hidden tests; a worker would be handed them")
-    if any(each.credential is not None and inside(each.credential.file, spec) for each in config.lanes.values()):
+    if any(inside(each, spec) for each in credential_files(config)):
         found.append(f"lane {name}: spec holds a credential file")
     if any(inside(each.tickets, spec) for each in config.lanes.values()):
         found.append(f"lane {name}: spec holds a tickets folder")
@@ -365,8 +403,7 @@ def problems(config: Config) -> list[str]:
             found.append(f"lane {name}: spec is not a folder: {lane.spec}")
         else:
             found += _spec_problems(config, name, lane)
-        if lane.credential is not None and not lane.credential.file.is_file():
-            found.append(f"lane {name}: credential file not found: {lane.credential.file}")
+        found += _credential_problems(name, lane.credential)
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             found.append(f"lane {name}: holdouts has no airlock.yaml at {lane.holdouts}")

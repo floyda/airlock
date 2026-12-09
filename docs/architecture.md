@@ -64,7 +64,7 @@ The `.airlock` folder also holds each run's files: clones, bundles, build logs, 
 | The build sandbox never holds the hidden tests; the test sandbox has no network | `images/src/airlock_sandbox/launcher.py`; `images/policies/validator.yaml` |
 | The program under test is sealed | `harness/src/airlock_harness/sealed.py`; the launcher always passes `--seal` |
 | Only the program's own processes reach the twins | `harness/src/airlock_harness/recorder.py` |
-| The credential is read in one engine module and goes to a provider, never a sandbox | `engine/src/airlock_engine/sandboxes.py`; `images/src/airlock_sandbox/session.py`; `images/providers/` |
+| The credential is read, or its command run, in one engine module, and goes to a provider, never a sandbox | `engine/src/airlock_engine/sandboxes.py`; `images/src/airlock_sandbox/session.py`; `images/providers/` |
 | A worker's output and commits are checked for the credential | `images/src/airlock_sandbox/guard.py` |
 | Host git never reads a worker's folder and takes in only a checked bundle | `engine/src/airlock_engine/gitio.py` (`SAFE`, `FROM_BUNDLE`, `fetch_bundle`) |
 | A commit that changes CI workflows is not pushed | `stages/collect.py`, `gitio.changes_workflows` |

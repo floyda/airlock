@@ -1,6 +1,7 @@
-"""The sandbox package, as the engine uses it. The only engine module that reads a credential file."""
+"""The sandbox package, as the engine uses it. The only engine module that reads a credential's secret."""
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -10,6 +11,43 @@ from . import lanes
 from .faults import Fault
 
 
+COMMAND_SECONDS = 60   # how long a credential command may take; a store may wait for a passphrase
+
+
+def secret(credential: lanes.Credential) -> str:
+    """The secret, read from the credential's file or printed by its command, with white space at either end gone.
+    Asked afresh at each worker start, so a token renewed after a refused login is the one used. A failure stops
+    the run as misconfigured; its message names the file, or the command's program and exit status, and never
+    a word the command printed, on either stream, since a tool that goes wrong may print the secret anywhere."""
+    if credential.file is not None:
+        try:
+            found = credential.file.read_text().strip()
+        except (OSError, ValueError):
+            raise Fault("misconfigured", f"the credential file cannot be read: {credential.file}") from None
+        if not found:
+            raise Fault("misconfigured", f"the credential file is empty: {credential.file}")
+        return found
+    assert credential.command is not None
+    program = credential.command[0]
+    try:
+        # No shell, no input: the operator's own command from the lane file, never anything a worker wrote.
+        ran = subprocess.run(list(credential.command), stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=COMMAND_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        raise Fault("misconfigured", f"the credential command ran past {COMMAND_SECONDS}s: {program}") from None
+    except OSError:
+        raise Fault("misconfigured", f"the credential command could not be started: {program}") from None
+    if ran.returncode != 0:
+        raise Fault("misconfigured", f"the credential command exited with status {ran.returncode}: {program}")
+    try:
+        found = ran.stdout.decode().strip()
+    except UnicodeDecodeError:
+        raise Fault("misconfigured", f"the credential command printed what is not UTF-8 text: {program}") from None
+    if not found:
+        raise Fault("misconfigured", f"the credential command printed nothing: {program}")
+    return found
+
+
 class Real:
     def open_worker(self, *, bundle: Path, branch: str, identity: tuple[str, str], spec: Path,
                     credential: lanes.Credential | None, on_start: Callable[[str], None],
@@ -17,14 +55,8 @@ class Real:
                     packages: Sequence[str] = ()) -> session.WorkerSession:
         held = None
         if credential is not None:
-            try:
-                secret = credential.file.read_text().strip()
-            except (OSError, ValueError):
-                raise Fault("misconfigured", f"the credential file cannot be read: {credential.file}") from None
-            if not secret:
-                raise Fault("misconfigured", f"the credential file is empty: {credential.file}")
             # The value goes to the session and nowhere else; the session hands it to a provider, not the sandbox.
-            held = session.Credential(credential.kind, secret)
+            held = session.Credential(credential.kind, secret(credential))
         return session.open_worker(bundle=bundle, branch=branch, identity=identity, spec=spec, credential=held,
                                    on_start=on_start, policy=self.policy(meter, packages),
                                    image=image or paths.IMAGE)
