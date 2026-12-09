@@ -420,3 +420,15 @@ def test_github_and_local_guard_github_s_workflows_and_actions(tmp_path):
     rule = {"forge": "github", "folders": [".github/workflows/", ".github/actions/"], "files": []}
     assert forge.GitHub().ci_rule("o/r", tmp_path, "0" * 40) == rule
     assert forge.Local().ci_rule("/x/origin.git", tmp_path, "0" * 40) == rule
+
+
+def test_gitlab_says_whether_glab_is_there_and_logged_in_to_the_host(fake_glab, tmp_path, monkeypatch):
+    log = fake_glab("""case "$1 $2" in "auth status") exit 0;; esac\n""")
+    assert forge.GitLab(host="gitlab.example.com").login_state() == "ok"
+    assert log.read_text().splitlines() == ["auth status --hostname gitlab.example.com"]
+    fake_glab("""exit 1\n""")
+    assert forge.GitLab().login_state() == "rejected"
+    fake_glab("""sleep 5\n""")
+    assert forge.GitLab(timeout=0.2).login_state() == "unknown"
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
+    assert forge.GitLab().login_state() == "missing"

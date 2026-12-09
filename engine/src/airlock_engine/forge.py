@@ -343,12 +343,20 @@ class GitLab(Forge):
             file.flush()
             return self._api(method, path, body_file=file.name)
 
-    def _login_ok(self) -> bool:
+    def login_state(self) -> str:
+        """Whether `glab` is logged in to the host: ok, rejected, missing (no glab), or unknown (no answer in time).
+        What `glab auth status` prints is not kept."""
         try:
-            return subprocess.run(["glab", "auth", "status", "--hostname", self.host], capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=self._timeout).returncode == 0
+            done = subprocess.run(["glab", "auth", "status", "--hostname", self.host], capture_output=True,
+                                  stdin=subprocess.DEVNULL, timeout=self._timeout)
         except subprocess.TimeoutExpired:
-            return True   # no answer is not a rejection; the call is retried
+            return "unknown"
+        except FileNotFoundError:
+            return "missing"
+        return "ok" if done.returncode == 0 else "rejected"
+
+    def _login_ok(self) -> bool:
+        return self.login_state() != "rejected"   # no answer is not a rejection; the call is retried
 
     def _ours(self, url: object) -> bool:
         return isinstance(url, str) and url.startswith(f"https://{self.host}/")

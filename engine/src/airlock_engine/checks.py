@@ -14,6 +14,21 @@ from .specs import JOINT_STAGES, SPECS, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
 
+# What a GitLab lane's pipeline rule lets run, said by `check`. Measured on gitlab.com: a push with ci.skip starts
+# no pipeline, but opening a merge request starts the project's merge-request pipelines whatever airlock sends.
+PIPELINE_NOTES = {
+    "on_pass": ("pipelines: on_pass; pushes carry ci.skip, so a push while the worker iterates starts no pipeline; "
+                "opening the merge request starts whatever the project's configuration starts for a merge request, "
+                "a handed-back draft's too, running the worker's build and test scripts on the instance's runners; "
+                "airlock does not stop that"),
+    "skip": ("pipelines: skip; pushes carry ci.skip, so a push starts no pipeline and airlock starts none; "
+             "opening the merge request starts whatever the project's configuration starts for a merge request, "
+             "a handed-back draft's too, running the worker's build and test scripts on the instance's runners; "
+             "airlock does not stop that"),
+    "run": ("pipelines: run; a pipeline runs the worker's build and test scripts on the instance's runners at every "
+            "push, with whatever variables the project gives unprotected branches; airlock does not stop that"),
+}
+
 
 def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
     found: list[graph.StageNode] = []
@@ -65,11 +80,13 @@ def _model_host_problems(config: lanes.Config) -> list[str]:
 
 
 def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
-             files: Callable[[lanes.Repo, str], str | None] | None = None) -> list[str]:
+             files: Callable[[lanes.Repo, str], str | None] | None = None,
+             forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
     """Every reason the lane file cannot be run. Empty when it can. `meter` is the meter's client; None means
     meter.client, asked only about a lane whose hard cap is at the gateway, and only when `ask_meter`: a run asks
     the meter about its own lane alone, so that a lane beside it is never stopped by a meter it does not use.
-    `files` reads a file from a repo's base branch; None means the lane's own forge."""
+    `files` reads a file from a repo's base branch; None means the lane's own forge. `forges` gives a repo's
+    forge, asked whether its login is good; None means forge.for_repo."""
     try:
         config = lanes.load(path)
     except lanes.LaneError as exc:
@@ -132,6 +149,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             seen.setdefault(ticket.id, file.name)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
+    found += _login_problems(config, forges or forge.for_repo)
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             continue   # reported by lanes.problems
@@ -164,6 +182,46 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
                 found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo))[1]
     if stale:
         found.append(stale)
+    return found
+
+
+def _login_problems(config: lanes.Config, forges: Callable[[lanes.Repo], forge.Forge]) -> list[str]:
+    """A GitLab repo whose host `glab` is not there for, or not logged in to: the command to run is named."""
+    repos = [(f"lane {name}", lane.repo) for name, lane in config.lanes.items()]
+    repos += [(f"lane {name}: input {key}", each.repo)
+              for name, lane in config.joint.items() for key, each in lane.inputs.items()]
+    found: list[str] = []
+    for who, repo in repos:
+        if repo.forge != "gitlab":
+            continue
+        state = forges(repo).login_state()
+        login = f"`glab auth login --hostname {repo.gitlab_host}`"
+        if state == "missing":
+            found.append(f"{who}: glab is not installed; install it, then run {login}")
+        elif state == "rejected":
+            found.append(f"{who}: glab is not logged in to {repo.gitlab_host}; run {login}")
+    return found
+
+
+def _gitlab_notes(name: str, repo: lanes.Repo, lab: forge.Forge) -> list[str]:
+    """What a GitLab project's pipelines would run: whether they are on, where their configuration is, and what
+    the lane's pipeline rule lets run."""
+    settings = lab.ci_settings(repo.name)
+    where = f"{repo.name} on {repo.gitlab_host}"
+    if settings["enabled"] is False:
+        return [f"lane {name}: pipelines are off for {where}"]
+    config = settings["config_path"]
+    if settings["enabled"] is None:
+        found = [f"lane {name}: whether pipelines are on for {where} could not be asked"]
+    else:
+        found = [f"lane {name}: pipelines are on for {where}; their configuration is {config}"]
+        if "@" in config or "://" in config:
+            found.append(f"lane {name}: the pipeline configuration for {repo.name} is {config}, outside the "
+                         "repository; airlock does not guard it")
+    found.append(f"lane {name}: {PIPELINE_NOTES[repo.pipeline_rule]}")
+    if repo.allow_workflows:
+        found.append(f"lane {name}: workflows are allowed for {repo.name}; a CI configuration a worker commits "
+                     "would run outside any sandbox")
     return found
 
 
@@ -202,10 +260,19 @@ def _remotes(folder: Path) -> tuple[Path, list[str]] | None:
     return top, [line.split(None, 1)[1] for line in listed.splitlines() if len(line.split(None, 1)) == 2]
 
 
+def _gitlab_remote(host: str) -> re.Pattern[str]:
+    """A GitLab remote on the host over https or ssh, with the project's full path as its whole path."""
+    return re.compile(rf"(?:(?:https|ssh)://(?:[^@/]+@)?{re.escape(host)}(?::[0-9]+)?/|[^@/:]+@{re.escape(host)}:)"
+                      r"(.+?)(?:\.git)?/?", re.IGNORECASE)
+
+
 def _names(url: str, top: Path, repo: lanes.Repo) -> bool:
     """Whether a remote's URL is the lane's repository."""
     if repo.forge == "github":
         found = GITHUB_REMOTE.fullmatch(url)
+        return found is not None and found.group(1).lower() == repo.name.lower()
+    if repo.forge == "gitlab":
+        found = _gitlab_remote(repo.gitlab_host).fullmatch(url)
         return found is not None and found.group(1).lower() == repo.name.lower()
     where = Path(url.removeprefix("file://")).expanduser()
     return (where if where.is_absolute() else top / where).resolve() == Path(repo.name).resolve()
@@ -225,8 +292,10 @@ def _kept_inside(config: lanes.Config) -> list[str]:
             for who, repo in repos if any(_names(url, top, repo) for url in urls)]
 
 
-def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) -> list[str]:
-    """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded."""
+def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
+          forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
+    """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded. `actions`
+    asks whether GitHub Actions is on; `forges` gives a GitLab repo's forge; None means each lane's own."""
     try:
         config = lanes.load(path)
     except lanes.LaneError:
@@ -254,6 +323,8 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None) ->
                     state = "Actions is on" if enabled else "whether Actions is on could not be asked"
                     found.append(f"lane {name}: workflows are allowed and {state} for {lane.repo.name}; "
                                  "a workflow a worker commits would run outside any sandbox")
+        if lane.repo.forge == "gitlab":
+            found += _gitlab_notes(name, lane.repo, (forges or forge.for_repo)(lane.repo))
         if lane.credential is not None and lane.web_search:
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
             found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "
