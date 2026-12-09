@@ -34,8 +34,8 @@ def start(config: lanes.Config, name: str, *, services: Services | None = None,
         with control.locked(folder):
             repo = next(iter(lane.inputs.values())).repo   # every input is on one kind of forge and one host
             ctx = Context(run_id=run_id, lane=lane, ticket_path=config.path, folder=folder, ledger=ledger,
-                          services=services or Services(sandboxes=Real(config.base_image), forge=forge.for_repo(repo)),
-                          base_image=config.base_image)
+                          services=services or Services(sandboxes=Real(config.base), forge=forge.for_repo(repo)),
+                          base_image=config.base)
             ctx.event("run_started", {"ticket": name, "lane": name, "graph_hash": config.joint_hash(name),
                                       "budgets": {"iterations": 1}, "resumed": False, "joint": sorted(lane.inputs)})
             control._sweep(ctx)

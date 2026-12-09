@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from airlock_sandbox import paths
 from airlock_sandbox.launcher import BUILD_BRANCH, BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 
@@ -52,7 +51,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         # A harness that leaves no readable scorecard is a fault in the hidden tests, or in the harness that runs
         # them. Its message quotes the harness, which ran beside them, so none of it is kept: the detail is fixed,
         # one for each kind of fault. The harness's own words are in harness.log, for the operator.
-        raise Fault("holdouts_faulty", no_results(exc.kind, paths.base(ctx.base_image))) from None
+        raise Fault("holdouts_faulty", no_results(exc.kind, ctx.base_image)) from None
     except SandboxError as exc:
         # The message can name a hidden test. It goes to the ledger for the operator and never to a worker.
         raise Fault("sandbox_failed", (str(exc).strip().splitlines() or ["validation failed"])[0]) from None

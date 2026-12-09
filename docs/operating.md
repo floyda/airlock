@@ -47,7 +47,7 @@ lanes:
   ...
 ```
 
-airlock never pulls it. Pull it yourself (`docker pull registry.example.com/owner/airlock-base:1`), then run `airlock-sandbox check-image registry.example.com/owner/airlock-base:1`: it must say the image holds this checkout's harness, both by its label and by the harness run inside it. To build such an image here instead, run `airlock-sandbox build-image --name registry.example.com/owner/airlock-base:1`, adding `--build-arg KEY=VALUE` for any argument the build needs. The lane file's `base_image` wins over `AIRLOCK_IMAGE` ([the base image](interfaces.md#the-base-image)).
+airlock never pulls it. Pull it yourself (`docker pull registry.example.com/owner/airlock-base:1`), then run `airlock-sandbox check-image registry.example.com/owner/airlock-base:1`: it must say the image holds this checkout's harness, both by its label and by the harness run inside it. To build such an image here instead, run `airlock-sandbox build-image --name registry.example.com/owner/airlock-base:1`, adding `--build-arg KEY=VALUE` for any argument the build needs. Once there is a lane file, `AIRLOCK_IMAGE` is not read: the base is the lane file's `base_image`, else `airlock-base:dev`. `AIRLOCK_IMAGE` names the image only for the `airlock-sandbox` commands, so `build-image` run with it set and no `--name` builds an image the engine will not look for unless the lane file names it ([the base image](interfaces.md#the-base-image)).
 
 **A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it must meet), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane.
 

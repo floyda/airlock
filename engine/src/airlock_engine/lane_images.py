@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from airlock_sandbox import layers
+from airlock_sandbox import layers, paths
 
 from . import gitio, lanes
 from .faults import Fault
@@ -14,10 +14,10 @@ ROLES = ("dev", "run")   # dev: the worker and build sandboxes; run: the test sa
 
 
 def resolve(where: str, images: lanes.Images | None, read: Callable[[str], str | None],
-            base: str | None = None) -> tuple[dict[str, str | None], list[str]]:
+            base: str = paths.DEFAULT_IMAGE) -> tuple[dict[str, str | None], list[str]]:
     """The image for each role (None: the airlock base) and what is wrong, each line starting with `where`.
-    `read` gives a file's text on the base branch, or None when it is not there. `base` is the lane file's
-    base_image, if it names one: a layer's name follows the base it is built on."""
+    `read` gives a file's text on the base branch, or None when it is not there. `base` is the base image
+    the lane file goes by (`Config.base`): a layer's name follows the base it is built on."""
     tags: dict[str, str | None] = dict.fromkeys(ROLES)
     found: list[str] = []
     if images is None:
@@ -50,7 +50,7 @@ def resolve(where: str, images: lanes.Images | None, read: Callable[[str], str |
 
 
 def for_run(images: lanes.Images | None, clone: Path, base_commit: str,
-            base: str | None = None) -> dict[str, str | None]:
+            base: str = paths.DEFAULT_IMAGE) -> dict[str, str | None]:
     """The image for each role, worked out again from the base commit in the run's own clone. A stage must not go
     by a name recorded earlier: a run resumed after the base image or the harness was rebuilt, or after the lane
     gained images, uses the image that is right now, read from the commit the ticket's branch started at, and
