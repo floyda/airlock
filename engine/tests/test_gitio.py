@@ -483,6 +483,79 @@ def test_github_s_rule_is_the_general_rule_with_github_s_folders(clone, tmp_path
     assert asked == [((clone, "a", "b"), {"folders": (".github/workflows/", ".github/actions/"), "files": ()})]
 
 
+def test_an_empty_folder_in_a_rule_guards_the_whole_repository(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / "thing.py").write_text("x\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=(), folders=("",)) is True
+
+
+def based_on(clone, tmp_path, branch: str, arrange) -> str:
+    """A base branch the owner arranged, and a worker's commit on it that changes nothing guarded. Returns the
+    worker's commit; the base is `branch`."""
+    base = work(clone, tmp_path, "base")
+    arrange(base)
+    committed(base, "the owner's arrangement")
+    gitio.set_branch(clone, branch, take(clone, base))
+    copy = work(clone, tmp_path, "a", branch)
+    (copy / "thing.py").write_text("x\n")
+    committed(copy)
+    return taken(clone, copy)
+
+
+def test_a_link_already_at_the_base_two_folders_down_is_seen_though_the_commit_does_not_touch_it(clone, tmp_path):
+    def arrange(base):
+        (base / "elsewhere").mkdir()
+        (base / "elsewhere" / "x.yml").write_text("x: 1\n")
+        (base / "ci" / "deep").mkdir(parents=True)
+        (base / "ci" / "deep" / "notes.md").write_text("x\n")
+        (base / "ci" / "deep" / "inc").symlink_to("../../elsewhere")
+    tip = based_on(clone, tmp_path, "deep", arrange)
+    assert gitio.touched(clone, gitio.rev(clone, "deep"), tip) == ["thing.py"]
+    assert gitio.changes_ci(clone, gitio.rev(clone, "deep"), tip, folders=(), files=("ci/deep/inc/x.yml",)) is True
+
+
+def test_a_link_already_at_the_base_is_found_whatever_the_case_of_its_name(clone, tmp_path):
+    def arrange(base):
+        (base / "elsewhere").mkdir()
+        (base / "elsewhere" / "a.yml").write_text("x: 1\n")
+        (base / "CI").mkdir()
+        (base / "CI" / "notes.md").write_text("x\n")
+        (base / "CI" / "Templates").symlink_to("../elsewhere")
+    tip = based_on(clone, tmp_path, "cased", arrange)
+    assert gitio.changes_ci(clone, gitio.rev(clone, "cased"), tip, folders=("ci/templates/",), files=()) is True
+
+
+def test_a_submodule_already_at_the_base_is_seen_though_the_commit_does_not_touch_it(clone, tmp_path):
+    elsewhere = gitio.rev(clone, "main")
+
+    def arrange(base):
+        (base / "ci").mkdir()   # an empty folder at a submodule's place: git keeps the entry
+        git(base, "update-index", "--add", "--cacheinfo", f"160000,{elsewhere},ci")
+    tip = based_on(clone, tmp_path, "sub", arrange)
+    assert gitio.changes_ci(clone, gitio.rev(clone, "sub"), tip, folders=(), files=("ci/x.yml",)) is True
+
+
+def test_a_rule_path_in_upper_case_guards_the_same_path_in_lower_case(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / "ci").mkdir()
+    (copy / "ci" / "more.yml").write_text("x: 1\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=("CI/More.yml",), folders=()) is True
+
+
+def test_a_file_put_where_a_folder_above_a_guarded_file_would_be_is_seen(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / "ci").write_text("not a folder\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=("ci/more.yml",), folders=()) is True
+
+
+def test_a_guarded_file_is_not_a_folder_prefix_for_names_that_only_begin_like_it(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / "a.ymlx").write_text("x\n")
+    (copy / "a.yml").mkdir()   # a folder by the file's name: GitLab reads no file there
+    (copy / "a.yml" / "x").write_text("x\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=("a.yml",), folders=()) is False
+
+
 def delta_bomb(path: Path, *, base_mb: int = 1, copies: int = 1024) -> None:
     """A bundle of a few kilobytes that asks git for base_mb * copies MiB: one blob of base_mb MiB of zeros, and
     one delta that copies it `copies` times. HEAD names a commit that is nowhere, so it could never be taken; git

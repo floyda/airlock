@@ -182,8 +182,8 @@ def _said(crossed: Crossed) -> str:
         return "No new commit was found on the branch. Only committed work is tested.\n"
     if isinstance(crossed, Refused) and crossed.forge == "gitlab":
         return ("Your last commit was not taken, because it changes the project's CI configuration (`.gitlab-ci.yml`, "
-                "or a file it includes). A worker may not change CI configuration. Undo those changes and commit "
-                "again.\n")
+                "the project's own configuration file, or a file either includes). A worker may not change CI "
+                "configuration. Undo those changes and commit again.\n")
     if isinstance(crossed, Refused):
         return ("Your last commit was not taken, because it changes files under `.github/workflows/` or "
                 "`.github/actions/`. A worker may not change CI workflows or actions. Undo those changes and "

@@ -17,7 +17,8 @@ BUDGETS = {"iterations"}   # the budgets a loop's max may name
 # What a GitLab lane's pipeline rule lets run, said by `check`. Measured on gitlab.com: a push with ci.skip starts
 # no pipeline, but opening a merge request starts the project's merge-request pipelines whatever airlock sends.
 PIPELINE_NOTES = {
-    "on_pass": ("pipelines: on_pass; pushes carry ci.skip, so a push while the worker iterates starts no pipeline; "
+    "on_pass": ("pipelines: on_pass; pushes carry ci.skip, so a push while the worker iterates starts no pipeline, "
+                "and airlock starts none itself; "
                 "opening the merge request starts whatever the project's configuration starts for a merge request, "
                 "a handed-back draft's too, running the worker's build and test scripts on the instance's runners; "
                 "airlock does not stop that"),
@@ -28,6 +29,10 @@ PIPELINE_NOTES = {
     "run": ("pipelines: run; a pipeline runs the worker's build and test scripts on the instance's runners at every "
             "push, with whatever variables the project gives unprotected branches; airlock does not stop that"),
 }
+PIPELINE_LIMITS = ("a pipeline a person starts runs the worker's build and test scripts too; airlock guards the CI "
+                   "configuration files, not the scripts they call, and does not check a configuration brought in "
+                   "from another project or an address")
+LOGIN_LIMIT = 20   # seconds `glab auth status` may take: `check`, and every run, asks before it starts
 
 
 def stage_nodes(parsed: tuple[graph.Node, ...]) -> list[graph.StageNode]:
@@ -149,7 +154,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             seen.setdefault(ticket.id, file.name)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
-    found += _login_problems(config, forges or forge.for_repo)
+    found += _login_problems(config, forges or (lambda repo: forge.for_repo(repo, timeout=LOGIN_LIMIT)))
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             continue   # reported by lanes.problems
@@ -191,10 +196,12 @@ def _login_problems(config: lanes.Config, forges: Callable[[lanes.Repo], forge.F
     repos += [(f"lane {name}: input {key}", each.repo)
               for name, lane in config.joint.items() for key, each in lane.inputs.items()]
     found: list[str] = []
+    asked: set[str] = set()
     for who, repo in repos:
-        if repo.forge != "gitlab":
-            continue
-        state = forges(repo).login_state()
+        if repo.forge != "gitlab" or repo.gitlab_host in asked:
+            continue   # one login a host
+        asked.add(repo.gitlab_host)
+        state = forges(repo).login_state()   # no answer in time is not a problem: the run asks again
         login = f"`glab auth login --hostname {repo.gitlab_host}`"
         if state == "missing":
             found.append(f"{who}: glab is not installed; install it, then run {login}")
@@ -216,10 +223,11 @@ def _gitlab_notes(name: str, repo: lanes.Repo, lab: forge.Forge) -> list[str]:
     else:
         found = [f"lane {name}: pipelines are on for {where}; their configuration is {config}" if config is not None
                  else f"lane {name}: pipelines are on for {where}; where their configuration lives could not be asked"]
-        if config is not None and ("@" in config or "://" in config):
-            found.append(f"lane {name}: the pipeline configuration for {repo.name} is {config}, outside the "
-                         "repository; airlock does not guard it")
+    if config is not None and ("@" in config or "://" in config):
+        found.append(f"lane {name}: the pipeline configuration for {repo.name} is {config}, outside the "
+                     "repository; airlock does not guard it")
     found.append(f"lane {name}: {PIPELINE_NOTES[repo.pipeline_rule]}")
+    found.append(f"lane {name}: {PIPELINE_LIMITS}")
     if repo.allow_workflows:
         found.append(f"lane {name}: workflows are allowed for {repo.name}; a CI configuration a worker commits "
                      "would run outside any sandbox")
@@ -262,8 +270,9 @@ def _remotes(folder: Path) -> tuple[Path, list[str]] | None:
 
 
 def _gitlab_remote(host: str) -> re.Pattern[str]:
-    """A GitLab remote on the host over https or ssh, with the project's full path as its whole path."""
-    return re.compile(rf"(?:(?:https|ssh)://(?:[^@/]+@)?{re.escape(host)}(?::[0-9]+)?/|[^@/:]+@{re.escape(host)}:)"
+    """A GitLab remote on the host over http, https or ssh, with the project's full path as its whole path."""
+    named = re.escape(host)
+    return re.compile(rf"(?:(?:https?|ssh)://(?:[^@/]+@)?{named}(?::[0-9]+)?/|(?:[^@/:]+@)?{named}:)"
                       r"(.+?)(?:\.git)?/?", re.IGNORECASE)
 
 

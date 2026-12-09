@@ -168,7 +168,8 @@ def test_github_s_refusal_sentence_is_word_for_word_what_it_always_was():
 
 
 GITLAB_SAID = ("Your last commit was not taken, because it changes the project's CI configuration (`.gitlab-ci.yml`, "
-               "or a file it includes). A worker may not change CI configuration. Undo those changes and commit again.\n")
+               "the project's own configuration file, or a file either includes). A worker may not change CI "
+               "configuration. Undo those changes and commit again.\n")
 
 
 def test_a_refusal_under_a_gitlab_rule_is_told_in_gitlab_s_fixed_words_chosen_by_the_forge_kind():

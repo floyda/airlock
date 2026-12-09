@@ -25,7 +25,8 @@ T = TypeVar("T")
 GITLAB_CI = ".gitlab-ci.yml"   # where GitLab looks for a project's configuration unless its settings say otherwise
 INCLUDE_DEPTH = 10             # how deep `include: local:` is followed, file within file
 CONFIG_MAX = 1 << 20           # a configuration file larger than this is not parsed
-LOCAL_TEXT = re.compile(r"""local['"]?\s*:\s*['"]?([^'"\s,{}\[\]#]+)""")   # a `local:` found by a plain search
+# A `local:` found by a plain search: quoted whole, or bare up to a space or a sign that ends it.
+LOCAL_TEXT = re.compile(r"""local['"]?\s*:\s*(?:'([^'\n]+)'|"([^"\n]+)"|([^'"\s,{}\[\]#]+))""")
 
 
 def github_ci_rule() -> dict:
@@ -499,22 +500,18 @@ def _rooted(path: str) -> str:
 
 
 class _Lenient(yaml.SafeLoader):
-    """safe_load's loader, with any tag it does not know (GitLab's `!reference`, say) read as None, so that such a
-    tag does not stop the includes being followed. Still no object is built."""
+    """safe_load's loader, with any tag it does not know (GitLab's `!reference`, say) read as TAGGED, so that such
+    a tag does not stop the includes being followed. Still no object is built."""
 
 
-_Lenient.add_constructor(None, lambda loader, node: None)
+TAGGED = object()   # what a value under a tag the loader does not know is read as
+_Lenient.add_constructor(None, lambda loader, node: TAGGED)
 
 
-def _includes(text: str) -> list[str] | None:
-    """The `include: local:` paths of a configuration, as written; None when it cannot be read as one."""
-    if len(text.encode()) > CONFIG_MAX:
-        return None
-    try:
-        document = yaml.load(text, Loader=_Lenient)   # a SafeLoader: no object is ever built
-    except (yaml.YAMLError, RecursionError, ValueError):
-        return None
-    given = document.get("include") if isinstance(document, dict) else None
+def _locals(given: object) -> list[str] | None:
+    """The local paths of one `include:` value, as written: a string, a map, or a list of them. None when it cannot
+    be read as one. project, remote, template, component and a child's artifact are not in this repository: no
+    commit can change them."""
     if given is None:
         return []
     found: list[str] = []
@@ -527,16 +524,39 @@ def _includes(text: str) -> list[str] | None:
                 if not isinstance(each["local"], str):
                     return None
                 found.append(each["local"])
-            # project, remote, template and component are not in this repository: no commit can change them
         else:
             return None
     return found
 
 
+def _includes(text: str) -> list[str] | None:
+    """The `include: local:` paths of a configuration, and of every job's child pipeline (`trigger: include:`), as
+    written; None when it cannot be read as one."""
+    if len(text.encode()) > CONFIG_MAX:
+        return None
+    try:
+        documents = list(yaml.load_all(text, Loader=_Lenient))   # a SafeLoader: no object is ever built
+    except (yaml.YAMLError, RecursionError, ValueError):
+        return None
+    # A file with a `spec:` header is two documents; the configuration is the last.
+    document = documents[-1] if documents else None
+    if not isinstance(document, dict):
+        return []
+    found = _locals(document.get("include"))
+    for job in document.values():
+        trigger = job.get("trigger") if isinstance(job, dict) else None
+        if found is not None and isinstance(trigger, dict) and "include" in trigger:
+            more = _locals(trigger["include"])
+            found = None if more is None else found + more
+    return found
+
+
 def _ci_files(clone: Path, base: str, roots: list[str]) -> tuple[set[str], set[str]]:
-    """The files and folders a set of configurations reaches at the base commit, read from the host's own clone.
-    An include written as a glob gives its folder. One that cannot be parsed gives itself, and for every `local:`
-    a plain search finds, its folder (or, at the top, the file): erring towards refusing."""
+    """The files and folders a set of configurations reaches at the base commit, read from the host's own clone,
+    INCLUDE_DEPTH deep. An include written as a glob or with a variable gives its folder; one with a `..` part, or
+    a file at the depth limit that includes more, gives everything. One that cannot be parsed gives itself, and for
+    every `local:` a plain search finds, its folder (or, at the top, the file): erring towards refusing. An empty
+    folder is the whole repository."""
     files: set[str] = set()
     folders: set[str] = set()
     queue = [(root, 0) for root in roots]
@@ -545,19 +565,31 @@ def _ci_files(clone: Path, base: str, roots: list[str]) -> tuple[set[str], set[s
         if path in files:
             continue
         files.add(path)
-        text = gitio.show(clone, base, path) if depth < INCLUDE_DEPTH else None
+        if ".." in path.split("/"):
+            folders.add("")   # it could name any file
+            continue
+        text = gitio.show(clone, base, path)
         if text is None:
             continue   # not there at the base, or not a file: guarded as a path all the same
         found = _includes(text)
-        for each in found if found is not None else LOCAL_TEXT.findall(text):
-            if "*" in each:
-                head = _rooted(each[:each.index("*")].rpartition("/")[0])
-                folders.add(f"{head}/" if head else "")   # a glob at the top guards everything
-            elif found is None and "/" in _rooted(each):
-                folders.add(_rooted(each).rpartition("/")[0] + "/")
-            elif _rooted(each):
-                queue.append((_rooted(each), depth + 1))
+        if depth >= INCLUDE_DEPTH:
+            if found != []:
+                folders.add("")   # it brings in more than is followed
+            continue
+        for each in found if found is not None else ["".join(groups) for groups in LOCAL_TEXT.findall(text)]:
+            plain = _rooted(each)
+            if ".." in plain.split("/"):
+                folders.add("")
+            elif "*" in each or "$" in each:   # a glob, or a variable: GitLab chooses the file when it runs
+                cut = min(at for at in (each.find("*"), each.find("$")) if at >= 0)
+                head = _rooted(each[:cut].rpartition("/")[0])
+                folders.add(f"{head}/" if head else "")   # at the top, everything
+            elif found is None and "/" in plain:
+                folders.add(plain.rpartition("/")[0] + "/")
+            elif plain:
+                queue.append((plain, depth + 1))
     return files, folders
+
 
 def for_repo(repo: Repo, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> Forge:
     if repo.forge == "gitlab":

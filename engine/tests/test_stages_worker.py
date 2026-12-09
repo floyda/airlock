@@ -775,6 +775,37 @@ def test_a_run_prepared_before_the_rule_was_recorded_goes_by_github_s_rule(ctx, 
     assert ".github/workflows/" in box.commands[1][2]
 
 
+def test_a_run_prepared_while_workflows_were_allowed_asks_the_forge_for_the_rule_once_they_are_not(ctx, box):
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"allow_workflows": True})})
+    ctx.services = dataclasses.replace(ctx.services, forge=Unasked(sleep=lambda seconds: None))
+    assert drive(ctx, "prepare")[1]["ci_rule"] is None
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"allow_workflows": False})})
+    ctx.services = dataclasses.replace(ctx.services, forge=GitLabRuled(sleep=lambda seconds: None))
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output["refused"] == "workflows"
+
+
+def test_a_run_with_no_recorded_rule_asks_its_own_forge_not_github_s_rule(ctx, box):
+    ctx.services = dataclasses.replace(ctx.services, forge=GitLabRuled(sleep=lambda seconds: None))
+    ctx.outputs[("prepare", 0)] = {key: value for key, value in ctx.out("prepare").items() if key != "ci_rule"}
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert drive(ctx, "collect", 1)[0] == "no_commit"
+
+
+@pytest.mark.parametrize("rule", ["gitlab", [], {"folders": "ci/", "files": []}, {"folders": [], "files": [1]},
+                                  {"files": [".gitlab-ci.yml"]}])
+def test_a_recorded_rule_that_cannot_be_read_stops_the_run_rather_than_skip_the_check(ctx, box, rule):
+    ctx.outputs[("prepare", 0)] = {**ctx.out("prepare"), "ci_rule": rule}
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "collect", 1)
+    assert caught.value.kind == "misconfigured" and "CI rule" in caught.value.detail
+
+
 def test_a_resumed_run_goes_by_the_rule_it_started_with_not_the_forge_s_answer_now(ctx, box):
     gitlab_prepared(ctx)
     ctx.services = dataclasses.replace(ctx.services, forge=forge.Local(sleep=lambda seconds: None))

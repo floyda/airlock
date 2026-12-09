@@ -273,7 +273,9 @@ def test_gitlab_s_pipeline_settings_that_cannot_be_asked_are_unknown_and_not_the
     assert forge.GitLab().ci_settings("g/p") == {"enabled": None, "config_path": None}
 
 
-@pytest.mark.parametrize("project", ['{"builds_access_level": "enabled"}', '{"ci_config_path": 7}'])
+@pytest.mark.parametrize("project", ['{"builds_access_level": "enabled"}', '{"ci_config_path": 7}', '{}',
+                                     '{"id": 1, "builds_access_level": "enabled"}', '{"message": "401 Unauthorized"}',
+                                     '{"ci_config_path": ["ci/pipeline.yml"]}', '{"ci_config_path": 5}'])
 def test_gitlab_s_ci_rule_is_not_guessed_when_the_project_does_not_say_where_its_configuration_is(fake_glab, tmp_path,
                                                                                                 project):
     fake_glab(f"""case "$1 $2" in "auth status") exit 0;; *) echo '{project}';; esac\n""")
@@ -377,10 +379,69 @@ def test_gitlab_follows_an_include_of_an_include_and_stops_at_a_loop(fake_glab, 
     assert rule["files"] == [".gitlab-ci.yml", "a.yml", "b/b.yml", "c.yml"]
 
 
-def test_gitlab_follows_includes_ten_deep_and_no_further(fake_glab, tmp_path):
+def test_gitlab_follows_includes_ten_deep_and_past_that_guards_everything(fake_glab, tmp_path):
     chain = {".gitlab-ci.yml": "include: f1.yml\n", **{f"f{n}.yml": f"include: f{n + 1}.yml\n" for n in range(1, 13)}}
-    files = ruled(fake_glab, tmp_path, chain)["files"]
-    assert "f10.yml" in files and "f11.yml" not in files
+    rule = ruled(fake_glab, tmp_path, chain)
+    assert "f10.yml" in rule["files"] and "f11.yml" not in rule["files"] and rule["folders"] == [""]
+
+
+def test_a_file_ten_deep_that_includes_nothing_more_guards_nothing_more(fake_glab, tmp_path):
+    chain = {".gitlab-ci.yml": "include: f1.yml\n", **{f"f{n}.yml": f"include: f{n + 1}.yml\n" for n in range(1, 10)},
+             "f10.yml": "a: {script: [x]}\n"}
+    assert ruled(fake_glab, tmp_path, chain)["folders"] == []
+
+
+@pytest.mark.parametrize("include, folder", [("'ci/$CI_COMMIT_REF_SLUG.yml'", "ci/"), ("'$DIR/a.yml'", ""),
+                                             ("'${DIR}/a.yml'", ""), ("{local: 'a/b/${X}/c.yml'}", "a/b/")])
+def test_an_include_whose_path_holds_a_variable_guards_its_folder_as_a_glob_does(fake_glab, tmp_path, include, folder):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": f"include: {include}\n"})
+    assert rule["folders"] == [folder] and rule["files"] == [".gitlab-ci.yml"]
+
+
+@pytest.mark.parametrize("child", ["{trigger: {include: lib/a.yml}}", "{trigger: {include: {local: lib/a.yml}}}",
+                                   "{trigger: {include: [{local: /lib/a.yml}, {artifact: x.yml, job: make},"
+                                   " {project: g/other, file: y.yml}]}, stage: test}"])
+def test_a_child_pipeline_s_local_configuration_is_followed_and_guarded(fake_glab, tmp_path, child):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": f"child: {child}\nother: {{trigger: g/downstream}}\n",
+                                       "lib/a.yml": "include: lib/b.yml\n"})
+    assert rule["files"] == [".gitlab-ci.yml", "lib/a.yml", "lib/b.yml"] and rule["folders"] == []
+
+
+@pytest.mark.parametrize("include", ["x/../lib/a.yml", "{local: ../a.yml}"])
+def test_an_include_with_a_dot_dot_part_guards_everything(fake_glab, tmp_path, include):
+    assert ruled(fake_glab, tmp_path, {".gitlab-ci.yml": f"include: {include}\n"})["folders"] == [""]
+
+
+def test_a_configuration_path_with_a_dot_dot_part_guards_everything(fake_glab, tmp_path):
+    assert ruled(fake_glab, tmp_path, {}, {"ci_config_path": "a/../real.yml"})["folders"] == [""]
+
+
+def test_a_tag_on_include_itself_is_unreadable_not_no_includes(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: !mine [{local: lib/a.yml}]\n"})
+    assert rule["files"] == [".gitlab-ci.yml"] and rule["folders"] == ["lib/"]
+
+
+def test_a_local_that_is_not_a_string_makes_the_configuration_unreadable(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: [{local: 5}]\n# local: lib/a.yml\n"})
+    assert rule["folders"] == ["lib/"]
+
+
+def test_a_configuration_with_a_spec_header_is_read_from_its_second_document(fake_glab, tmp_path):
+    config = "spec:\n  inputs:\n    stage: {default: test}\n---\ninclude: [{local: lib/a.yml}]\n"
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": config, "lib/a.yml": "a: 1\n"})
+    assert rule["files"] == [".gitlab-ci.yml", "lib/a.yml"] and rule["folders"] == []
+
+
+def test_the_fallback_search_takes_a_quoted_local_path_whole(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: [{local: \"my dir/a.yml\"}]\nbad: [\n"})
+    assert rule["folders"] == ["my dir/"]
+
+
+@pytest.mark.parametrize("state, ok", [("ok", True), ("unknown", True), ("missing", True), ("rejected", False)])
+def test_only_a_rejected_login_is_a_rejection(monkeypatch, state, ok):
+    lab = forge.GitLab()
+    monkeypatch.setattr(lab, "login_state", lambda: state)
+    assert lab._login_ok() is ok
 
 
 @pytest.mark.parametrize("include, folder", [("'configs/*.yml'", "configs/"), ("{local: 'configs/**/ci.yml'}", "configs/"),
