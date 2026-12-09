@@ -538,8 +538,14 @@ def _includes(text: str) -> list[str] | None:
         documents = list(yaml.load_all(text, Loader=_Lenient))   # a SafeLoader: no object is ever built
     except (yaml.YAMLError, RecursionError, ValueError):
         return None
-    # A file with a `spec:` header is two documents; the configuration is the last.
-    document = documents[-1] if documents else None
+    # A file with a `spec:` header is two documents, and the configuration is the second. Any other file of more
+    # than one document is not one GitLab is known to read the same way: it is unreadable.
+    if len(documents) == 2 and isinstance(documents[0], dict) and "spec" in documents[0]:
+        document = documents[1]
+    elif len(documents) > 1:
+        return None
+    else:
+        document = documents[0] if documents else None
     if not isinstance(document, dict):
         return []
     found = _locals(document.get("include"))

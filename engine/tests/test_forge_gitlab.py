@@ -580,3 +580,44 @@ def test_gitlab_reads_whether_a_found_merge_request_is_a_draft(monkeypatch, draf
     lab = forge.GitLab()
     monkeypatch.setattr(lab, "_api", lambda *args, **kwargs: f"[{MR.replace('false', draft)}]".encode())
     assert lab._find("g/p", "b")["draft"] is found
+
+
+def test_a_two_document_configuration_that_is_not_a_spec_header_is_unreadable_and_guards_its_locals(fake_glab, tmp_path):
+    config = "include: [{local: lib/a.yml}]\n---\ntest: {script: [x]}\n"
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": config, "lib/a.yml": "a: 1\n"})
+    assert rule["files"] == [".gitlab-ci.yml"] and rule["folders"] == ["lib/"]
+
+
+def test_an_include_with_a_variable_before_a_glob_is_cut_at_the_first(fake_glab, tmp_path):
+    assert ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: 'a/$X/*.yml'\n"})["folders"] == ["a/"]
+
+
+def test_a_child_pipeline_include_that_cannot_be_read_makes_the_configuration_unreadable(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "child: {trigger: {include: 5}}\n# local: lib/a.yml\n"})
+    assert rule["folders"] == ["lib/"]
+
+
+def test_an_unreadable_configuration_naming_a_local_with_a_dot_dot_part_guards_everything(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: [{local: x/../lib/a.yml}]\nbad: [\n"})
+    assert rule["folders"] == [""]
+
+
+def test_an_unreadable_file_at_the_depth_limit_guards_everything(fake_glab, tmp_path):
+    chain = {".gitlab-ci.yml": "include: f1.yml\n", **{f"f{n}.yml": f"include: f{n + 1}.yml\n" for n in range(1, 10)},
+             "f10.yml": "bad: [\n"}
+    assert ruled(fake_glab, tmp_path, chain)["folders"] == [""]
+
+
+def test_glab_s_login_is_asked_without_its_switch_for_printing_requests(monkeypatch):
+    asked: list = []
+    monkeypatch.setenv("GLAB_DEBUG_HTTP", "1")
+    monkeypatch.setattr(forge.subprocess, "run",
+                        lambda args, **kwargs: asked.append(kwargs) or forge.subprocess.CompletedProcess(args, 0))
+    assert forge.GitLab().login_state() == "ok" and "GLAB_DEBUG_HTTP" not in asked[0]["env"]
+
+
+def test_a_dot_in_the_host_is_matched_as_a_dot_in_an_address_gitlab_gives(fake_glab, slept):
+    reply = '{"iid": 3, "web_url": "https://gitlabxexample.com/g/p/-/merge_requests/3"}'
+    fake_glab(f"""case "$5 $6" in "GET "*) echo '[]';; "POST "*) echo '{reply}';; esac\n""")
+    with pytest.raises(forge.ForgeError):
+        forge.GitLab(sleep=slept.append, host="gitlab.example.com").pull_request("g/p", "b", "main", "t", "body")

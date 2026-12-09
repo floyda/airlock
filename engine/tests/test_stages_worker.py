@@ -10,7 +10,7 @@ from airlock_sandbox.launcher import BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from airlock_engine import forge, gitio, worker
+from airlock_engine import forge, gitio, lanes, worker
 from airlock_engine.faults import Fault
 from engine_helpers import CASELESS, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
 
@@ -785,6 +785,11 @@ def test_a_run_prepared_while_workflows_were_allowed_asks_the_forge_for_the_rule
     drive(ctx, "implement", 1, **IMPLEMENT)
     signal, output = drive(ctx, "collect", 1)
     assert signal == "no_commit" and output["refused"] == "workflows"
+    ctx.lane = ctx.lane.model_copy(update={"repo": lanes.Repo(forge="gitlab", name="g/p", base="main")})
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    told = box.commands[1][2]
+    assert "`.gitlab-ci.yml`" in told and ".github" not in told   # the lane's forge's words, not the null record's
 
 
 def test_a_run_with_no_recorded_rule_asks_its_own_forge_not_github_s_rule(ctx, box):

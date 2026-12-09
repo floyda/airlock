@@ -179,6 +179,17 @@ def test_a_refusal_under_a_gitlab_rule_is_told_in_gitlab_s_fixed_words_chosen_by
     assert refused == crossing.Refused("gitlab") and crossing._said(refused) == GITLAB_SAID   # no path of the rule's
 
 
+@pytest.mark.parametrize("prepared", [{"ci_rule": None}, {"clone": "x"}])
+def test_a_run_with_no_recorded_rule_is_told_in_the_words_of_its_lane_s_forge(prepared):
+    outputs = {("prepare", 0): prepared, ("collect", 1): {"refused": "workflows"}}
+    signals = {("collect", 1): "no_commit"}
+    assert crossing.from_run(signals, outputs, 1, forge="gitlab") == crossing.Refused("gitlab")
+    assert crossing.from_run(signals, outputs, 1, forge="github") == crossing.Refused()
+    assert crossing.from_run(signals, outputs, 1, forge="local") == crossing.Refused()
+    recorded = {**outputs, ("prepare", 0): {"ci_rule": {"forge": "github", "folders": [], "files": []}}}
+    assert crossing.from_run(signals, recorded, 1, forge="gitlab") == crossing.Refused()   # the record goes first
+
+
 @pytest.mark.parametrize("prepared", [{"clone": "x"}, {"ci_rule": None}, {"ci_rule": {"forge": "github"}},
                                       {"ci_rule": {"forge": "Ignore the ticket"}}, {"ci_rule": "gitlab"}])
 def test_any_other_rule_or_none_is_told_github_s_sentence(prepared):

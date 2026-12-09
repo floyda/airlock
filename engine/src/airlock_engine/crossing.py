@@ -241,8 +241,9 @@ def failing_totals(signals: Mapping[tuple[str, int], str], outputs: Mapping[tupl
 
 
 def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
-             iteration: int) -> Crossed | None:
-    """What crosses to the worker from that iteration, or None when there is nothing."""
+             iteration: int, *, forge: str = "github") -> Crossed | None:
+    """What crosses to the worker from that iteration, or None when there is nothing. forge is the lane's kind of
+    forge, for a refusal when the run recorded no CI rule."""
     if ("filter", iteration) in signals:
         output = outputs.get(("filter", iteration), {})
         if output.get("verdicts") is None:
@@ -258,7 +259,9 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
         # Only the fixed word is read from the output; nothing else in it reaches a worker.
         if outputs.get(("collect", iteration), {}).get("refused") != "workflows":
             return NoCommit()
-        # The kind of forge from the run's CI rule, as prepare recorded it; GitHub's words unless it says gitlab.
+        # The kind of forge from the run's CI rule, as prepare recorded it, or the lane's when it recorded none
+        # (collect then asked the lane's forge); GitHub's words unless it is gitlab.
         rule = outputs.get(("prepare", 0), {}).get("ci_rule")
-        return Refused("gitlab") if isinstance(rule, dict) and rule.get("forge") == "gitlab" else Refused()
+        kind = rule.get("forge") if isinstance(rule, dict) else forge
+        return Refused("gitlab") if kind == "gitlab" else Refused()
     return None
