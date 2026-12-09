@@ -19,7 +19,7 @@ SMALL = os.environ.get("AIRLOCK_TEST_SMALL_IMAGE", "python:3.14-slim")
 NODE = os.environ.get("AIRLOCK_TEST_NODE_IMAGE", "node:22")
 DOCKERFILE = (paths.HERE / "Dockerfile").read_text()
 UV_IMAGE = re.search(r"^ARG UV_IMAGE=(\S+)$", DOCKERFILE, re.M).group(1)
-TRUST_RUN = re.search(r"^RUN /usr/local/sbin/airlock-extra-ca .*$", DOCKERFILE, re.M).group(0)
+TRUST_RUN = re.search(r"^RUN --mount=.*extra-ca.*$", DOCKERFILE, re.M).group(0)
 TRUST_ARGS = re.findall(r"^ARG (?:SSL_CERT_FILE|NODE_EXTRA_CA_CERTS)=\S+$", DOCKERFILE, re.M)
 
 # A server on 127.0.0.1 inside the container that answers every request with 404, using the throwaway certificate.
@@ -105,17 +105,16 @@ def build_small(tmp: Path, authority: Path, images: list[str], *, trusted: bool,
     """A small image that takes the extra-certificate step exactly as the real Dockerfile does, then runs `script`
     with `program` in a build step of its own. What the step printed and its exit status are kept in /srv."""
     context = tmp / uuid.uuid4().hex[:8]
-    (context / "extra-ca").mkdir(parents=True)
-    (context / "extra-ca" / ".gitkeep").write_text("")
+    (context / "images" / "extra-ca").mkdir(parents=True)
+    (context / "images" / "extra-ca" / ".gitkeep").write_text("")
     if trusted:
-        shutil.copy(authority / "ca.crt", context / "extra-ca" / "test-authority.pem")   # .pem, to check it is taken
-    shutil.copy(paths.HERE / "extra-ca.sh", context / "extra-ca.sh")
+        shutil.copy(authority / "ca.crt", context / "images" / "extra-ca" / "test-authority.pem")   # .pem, to check it is taken
+    shutil.copy(paths.HERE / "extra-ca.sh", context / "images" / "extra-ca.sh")
     for name in ("server.crt", "server.key"):
         shutil.copy(authority / name, context / name)
     (context / "script").write_text(script)
     lines = [f"FROM {UV_IMAGE} AS uv"] if uv else []
     lines += [f"FROM {base}", "USER root",
-              "COPY extra-ca/ /tmp/extra-ca/", "COPY extra-ca.sh /usr/local/sbin/airlock-extra-ca",
               TRUST_RUN, *TRUST_ARGS,
               "COPY server.crt server.key script /srv/"]
     if uv:

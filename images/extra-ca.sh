@@ -3,6 +3,7 @@
 # a certificate in PEM form is added to the system store, under its own full name. For a network that replaces public
 # certificates with its own. Run as root, after the step that installs ca-certificates. With no such file it adds
 # nothing and leaves the store alone. A file holding a private key stops the build before anything is added.
+# It only reads $1: in the build that folder is a read-only mount.
 set -eu
 from="${1:-/tmp/extra-ca}"
 into=/usr/local/share/ca-certificates/airlock-extra
@@ -38,4 +39,3 @@ if [ "$found" -gt 0 ]; then
   update-ca-certificates
   echo "trusted $found extra certificate file(s)"
 fi
-rm -rf "$from"

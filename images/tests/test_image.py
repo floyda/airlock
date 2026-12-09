@@ -238,7 +238,8 @@ def test_a_build_with_no_arguments_starts_from_the_same_pinned_base_and_uv_as_be
     assert "COPY --from=uv /uv /usr/local/bin/uv" in listed
 
 
-TRUST = "RUN /usr/local/sbin/airlock-extra-ca /tmp/extra-ca && rm /usr/local/sbin/airlock-extra-ca"
+TRUST = ("RUN --mount=type=bind,source=images/extra-ca,target=/tmp/extra-ca "
+         "--mount=type=bind,source=images/extra-ca.sh,target=/tmp/airlock-extra-ca.sh sh /tmp/airlock-extra-ca.sh /tmp/extra-ca")
 CERT = "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n"
 
 
@@ -246,8 +247,9 @@ def test_extra_certificates_are_trusted_after_ca_certificates_is_installed_and_b
     listed = instructions(DOCKERFILE)
     apt = next(i for i, line in enumerate(listed) if "apt-get install" in line and "ca-certificates" in line)
     trust = listed.index(TRUST)
-    assert apt < listed.index("COPY images/extra-ca/ /tmp/extra-ca/") < trust
-    assert apt < listed.index("COPY images/extra-ca.sh /usr/local/sbin/airlock-extra-ca") < trust
+    assert apt < trust
+    # The folder and the script are mounted for the one step, never copied: no layer holds them.
+    assert not any("extra-ca" in line for line in listed if not line.startswith("RUN --mount=")), "copied, not mounted"
     # Nothing can fetch before the trust step: its only RUN is the one that installs ca-certificates, and there is no ADD.
     assert [line for line in listed[:trust] if line.startswith("RUN ")] == [listed[apt]]
     assert not any(line.startswith("ADD ") for line in listed[:trust])
@@ -307,7 +309,7 @@ def test_the_extra_certificate_step_adds_nothing_when_the_folder_holds_only_gitk
     empty = folder_of(tmp_path / "empty", {".gitkeep": ""})
     done = extra_ca(empty)
     assert done.returncode == 0 and done.stdout == "" and done.stderr == ""
-    assert not extra_ca.store.exists() and not extra_ca.updated.exists() and not empty.exists()
+    assert not extra_ca.store.exists() and not extra_ca.updated.exists() and (empty / ".gitkeep").exists()
 
 
 def test_the_extra_certificate_step_keeps_every_crt_and_pem_file_under_its_own_name_and_counts_them(tmp_path, extra_ca):
@@ -318,7 +320,8 @@ def test_the_extra_certificate_step_keeps_every_crt_and_pem_file_under_its_own_n
     assert sorted(p.name for p in extra_ca.store.iterdir()) == ["one.crt", "one.pem.crt", "two.pem.crt"]
     assert (extra_ca.store / "one.pem.crt").read_text() == CERT.format("PEM")
     assert "trusted 3 extra certificate file(s)" in done.stdout
-    assert extra_ca.updated.exists() and not given.exists()
+    # The folder is a read-only mount in the build: the step reads it and leaves it alone.
+    assert extra_ca.updated.exists() and sorted(p.name for p in given.iterdir()) == ["one.crt", "one.pem", "two.pem"]
 
 
 def test_the_extra_certificate_step_names_each_file_it_does_not_take_and_goes_on(tmp_path, extra_ca):
