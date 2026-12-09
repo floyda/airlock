@@ -71,7 +71,7 @@ class Forge:
         return None
 
     def pipeline_address(self, name: str, url: object) -> bool:
-        """Whether a recorded address is one airlock makes for a pipeline of the project. None on a forge without."""
+        """Whether a recorded address is one airlock makes for a pipeline of the project. False on a forge without."""
         return False
 
     def ci_rule(self, name: str, clone: Path, base_commit: str) -> dict | None:
@@ -472,8 +472,8 @@ class GitLab(Forge):
             try:
                 made = json.loads(self._api("POST", f"{self._project(name)}/{where}"))
             except Unreachable as exc:
-                # GitLab's plain no (a 4xx) made nothing; anything else may have made one.
-                why = "refused" if re.search(r"\(HTTP 4[0-9][0-9]\)", str(exc)) else "unread"
+                # GitLab's plain no (a 4xx, the status glab ends on) made nothing; anything else may have made one.
+                why = "refused" if re.search(r"\(HTTP 4[0-9][0-9]\)\s*$", str(exc)) else "unread"
                 continue
             except (Fault, OSError):
                 continue

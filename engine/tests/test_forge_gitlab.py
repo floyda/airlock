@@ -867,3 +867,25 @@ def test_a_pipeline_raises_nothing_whatever_running_glab_raises(monkeypatch, sle
 def test_only_an_address_airlock_makes_for_the_project_s_pipeline_is_taken_for_one(url, ok):
     assert forge.GitLab(host="gitlab.example.com").pipeline_address("g/sub/p", url) is ok
     assert forge.Local().pipeline_address("g/sub/p", url) is False
+
+
+def test_a_start_that_cannot_run_glab_raises_nothing(monkeypatch, slept):
+    def run(args, **kwargs):
+        if "POST" in args:
+            raise PermissionError("glab is not executable")
+        return forge.subprocess.CompletedProcess(args, 0, f"[{MR}]".encode() if "merge_requests?" in args[-1] else b"[]",
+                                                 b"")
+    monkeypatch.setattr(forge.subprocess, "run", run)
+    assert forge.GitLab(sleep=slept.append).pipeline_for("g/p", "b", COMMIT) == {
+        "url": None, "why": forge.PIPELINE_WHY["refused"]}
+
+
+def test_a_refusal_is_told_by_the_status_glab_ends_on_not_one_quoted_before_it(fake_glab, slept):
+    _, said = piped(fake_glab, f"""case "$5 $6" in
+  "{LOOK}") echo '[]';;
+  "{OPEN}"*) echo '[{MR}]';;
+  "{ON_MR}") echo 'glab: upstream said (HTTP 404) (HTTP 502)' >&2; exit 1;;
+  "{ON_BRANCH}") echo '{PIPE}';;
+esac\n""", slept)
+    looks = [line.split()[-1] for line in said].count(LOOK.split()[1])
+    assert looks == 4 and said[-1] == f"api --hostname gitlab.com -X {ON_BRANCH}"   # looked again: a 502 may have made one

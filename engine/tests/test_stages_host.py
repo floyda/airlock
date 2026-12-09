@@ -842,3 +842,12 @@ def test_when_gitlab_could_not_be_asked_the_body_says_not_known_rather_than_not_
     ctx = piped_deliver(project, tmp_path, {"url": None, "why": forge.PIPELINE_WHY["unasked"]})
     run(ctx, "deliver")
     assert f"Pipeline: not known ({forge.PIPELINE_WHY['unasked']})" in pull_request_body(project)
+
+
+def test_a_recorded_reason_beside_an_address_airlock_did_not_make_is_not_written(project, tmp_path):
+    ctx = piped_deliver(project, tmp_path, None)
+    tip = gitio.rev(ctx.folder / "clone.git", "ticket/T-001-1")
+    ctx.event("pipeline", {"commit": tip, "url": "https://evil.example/x", "why": forge.PIPELINE_WHY["refused"]})
+    run(ctx, "deliver")
+    body = pull_request_body(project)
+    assert "Pipeline: not known (the reason is not known)" in body and "evil" not in body
