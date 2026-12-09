@@ -5,3 +5,6 @@ images/dist/
 examples/toy/product/out/
 .DS_Store
 .airlock/
+# Extra certificate authorities for the image build stay on this machine.
+images/extra-ca/*
+!images/extra-ca/.gitkeep

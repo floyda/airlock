@@ -8,6 +8,8 @@ from airlock_harness import scorecard
 from airlock_sandbox import image, paths
 
 DOCKERFILE = (paths.HERE / "Dockerfile").read_text()
+PINNED_BASE = "nvcr.io/nvidia/base/ubuntu:24.04@sha256:8b39ffabffe34dbd03644f0d92e82587681bca5ced1cf762a9c9d6523e177b17"
+PINNED_UV = "ghcr.io/astral-sh/uv:0.12.13@sha256:b485bd65cc2cf1c9a93b3554012c9c3778cf7b1b5fd3d3096ce9e1226c97e1e6"
 
 
 def test_the_sandbox_package_and_the_harness_agree_on_the_harness_hash():
@@ -15,8 +17,8 @@ def test_the_sandbox_package_and_the_harness_agree_on_the_harness_hash():
 
 
 def test_the_base_image_is_named_by_digest_and_every_tool_by_an_exact_version():
-    assert re.search(r"^FROM nvcr\.io/nvidia/base/ubuntu:24\.04@sha256:[0-9a-f]{64}$", DOCKERFILE, re.M)
-    assert re.search(r"ghcr\.io/astral-sh/uv:0\.12\.13@sha256:[0-9a-f]{64}", DOCKERFILE)
+    assert re.search(r"^ARG BASE=nvcr\.io/nvidia/base/ubuntu:24\.04@sha256:[0-9a-f]{64}$", DOCKERFILE, re.M)
+    assert re.search(r"^ARG UV_IMAGE=ghcr\.io/astral-sh/uv:0\.12\.13@sha256:[0-9a-f]{64}$", DOCKERFILE, re.M)
     assert "uv python install 3.14.7" in DOCKERFILE and "claude-code@2.1.314" in DOCKERFILE
     assert "node-v22.11.0-linux-$node_arch.tar.xz" in DOCKERFILE and "linux-arm64" not in DOCKERFILE
     assert re.search(r"arm64\) node_arch=arm64", DOCKERFILE) and re.search(r"amd64\) node_arch=x64", DOCKERFILE)
@@ -225,3 +227,64 @@ def test_check_image_never_pulls_an_image_that_is_not_here(monkeypatch):
 def test_check_image_refuses_what_is_not_an_image_name_without_asking_docker(monkeypatch):
     monkeypatch.setattr(image.subprocess, "run", lambda argv, **kwargs: pytest.fail("docker was run"))
     assert "not an image name" in image.check("--help")
+
+
+def instructions(text: str) -> list[str]:
+    """Each instruction of a Dockerfile on one line, comments gone and continued lines joined."""
+    joined = re.sub(r"\\\n", " ", "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#")))
+    return [line.strip() for line in joined.splitlines() if line.strip()]
+
+
+def test_a_build_with_no_arguments_starts_from_the_same_pinned_base_and_uv_as_before():
+    listed = instructions(DOCKERFILE)
+    assert listed[:4] == [f"ARG BASE={PINNED_BASE}", f"ARG UV_IMAGE={PINNED_UV}", "FROM ${UV_IMAGE} AS uv", "FROM ${BASE}"]
+    assert [line for line in listed if line.startswith("FROM")] == ["FROM ${UV_IMAGE} AS uv", "FROM ${BASE}"]
+    assert "COPY --from=uv /uv /usr/local/bin/uv" in listed
+
+
+def test_extra_certificates_are_trusted_after_ca_certificates_is_installed_and_before_anything_is_downloaded():
+    listed = instructions(DOCKERFILE)
+    apt = next(i for i, line in enumerate(listed) if "apt-get install" in line and "ca-certificates" in line)
+    trust = listed.index("RUN /usr/local/sbin/airlock-extra-ca /tmp/extra-ca")
+    assert apt < listed.index("COPY images/extra-ca/ /tmp/extra-ca/") < trust
+    downloads = [i for i, line in enumerate(listed) if "uv python install" in line or "curl -" in line or "npm install" in line]
+    assert downloads and trust < min(downloads) and trust < listed.index("COPY --from=uv /uv /usr/local/bin/uv")
+    env = next(line for line in listed if line.startswith("ENV SSL_CERT_FILE="))
+    assert listed.index(env) == trust + 1
+    assert "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" in env and "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt" in env
+
+
+def test_no_certificate_in_the_extra_ca_folder_can_be_committed_and_the_folder_reaches_the_build():
+    root = paths.HERE.parent
+    ignored = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "images/extra-ca/corporate.crt"])
+    kept = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "images/extra-ca/.gitkeep"])
+    assert ignored.returncode == 0 and kept.returncode == 1
+    dockerignore = (root / ".dockerignore").read_text().splitlines()
+    assert "!images/extra-ca" in dockerignore and "!images/extra-ca.sh" in dockerignore
+
+
+def test_the_extra_certificate_step_copies_crt_and_pem_files_as_crt_and_adds_nothing_when_there_are_none(tmp_path):
+    script = (paths.HERE / "extra-ca.sh").read_text()
+    store = tmp_path / "store"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "update-ca-certificates").write_text(f"#!/bin/sh\necho ran > {tmp_path}/updated\n")
+    (fake_bin / "update-ca-certificates").chmod(0o755)
+    runnable = tmp_path / "extra-ca.sh"
+    runnable.write_text(script.replace("/usr/local/share/ca-certificates/airlock-extra", str(store)))
+    env = {"PATH": f"{fake_bin}:/usr/bin:/bin"}
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    (empty / ".gitkeep").write_text("")
+    subprocess.run(["sh", str(runnable), str(empty)], check=True, env=env)
+    assert not store.exists() and not (tmp_path / "updated").exists() and not empty.exists()
+
+    given = tmp_path / "given"
+    given.mkdir()
+    (given / "one.crt").write_text("ONE")
+    (given / "two.pem").write_text("TWO")
+    (given / "notes.txt").write_text("not a certificate")
+    subprocess.run(["sh", str(runnable), str(given)], check=True, env=env, capture_output=True)
+    assert sorted(p.name for p in store.iterdir()) == ["one.crt", "two.crt"]
+    assert (store / "two.crt").read_text() == "TWO" and (tmp_path / "updated").exists() and not given.exists()

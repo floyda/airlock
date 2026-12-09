@@ -1,5 +1,7 @@
 *
 !harness
+!images/extra-ca
+!images/extra-ca.sh
 harness/tests
 **/__pycache__
 **/.venv

@@ -45,8 +45,8 @@ Under `images/policies/worker.yaml` the read-only list names `/opt/python` and n
 
 | Tool | Version | Pinned by |
 |---|---|---|
-| Base | `nvcr.io/nvidia/base/ubuntu:24.04` | digest in the `FROM` line |
-| uv | 0.12.13 | digest in the `COPY --from` line |
+| Base | `nvcr.io/nvidia/base/ubuntu:24.04` | digest in the default of `ARG BASE` |
+| uv | 0.12.13 | digest in the default of `ARG UV_IMAGE` |
 | Python | 3.14.7 | `uv python install 3.14.7` |
 | Node | 22.11.0 | the download URL, for the architecture being built (`arm64` or `x64`); the download is not checked against a checksum |
 | Claude Code | 2.1.314 | `npm install -g @anthropic-ai/claude-code@2.1.314`; its own npm dependencies are not pinned |
