@@ -17,7 +17,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         base = ctx.services.forge.clone(each.repo.name, each.repo.base, clone)
         # Read from this clone, at the commit that is built: what is merged, never a branch a worker made.
         images, wrong = lane_images.resolve(f"input {name}", each.images,
-                                            lambda path, clone=clone, base=base: gitio.show(clone, base, path))
+                                            lambda path, clone=clone, base=base: gitio.show(clone, base, path),
+                                            ctx.base_image)
         if wrong:
             raise Fault("misconfigured", wrong[0])
         bundle = ctx.stage_dir() / f"{name}.bundle"

@@ -95,19 +95,17 @@ def test_anything_that_is_not_an_image_name_is_refused(name):
     assert "is not an image name" in paths.image_name_problem(name)
 
 
-def test_the_base_image_is_the_chosen_one_then_airlock_image_then_the_default(monkeypatch):
+def test_the_base_image_is_the_one_given_then_airlock_image_then_the_default(monkeypatch):
+    monkeypatch.delenv("AIRLOCK_IMAGE", raising=False)
     assert paths.base() == "airlock-base:dev"
     monkeypatch.setenv("AIRLOCK_IMAGE", "from-env:1")
     assert paths.base() == "from-env:1"
-    paths.use_base("registry.example.com/owner/airlock-base:2")
-    assert paths.base() == "registry.example.com/owner/airlock-base:2"
-    paths.use_base(None)
-    assert paths.base() == "from-env:1"
+    assert paths.base("registry.example.com/owner/airlock-base:2") == "registry.example.com/owner/airlock-base:2"
 
 
-def test_a_base_image_that_is_not_an_image_name_is_never_chosen():
-    with pytest.raises(ValueError, match="not an image name"):
-        paths.use_base("not a name")
+def test_a_base_image_given_once_is_not_kept_for_the_next_ask(monkeypatch):
+    monkeypatch.delenv("AIRLOCK_IMAGE", raising=False)
+    paths.base("registry.example.com/owner/airlock-base:2")
     assert paths.base() == "airlock-base:dev"
 
 
@@ -120,9 +118,8 @@ def test_the_stale_messages_name_the_configured_image_and_say_how_to_build_or_pu
         asked.append(argv[-1])
         return subprocess.CompletedProcess(argv, 0, json.dumps([{"Id": "sha256:abc", "Config": {"Labels": {image.LABEL: label} if label else {}}}]).encode(), b"")
 
-    paths.use_base("registry.example.com/owner/airlock-base:2")
     monkeypatch.setattr(image.subprocess, "run", run)
-    found = image.stale()
+    found = image.stale("registry.example.com/owner/airlock-base:2")
     assert asked == ["registry.example.com/owner/airlock-base:2"]
     assert "the sandbox image registry.example.com/owner/airlock-base:2 " in found
     assert "`airlock-sandbox build-image --name registry.example.com/owner/airlock-base:2`" in found
@@ -131,15 +128,14 @@ def test_the_stale_messages_name_the_configured_image_and_say_how_to_build_or_pu
 
 
 def test_an_image_that_is_not_here_names_itself_and_the_command_with_its_name(monkeypatch):
-    paths.use_base("registry.example.com/owner/airlock-base:2")
     monkeypatch.setattr(image.subprocess, "run", docker(None, code=1, said=b"Error: No such image: x\n"))
-    found = image.stale()
+    found = image.stale("registry.example.com/owner/airlock-base:2")
     assert found.startswith("the sandbox image registry.example.com/owner/airlock-base:2 is not on this machine")
     assert "build-image --name registry.example.com/owner/airlock-base:2" in found
 
 
 def test_inspect_with_no_name_asks_about_the_configured_base_image(monkeypatch):
-    paths.use_base("registry.example.com/owner/airlock-base:2")
+    monkeypatch.setenv("AIRLOCK_IMAGE", "registry.example.com/owner/airlock-base:2")
     monkeypatch.setattr(image.subprocess, "run", docker(None, code=1, said=b"No such image"))
     assert image.inspect()["name"] == "registry.example.com/owner/airlock-base:2"
 
@@ -158,7 +154,7 @@ def test_build_names_the_image_it_is_given_and_passes_each_build_argument_unchan
 def test_build_with_no_name_builds_the_configured_base_image(monkeypatch):
     seen: list[list[str]] = []
     monkeypatch.setattr(image.subprocess, "run", lambda argv, **kwargs: seen.append(argv) or subprocess.CompletedProcess(argv, 0))
-    paths.use_base("registry.example.com/owner/airlock-base:2")
+    monkeypatch.setenv("AIRLOCK_IMAGE", "registry.example.com/owner/airlock-base:2")
     assert image.build() == "registry.example.com/owner/airlock-base:2"
     assert seen[0][seen[0].index("-t") + 1] == "registry.example.com/owner/airlock-base:2"
 

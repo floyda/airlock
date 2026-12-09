@@ -83,9 +83,10 @@ def problems(text: str) -> list[str]:
     return found
 
 
-def tag(text: str) -> str:
-    """The image's name: it changes with the definition, with the base image, and with the harness."""
-    base = image.inspect()["id"]
+def tag(text: str, base: str | None = None) -> str:
+    """The image's name: it changes with the definition, with the base image, and with the harness. `base` is a
+    lane file's base_image, if it names one."""
+    base = image.inspect(paths.base(base))["id"]
     if base is None:
         raise LayerError("the base image cannot be asked about, so the layer has no name; "
                          "is Docker running and the base built?")
@@ -123,19 +124,21 @@ def _discard(image_id: str) -> None:
         subprocess.run(["docker", "image", "rm", image_id], capture_output=True, stdin=subprocess.DEVNULL)
 
 
-def build(text: str) -> str:
+def build(text: str, base: str | None = None) -> str:
     """Build the image for this definition and return its name. The definition goes in on standard input, so
     there is no build context. The harness inside the result must be the one this checkout ships. The image has
-    no name until that is checked, so the name never holds an image that changed it."""
+    no name until that is checked, so the name never holds an image that changed it. `base` is a lane file's
+    base_image, if it names one."""
+    base = paths.base(base)
     if found := problems(text):
         raise LayerError("; ".join(found))
-    if why := image.stale():
+    if why := image.stale(base):
         raise LayerError(why)
-    name = tag(text)
+    name = tag(text, base)
     with tempfile.TemporaryDirectory() as tmp:
         iidfile = Path(tmp) / "id"
         built = subprocess.run(["docker", "build", "--iidfile", str(iidfile), "--build-arg",
-                                f"{BASE_ARG}={paths.base()}", "-"], input=text.encode())
+                                f"{BASE_ARG}={base}", "-"], input=text.encode())
         if built.returncode != 0:
             raise LayerError(f"docker build ended with exit status {built.returncode}")
         built_id = iidfile.read_text().strip()

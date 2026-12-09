@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from airlock_sandbox import image, paths
+from airlock_sandbox import image
 
 pytestmark = pytest.mark.docker
 
@@ -34,10 +34,11 @@ def docker_with_small_image():
 
 
 def build(tmp: Path, harness: Path, label: str) -> str:
-    """Build a small image holding `harness`, labelled `label`, and return its name."""
+    """Build a small image holding `harness` (a folder of the package's source), labelled `label`, and return its
+    name. The project around the package is always this checkout's."""
     context = tmp / "context"
-    shutil.copytree(harness.parents[1], context / "harness", ignore=shutil.ignore_patterns("tests", "__pycache__", ".venv"))
-    if harness != paths.HERE.parent / "harness" / "src" / "airlock_harness":
+    shutil.copytree(image.HARNESS.parents[1], context / "harness", ignore=shutil.ignore_patterns("tests", "__pycache__", ".venv"))
+    if harness != image.HARNESS:
         shutil.rmtree(context / "harness" / "src" / "airlock_harness")
         shutil.copytree(harness, context / "harness" / "src" / "airlock_harness")
     (context / "Dockerfile").write_text(DEFINITION)

@@ -256,7 +256,7 @@ class Config:
     graphs: dict[str, list]
     joint: dict[str, Joint]
     raw: dict
-    base_image: str | None = None
+    base_image: str | None = None   # passed to whatever starts, checks or builds on the base; nothing is set here
 
     @property
     def dir(self) -> Path:
@@ -343,9 +343,6 @@ def load(path: Path) -> Config:
         joint[name] = lane.model_copy(update={"inputs": inputs, "holdouts": beside(lane.holdouts, f"lanes.{name}.holdouts")})
     if unknown:
         raise LaneError(unknown)
-    # The lane file is the host's, never read from a worker's branch, so what it names is what every sandbox,
-    # image check and layer build in this process goes by from here on.
-    paths.use_base(parsed.base_image)
     return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw,
                   base_image=parsed.base_image)
 

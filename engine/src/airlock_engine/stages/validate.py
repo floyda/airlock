@@ -27,7 +27,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     out = folder / "validation"
     # A bundle, not an export: the commit's files are written out only inside the build sandbox.
     prepared = ctx.out("prepare")
-    images = lane_images.for_run(ctx.lane.images, Path(prepared["clone"]), prepared["base_commit"])
+    images = lane_images.for_run(ctx.lane.images, Path(prepared["clone"]), prepared["base_commit"],
+                                 ctx.base_image)
     gitio.bundle(Path(prepared["clone"]), commit, BUILD_BRANCH, folder / "source.bundle")
     try:
         status = ctx.services.sandboxes.validate(

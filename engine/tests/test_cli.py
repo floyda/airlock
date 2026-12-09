@@ -290,7 +290,7 @@ def test_images_builds_the_lane_s_two_definitions_from_the_base_branch_and_print
     from engine_helpers import with_images
     with_images(project, monkeypatch)
     built: list[str] = []
-    monkeypatch.setattr(cli.layers, "build", lambda text: built.append(text) or f"airlock-layer:{len(built)}")
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None: built.append(text) or f"airlock-layer:{len(built)}")
     assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
     assert capsys.readouterr().out == "dev: airlock-layer:1\nrun: airlock-layer:2\n"
     assert "echo dev" in built[0] and "echo dev" not in built[1]
@@ -300,7 +300,7 @@ def test_images_says_what_stops_it_and_builds_nothing_more(project, monkeypatch,
     from engine_helpers import with_images
     with_images(project, monkeypatch)
 
-    def refuse(text):
+    def refuse(text, base=None):
         raise cli.layers.LayerError("docker build ended with exit status 1")
     monkeypatch.setattr(cli.layers, "build", refuse)
     assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 2
