@@ -147,10 +147,10 @@ def test_notes_on_a_file_that_does_not_load_are_empty(project):
 def test_a_stale_image_is_a_problem_and_not_a_note(project, monkeypatch):
     from airlock_sandbox import image
     stale = "the sandbox image airlock-base:dev holds an older harness than this checkout; run `airlock-sandbox build-image`"
-    monkeypatch.setattr(image, "stale", lambda: stale)
+    monkeypatch.setattr(image, "stale", lambda name=None: stale)
     assert checks.problems(project / "lanes.yaml") == [stale]
     assert checks.notes(project / "lanes.yaml") == [MODE]
-    monkeypatch.setattr(image, "stale", lambda: None)
+    monkeypatch.setattr(image, "stale", lambda name=None: None)
     assert checks.problems(project / "lanes.yaml") == []
 
 
@@ -178,7 +178,7 @@ def test_a_lane_whose_image_is_not_built_for_the_base_branch_is_a_problem(projec
     text = LANES.replace("    graph:      default\n",
                          "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n    graph:      default\n", 1)
     (project / "lanes.yaml").write_text(text)
-    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:feedfeedfeedfeedfeed")
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: "airlock-layer:feedfeedfeedfeedfeed")
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: f"the image {name} is not built")
     good = "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n"
     found = checks.problems(project / "lanes.yaml", files=lambda repo, path: good)
@@ -200,7 +200,7 @@ def test_the_default_reader_asks_the_lane_s_own_forge_for_the_base_branch_s_file
     text = LANES.replace("    graph:      default\n",
                          "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n    graph:      default\n", 1)
     (project / "lanes.yaml").write_text(text)
-    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:0")
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: "airlock-layer:0")
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
     assert checks.problems(project / "lanes.yaml") == []
 

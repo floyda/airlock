@@ -22,13 +22,14 @@ class Context:
     """One run. Stages read earlier stages' outputs from it and leave their own to the runner to record."""
 
     def __init__(self, *, run_id: str, lane: Lane | Joint, ticket_path: Path, folder: Path, ledger: Ledger,
-                 services: Services) -> None:
+                 services: Services, base_image: str | None = None) -> None:
         self.run_id = run_id
         self.lane = lane
         self.ticket_path = ticket_path
         self.folder = folder            # .airlock/runs/<run id>
         self.ledger = ledger
         self.services = services
+        self.base_image = base_image    # the lane file's base_image, if it names one
         self.signals: dict[tuple[str, int], str] = {}    # (stage, iteration) -> its latest signal
         self.outputs: dict[tuple[str, int], dict] = {}   # (stage, iteration) -> its latest output
         self.session = None             # the open worker session, if there is one

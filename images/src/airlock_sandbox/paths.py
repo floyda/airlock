@@ -13,7 +13,6 @@ IMAGE_NAME = re.compile(
     r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*"
     r":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
     r"(?:@sha256:[0-9a-f]{64})?")
-_chosen: str | None = None   # the lane file's base_image, when the lane file last loaded names one
 POLICIES = HERE / "policies"
 TOKEN_FILE = Path.home() / ".config" / "airlock" / "claude-token"
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -32,19 +31,11 @@ def image_name_problem(name: str) -> str | None:
     return None
 
 
-def use_base(name: str | None) -> None:
-    """Make `name` the base image every sandbox starts from, or with None go back to AIRLOCK_IMAGE or the default.
-    The engine calls it each time it loads a lane file, with that file's base_image."""
-    global _chosen
-    if name is not None and (why := image_name_problem(name)):
-        raise ValueError(why)
-    _chosen = name
-
-
-def base() -> str:
-    """The base image's name: the lane file's base_image, else AIRLOCK_IMAGE, else airlock-base:dev. Asked at each
-    use, never kept, so that every sandbox start, image check and layer build goes by the same configured name."""
-    return _chosen or os.environ.get("AIRLOCK_IMAGE") or DEFAULT_IMAGE
+def base(chosen: str | None = None) -> str:
+    """The base image's name: `chosen` (a lane file's base_image), else AIRLOCK_IMAGE, else airlock-base:dev.
+    Nothing is kept between calls: whoever holds a lane file passes its base_image to each thing that needs it,
+    so two lane files loaded in one process never change each other's base."""
+    return chosen or os.environ.get("AIRLOCK_IMAGE") or DEFAULT_IMAGE
 
 
 # kind of credential -> (provider name, profile file, environment variable the provider fills)

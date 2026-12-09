@@ -208,7 +208,7 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
         if meter is not None:
             meter.beat(name, ctx.run_key)   # the meter refuses a sandbox nobody named
 
-    images = lane_images.for_run(ctx.lane.images, clone, prepared["base_commit"])
+    images = lane_images.for_run(ctx.lane.images, clone, prepared["base_commit"], ctx.base_image)
     try:
         ctx.session = ctx.services.sandboxes.open_worker(
             bundle=folder / "work.bundle", branch=prepared["branch"],

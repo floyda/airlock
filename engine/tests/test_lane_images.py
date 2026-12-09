@@ -11,7 +11,7 @@ IMAGES = lanes.Images(dev="images/dev.Dockerfile", run="images/run.Dockerfile")
 def built(monkeypatch):
     """Every layer is named after its text and counts as built, unless the test says otherwise."""
     absent: set[str] = set()
-    monkeypatch.setattr(lane_images.layers, "tag", lambda text: f"airlock-layer:{abs(hash(text)) % 10**8:08d}")
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: f"airlock-layer:{abs(hash(text)) % 10**8:08d}")
     monkeypatch.setattr(lane_images.layers, "missing",
                         lambda name: f"the image {name} is not built" if name in absent else None)
     return absent
@@ -51,7 +51,7 @@ def test_a_definition_that_is_absent_malformed_unbuilt_or_unreadable_is_a_proble
 
 
 def test_a_base_image_that_cannot_be_asked_about_is_a_problem_and_not_a_crash(monkeypatch):
-    def cannot(text):
+    def cannot(text, base=None):
         raise lane_images.layers.LayerError("the base image cannot be asked about")
     monkeypatch.setattr(lane_images.layers, "tag", cannot)
     _, problems = lane_images.resolve("lane toy", IMAGES, lambda path: GOOD)

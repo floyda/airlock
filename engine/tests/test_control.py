@@ -228,7 +228,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[2])
 from airlock_sandbox import image
 from airlock_engine import control, forge
-image.stale = lambda: None      # as the suite's own fixture has it: Docker is not asked about the image
+image.stale = lambda name=None: None      # as the suite's own fixture has it: Docker is not asked about the image
 from airlock_engine.context import Services
 from engine_helpers import FakeSandboxes, FakeSession
 from test_stages_worker import spends
@@ -612,7 +612,7 @@ STALE = "the sandbox image airlock-base:dev holds an older harness than this che
 
 def test_a_stale_image_stops_a_run_before_it_starts_and_says_to_build_the_image(project, box, monkeypatch):
     from airlock_sandbox import image
-    monkeypatch.setattr(image, "stale", lambda: STALE)
+    monkeypatch.setattr(image, "stale", lambda name=None: STALE)
     with pytest.raises(control.CannotStart) as caught:
         control.start(project / "lanes.yaml", "toy", services=services(box))
     assert STALE in caught.value.problems and box.opened == [] and not (project / ".airlock" / "runs").exists()
@@ -623,7 +623,7 @@ def test_a_stale_image_stops_a_resume_too(project, box, monkeypatch):
     box.rounds.append(interrupted)
     with pytest.raises(KeyboardInterrupt):
         control.start(project / "lanes.yaml", "toy", services=services(box))
-    monkeypatch.setattr(image, "stale", lambda: STALE)
+    monkeypatch.setattr(image, "stale", lambda name=None: STALE)
     with pytest.raises(control.CannotStart) as caught:
         control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
     assert caught.value.problems == [STALE] and len(box.opened) == 1
