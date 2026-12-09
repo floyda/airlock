@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -302,6 +303,20 @@ def _kept_inside(config: lanes.Config) -> list[str]:
             for who, repo in repos if any(_names(url, top, repo) for url in urls)]
 
 
+def _open_credential(name: str, credential: lanes.Credential | None) -> list[str]:
+    """A credential file that people other than its owner may read. Its permissions are asked, never its contents."""
+    if credential is None or credential.file is None:
+        return []
+    try:
+        mode = credential.file.stat().st_mode
+    except OSError:
+        return []   # not there: a problem, said by lanes.problems
+    if not mode & 0o077:
+        return []
+    return [f"lane {name}: the credential file can be read or changed by others than its owner "
+            f"(mode {stat.S_IMODE(mode):03o}); chmod 600 {credential.file}"]
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
           forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded. `actions`
@@ -335,6 +350,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                                  "a workflow a worker commits would run outside any sandbox")
         if lane.repo.forge == "gitlab":
             found += _gitlab_notes(name, lane.repo, (forges or forge.for_repo)(lane.repo))
+        found += _open_credential(name, lane.credential)
         if lane.credential is not None and lane.web_search:
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
             found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "

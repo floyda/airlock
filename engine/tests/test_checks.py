@@ -129,6 +129,7 @@ SEARCH_NOTE = ("lane toy: web search is on; a worker can put what it can read (t
 def test_a_lane_that_can_reach_a_model_with_search_on_is_noted_as_an_accepted_risk(project, tmp_path):
     secret = tmp_path / "token"
     secret.write_text("tok")
+    secret.chmod(0o600)   # as a credential file should be; one others may read has a note of its own
     held = LANES.replace("    budgets:", f"    credential: {{kind: subscription, file: {secret}}}\n    budgets:")
     (project / "lanes.yaml").write_text(held)
     assert checks.notes(project / "lanes.yaml") == [MODE, SEARCH_NOTE]

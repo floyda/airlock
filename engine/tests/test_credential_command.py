@@ -8,7 +8,7 @@ import pytest
 
 from airlock_sandbox import guard, session
 
-from airlock_engine import cli, control, forge, lanes, sandboxes
+from airlock_engine import checks, cli, control, forge, lanes, sandboxes
 from airlock_engine.context import Services
 from airlock_engine.faults import Fault
 from engine_helpers import LANES, FakeSandboxes, FakeSession, commits
@@ -143,3 +143,15 @@ def test_a_secret_from_a_command_is_redacted_and_scanned_for_and_reaches_no_log_
     assert SECRET not in shown.out + shown.err
     kept = [each for each in (project / ".airlock").rglob("*") if each.is_file()]
     assert kept and not [each for each in kept if SECRET.encode() in each.read_bytes()]
+
+
+def test_check_notes_a_credential_file_others_may_read_and_says_nothing_of_one_only_its_owner_may(project):
+    key = project / "key"
+    key.write_text(f"{SECRET}\n")
+    path = with_credential(project, "{kind: api_key, file: key}")
+    key.chmod(0o644)
+    assert f"lane toy: the credential file can be read or changed by others than its owner (mode 644); chmod 600 {key.resolve()}" in checks.notes(path, actions=lambda repo: False)
+    key.chmod(0o600)
+    assert not any("credential file" in note for note in checks.notes(path, actions=lambda repo: False))
+    with_credential(project, "{kind: api_key, command: [pass, show, key]}")
+    assert not any("credential file" in note for note in checks.notes(path, actions=lambda repo: False))
