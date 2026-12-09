@@ -39,7 +39,7 @@ def bodies(log: Path) -> list[dict]:
 
 
 def test_gitlab_finds_the_open_merge_request_for_a_branch_and_writes_its_title_and_body_anew(fake_glab, slept):
-    log = fake_glab(f"""case "$5 $6" in "GET projects/g%2Fp/merge_requests?"*) echo '[{MR}]';; *) echo '{{}}';; esac\n""")
+    log = fake_glab(f"""case "$5 $6" in "GET projects/g%2Fp/merge_requests?"*) echo '[{MR}]';; *) echo '{MR}';; esac\n""")
     found = forge.GitLab(sleep=slept.append).pull_request("g/p", "ticket/T-001-1", "main", "T-001: x", "body\n")
     assert found == {"number": 7, "url": "https://gitlab.com/g/p/-/merge_requests/7", "opened": False}
     said = log.read_text().splitlines()
@@ -74,7 +74,7 @@ esac\n""")
 def test_gitlab_puts_the_draft_prefix_on_and_takes_it_off_in_a_rewrite_and_never_doubles_it(fake_glab, slept, was,
                                                                                             draft, given, title):
     found = MR.replace('"draft": false', f'"draft": {was}')
-    log = fake_glab(f"""case "$5 $6" in "GET "*) echo '[{found}]';; *) echo '{{}}';; esac\n""")
+    log = fake_glab(f"""case "$5 $6" in "GET "*) echo '[{found}]';; *) echo '{found}';; esac\n""")
     forge.GitLab(sleep=slept.append).pull_request("g/p", "b", "main", given, "body", draft=draft)
     assert len(log.read_text().splitlines()) == 2   # one call sets both the words and the draft state
     assert bodies(log) == [{"title": title, "description": "body"}]
@@ -140,7 +140,8 @@ def test_gitlab_counts_only_merge_requests_from_the_project_itself_not_from_a_fo
 
 
 @pytest.mark.parametrize("answer", [b"not json", b'{"state": "opened"}', b'[{"state": 1}]', b'["opened"]',
-                                    b'[{"state": "pending"}]', b"[{}]", b"null"])
+                                    b'[{"state": "pending"}]', b"[{}]", b"null", b'[{"state": ["opened"]}]',
+                                    b'[{"state": {"a": 1}}]', pytest.param(b"[" * 200000, id="nested too deep")])
 def test_an_answer_about_a_merge_request_that_cannot_be_read_is_not_taken_for_none(monkeypatch, answer):
     lab = forge.GitLab(sleep=lambda seconds: None)
     monkeypatch.setattr(lab, "_api", lambda *args, **kwargs: answer)
@@ -150,7 +151,9 @@ def test_an_answer_about_a_merge_request_that_cannot_be_read_is_not_taken_for_no
 
 @pytest.mark.parametrize("answer", [b"not json", b"{}", b'[{"iid": "7", "web_url": "https://gitlab.com/x"}]',
                                     b'[{"iid": true, "web_url": "https://gitlab.com/x"}]', b'[{"iid": 7}]',
-                                    b'[{"iid": 7, "web_url": "https://elsewhere.example/x"}]', b"[1]"])
+                                    b'[{"iid": 7, "web_url": "https://elsewhere.example/x"}]', b"[1]",
+                                    b'[{"iid": 7, "web_url": "http://gitlab.com/g/p/-/merge_requests/7"}]',
+                                    b'[{"iid": 0, "web_url": "https://gitlab.com/x"}]', pytest.param(b"[" * 200000, id="nested too deep")])
 def test_a_found_merge_request_that_cannot_be_read_is_an_unreachable_forge_and_is_retried(monkeypatch, slept, answer):
     lab = forge.GitLab(sleep=slept.append)
     monkeypatch.setattr(lab, "_api", lambda *args, **kwargs: answer)
@@ -164,7 +167,12 @@ def test_a_found_merge_request_that_cannot_be_read_is_an_unreachable_forge_and_i
 @pytest.mark.parametrize("reply", ["something odd", "[]",
                                    '{"iid": "7", "web_url": "https://gitlab.com/g/p/-/merge_requests/7"}',
                                    '{"iid": 7, "web_url": "https://elsewhere.example/g/p/-/merge_requests/7"}',
-                                   '{"iid": 7, "web_url": "https://gitlab.com.elsewhere.example/x"}', '{"iid": 7}'])
+                                   '{"iid": 7, "web_url": "https://gitlab.com.elsewhere.example/x"}', '{"iid": 7}',
+                                   '{"iid": 7, "web_url": "http://gitlab.com/g/p/-/merge_requests/7"}',
+                                   '{"iid": -7, "web_url": "https://gitlab.com/g/p/-/merge_requests/7"}',
+                                   '{"iid": 0, "web_url": "https://gitlab.com/g/p/-/merge_requests/7"}',
+                                   '{"iid": 7, "web_url": "https://gitlab.com/x\\u001b[31m\\nnext line"}',
+                                   '{"iid": 7, "web_url": "https://gitlab.com/x y"}', pytest.param("[" * 5000, id="nested too deep")])
 def test_gitlab_s_reply_that_is_not_a_merge_request_is_a_clear_error(fake_glab, slept, reply):
     fake_glab(f"""case "$5 $6" in "GET "*) echo '[]';; "POST "*) echo '{reply}';; esac\n""")
     with pytest.raises(forge.ForgeError, match="did not answer with a merge request"):
@@ -235,11 +243,12 @@ def test_gitlab_says_so_when_it_cannot_be_asked_about_a_file(fake_glab):
 @pytest.mark.parametrize("project, settings", [
     ({"builds_access_level": "enabled", "ci_config_path": ""}, {"enabled": True, "config_path": ".gitlab-ci.yml"}),
     ({"builds_access_level": "private", "ci_config_path": None}, {"enabled": True, "config_path": ".gitlab-ci.yml"}),
-    ({"builds_access_level": "disabled", "jobs_enabled": True}, {"enabled": False, "config_path": ".gitlab-ci.yml"}),
+    ({"builds_access_level": "disabled", "jobs_enabled": True}, {"enabled": False, "config_path": None}),
     ({"jobs_enabled": False, "ci_config_path": "ci/pipeline.yml"}, {"enabled": False, "config_path": "ci/pipeline.yml"}),
     ({"builds_access_level": "enabled", "ci_config_path": "ci/pipeline.yml"},
      {"enabled": True, "config_path": "ci/pipeline.yml"}),
-    ({}, {"enabled": None, "config_path": ".gitlab-ci.yml"}),
+    ({}, {"enabled": None, "config_path": None}),   # a key that is not there is not the default
+    ({"builds_access_level": "enabled", "ci_config_path": 7}, {"enabled": True, "config_path": None}),
 ])
 def test_gitlab_says_whether_pipelines_are_on_and_where_their_configuration_lives(monkeypatch, project, settings):
     lab = forge.GitLab()
@@ -249,16 +258,30 @@ def test_gitlab_says_whether_pipelines_are_on_and_where_their_configuration_live
     assert asked == [("GET", "projects/g%2Fsub%2Fp")]
 
 
-@pytest.mark.parametrize("answer", [b"not json", b"[]", b"null"])
-def test_gitlab_s_pipeline_settings_that_cannot_be_read_are_unknown(monkeypatch, answer):
+@pytest.mark.parametrize("answer", [b"not json", b"[]", b"null", pytest.param(b"[" * 200000, id="nested too deep")])
+def test_gitlab_s_pipeline_settings_that_cannot_be_read_are_unknown_and_not_the_default(monkeypatch, answer):
     lab = forge.GitLab()
     monkeypatch.setattr(lab, "_api", lambda *args, **kwargs: answer)
-    assert lab.ci_settings("g/p") == {"enabled": None, "config_path": ".gitlab-ci.yml"}
+    assert lab.ci_settings("g/p") == {"enabled": None, "config_path": None}
 
 
-def test_gitlab_s_pipeline_settings_that_cannot_be_asked_are_unknown(fake_glab):
+def test_gitlab_s_pipeline_settings_that_cannot_be_asked_are_unknown_and_not_the_default(fake_glab, tmp_path,
+                                                                                          monkeypatch):
     fake_glab("""exit 1\n""")
-    assert forge.GitLab().ci_settings("g/p") == {"enabled": None, "config_path": ".gitlab-ci.yml"}
+    assert forge.GitLab().ci_settings("g/p") == {"enabled": None, "config_path": None}
+    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))   # no glab at all
+    assert forge.GitLab().ci_settings("g/p") == {"enabled": None, "config_path": None}
+
+
+@pytest.mark.parametrize("project", ['{"builds_access_level": "enabled"}', '{"ci_config_path": 7}'])
+def test_gitlab_s_ci_rule_is_not_guessed_when_the_project_does_not_say_where_its_configuration_is(fake_glab, tmp_path,
+                                                                                                project):
+    fake_glab(f"""case "$1 $2" in "auth status") exit 0;; *) echo '{project}';; esac\n""")
+    clone, base = based(tmp_path, {".gitlab-ci.yml": "a: 1\n"})
+    slept: list = []
+    with pytest.raises(Fault) as caught:
+        forge.GitLab(sleep=slept.append).ci_rule("g/p", clone, base)
+    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
 
 
 @pytest.mark.parametrize("rule, options", [("on_pass", ["-o", "ci.skip"]), ("skip", ["-o", "ci.skip"]), ("run", [])])
@@ -432,3 +455,67 @@ def test_gitlab_says_whether_glab_is_there_and_logged_in_to_the_host(fake_glab, 
     assert forge.GitLab(timeout=0.2).login_state() == "unknown"
     monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
     assert forge.GitLab().login_state() == "missing"
+
+
+@pytest.mark.parametrize("reply", ["garbage", '{"message": "403 Forbidden"}', MR.replace('"iid": 7', '"iid": 8'), "[]"])
+def test_gitlab_s_reply_to_a_rewrite_that_is_not_the_merge_request_is_an_unreachable_forge(fake_glab, slept, reply):
+    fake_glab(f"""case "$1 $2 $5" in
+  "auth status "*) exit 0;;
+  *GET) echo '[{MR}]';;
+  *PUT) echo '{reply}';;
+esac\n""")
+    with pytest.raises(Fault) as caught:
+        forge.GitLab(sleep=slept.append).pull_request("g/p", "b", "main", "t", "body")
+    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
+
+
+def test_a_rewrite_reaches_glab_as_exactly_these_arguments_with_no_input_and_no_debug(monkeypatch):
+    asked: list = []
+    monkeypatch.setenv("GLAB_DEBUG_HTTP", "1")
+
+    def fake(args, **kwargs):
+        asked.append((args, kwargs))
+        found = MR.replace("gitlab.com", "gitlab.example.com")
+        return forge.subprocess.CompletedProcess(args, 0, (f"[{found}]" if "GET" in args else found).encode(), b"")
+
+    monkeypatch.setattr(forge.subprocess, "run", fake)
+    forge.GitLab(sleep=lambda seconds: pytest.fail("retried"), host="gitlab.example.com").pull_request("g/p", "b", "main", "t", "body")
+    (args, kwargs) = asked[1]
+    assert args[:7] == ["glab", "api", "--hostname", "gitlab.example.com", "-X", "PUT", "projects/g%2Fp/merge_requests/7"]
+    assert args[7] == "--input" and args[9:] == ["-H", "Content-Type: application/json"] and len(args) == 11
+    for _, kwargs in asked:
+        assert kwargs["stdin"] is forge.subprocess.DEVNULL and "GLAB_DEBUG_HTTP" not in kwargs["env"]
+
+
+def test_a_failed_glab_call_keeps_only_the_last_300_characters_of_what_it_said(fake_glab):
+    fake_glab(f"""printf '%s%s' '{"x" * 700}' '{"y" * 300}' >&2; exit 1\n""")
+    with pytest.raises(forge.Unreachable) as caught:
+        forge.GitLab().read_file("g/p", "main", "there")
+    assert str(caught.value).endswith("y" * 300) and "x" not in str(caught.value)
+
+
+@pytest.mark.parametrize("said", ["dial tcp 10.0.404.1: i/o timeout", "glab: 404 Not Found (HTTP 404)"])
+def test_an_error_that_is_not_a_missing_file_is_not_taken_for_one(fake_glab, said):
+    fake_glab(f"""echo '{said}' >&2; exit 1\n""")
+    with pytest.raises(forge.Unreachable):
+        forge.GitLab().read_file("g/p", "main", "there")
+
+
+@pytest.mark.parametrize("path", ["..", ".", "a/../b", "a//b", "", "./a", "a/"])
+def test_gitlab_will_not_read_a_file_path_that_is_not_plain(fake_glab, path):
+    log = fake_glab("""echo x\n""")
+    with pytest.raises(forge.Unreachable, match="not a plain path"):
+        forge.GitLab().read_file("g/p", "main", path)
+    assert not log.exists()
+
+
+def test_no_answer_to_whether_the_login_is_good_is_not_a_rejection(fake_glab):
+    fake_glab("""sleep 5\n""")
+    assert forge.GitLab(timeout=0.2)._login_ok() is True
+
+
+@pytest.mark.parametrize("draft, found", [("true", True), ("false", False), ('"yes"', False)])
+def test_gitlab_reads_whether_a_found_merge_request_is_a_draft(monkeypatch, draft, found):
+    lab = forge.GitLab()
+    monkeypatch.setattr(lab, "_api", lambda *args, **kwargs: f"[{MR.replace('false', draft)}]".encode())
+    assert lab._find("g/p", "b")["draft"] is found

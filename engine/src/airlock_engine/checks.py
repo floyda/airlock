@@ -214,8 +214,9 @@ def _gitlab_notes(name: str, repo: lanes.Repo, lab: forge.Forge) -> list[str]:
     if settings["enabled"] is None:
         found = [f"lane {name}: whether pipelines are on for {where} could not be asked"]
     else:
-        found = [f"lane {name}: pipelines are on for {where}; their configuration is {config}"]
-        if "@" in config or "://" in config:
+        found = [f"lane {name}: pipelines are on for {where}; their configuration is {config}" if config is not None
+                 else f"lane {name}: pipelines are on for {where}; where their configuration lives could not be asked"]
+        if config is not None and ("@" in config or "://" in config):
             found.append(f"lane {name}: the pipeline configuration for {repo.name} is {config}, outside the "
                          "repository; airlock does not guard it")
     found.append(f"lane {name}: {PIPELINE_NOTES[repo.pipeline_rule]}")

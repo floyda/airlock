@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -43,7 +44,7 @@ class ForgeError(RuntimeError):
 class Forge:
     def __init__(self, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> None:
         self._sleep = sleep
-        self._timeout = timeout  # seconds one git or gh call may run
+        self._timeout = timeout  # seconds one git, gh or glab call may run
 
     # What a kind of forge supplies.
     def _url(self, name: str) -> str: raise NotImplementedError
@@ -317,16 +318,15 @@ class GitLab(Forge):
     def _project(self, name: str) -> str:
         return f"projects/{urllib.parse.quote(name, safe='')}"
 
-    def _api(self, method: str, path: str, *fields: str, body_file: str | None = None) -> bytes:
-        """The one place `glab` is run. fields are key=value, sent as strings; body_file is a JSON body, sent as it is
-        so that nothing in it is converted. Bytes, as for `gh`."""
+    def _api(self, method: str, path: str, *, body_file: str | None = None) -> bytes:
+        """The one place `glab api` is run. body_file is a JSON body, sent as it is so that nothing in it is
+        converted. Bytes, as for `gh`."""
         args = ["api", "--hostname", self.host, "-X", method, path]
-        for field in fields:
-            args += ["--raw-field", field]
         if body_file is not None:
             args += ["--input", body_file, "-H", "Content-Type: application/json"]
         try:
-            proc = subprocess.run(["glab", *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=self._timeout)
+            proc = subprocess.run(["glab", *args], capture_output=True, stdin=subprocess.DEVNULL, env=_quiet(),
+                                  timeout=self._timeout)
         except subprocess.TimeoutExpired:
             raise Unreachable(f"glab api {method} timed out after {self._timeout:g} seconds") from None
         except FileNotFoundError:
@@ -348,7 +348,7 @@ class GitLab(Forge):
         What `glab auth status` prints is not kept."""
         try:
             done = subprocess.run(["glab", "auth", "status", "--hostname", self.host], capture_output=True,
-                                  stdin=subprocess.DEVNULL, timeout=self._timeout)
+                                  stdin=subprocess.DEVNULL, env=_quiet(), timeout=self._timeout)
         except subprocess.TimeoutExpired:
             return "unknown"
         except FileNotFoundError:
@@ -359,7 +359,12 @@ class GitLab(Forge):
         return self.login_state() != "rejected"   # no answer is not a rejection; the call is retried
 
     def _ours(self, url: object) -> bool:
-        return isinstance(url, str) and url.startswith(f"https://{self.host}/")
+        """An address on this host, in printable characters only: it is printed and recorded."""
+        return isinstance(url, str) and re.fullmatch(rf"https://{re.escape(self.host)}/[!-~]+", url) is not None
+
+    @staticmethod
+    def _iid(value: object) -> bool:
+        return type(value) is int and value > 0
 
     def _listed(self, name: str, branch: str, state: str) -> list[dict]:
         """The branch's merge requests in the given state, from the project itself: one from a fork with a branch of
@@ -368,7 +373,7 @@ class GitLab(Forge):
                  f"&state={state}&per_page=100")
         try:
             listed = json.loads(self._api("GET", where))
-        except ValueError:
+        except (ValueError, RecursionError):
             listed = None
         if not isinstance(listed, list) or not all(isinstance(each, dict) for each in listed):
             raise Unreachable("glab api answered with something that cannot be read")
@@ -379,11 +384,9 @@ class GitLab(Forge):
         if not listed:
             return None
         first = listed[0]
-        if not (type(first.get("iid")) is int and self._ours(first.get("web_url"))):
+        if not (self._iid(first.get("iid")) and self._ours(first.get("web_url"))):
             raise Unreachable("glab api answered with a merge request that cannot be read")
-        # `draft` since GitLab 13.2; `work_in_progress` before it.
-        return {"number": first["iid"], "url": first["web_url"],
-                "draft": first.get("draft", first.get("work_in_progress")) is True}
+        return {"number": first["iid"], "url": first["web_url"], "draft": first.get("draft") is True}
 
     @staticmethod
     def _titled(title: str, draft: bool) -> str:
@@ -391,18 +394,24 @@ class GitLab(Forge):
         return f"Draft: {title}" if draft and not title.startswith("Draft: ") else title
 
     def _rewrite(self, name: str, found: dict, title: str, body: str, draft: bool) -> None:
-        # One call sets both the words and the draft state: the prefix is in the title.
-        self._sent("PUT", f"{self._project(name)}/merge_requests/{int(found['number'])}",
-                   {"title": self._titled(title, draft), "description": body})
+        # One call sets both the words and the draft state: the prefix is in the title. GitLab answers with the merge
+        # request; anything else is not taken for done, and the call, safe to repeat, is retried.
+        try:
+            made = json.loads(self._sent("PUT", f"{self._project(name)}/merge_requests/{int(found['number'])}",
+                                         {"title": self._titled(title, draft), "description": body}))
+        except (ValueError, RecursionError):
+            made = None
+        if not (isinstance(made, dict) and made.get("iid") == found["number"] and self._iid(made.get("iid"))):
+            raise Unreachable("glab api did not answer the rewrite with the merge request")
 
     def _open(self, name: str, branch: str, base: str, title: str, body: str, draft: bool) -> dict:
         try:
             made = json.loads(self._sent("POST", f"{self._project(name)}/merge_requests",
                                          {"source_branch": branch, "target_branch": base,
                                           "title": self._titled(title, draft), "description": body}))
-        except ValueError:
+        except (ValueError, RecursionError):
             made = None
-        if not (isinstance(made, dict) and type(made.get("iid")) is int and self._ours(made.get("web_url"))):
+        if not (isinstance(made, dict) and self._iid(made.get("iid")) and self._ours(made.get("web_url"))):
             raise ForgeError(f"glab api did not answer with a merge request on {self.host}")
         return {"number": made["iid"], "url": made["web_url"]}
 
@@ -412,7 +421,7 @@ class GitLab(Forge):
         closed one. Asked once: starting a run must not wait."""
         named = {"opened": "open", "locked": "open", "merged": "merged", "closed": "closed"}
         listed = self._listed(name, branch, "all")
-        if not all(each.get("state") in named for each in listed):
+        if not all(isinstance(each.get("state"), str) and each["state"] in named for each in listed):
             raise Unreachable("glab api answered with something that cannot be read")   # not "no merge request"
         states = {named[each["state"]] for each in listed}
         return next((each for each in ("open", "merged", "closed") if each in states), None)
@@ -420,6 +429,8 @@ class GitLab(Forge):
     def read_file(self, name: str, base: str, path: str) -> str | None:
         """A file's text on the base branch exactly as stored, or None when it is not there. Asked once: `check`
         must not wait. An image's name is a hash of this text, so no line ending or encoding may be changed."""
+        if any(part in ("", ".", "..") for part in path.split("/")):
+            raise Unreachable(f"{path!r} is not a plain path to a file")   # a dot part could be folded into the address
         where = (f"{self._project(name)}/repository/files/{urllib.parse.quote(path, safe='')}/raw"
                  f"?ref={urllib.parse.quote(base, safe='')}")
         try:
@@ -437,7 +448,7 @@ class GitLab(Forge):
         """The project's settings, as GitLab gives them. Unreachable when the answer is not a project."""
         try:
             project = json.loads(self._api("GET", self._project(name)))
-        except ValueError:
+        except (ValueError, RecursionError):
             project = None
         if not isinstance(project, dict):
             raise Unreachable("glab api answered with a project that cannot be read")
@@ -447,12 +458,14 @@ class GitLab(Forge):
     def _ci_from(project: dict) -> dict:
         level, jobs = project.get("builds_access_level"), project.get("jobs_enabled")   # jobs_enabled: older GitLab
         enabled = level != "disabled" if isinstance(level, str) else jobs if isinstance(jobs, bool) else None
-        path = project.get("ci_config_path")
-        return {"enabled": enabled, "config_path": path if isinstance(path, str) and path else GITLAB_CI}
+        # Only a setting that is there and empty means the default: one that is not there is not known.
+        path = project.get("ci_config_path", False)
+        config = (path or GITLAB_CI) if path is None or isinstance(path, str) else None
+        return {"enabled": enabled, "config_path": config}
 
     def ci_settings(self, name: str) -> dict:
-        """Whether pipelines are switched on for the project (None when it cannot be asked), and the path of its
-        configuration: the project's own setting, or .gitlab-ci.yml when it has none."""
+        """Whether pipelines are switched on for the project, and the path of its configuration: the project's own
+        setting, or .gitlab-ci.yml when it sets none. Either is None when it cannot be asked, never a guess."""
         try:
             return self._ci_from(self._settings(name))
         except (Unreachable, Fault):
@@ -462,10 +475,22 @@ class GitLab(Forge):
         """The project's configuration file, every file it brings in with `include: local:`, and .gitlab-ci.yml
         always: a change of settings would otherwise make a worker's file live. A path that names another project
         (`@`) or an address (`://`) gives no file. Not guessed: a project that cannot be asked stops the run."""
-        config = self._ci_from(self._retry("the CI settings", lambda: self._settings(name)))["config_path"]
+        def asked() -> str:
+            config = self._ci_from(self._settings(name))["config_path"]
+            if config is None:
+                raise Unreachable("glab api answered with a project that does not say where its configuration is")
+            return config
+
+        config = self._retry("the CI settings", asked)
         own = _rooted(config) if "@" not in config and "://" not in config else None
         files, folders = _ci_files(clone, base_commit, [each for each in (own, GITLAB_CI) if each])
         return {"forge": "gitlab", "folders": sorted(folders), "files": sorted(files)}
+
+
+def _quiet() -> dict[str, str]:
+    """The host's environment for `glab`, without its switch for printing each request and reply: an error's words
+    are kept in a fault."""
+    return {key: value for key, value in os.environ.items() if key != "GLAB_DEBUG_HTTP"}
 
 
 def _rooted(path: str) -> str:

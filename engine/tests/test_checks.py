@@ -371,6 +371,12 @@ def test_a_gitlab_lane_is_told_whether_pipelines_are_on_and_where_their_configur
     assert unknown == "lane toy: whether pipelines are on for g/sub/p on gitlab.example.com could not be asked"
 
 
+def test_a_gitlab_lane_whose_configuration_path_could_not_be_asked_is_told_so_and_not_given_a_default(project):
+    (on, _) = gitlab_notes(project, config_path=None)
+    assert on == ("lane toy: pipelines are on for g/sub/p on gitlab.example.com; where their configuration lives "
+                  "could not be asked")
+
+
 @pytest.mark.parametrize("rule", ["on_pass", "skip", "run"])
 def test_a_gitlab_lane_is_told_what_its_pipeline_rule_lets_run(project, rule):
     extra = "" if rule == "on_pass" else f", pipelines: {rule}"

@@ -58,8 +58,8 @@ class Images(_Strict):
     _checked = field_validator("dev", "run")(lambda value: _file_in_repo(value))
 
 
-# One part of a GitLab project's path, by GitLab's own rule: letters, digits, . _ -, not starting with - or ., not
-# ending in .git or .atom (in any case).
+# One part of a GitLab project's path: letters, digits, . _ -, not starting with - or ., not ending in .git or .atom
+# (in any case). Close to GitLab's own rule, and no looser; GitLab's exact rule was not checked.
 GITLAB_PART = re.compile(r"(?![-.])[A-Za-z0-9._-]+(?<![.][Gg][Ii][Tt])(?<![.][Aa][Tt][Oo][Mm])")
 
 
@@ -67,7 +67,7 @@ class Repo(_Strict):
     forge: Literal["github", "gitlab", "local"]
     name: str = Field(min_length=1)   # github: owner/name; gitlab: group/.../project; local: a bare repo's path
     base: str = Field(min_length=1)
-    allow_workflows: bool = False     # let a worker's commit change .github/workflows/ (Actions should then be off)
+    allow_workflows: bool = False     # let a worker's commit change the CI configuration (CI should then be off)
     host: str | None = None           # gitlab only: the instance; none: gitlab.com
     pipelines: Literal["on_pass", "skip", "run"] | None = None   # gitlab only: when a pipeline runs; none: on_pass
 
