@@ -54,7 +54,7 @@ Sonnet 5.5, 8 December 2026; costs at API prices.
 
 ## Status
 
-- Needs macOS, OpenShell, Docker, Python 3.14 with uv, and a Claude subscription or API key; pull requests go to GitHub through `gh`, or to a local bare repository.
+- Needs macOS, OpenShell, Docker, Python 3.14 with uv, and a Claude subscription or API key; pull requests go to GitHub through `gh`, to GitLab through `glab` (tried on gitlab.com; a self-hosted instance has not been), or to a local bare repository.
 - Nothing else has been tried; it is not packaged for installation.
 - The worked example's scenario files are private for now: [why, and what is public](docs/results.md#the-scenario-files-are-private-for-now).
 

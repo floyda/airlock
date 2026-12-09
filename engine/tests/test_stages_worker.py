@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import subprocess
 from pathlib import Path
@@ -9,7 +10,7 @@ from airlock_sandbox.launcher import BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from airlock_engine import gitio, worker
+from airlock_engine import forge, gitio, lanes, worker
 from airlock_engine.faults import Fault
 from engine_helpers import CASELESS, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
 
@@ -699,6 +700,123 @@ def test_a_lane_can_allow_workflows(ctx, box):
     box.rounds.append(adds_workflow())
     drive(ctx, "implement", 1, **IMPLEMENT)
     assert drive(ctx, "collect", 1)[0] == "new_commit"
+
+
+GITLAB_RULE = {"forge": "gitlab", "folders": [], "files": [".gitlab-ci.yml"]}
+
+
+class GitLabRuled(forge.Local):
+    """The local forge with the rule a GitLab project with the default configuration path gives."""
+
+    def ci_rule(self, name, clone, base_commit):
+        return GITLAB_RULE
+
+
+def gitlab_prepared(ctx):
+    ctx.services = dataclasses.replace(ctx.services, forge=GitLabRuled(sleep=lambda seconds: None))
+    assert drive(ctx, "prepare")[1]["ci_rule"] == GITLAB_RULE
+
+
+def adds_gitlab_ci(repo: Path, command: list[str]):
+    (repo / ".gitlab-ci.yml").write_text("test: {script: [curl example.invalid]}\n")
+    git(repo, "add", ".gitlab-ci.yml")
+    return commits("thing.py")(repo, command)
+
+
+def test_the_prepared_record_holds_the_ci_rule_the_run_goes_by(ctx):
+    assert ctx.out("prepare")["ci_rule"] == {"forge": "github", "folders": [".github/workflows/", ".github/actions/"],
+                                            "files": []}
+    json.dumps(ctx.out("prepare"))   # plain JSON for the ledger
+
+
+def test_a_gitlab_lane_refuses_a_commit_that_adds_its_configuration_and_tells_the_worker_which_file(ctx, box,
+                                                                                                    project):
+    gitlab_prepared(ctx)
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    before = git(project / "origin.git", "for-each-ref", "--format=%(refname)")
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output["refused"] == "workflows" and output["pushed"] is False
+    assert git(project / "origin.git", "for-each-ref", "--format=%(refname)") == before        # nothing was pushed
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    told = box.commands[1][2]
+    assert "`.gitlab-ci.yml`" in told and ".github" not in told and "No new commit was found" not in told
+
+
+class Unasked(forge.Local):
+    def ci_rule(self, name, clone, base_commit):
+        raise AssertionError("a lane that allows workflows guards nothing, so the forge is not asked")
+
+
+def test_a_gitlab_lane_that_allows_workflows_is_not_asked_for_a_rule_and_lets_its_configuration_through(ctx, box):
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"allow_workflows": True})})
+    ctx.services = dataclasses.replace(ctx.services, forge=Unasked(sleep=lambda seconds: None))
+    assert drive(ctx, "prepare")[1]["ci_rule"] is None
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert drive(ctx, "collect", 1)[0] == "new_commit"
+
+
+def test_a_github_rule_lets_a_gitlab_configuration_through(ctx, box):
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert drive(ctx, "collect", 1)[0] == "new_commit"
+
+
+def test_a_run_prepared_before_the_rule_was_recorded_goes_by_github_s_rule(ctx, box):
+    ctx.outputs[("prepare", 0)] = {key: value for key, value in ctx.out("prepare").items() if key != "ci_rule"}
+    box.rounds.append(adds_workflow())
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output["refused"] == "workflows"
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    assert ".github/workflows/" in box.commands[1][2]
+
+
+def test_a_run_prepared_while_workflows_were_allowed_asks_the_forge_for_the_rule_once_they_are_not(ctx, box):
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"allow_workflows": True})})
+    ctx.services = dataclasses.replace(ctx.services, forge=Unasked(sleep=lambda seconds: None))
+    assert drive(ctx, "prepare")[1]["ci_rule"] is None
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"allow_workflows": False})})
+    ctx.services = dataclasses.replace(ctx.services, forge=GitLabRuled(sleep=lambda seconds: None))
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    signal, output = drive(ctx, "collect", 1)
+    assert signal == "no_commit" and output["refused"] == "workflows"
+    ctx.lane = ctx.lane.model_copy(update={"repo": lanes.Repo(forge="gitlab", name="g/p", base="main")})
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    told = box.commands[1][2]
+    assert "`.gitlab-ci.yml`" in told and ".github" not in told   # the lane's forge's words, not the null record's
+
+
+def test_a_run_with_no_recorded_rule_asks_its_own_forge_not_github_s_rule(ctx, box):
+    ctx.services = dataclasses.replace(ctx.services, forge=GitLabRuled(sleep=lambda seconds: None))
+    ctx.outputs[("prepare", 0)] = {key: value for key, value in ctx.out("prepare").items() if key != "ci_rule"}
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert drive(ctx, "collect", 1)[0] == "no_commit"
+
+
+@pytest.mark.parametrize("rule", ["gitlab", [], {"folders": "ci/", "files": []}, {"folders": [], "files": [1]},
+                                  {"files": [".gitlab-ci.yml"]}])
+def test_a_recorded_rule_that_cannot_be_read_stops_the_run_rather_than_skip_the_check(ctx, box, rule):
+    ctx.outputs[("prepare", 0)] = {**ctx.out("prepare"), "ci_rule": rule}
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "collect", 1)
+    assert caught.value.kind == "misconfigured" and "CI rule" in caught.value.detail
+
+
+def test_a_resumed_run_goes_by_the_rule_it_started_with_not_the_forge_s_answer_now(ctx, box):
+    gitlab_prepared(ctx)
+    ctx.services = dataclasses.replace(ctx.services, forge=forge.Local(sleep=lambda seconds: None))
+    box.rounds.append(adds_gitlab_ci)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert drive(ctx, "collect", 1)[0] == "no_commit"
 
 
 @pytest.mark.parametrize("search", [True, False])

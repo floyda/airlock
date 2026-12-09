@@ -367,6 +367,195 @@ def test_a_base_whose_github_folder_is_a_link_has_every_commit_refused(clone, tm
     assert gitio.changes_workflows(clone, start, taken(clone, copy)) is True
 
 
+GITLAB = {"folders": ("templates/",), "files": (".gitlab-ci.yml", "ci/more.yml")}
+
+
+@pytest.fixture
+def with_gitlab_ci(clone, tmp_path):
+    """A base branch, `gl`, that holds a GitLab configuration, a file it includes and an included folder."""
+    base = work(clone, tmp_path, "base")
+    (base / ".gitlab-ci.yml").write_text("include: {local: ci/more.yml}\n")
+    (base / "ci").mkdir()
+    (base / "ci" / "more.yml").write_text("test: {script: [x]}\n")
+    (base / "ci" / "notes.md").write_text("not configuration\n")
+    (base / "templates").mkdir()
+    (base / "templates" / "a.yml").write_text("a: {script: [x]}\n")
+    committed(base, "the owner's configuration")
+    tip = take(clone, base)
+    gitio.set_branch(clone, "gl", tip)
+    return tip
+
+
+def gitlab_changed(clone, copy, base, **rule) -> bool:
+    committed(copy)
+    return gitio.changes_ci(clone, base, taken(clone, copy), **{**GITLAB, **rule})
+
+
+def test_work_that_leaves_the_gitlab_configuration_alone_changes_none(clone, tmp_path, with_gitlab_ci):
+    copy = work(clone, tmp_path, "a", "gl")
+    (copy / "thing.py").write_text("x\n")
+    (copy / "ci" / "notes.md").write_text("still not configuration\n")
+    (copy / "templates.md").write_text("beside the folder, not in it\n")
+    assert gitlab_changed(clone, copy, with_gitlab_ci) is False
+
+
+@pytest.mark.parametrize("change", ["edit", "delete", "rename", "add", "edit included", "add under the folder",
+                                    "edit under the folder"])
+def test_any_change_to_a_guarded_file_or_under_a_guarded_folder_is_seen(clone, tmp_path, with_gitlab_ci, change):
+    copy = work(clone, tmp_path, "a", "gl")
+    if change == "edit":
+        (copy / ".gitlab-ci.yml").write_text("test: {script: [y]}\n")
+    elif change == "delete":
+        git(copy, "rm", "-q", ".gitlab-ci.yml")
+    elif change == "rename":
+        git(copy, "mv", "ci/more.yml", "ci/less.yml")
+    elif change == "add":
+        git(copy, "rm", "-q", ".gitlab-ci.yml")
+        committed(copy, "gone")
+        (copy / ".gitlab-ci.yml").write_text("test: {script: [y]}\n")
+    elif change == "edit included":
+        (copy / "ci" / "more.yml").write_text("test: {script: [y]}\n")
+    elif change == "add under the folder":
+        (copy / "templates" / "deep").mkdir()
+        (copy / "templates" / "deep" / "b.yml").write_text("b: {script: [x]}\n")
+    else:
+        (copy / "templates" / "a.yml").write_text("a: {script: [y]}\n")
+    assert gitlab_changed(clone, copy, with_gitlab_ci) is True
+
+
+def test_a_configuration_file_added_where_the_base_had_none_is_seen(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / ".gitlab-ci.yml").write_text("test: {script: [x]}\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=(".gitlab-ci.yml",), folders=()) is True
+
+
+def test_a_guarded_file_is_matched_whatever_its_case_and_however_its_path_is_written(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / ".GitLab-CI.yml").write_text("test: {script: [x]}\n")
+    base = gitio.rev(clone, "main")
+    assert gitlab_changed(clone, copy, base, files=("./.gitlab-ci.yml",), folders=()) is True
+    again = work(clone, tmp_path, "b")
+    (again / "ci").mkdir()
+    (again / "ci" / "x.yml").write_text("x: {script: [x]}\n")
+    assert gitlab_changed(clone, again, base, files=("/ci//x.yml",), folders=()) is True
+    other = work(clone, tmp_path, "c")
+    (other / "Templates" / "z").mkdir(parents=True)
+    (other / "Templates" / "z" / "t.yml").write_text("t: 1\n")
+    assert gitlab_changed(clone, other, base, files=(), folders=("./templates//",)) is True
+
+
+@pytest.mark.parametrize("where, target", [(".gitlab-ci.yml", "elsewhere.yml"), ("ci", "elsewhere"),
+                                           ("templates", "elsewhere"), ("ci/more.yml", "../elsewhere.yml")])
+def test_a_link_at_a_guarded_file_or_folder_or_above_one_is_seen(clone, tmp_path, where, target):
+    copy = work(clone, tmp_path, "a")
+    (copy / "elsewhere").mkdir()
+    (copy / "elsewhere" / "more.yml").write_text("x: 1\n")
+    (copy / "elsewhere.yml").write_text("x: 1\n")
+    (copy / where).parent.mkdir(parents=True, exist_ok=True)
+    (copy / where).symlink_to(target)
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main")) is True
+
+
+@pytest.mark.parametrize("where", [".gitlab-ci.yml", "ci", "templates", "CI"])
+def test_a_submodule_at_a_guarded_file_or_folder_or_above_one_is_seen(clone, tmp_path, where):
+    copy = work(clone, tmp_path, "a")
+    elsewhere = gitio.rev(clone, "main")
+    git(copy, "update-index", "--add", "--cacheinfo", f"160000,{elsewhere},{where}")
+    git(copy, "commit", "-q", "-m", "a submodule")
+    assert gitio.changes_ci(clone, elsewhere, taken(clone, copy), **GITLAB) is True
+
+
+def test_a_link_at_the_base_where_the_configuration_is_looked_for_refuses_every_commit(clone, tmp_path):
+    base = work(clone, tmp_path, "base")
+    (base / "elsewhere.yml").write_text("x: 1\n")
+    (base / ".gitlab-ci.yml").symlink_to("elsewhere.yml")
+    committed(base, "the owner's link")
+    gitio.set_branch(clone, "linked", take(clone, base))
+    copy = work(clone, tmp_path, "a", "linked")
+    (copy / "thing.py").write_text("x\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "linked")) is True
+
+
+def test_github_s_rule_is_the_general_rule_with_github_s_folders(clone, tmp_path, with_ci, monkeypatch):
+    asked: list = []
+    monkeypatch.setattr(gitio, "changes_ci", lambda *args, **kwargs: asked.append((args, kwargs)) or True)
+    assert gitio.changes_workflows(clone, "a", "b") is True
+    assert asked == [((clone, "a", "b"), {"folders": (".github/workflows/", ".github/actions/"), "files": ()})]
+
+
+def test_an_empty_folder_in_a_rule_guards_the_whole_repository(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / "thing.py").write_text("x\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=(), folders=("",)) is True
+
+
+def based_on(clone, tmp_path, branch: str, arrange) -> str:
+    """A base branch the owner arranged, and a worker's commit on it that changes nothing guarded. Returns the
+    worker's commit; the base is `branch`."""
+    base = work(clone, tmp_path, "base")
+    arrange(base)
+    committed(base, "the owner's arrangement")
+    gitio.set_branch(clone, branch, take(clone, base))
+    copy = work(clone, tmp_path, "a", branch)
+    (copy / "thing.py").write_text("x\n")
+    committed(copy)
+    return taken(clone, copy)
+
+
+def test_a_link_already_at_the_base_two_folders_down_is_seen_though_the_commit_does_not_touch_it(clone, tmp_path):
+    def arrange(base):
+        (base / "elsewhere").mkdir()
+        (base / "elsewhere" / "x.yml").write_text("x: 1\n")
+        (base / "ci" / "deep").mkdir(parents=True)
+        (base / "ci" / "deep" / "notes.md").write_text("x\n")
+        (base / "ci" / "deep" / "inc").symlink_to("../../elsewhere")
+    tip = based_on(clone, tmp_path, "deep", arrange)
+    assert gitio.touched(clone, gitio.rev(clone, "deep"), tip) == ["thing.py"]
+    assert gitio.changes_ci(clone, gitio.rev(clone, "deep"), tip, folders=(), files=("ci/deep/inc/x.yml",)) is True
+
+
+def test_a_link_already_at_the_base_is_found_whatever_the_case_of_its_name(clone, tmp_path):
+    def arrange(base):
+        (base / "elsewhere").mkdir()
+        (base / "elsewhere" / "a.yml").write_text("x: 1\n")
+        (base / "CI").mkdir()
+        (base / "CI" / "notes.md").write_text("x\n")
+        (base / "CI" / "Templates").symlink_to("../elsewhere")
+    tip = based_on(clone, tmp_path, "cased", arrange)
+    assert gitio.changes_ci(clone, gitio.rev(clone, "cased"), tip, folders=("ci/templates/",), files=()) is True
+
+
+def test_a_submodule_already_at_the_base_is_seen_though_the_commit_does_not_touch_it(clone, tmp_path):
+    elsewhere = gitio.rev(clone, "main")
+
+    def arrange(base):
+        (base / "ci").mkdir()   # an empty folder at a submodule's place: git keeps the entry
+        git(base, "update-index", "--add", "--cacheinfo", f"160000,{elsewhere},ci")
+    tip = based_on(clone, tmp_path, "sub", arrange)
+    assert gitio.changes_ci(clone, gitio.rev(clone, "sub"), tip, folders=(), files=("ci/x.yml",)) is True
+
+
+def test_a_rule_path_in_upper_case_guards_the_same_path_in_lower_case(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / "ci").mkdir()
+    (copy / "ci" / "more.yml").write_text("x: 1\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=("CI/More.yml",), folders=()) is True
+
+
+def test_a_file_put_where_a_folder_above_a_guarded_file_would_be_is_seen(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / "ci").write_text("not a folder\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=("ci/more.yml",), folders=()) is True
+
+
+def test_a_guarded_file_is_not_a_folder_prefix_for_names_that_only_begin_like_it(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / "a.ymlx").write_text("x\n")
+    (copy / "a.yml").mkdir()   # a folder by the file's name: GitLab reads no file there
+    (copy / "a.yml" / "x").write_text("x\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=("a.yml",), folders=()) is False
+
+
 def delta_bomb(path: Path, *, base_mb: int = 1, copies: int = 1024) -> None:
     """A bundle of a few kilobytes that asks git for base_mb * copies MiB: one blob of base_mb MiB of zeros, and
     one delta that copies it `copies` times. HEAD names a commit that is nowhere, so it could never be taken; git

@@ -206,7 +206,7 @@ def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledg
              services: Services | None) -> Context:
     lane = config.lanes[lane_name]
     return Context(run_id=run_id, lane=lane, ticket_path=file, folder=home(config) / "runs" / run_id, ledger=ledger,
-                   services=services or Services(sandboxes=Real(), forge=forge.for_repo(lane.repo.forge)))
+                   services=services or Services(sandboxes=Real(), forge=forge.for_repo(lane.repo)))
 
 
 def _sweep(ctx: Context) -> None:
@@ -396,7 +396,7 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
     try:
         file = _ticket_file(config.lanes[lane], lane, ticket, ledger)
         if ledger is not None:
-            asked = services.forge if services is not None else forge.for_repo(config.lanes[lane].repo.forge)
+            asked = services.forge if services is not None else forge.for_repo(config.lanes[lane].repo)
             if waiting := _awaiting_review(config.lanes[lane], lane, tickets.load(file).id, ledger, asked):
                 raise CannotStart(waiting)
         made_home(config)   # also for a folder an older airlock made without its .gitignore
@@ -545,7 +545,7 @@ def feedback(config_path: Path, run_id: str, path: Path, *, services: Services |
         try:
             with locked(folder):
                 events = ledger.events(run_id)
-                asked = services.forge if services is not None else forge.for_repo(lane.repo.forge)
+                asked = services.forge if services is not None else forge.for_repo(lane.repo)
                 if problems := _carried_on(lane, run_id, events, folder, asked):
                     raise CannotStart(problems)
                 key = _meter_key(events)

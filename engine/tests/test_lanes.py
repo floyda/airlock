@@ -218,6 +218,58 @@ def test_paths_inside_the_repo_and_repo_names_are_confined(project, old, new, sa
     assert any(says in problem for problem in caught.value.problems), caught.value.problems
 
 
+def with_repo(project, repo: str):
+    (project / "lanes.yaml").write_text(LANES.replace("{forge: local, name: origin.git, base: main}", repo))
+    return lanes.load(project / "lanes.yaml")
+
+
+@pytest.mark.parametrize("name", ["group/project", "group/sub/deeper/project", "My.Group/my_project-2"])
+def test_a_gitlab_project_is_named_by_its_full_path_and_kept_as_written(project, name):
+    repo = with_repo(project, f"{{forge: gitlab, name: {name}, base: main}}").lanes["toy"].repo
+    assert repo.forge == "gitlab" and repo.name == name
+    assert repo.host is None and repo.gitlab_host == "gitlab.com"
+    assert repo.pipelines is None and repo.pipeline_rule == "on_pass"
+
+
+def test_a_gitlab_repo_may_name_its_own_host_and_pipeline_rule(project):
+    repo = with_repo(project, "{forge: gitlab, host: gitlab.example.com, name: g/p, base: main, pipelines: skip}"
+                     ).lanes["toy"].repo
+    assert repo.gitlab_host == "gitlab.example.com" and repo.pipeline_rule == "skip"
+
+
+@pytest.mark.parametrize("repo, says", [
+    ("{forge: github, name: o/r, base: main, host: gitlab.example.com}", "host is only for a gitlab repo"),
+    ("{forge: local, name: origin.git, base: main, host: gitlab.example.com}", "host is only for a gitlab repo"),
+    ("{forge: github, name: o/r, base: main, pipelines: run}", "pipelines is only for a gitlab repo"),
+    ("{forge: local, name: origin.git, base: main, pipelines: skip}", "pipelines is only for a gitlab repo"),
+    ("{forge: gitlab, name: g/p, base: main, pipelines: sometimes}", "lanes.toy.repo.pipelines"),
+])
+def test_a_gitlab_setting_on_another_forge_or_an_unknown_pipeline_rule_is_refused(project, repo, says):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_repo(project, repo)
+    assert any(says in problem for problem in caught.value.problems), caught.value.problems
+
+
+@pytest.mark.parametrize("host", ["https://gitlab.example.com", "gitlab.example.com/path", "gitlab.example.com:8443",
+                                  "user@gitlab.example.com", "GitLab.example.com", "gitlab", "10.0.0.1",
+                                  "-oProxyCommand=x.example.com", ""])
+def test_a_gitlab_host_must_be_a_bare_lower_case_name(project, host):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_repo(project, f"{{forge: gitlab, host: '{host}', name: g/p, base: main}}")
+    assert any("lanes.toy.repo" in problem and "is not a host name" in problem
+               for problem in caught.value.problems), caught.value.problems
+
+
+@pytest.mark.parametrize("name", ["project", "group//project", "-group/project", ".group/project", "group/project.git",
+                                  "group/project.atom", "group/Project.GIT", "group/pro ject", "group/pro%2fject",
+                                  "group/pro?ject", "/group/project", "group/project/", "group/..", "group/-oProxy"])
+def test_a_gitlab_project_path_that_gitlab_would_not_take_is_refused(project, name):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_repo(project, f"{{forge: gitlab, name: '{name}', base: main}}")
+    assert any("lanes.toy.repo" in problem and "a gitlab project is named group/project" in problem
+               for problem in caught.value.problems), caught.value.problems
+
+
 def test_a_file_that_is_not_utf8_is_refused(project):
     (project / "lanes.yaml").write_bytes(b"version: \xff\n")
     with pytest.raises(lanes.LaneError):
@@ -373,6 +425,8 @@ def test_a_lane_file_may_hold_only_a_joint_lane_and_no_graphs(tmp_path):
     ("      second:", "      Second One:", "lanes.together: an input's name is lower-case letters, digits, - and _"),
     ("{forge: local, name: second.git, base: main}", "{forge: github, name: o/second, base: main}",
      "lanes.together: every input must be on the same kind of forge"),
+    ("{forge: local, name: first.git, base: main}", "{forge: gitlab, host: one.example.com, name: g/first, base: main}",
+     "lanes.together: every input must be on the same kind of forge"),
     ("    holdouts: together\n", "", "lanes.together.holdouts"),
     ("    holdouts: together\n", "    holdouts: together\n    tickets: tickets\n",
      "lanes.together: a lane with inputs is a joint lane and takes only inputs, run_on, holdouts and test_minutes; "
@@ -402,3 +456,15 @@ def test_a_ticket_lane_s_errors_are_named_as_before_when_a_joint_lane_is_beside_
     with pytest.raises(lanes.LaneError) as caught:
         lanes.load(project / "lanes.yaml")
     assert any(problem.startswith("lanes.toy.budgets.iterations") for problem in caught.value.problems)
+
+
+def test_a_joint_lane_s_gitlab_inputs_must_be_on_one_host(project):
+    both = (JOINT.replace("{forge: local, name: first.git, base: main}", "{forge: gitlab, name: g/first, base: main}")
+            .replace("{forge: local, name: second.git, base: main}",
+                     "{forge: gitlab, host: gitlab.example.com, name: g/second, base: main}"))
+    with pytest.raises(lanes.LaneError) as caught:
+        with_joint(project, both)
+    assert any(problem.startswith("lanes.together: every input must be on the same host")
+               for problem in caught.value.problems), caught.value.problems
+    same = both.replace("host: gitlab.example.com, ", "")
+    assert with_joint(project, same).joint["together"].inputs["second"].repo.name == "g/second"

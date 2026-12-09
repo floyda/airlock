@@ -58,11 +58,18 @@ class Images(_Strict):
     _checked = field_validator("dev", "run")(lambda value: _file_in_repo(value))
 
 
+# One part of a GitLab project's path: letters, digits, . _ -, not starting with - or ., not ending in .git or .atom
+# (in any case). Close to GitLab's own rule, and no looser; GitLab's exact rule was not checked.
+GITLAB_PART = re.compile(r"(?![-.])[A-Za-z0-9._-]+(?<![.][Gg][Ii][Tt])(?<![.][Aa][Tt][Oo][Mm])")
+
+
 class Repo(_Strict):
-    forge: Literal["github", "local"]
-    name: str = Field(min_length=1)   # github: owner/name; local: the path of a bare repository
+    forge: Literal["github", "gitlab", "local"]
+    name: str = Field(min_length=1)   # github: owner/name; gitlab: group/.../project; local: a bare repo's path
     base: str = Field(min_length=1)
-    allow_workflows: bool = False     # let a worker's commit change .github/workflows/ (Actions should then be off)
+    allow_workflows: bool = False     # let a worker's commit change the CI configuration (CI should then be off)
+    host: str | None = None           # gitlab only: the instance; none: gitlab.com
+    pipelines: Literal["on_pass", "skip", "run"] | None = None   # gitlab only: when a pipeline runs; none: on_pass
 
     @model_validator(mode="after")
     def _name_fits_forge(self) -> Repo:
@@ -70,7 +77,29 @@ class Repo(_Strict):
             raise ValueError("a github repository is named owner/name")
         if self.forge == "local" and self.name.startswith("-"):
             raise ValueError("a local repository path must not start with -")
+        if self.forge == "gitlab":
+            parts = self.name.split("/")
+            if len(parts) < 2 or not all(GITLAB_PART.fullmatch(part) for part in parts):
+                raise ValueError("a gitlab project is named group/project, or group/subgroup/.../project; each part "
+                                 "is letters, digits, . _ -, starts with neither - nor . and ends in neither .git "
+                                 "nor .atom")
+            if self.host is not None and not HOST.fullmatch(self.host):
+                raise ValueError(f"{self.host!r} is not a host name: lower case, dots, no scheme, port, path or user")
+        else:
+            for setting in ("host", "pipelines"):
+                if getattr(self, setting) is not None:
+                    raise ValueError(f"{setting} is only for a gitlab repo")
         return self
+
+    @property
+    def gitlab_host(self) -> str:
+        """The GitLab instance the repo is on."""
+        return self.host or "gitlab.com"
+
+    @property
+    def pipeline_rule(self) -> str:
+        """When GitLab runs a pipeline for the repo: on_pass, skip or run."""
+        return self.pipelines or "on_pass"
 
 
 class Commit(_Strict):
@@ -174,6 +203,8 @@ class Joint(_Strict):
             raise ValueError("an input's name is lower-case letters, digits, - and _, at most 32 characters")
         if len({each.repo.forge for each in self.inputs.values()}) > 1:
             raise ValueError("every input must be on the same kind of forge")
+        if len({each.repo.gitlab_host for each in self.inputs.values() if each.repo.forge == "gitlab"}) > 1:
+            raise ValueError("every input must be on the same host")
         if self.run_on is not None:
             if self.run_on not in self.inputs:
                 raise ValueError(f"run_on names {self.run_on}, which is not an input")

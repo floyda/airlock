@@ -331,3 +331,182 @@ def test_a_choice_that_hands_back_on_exhausted_and_stuck_has_no_problems(project
               "      stuck:     [{stage: hand_back}, {fail: worker_stuck}]\n")
     (project / "lanes.yaml").write_text(LANES.replace(CHOICE, choice))
     assert checks.problems(project / "lanes.yaml") == []
+
+
+GITLAB = LANES.replace("{forge: local, name: origin.git, base: main}",
+                       "{forge: gitlab, host: gitlab.example.com, name: g/sub/p, base: main%s}")
+
+
+class Lab:
+    """A stand-in GitLab forge for `check`: its pipeline settings and its login, and what it was asked."""
+
+    def __init__(self, enabled=True, config_path=".gitlab-ci.yml", login="ok"):
+        self.settings = {"enabled": enabled, "config_path": config_path}
+        self.login = login
+        self.asked: list = []
+
+    def __call__(self, repo):
+        self.asked.append((repo.gitlab_host, repo.name))
+        return self
+
+    def ci_settings(self, name):
+        return self.settings
+
+    def login_state(self):
+        return self.login
+
+
+def gitlab_notes(project, extra="", **lab) -> list[str]:
+    (project / "lanes.yaml").write_text(GITLAB % extra)
+    found = checks.notes(project / "lanes.yaml", forges=Lab(**lab))
+    assert found[0] == MODE
+    return found[1:]
+
+
+def test_a_gitlab_lane_is_told_whether_pipelines_are_on_and_where_their_configuration_lives(project):
+    on = gitlab_notes(project, config_path="ci/pipeline.yml")[0]
+    assert on == "lane toy: pipelines are on for g/sub/p on gitlab.example.com; their configuration is ci/pipeline.yml"
+    assert gitlab_notes(project, enabled=False) == ["lane toy: pipelines are off for g/sub/p on gitlab.example.com"]
+    unknown = gitlab_notes(project, enabled=None)[0]
+    assert unknown == "lane toy: whether pipelines are on for g/sub/p on gitlab.example.com could not be asked"
+
+
+def test_a_gitlab_lane_whose_configuration_path_could_not_be_asked_is_told_so_and_not_given_a_default(project):
+    on = gitlab_notes(project, config_path=None)[0]
+    assert on == ("lane toy: pipelines are on for g/sub/p on gitlab.example.com; where their configuration lives "
+                  "could not be asked")
+
+
+@pytest.mark.parametrize("rule", ["on_pass", "skip", "run"])
+def test_a_gitlab_lane_is_told_what_its_pipeline_rule_lets_run(project, rule):
+    extra = "" if rule == "on_pass" else f", pipelines: {rule}"
+    assert gitlab_notes(project, extra)[1:] == [f"lane toy: {checks.PIPELINE_NOTES[rule]}",
+                                                f"lane toy: {checks.PIPELINE_LIMITS}"]
+
+
+def test_the_pipeline_notes_say_truthfully_what_runs(project):
+    on_pass, skip, run = (checks.PIPELINE_NOTES[each] for each in ("on_pass", "skip", "run"))
+    assert on_pass == ("pipelines: on_pass; pushes start no pipeline; opening a merge request starts the project's "
+                       "own merge-request pipeline if it has one, a handed-back draft's too, and that pipeline runs "
+                       "the worker's scripts; on a pass airlock makes sure one pipeline has run for the final commit, or says "
+                       "in the pull request why not")
+    assert "airlock starts none" in skip and "makes sure" not in skip
+    assert "starts no pipeline" in skip and "opening the merge request starts whatever" in skip
+    assert "handed-back draft" in skip and "airlock does not stop that" in skip
+    assert "at every push" in run and "unprotected branches" in run and "airlock does not stop that" in run
+    assert checks.PIPELINE_LIMITS == ("a pipeline a person starts runs the worker's build and test scripts too; airlock "
+                                      "guards the CI configuration files, not the scripts they call, and does not "
+                                      "check a configuration brought in from another project or an address")
+
+
+def test_a_configuration_outside_the_repository_is_noted_even_when_whether_pipelines_are_on_is_not_known(project):
+    said = gitlab_notes(project, enabled=None, config_path="ci.yml@group/other")
+    assert ("lane toy: the pipeline configuration for g/sub/p is ci.yml@group/other, outside the repository; airlock "
+            "does not guard it") in said
+
+
+def test_a_gitlab_lane_that_allows_workflows_is_told_a_committed_configuration_runs_outside_any_sandbox(project):
+    said = gitlab_notes(project, ", allow_workflows: true")
+    assert said[-1] == ("lane toy: workflows are allowed for g/sub/p; a CI configuration a worker commits would run "
+                        "outside any sandbox")
+    assert gitlab_notes(project, ", allow_workflows: true", enabled=False) == [
+        "lane toy: pipelines are off for g/sub/p on gitlab.example.com"]
+
+
+@pytest.mark.parametrize("elsewhere", ["ci.yml@group/other", "https://ci.example.com/pipeline.yml"])
+def test_a_gitlab_configuration_in_another_project_or_at_an_address_is_said_to_be_unguarded(project, elsewhere):
+    said = gitlab_notes(project, config_path=elsewhere)
+    assert (f"lane toy: the pipeline configuration for g/sub/p is {elsewhere}, outside the repository; airlock does "
+            "not guard it") in said
+
+
+def test_a_github_lane_s_notes_never_ask_a_gitlab_forge(project):
+    lab = Lab()
+    (project / "lanes.yaml").write_text(GITHUB % "")
+    assert checks.notes(project / "lanes.yaml", actions=lambda name: True, forges=lab) == [MODE, EXISTING]
+    assert lab.asked == []
+
+
+@pytest.mark.parametrize("login, says", [
+    ("missing", "lane toy: glab is not installed; install it, then run `glab auth login --hostname gitlab.example.com`"),
+    ("rejected", "lane toy: glab is not logged in to gitlab.example.com; run `glab auth login --hostname "
+                 "gitlab.example.com`"),
+])
+def test_a_gitlab_lane_without_glab_or_its_login_is_a_problem_naming_the_command_to_run(project, login, says):
+    (project / "lanes.yaml").write_text(GITLAB % "")
+    lab = Lab(login=login)
+    assert says in checks.problems(project / "lanes.yaml", forges=lab)
+    assert lab.asked == [("gitlab.example.com", "g/sub/p")]
+
+
+def test_a_gitlab_lane_with_glab_logged_in_has_no_login_problem_and_others_are_not_asked(project):
+    (project / "lanes.yaml").write_text(GITLAB % "")
+    assert not any("glab" in problem for problem in checks.problems(project / "lanes.yaml", forges=Lab()))
+    lab = Lab(login="rejected")
+    (project / "lanes.yaml").write_text(LANES)
+    assert checks.problems(project / "lanes.yaml", forges=lab) == [] and lab.asked == []
+
+
+def test_a_joint_lane_s_gitlab_inputs_are_asked_about_their_login(project):
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", (
+        "  together:\n    inputs:\n"
+        "      first:  {repo: {forge: gitlab, name: g/first, base: main}, build: {command: \"sh build.sh\", built_dir: out}}\n"
+        "    holdouts: holdouts\ngraphs:\n"), 1))
+    found = checks.problems(project / "lanes.yaml", forges=Lab(login="rejected"))
+    assert ("lane together: input first: glab is not logged in to gitlab.com; run `glab auth login --hostname "
+            "gitlab.com`") in found
+
+
+@pytest.mark.parametrize("url", ["https://gitlab.example.com/g/sub/p.git", "https://gitlab.example.com/g/sub/p",
+                                 "https://someone@gitlab.example.com/G/Sub/P.git", "git@gitlab.example.com:g/sub/p.git",
+                                 "ssh://git@gitlab.example.com/g/sub/p.git", "ssh://git@gitlab.example.com:2222/g/sub/p",
+                                 "https://gitlab.example.com/g/sub/p/"])
+def test_a_lane_file_inside_a_checkout_of_its_own_gitlab_project_is_noted(project, url):
+    (project / "lanes.yaml").write_text(GITLAB % "")
+    checkout(project, "https://gitlab.example.com/g/other.git", url)
+    assert [note for note in checks.notes(project / "lanes.yaml", forges=Lab()) if "inside a checkout" in note] == [INSIDE]
+
+
+@pytest.mark.parametrize("url", ["https://gitlab.com/g/sub/p.git", "https://gitlab.example.com/g/p.git",
+                                 "git@gitlab.example.com:g/sub/p/q.git", "https://gitlab.example.com.evil.example/g/sub/p",
+                                 "https://github.com/g/sub/p.git", "https://gitlab.example.com/x/g/sub/p.git"])
+def test_a_lane_file_in_a_checkout_of_another_gitlab_project_or_host_is_not_noted(project, url):
+    (project / "lanes.yaml").write_text(GITLAB % "")
+    checkout(project, url)
+    assert [note for note in checks.notes(project / "lanes.yaml", forges=Lab()) if "inside a checkout" in note] == []
+
+
+def test_a_login_that_does_not_answer_in_time_is_not_a_problem(project):
+    (project / "lanes.yaml").write_text(GITLAB % "")
+    assert not any("glab" in problem for problem in checks.problems(project / "lanes.yaml", forges=Lab(login="unknown")))
+
+
+def test_the_login_is_asked_once_a_host_with_a_short_limit(project, monkeypatch):
+    from airlock_engine import forge
+    made: list = []
+
+    def for_repo(repo, sleep=None, *, timeout=None):
+        made.append((repo.gitlab_host, timeout))
+        return Lab()
+
+    monkeypatch.setattr(forge, "for_repo", for_repo)
+    (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", (
+        "  together:\n    inputs:\n"
+        "      first:  {repo: {forge: gitlab, name: g/first, base: main}, build: {command: \"sh build.sh\", built_dir: out}}\n"
+        "      second: {repo: {forge: gitlab, name: g/second, base: main}, build: {command: \"sh build.sh\", built_dir: out}}\n"
+        "    holdouts: holdouts\ngraphs:\n"), 1))
+    checks.problems(project / "lanes.yaml", files=lambda repo, path: None)
+    assert made == [("gitlab.com", checks.LOGIN_LIMIT)] and checks.LOGIN_LIMIT == 20
+
+
+@pytest.mark.parametrize("url", ["http://gitlab.example.com/g/sub/p.git", "gitlab.example.com:g/sub/p.git"])
+def test_a_lane_file_in_a_checkout_of_its_own_gitlab_project_over_http_or_scp_without_a_user_is_noted(project, url):
+    (project / "lanes.yaml").write_text(GITLAB % "")
+    checkout(project, url)
+    assert [note for note in checks.notes(project / "lanes.yaml", forges=Lab()) if "inside a checkout" in note] == [INSIDE]
+
+
+def test_a_host_s_dots_are_matched_as_dots(project):
+    (project / "lanes.yaml").write_text(GITLAB % "")
+    checkout(project, "https://gitlabxexample.com/g/sub/p.git")
+    assert [note for note in checks.notes(project / "lanes.yaml", forges=Lab()) if "inside a checkout" in note] == []

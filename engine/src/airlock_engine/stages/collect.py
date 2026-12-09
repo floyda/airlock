@@ -49,9 +49,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # Only a commit that builds on the branch counts: nothing uncommitted, nothing that rewrites what was pushed.
     if after is None or after == before or not gitio.is_ancestor(clone, before, after):
         return "no_commit", {"before": before, "after": before, "pushed": False}
-    # What is pushed is run by the forge if it is a workflow: worker code outside any sandbox. The whole branch
-    # is compared with the base, since the push publishes the branch's tip.
-    if not ctx.lane.repo.allow_workflows and gitio.changes_workflows(clone, prepared["base_commit"], after):
+    # What is pushed is run by the forge if it is CI configuration: worker code outside any sandbox. The whole
+    # branch is compared with the base, since the push publishes the branch's tip.
+    if not ctx.lane.repo.allow_workflows and gitio.changes_ci(clone, prepared["base_commit"], after,
+                                                               **_ci_rule(ctx, prepared, clone)):
         ctx.event("repo_refused", {"reason": WORKFLOWS_REFUSED})
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "workflows"}
     # The branch moves before the push. A failed push is safe only because forge_unreachable stops the run and
@@ -60,3 +61,17 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     gitio.set_branch(clone, branch, after)
     ctx.services.forge.push(clone, ctx.lane.repo.name, branch)
     return "new_commit", {"before": before, "after": after, "pushed": True}
+
+
+def _ci_rule(ctx: Context, prepared: dict, clone: Path) -> dict[str, tuple[str, ...]]:
+    """The folders and files the run's CI rule guards. The rule prepare recorded; when it recorded none (a run
+    prepared before the rule was, or while the lane allowed workflows), the forge's rule now. A record that is not
+    a rule stops the run: the check is never skipped."""
+    rule = prepared.get("ci_rule")
+    if rule is None:
+        rule = ctx.services.forge.ci_rule(ctx.lane.repo.name, clone, prepared["base_commit"])
+    if not (isinstance(rule, dict) and all(isinstance(rule.get(key), list) and all(isinstance(each, str)
+                                                                                    for each in rule[key])
+                                           for key in ("folders", "files"))):
+        raise Fault("misconfigured", "the run's recorded CI rule cannot be read")
+    return {"folders": tuple(rule["folders"]), "files": tuple(rule["files"])}

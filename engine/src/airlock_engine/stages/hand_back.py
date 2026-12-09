@@ -10,7 +10,7 @@ from ..context import Context
 from ..faults import RESPONSES, Fault
 from ..graph import StageNode
 from ..summary import summarise
-from .deliver import body, changes, recorded, specification, worker_said
+from .deliver import body, changes, ready, recorded, specification, worker_said
 
 ENDED = {"exhausted": "every attempt was used", "stuck": "the worker made no new commit twice running"}
 # A run a fault failed outside the choice: fixed words for the fault's kind, never the fault's own text.
@@ -105,11 +105,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     ctx.services.forge.push(clone, repo.name, branch)
     if _unanswered(ctx):
         # Nothing was changed, and the commit on the branch passed: the pull request stays ready, as it was.
-        text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
-                    feedback=ctx.feedback, answered=UNANSWERED)
-        made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"{ticket.id}: {ticket.title}", text,
-                                               draft=False)
-        return "handed_back", made
+        def text(line: str | None) -> str:
+            return body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
+                        feedback=ctx.feedback, answered=UNANSWERED, pipeline=line)
+
+        return "handed_back", ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text)
     text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
                 why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds), ctx.feedback)
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"[not passing] {ticket.id}: {ticket.title}",

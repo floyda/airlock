@@ -81,7 +81,7 @@ def given(ctx: Context, node: StageNode) -> dict:
     fresh = (ctx.session is None or ctx.session_id is None or settings.get("session", "continue") == "fresh"
              or ctx.session_rounds >= settings.get("fresh_after", ctx.lane.budgets.iterations + 1))
     try:
-        crossed = crossing.from_run(ctx.signals, ctx.outputs, ctx.iteration - 1)
+        crossed = crossing.from_run(ctx.signals, ctx.outputs, ctx.iteration - 1, forge=ctx.lane.repo.forge)
         feedback = crossing.Feedback(ctx.feedback)
     except Exception as exc:
         # A run whose last iteration cannot be read is broken; it must never look like a first round.

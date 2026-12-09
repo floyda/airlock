@@ -15,6 +15,7 @@ The words used here (worker, sandbox, hidden tests, gate, repair loop, iteration
 | A Claude subscription token | A file holding the token alone, at `~/.config/airlock/claude-token`. It goes to an OpenShell provider, never into a sandbox. A Console API key works too, at `~/.config/airlock/api-key` (the `toy-key` lane). |
 | `gh`, logged in to GitHub | The host pushes and opens pull requests through it; no GitHub credential enters a sandbox. |
 | A GitHub repository of your own | For the toy to build into (below). |
+| Or: `glab`, logged in to a GitLab host, and a project there | In place of `gh` and GitHub, for a GitLab lane (below). |
 
 **OpenShell** runs each sandbox as a small virtual machine with its own kernel, and provides the gateway every sandbox's network traffic passes through, which adds the model's credential on the way out. airlock was used with OpenShell 0.1.11, installed by its official script as the Homebrew formula `nvidia/openshell/openshell`, the gateway running as a Homebrew service, and the MicroVM driver switched on in the gateway's configuration (`compute_driver = "vm"`), which needs `mke2fs` from Homebrew's `e2fsprogs` ([the set-up used](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-03-openshell-sandbox-check.md#set-up)). Installing OpenShell is not covered here. What airlock relies on in it is in [OpenShell notes](openshell-notes.md).
 
@@ -71,11 +72,13 @@ airlock itself needs only a repository it can clone, with the `base` branch (`ma
 
 Keep GitHub Actions off for it: workflows already on the base branch run the worker's scripts when its branch is pushed, and `airlock check` says so when Actions is on.
 
+A GitLab project works in place of GitHub: `examples/toy/lanes-gitlab.yaml` is the toy lane for gitlab.com, with the project's path as `OWNER/airlock-toy` to replace. The host needs `glab` logged in to the host (`glab auth login --hostname gitlab.com`). Every push carries `ci.skip`, so no pipeline runs while the worker iterates; opening the merge request starts the project's own merge-request pipeline if it has one; on a pass airlock makes sure one has run, or says in the pull request why not ([the pipeline rules](operating.md#the-lane-file)). On 9 December 2026 the toy ticket passed end to end on gitlab.com (`engine/tests/test_real_gitlab_toy.py`), and a handed-back draft and `airlock feedback` were run there by hand; a self-hosted instance, an older GitLab and a pipeline whose jobs really run have not been tried.
+
 A local bare repository works in place of GitHub: `repo: {forge: local, name: <path to bare.git>, base: main}`. Its pull requests are entries in `airlock-pull-requests.json` inside it ([interfaces](interfaces.md#the-engine)).
 
 ## Check the lane
 
-`airlock check` reads the lane file, its graphs and its tickets, asks Docker about the image and GitHub about the repository, and starts nothing:
+`airlock check` reads the lane file, its graphs and its tickets, asks Docker about the image and the forge about the repository, and starts nothing:
 
 ```
 $ uv run airlock check --lanes examples/toy/lanes.yaml

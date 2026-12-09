@@ -100,7 +100,7 @@ def _images(config: lanes.Config, name: str) -> int:
     else:
         return _fail(f"there is no lane {name}")
     for where, prefix, images, repo in named:
-        source = forge.for_repo(repo.forge)
+        source = forge.for_repo(repo)
         for role in ("dev", "run"):
             path = getattr(images, role)
             try:

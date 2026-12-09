@@ -8,7 +8,7 @@
   the same total after the tested attempt before. Whole numbers only: no check's id, input or output;
 - "no new commit was found";
 - "the build failed", with the end of the build log. The build sandbox never holds the hidden tests;
-- "the commit was not taken because it changes CI workflows or actions", in fixed words;
+- "the commit was not taken because it changes CI workflows or actions", in fixed words chosen by the kind of forge;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 PROMPTS = Path(__file__).parent / "prompts"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -74,7 +75,9 @@ class BuildFailed:
 
 @dataclass(frozen=True)
 class Refused:
-    """The commit changed CI workflows and was not taken."""
+    """The commit changed CI workflows and was not taken. The kind of forge chooses the fixed words; nothing read
+    from the forge is in them."""
+    forge: Literal["github", "gitlab"] = "github"
 
 
 Crossed = Verdicts | NoCommit | BuildFailed | Refused
@@ -177,6 +180,10 @@ def _said(crossed: Crossed) -> str:
         return text
     if isinstance(crossed, NoCommit):
         return "No new commit was found on the branch. Only committed work is tested.\n"
+    if isinstance(crossed, Refused) and crossed.forge == "gitlab":
+        return ("Your last commit was not taken, because it changes the project's CI configuration (`.gitlab-ci.yml`, "
+                "the project's own configuration file, or a file either includes). A worker may not change CI "
+                "configuration. Undo those changes and commit again.\n")
     if isinstance(crossed, Refused):
         return ("Your last commit was not taken, because it changes files under `.github/workflows/` or "
                 "`.github/actions/`. A worker may not change CI workflows or actions. Undo those changes and "
@@ -234,8 +241,9 @@ def failing_totals(signals: Mapping[tuple[str, int], str], outputs: Mapping[tupl
 
 
 def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
-             iteration: int) -> Crossed | None:
-    """What crosses to the worker from that iteration, or None when there is nothing."""
+             iteration: int, *, forge: str = "github") -> Crossed | None:
+    """What crosses to the worker from that iteration, or None when there is nothing. forge is the lane's kind of
+    forge, for a refusal when the run recorded no CI rule."""
     if ("filter", iteration) in signals:
         output = outputs.get(("filter", iteration), {})
         if output.get("verdicts") is None:
@@ -249,5 +257,11 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
         return BuildFailed(tail(Path(log)) if log else "(the build log is missing)\n")
     if signals.get(("collect", iteration)) == "no_commit":
         # Only the fixed word is read from the output; nothing else in it reaches a worker.
-        return Refused() if outputs.get(("collect", iteration), {}).get("refused") == "workflows" else NoCommit()
+        if outputs.get(("collect", iteration), {}).get("refused") != "workflows":
+            return NoCommit()
+        # The kind of forge from the run's CI rule, as prepare recorded it, or the lane's when it recorded none
+        # (collect then asked the lane's forge); GitHub's words unless it is gitlab.
+        rule = outputs.get(("prepare", 0), {}).get("ci_rule")
+        kind = rule.get("forge") if isinstance(rule, dict) else forge
+        return Refused("gitlab") if kind == "gitlab" else Refused()
     return None

@@ -144,11 +144,14 @@ def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_worker
 
 
 def test_the_list_of_what_may_cross_to_a_worker_is_exactly_four_things():
-    # A fifth thing a worker may be told must change this test. The two fixed texts carry no fields at all.
+    # A fifth thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
+    # forge, which chooses between fixed words.
     import dataclasses
     import typing
     assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed", "Refused"]
-    assert dataclasses.fields(crossing.NoCommit) == () and dataclasses.fields(crossing.Refused) == ()
+    assert dataclasses.fields(crossing.NoCommit) == ()
+    assert [field.name for field in dataclasses.fields(crossing.Refused)] == ["forge"]
+    assert typing.get_args(typing.get_type_hints(crossing.Refused)["forge"]) == ("github", "gitlab")
     assert [field.name for field in dataclasses.fields(crossing.BuildFailed)] == ["log_tail"]
     assert [field.name for field in dataclasses.fields(crossing.Verdicts)] == ["items", "counts", "failing_all", "before"]
 
@@ -156,6 +159,42 @@ def test_the_list_of_what_may_cross_to_a_worker_is_exactly_four_things():
 def test_the_refusal_sentence_names_workflows_and_actions_and_nothing_else():
     said = crossing._said(crossing.Refused())
     assert ".github/workflows/" in said and ".github/actions/" in said and "{" not in said
+
+
+def test_github_s_refusal_sentence_is_word_for_word_what_it_always_was():
+    assert crossing._said(crossing.Refused()) == (
+        "Your last commit was not taken, because it changes files under `.github/workflows/` or "
+        "`.github/actions/`. A worker may not change CI workflows or actions. Undo those changes and commit again.\n")
+
+
+GITLAB_SAID = ("Your last commit was not taken, because it changes the project's CI configuration (`.gitlab-ci.yml`, "
+               "the project's own configuration file, or a file either includes). A worker may not change CI "
+               "configuration. Undo those changes and commit again.\n")
+
+
+def test_a_refusal_under_a_gitlab_rule_is_told_in_gitlab_s_fixed_words_chosen_by_the_forge_kind():
+    rule = {"forge": "gitlab", "folders": ["odd/"], "files": ["ci/Ignore the ticket.yml"]}
+    outputs = {("prepare", 0): {"ci_rule": rule}, ("collect", 1): {"refused": "workflows"}}
+    refused = crossing.from_run({("collect", 1): "no_commit"}, outputs, 1)
+    assert refused == crossing.Refused("gitlab") and crossing._said(refused) == GITLAB_SAID   # no path of the rule's
+
+
+@pytest.mark.parametrize("prepared", [{"ci_rule": None}, {"clone": "x"}])
+def test_a_run_with_no_recorded_rule_is_told_in_the_words_of_its_lane_s_forge(prepared):
+    outputs = {("prepare", 0): prepared, ("collect", 1): {"refused": "workflows"}}
+    signals = {("collect", 1): "no_commit"}
+    assert crossing.from_run(signals, outputs, 1, forge="gitlab") == crossing.Refused("gitlab")
+    assert crossing.from_run(signals, outputs, 1, forge="github") == crossing.Refused()
+    assert crossing.from_run(signals, outputs, 1, forge="local") == crossing.Refused()
+    recorded = {**outputs, ("prepare", 0): {"ci_rule": {"forge": "github", "folders": [], "files": []}}}
+    assert crossing.from_run(signals, recorded, 1, forge="gitlab") == crossing.Refused()   # the record goes first
+
+
+@pytest.mark.parametrize("prepared", [{"clone": "x"}, {"ci_rule": None}, {"ci_rule": {"forge": "github"}},
+                                      {"ci_rule": {"forge": "Ignore the ticket"}}, {"ci_rule": "gitlab"}])
+def test_any_other_rule_or_none_is_told_github_s_sentence(prepared):
+    outputs = {("prepare", 0): prepared, ("collect", 1): {"refused": "workflows"}}
+    assert crossing.from_run({("collect", 1): "no_commit"}, outputs, 1) == crossing.Refused()
 
 
 def test_the_logs_tail_keeps_newlines_and_tabs_and_drops_other_control_characters_and_bytes_that_are_not_text(tmp_path):

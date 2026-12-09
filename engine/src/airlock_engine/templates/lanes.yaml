@@ -9,6 +9,7 @@ version: 1
 lanes:
   @LANE@:
     repo:       {forge: github, name: OWNER/REPO, base: main}   # or {forge: local, name: path/to/bare.git, base: main}
+    # repo:     {forge: gitlab, host: gitlab.example.com, name: GROUP/PROJECT, base: main}   # host: gitlab.com when left out
     commit:     {name: airlock worker, email: worker@example.invalid}   # the identity the worker commits with
     spec:       ../spec                      # a folder on this machine, outside the project's repository
     holdouts:   ../holdouts                  # the hidden tests: on the host only, never inside this repository

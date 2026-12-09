@@ -12,7 +12,7 @@ A lane file holds lanes ([Getting started](getting-started.md#point-the-toy-lane
 version: 1
 lanes:
   toy:
-    repo:       {forge: github, name: <owner>/<repo>, base: main}   # or forge: local, name: a bare repository's path
+    repo:       {forge: github, name: <owner>/<repo>, base: main}   # or forge: gitlab, or forge: local (a bare repository's path)
     commit:     {name: airlock worker, email: <a no-reply address>} # who the worker commits as
     spec:       spec                       # a host folder copied into each worker's sandbox; never the repository's own
     holdouts:   holdouts                   # the hidden tests; copied only into the test sandbox
@@ -24,7 +24,17 @@ lanes:
     # optional: images, packages and lock (see the project contract); web_search: false
 ```
 
-Paths are relative to the lane file. `images`, `packages` and `lock` are explained in [the project contract](project-contract.md). Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
+Paths are relative to the lane file. `images`, `packages` and `lock` are explained in [the project contract](project-contract.md).
+
+**A GitLab project**, on gitlab.com or an instance of your own: `repo: {forge: gitlab, host: gitlab.example.com, name: group/sub/project, base: main}`. `host` is `gitlab.com` when left out. The host needs `glab`, logged in to that host (`glab auth login --hostname gitlab.example.com`); `check` says so if it is not. No GitLab credential enters a sandbox. `pipelines` says what runs on the instance's runners:
+
+| `pipelines` | What runs |
+|---|---|
+| `on_pass` (default) | Pushes start none. Opening the merge request starts the project's own merge-request pipeline if it has one, a handed-back draft's too. On a pass airlock makes sure one pipeline has run for the final commit, and the pull request's body gives its address or why none was started (or that it is not known) |
+| `skip` | Pushes start none, and airlock starts none; opening the merge request still starts the project's own merge-request pipeline if it has one |
+| `run` | A pipeline at every push, as GitLab does by default |
+
+Whatever the rule, a pipeline runs the worker's build and test scripts with what the project gives it; [Pipelines on GitLab](interfaces.md#pipelines-on-gitlab) has the detail. Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
 
 **A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it must meet), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane.
 
@@ -82,8 +92,8 @@ A fault is something other than the work failing; each kind has one fixed respon
 |---|---|---|
 | `worker_lost`, `worker_crashed` | Fresh worker, twice a run between them | Nothing; a third stops the run |
 | `sandbox_failed` | Retried twice, then stop | Check `openshell status`; resume |
-| `forge_unreachable` | Stop, after three retries | Check the network and `gh auth status`; resume |
-| `login_rejected` | Stop | The token or GitHub's login was refused; renew it; resume |
+| `forge_unreachable` | Stop, after three retries | Check the network and `gh auth status` (`glab auth status --hostname HOST` for GitLab); resume. On GitLab it also stops a run whose project settings cannot be read |
+| `login_rejected` | Stop | The token, or the forge's login, was refused; renew it; resume |
 | `usage_limit` | Stop | Resume once the model's limit resets |
 | `holdouts_faulty` | Stop | Read `harness.log` in the run's folder; fix the tests or rebuild the image; resume |
 | `secret_in_repo` | Stop | The credential is in the worker's commits; replace it before going on |
