@@ -10,7 +10,7 @@ from airlock_sandbox.openshell import SandboxError
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
-from .validate import NO_RESULTS
+from .validate import no_results
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
@@ -33,7 +33,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         return "build_failed", {"commits": commits, "input": exc.part, "reason": str(exc),
                                 "build_log": str(out / f"build-{exc.part}.log")}
     except NoResults as exc:
-        raise Fault("holdouts_faulty", NO_RESULTS.get(exc.kind, NO_RESULTS["no_results"])) from None
+        raise Fault("holdouts_faulty", no_results(exc.kind, paths.base(ctx.base_image))) from None
     except SandboxError as exc:
         raise Fault("sandbox_failed", (str(exc).strip().splitlines() or ["validation failed"])[0]) from None
     if status not in (0, 1):

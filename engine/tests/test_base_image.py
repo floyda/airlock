@@ -1,14 +1,18 @@
 """The lane file's base_image: what it takes, what it wins over, and that it is handed to each thing that needs it,
 so nothing goes by the default once it is set and one lane file never changes another's base."""
+import json
 from pathlib import Path
 
 import pytest
 
 from airlock_sandbox import image, paths
+from airlock_sandbox.launcher import NoResults
 
-from airlock_engine import checks, control, lane_images, lanes, sandboxes
+from airlock_engine import checks, cli, control, forge, joint, lane_images, lanes, sandboxes
+from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
-from engine_helpers import LANES, with_images
+from engine_helpers import LANES, FakeSandboxes, commits, with_images
+from test_joint import ALL_MET, pair  # noqa: F401  (a fixture)
 
 NAMED = "registry.example.com/owner/airlock-base:2"
 
@@ -102,3 +106,72 @@ def test_a_run_names_its_layers_after_the_base_it_was_given(monkeypatch, tmp_pat
     images = lanes.Images(dev="images/dev.Dockerfile", run="images/run.Dockerfile")
     lane_images.for_run(images, tmp_path, "abc", NAMED)
     assert asked == [NAMED, NAMED]
+
+
+def named(lane_file: Path, *, run_on: bool = True) -> Path:
+    """Name the base image in a lane file already written; without run_on the joint lane's tests start from the base."""
+    text = lane_file.read_text().replace("version: 1\n", f"version: 1\nbase_image: {NAMED}\n", 1)
+    lane_file.write_text(text if run_on else text.replace("    run_on:   first\n", ""))
+    return lane_file
+
+
+def layers_asked(monkeypatch) -> list:
+    """Every layer named from now on, and the base it was named after."""
+    asked: list = []
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: asked.append(base) or (
+        "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run"))
+    return asked
+
+
+def test_every_stage_of_a_ticket_s_run_names_its_layers_after_the_lane_file_s_base_image(project, monkeypatch, tmp_path):
+    with_images(project, monkeypatch)
+    asked = layers_asked(monkeypatch)
+    box = FakeSandboxes(tmp_path / "boxes")
+    box.rounds.append(commits("thing.py"))
+    box.cards.append({"AC-01": "met", "AC-02": "met"})
+    services = Services(sandboxes=box, forge=forge.Local(sleep=lambda seconds: None))
+    assert control.start(named(project / "lanes.yaml"), "toy", services=services)[1] == "passed"
+    assert len(asked) >= 6 and set(asked) == {NAMED}   # prepare, implement and validate each name both layers
+
+
+def test_a_joint_lane_s_run_starts_its_sandboxes_and_names_its_layers_from_the_lane_file_s_base_image(pair, monkeypatch, tmp_path):
+    asked = layers_asked(monkeypatch)
+    box = FakeSandboxes(tmp_path / "boxes")
+    box.cards.append(ALL_MET)
+    made: list = []
+    monkeypatch.setattr(joint, "Real", lambda base=None: made.append(base) or box)
+    config = lanes.load(named(pair / "lanes.yaml", run_on=False))
+    assert joint.start(config, "together")[1] == "passed"
+    assert made == [NAMED] and asked == [NAMED, NAMED]
+    (said,) = box.joined
+    assert said["parts"][1][3] == NAMED and said["test_image"] == NAMED   # the input with no images, and the tests
+
+
+def test_check_names_a_joint_lane_s_layers_after_the_lane_file_s_base_image(pair, monkeypatch):
+    asked = layers_asked(monkeypatch)
+    assert checks.problems(named(pair / "lanes.yaml")) == []
+    assert asked == [NAMED, NAMED]
+
+
+def test_images_builds_each_layer_on_the_lane_file_s_base_image(project, monkeypatch, capsys):
+    with_images(project, monkeypatch)
+    bases: list = []
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None: bases.append(base) or "airlock-layer:x")
+    assert cli.main(["images", "--lanes", str(named(project / "lanes.yaml")), "--lane", "toy"]) == 0
+    assert bases == [NAMED, NAMED]
+
+
+@pytest.mark.parametrize("stage", ["toy", "together"])
+def test_tests_from_an_image_older_than_the_harness_say_to_build_the_configured_base_image(stage, pair, monkeypatch, tmp_path):
+    box = FakeSandboxes(tmp_path / "boxes")
+    if stage == "toy":
+        box.rounds.append(commits("thing.py"))
+    box.cards.append(NoResults("the harness said: SCN-MARKER-7", kind="seal_unknown"))
+    services = Services(sandboxes=box, forge=forge.Local(sleep=lambda seconds: None))
+    run_id, result, _ = control.start(named(pair / "lanes.yaml"), stage, services=services)
+    ledger = Ledger(pair / ".airlock" / "ledger.db", readonly=True)
+    try:
+        said = " ".join(json.dumps(e.body) for e in ledger.events(run_id))
+    finally:
+        ledger.close()
+    assert result == "stopped" and f"`airlock-sandbox build-image --name {NAMED}`" in said and "NAME`" not in said

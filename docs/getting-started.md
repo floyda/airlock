@@ -47,7 +47,7 @@ github.com
 
 ## Build the sandbox image
 
-Every sandbox starts from one local image, `airlock-base:dev`, holding Claude Code and the harness that runs the hidden tests. Build it once, and again when `airlock check` says the harness changed:
+Every sandbox starts from one local image, `airlock-base:dev`, holding Claude Code and the harness that runs the hidden tests. A lane file can name another with `base_image` ([The base image](interfaces.md#the-base-image)). Build it once, and again when `airlock check` says the harness changed:
 
 ```
 uv run airlock-sandbox build-image
