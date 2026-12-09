@@ -8,7 +8,10 @@
   the same total after the tested attempt before. Whole numbers only: no check's id, input or output;
 - "no new commit was found";
 - "the build failed", with the end of the build log. The build sandbox never holds the hidden tests;
-- "the commit was not taken because it changes CI workflows or actions", in fixed words;
+- "the commit was not taken because it changes CI workflows or actions", in fixed words; or, under another forge's
+  CI rule, "because it changes the CI configuration", naming what the rule guards when its name is plain (letters,
+  digits, spaces and . _ / ` , ' -). The name is the engine's, from the configuration paths in the project's own
+  settings and base branch, never the worker's;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
 """
 from __future__ import annotations
@@ -26,6 +29,8 @@ MAX_COUNT = 1_000_000
 MAX_TAIL_BYTES = 16_000
 MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT|FEEDBACK)@")
 MAX_FEEDBACK_BYTES = 16_000
+GITHUB_CI = "`.github/workflows/` or `.github/actions/`"
+PLAIN_WHAT = re.compile(r"[A-Za-z0-9 ._/`,'-]{1,300}")
 SPEC_CHANGED = "The specification may have changed since the last attempt: read it again where the feedback points."
 NOTHING_BEFORE = "Nothing is known about the last attempt."
 
@@ -74,7 +79,8 @@ class BuildFailed:
 
 @dataclass(frozen=True)
 class Refused:
-    """The commit changed CI workflows and was not taken."""
+    """The commit changed CI workflows or configuration and was not taken. what names them; None names nothing."""
+    what: str | None = GITHUB_CI
 
 
 Crossed = Verdicts | NoCommit | BuildFailed | Refused
@@ -177,6 +183,10 @@ def _said(crossed: Crossed) -> str:
         return text
     if isinstance(crossed, NoCommit):
         return "No new commit was found on the branch. Only committed work is tested.\n"
+    if isinstance(crossed, Refused) and crossed.what != GITHUB_CI:
+        named = f": {crossed.what}" if crossed.what and PLAIN_WHAT.fullmatch(crossed.what) else ""
+        return (f"Your last commit was not taken, because it changes the CI configuration{named}. A worker may not "
+                "change the CI configuration. Undo those changes and commit again.\n")
     if isinstance(crossed, Refused):
         return ("Your last commit was not taken, because it changes files under `.github/workflows/` or "
                 "`.github/actions/`. A worker may not change CI workflows or actions. Undo those changes and "
@@ -249,5 +259,12 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
         return BuildFailed(tail(Path(log)) if log else "(the build log is missing)\n")
     if signals.get(("collect", iteration)) == "no_commit":
         # Only the fixed word is read from the output; nothing else in it reaches a worker.
-        return Refused() if outputs.get(("collect", iteration), {}).get("refused") == "workflows" else NoCommit()
+        if outputs.get(("collect", iteration), {}).get("refused") != "workflows":
+            return NoCommit()
+        # What the run's CI rule guards, as prepare recorded it; a run prepared before it was recorded is GitHub's.
+        rule = outputs.get(("prepare", 0), {}).get("ci_rule")
+        if rule is None:
+            return Refused()
+        what = rule.get("what") if isinstance(rule, dict) else None
+        return Refused(what if isinstance(what, str) and PLAIN_WHAT.fullmatch(what) else None)
     return None

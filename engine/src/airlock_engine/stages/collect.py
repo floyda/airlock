@@ -5,7 +5,7 @@ from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
 
-from .. import gitio
+from .. import forge, gitio
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -49,9 +49,13 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # Only a commit that builds on the branch counts: nothing uncommitted, nothing that rewrites what was pushed.
     if after is None or after == before or not gitio.is_ancestor(clone, before, after):
         return "no_commit", {"before": before, "after": before, "pushed": False}
-    # What is pushed is run by the forge if it is a workflow: worker code outside any sandbox. The whole branch
-    # is compared with the base, since the push publishes the branch's tip.
-    if not ctx.lane.repo.allow_workflows and gitio.changes_workflows(clone, prepared["base_commit"], after):
+    # What is pushed is run by the forge if it is CI configuration: worker code outside any sandbox. The whole
+    # branch is compared with the base, since the push publishes the branch's tip. A run prepared before the rule
+    # was recorded goes by GitHub's.
+    rule = prepared.get("ci_rule") or forge.github_ci_rule()
+    if not ctx.lane.repo.allow_workflows and gitio.changes_ci(clone, prepared["base_commit"], after,
+                                                               folders=tuple(rule["folders"]),
+                                                               files=tuple(rule["files"])):
         ctx.event("repo_refused", {"reason": WORKFLOWS_REFUSED})
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "workflows"}
     # The branch moves before the push. A failed push is safe only because forge_unreachable stops the run and

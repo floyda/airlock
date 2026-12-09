@@ -367,6 +367,122 @@ def test_a_base_whose_github_folder_is_a_link_has_every_commit_refused(clone, tm
     assert gitio.changes_workflows(clone, start, taken(clone, copy)) is True
 
 
+GITLAB = {"folders": ("templates/",), "files": (".gitlab-ci.yml", "ci/more.yml")}
+
+
+@pytest.fixture
+def with_gitlab_ci(clone, tmp_path):
+    """A base branch, `gl`, that holds a GitLab configuration, a file it includes and an included folder."""
+    base = work(clone, tmp_path, "base")
+    (base / ".gitlab-ci.yml").write_text("include: {local: ci/more.yml}\n")
+    (base / "ci").mkdir()
+    (base / "ci" / "more.yml").write_text("test: {script: [x]}\n")
+    (base / "ci" / "notes.md").write_text("not configuration\n")
+    (base / "templates").mkdir()
+    (base / "templates" / "a.yml").write_text("a: {script: [x]}\n")
+    committed(base, "the owner's configuration")
+    tip = take(clone, base)
+    gitio.set_branch(clone, "gl", tip)
+    return tip
+
+
+def gitlab_changed(clone, copy, base, **rule) -> bool:
+    committed(copy)
+    return gitio.changes_ci(clone, base, taken(clone, copy), **{**GITLAB, **rule})
+
+
+def test_work_that_leaves_the_gitlab_configuration_alone_changes_none(clone, tmp_path, with_gitlab_ci):
+    copy = work(clone, tmp_path, "a", "gl")
+    (copy / "thing.py").write_text("x\n")
+    (copy / "ci" / "notes.md").write_text("still not configuration\n")
+    (copy / "templates.md").write_text("beside the folder, not in it\n")
+    assert gitlab_changed(clone, copy, with_gitlab_ci) is False
+
+
+@pytest.mark.parametrize("change", ["edit", "delete", "rename", "add", "edit included", "add under the folder",
+                                    "edit under the folder"])
+def test_any_change_to_a_guarded_file_or_under_a_guarded_folder_is_seen(clone, tmp_path, with_gitlab_ci, change):
+    copy = work(clone, tmp_path, "a", "gl")
+    if change == "edit":
+        (copy / ".gitlab-ci.yml").write_text("test: {script: [y]}\n")
+    elif change == "delete":
+        git(copy, "rm", "-q", ".gitlab-ci.yml")
+    elif change == "rename":
+        git(copy, "mv", "ci/more.yml", "ci/less.yml")
+    elif change == "add":
+        git(copy, "rm", "-q", ".gitlab-ci.yml")
+        committed(copy, "gone")
+        (copy / ".gitlab-ci.yml").write_text("test: {script: [y]}\n")
+    elif change == "edit included":
+        (copy / "ci" / "more.yml").write_text("test: {script: [y]}\n")
+    elif change == "add under the folder":
+        (copy / "templates" / "deep").mkdir()
+        (copy / "templates" / "deep" / "b.yml").write_text("b: {script: [x]}\n")
+    else:
+        (copy / "templates" / "a.yml").write_text("a: {script: [y]}\n")
+    assert gitlab_changed(clone, copy, with_gitlab_ci) is True
+
+
+def test_a_configuration_file_added_where_the_base_had_none_is_seen(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / ".gitlab-ci.yml").write_text("test: {script: [x]}\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main"), files=(".gitlab-ci.yml",), folders=()) is True
+
+
+def test_a_guarded_file_is_matched_whatever_its_case_and_however_its_path_is_written(clone, tmp_path):
+    copy = work(clone, tmp_path, "a")
+    (copy / ".GitLab-CI.yml").write_text("test: {script: [x]}\n")
+    base = gitio.rev(clone, "main")
+    assert gitlab_changed(clone, copy, base, files=("./.gitlab-ci.yml",), folders=()) is True
+    again = work(clone, tmp_path, "b")
+    (again / "ci").mkdir()
+    (again / "ci" / "x.yml").write_text("x: {script: [x]}\n")
+    assert gitlab_changed(clone, again, base, files=("/ci//x.yml",), folders=()) is True
+    other = work(clone, tmp_path, "c")
+    (other / "Templates" / "z").mkdir(parents=True)
+    (other / "Templates" / "z" / "t.yml").write_text("t: 1\n")
+    assert gitlab_changed(clone, other, base, files=(), folders=("./templates//",)) is True
+
+
+@pytest.mark.parametrize("where, target", [(".gitlab-ci.yml", "elsewhere.yml"), ("ci", "elsewhere"),
+                                           ("templates", "elsewhere"), ("ci/more.yml", "../elsewhere.yml")])
+def test_a_link_at_a_guarded_file_or_folder_or_above_one_is_seen(clone, tmp_path, where, target):
+    copy = work(clone, tmp_path, "a")
+    (copy / "elsewhere").mkdir()
+    (copy / "elsewhere" / "more.yml").write_text("x: 1\n")
+    (copy / "elsewhere.yml").write_text("x: 1\n")
+    (copy / where).parent.mkdir(parents=True, exist_ok=True)
+    (copy / where).symlink_to(target)
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "main")) is True
+
+
+@pytest.mark.parametrize("where", [".gitlab-ci.yml", "ci", "templates", "CI"])
+def test_a_submodule_at_a_guarded_file_or_folder_or_above_one_is_seen(clone, tmp_path, where):
+    copy = work(clone, tmp_path, "a")
+    elsewhere = gitio.rev(clone, "main")
+    git(copy, "update-index", "--add", "--cacheinfo", f"160000,{elsewhere},{where}")
+    git(copy, "commit", "-q", "-m", "a submodule")
+    assert gitio.changes_ci(clone, elsewhere, taken(clone, copy), **GITLAB) is True
+
+
+def test_a_link_at_the_base_where_the_configuration_is_looked_for_refuses_every_commit(clone, tmp_path):
+    base = work(clone, tmp_path, "base")
+    (base / "elsewhere.yml").write_text("x: 1\n")
+    (base / ".gitlab-ci.yml").symlink_to("elsewhere.yml")
+    committed(base, "the owner's link")
+    gitio.set_branch(clone, "linked", take(clone, base))
+    copy = work(clone, tmp_path, "a", "linked")
+    (copy / "thing.py").write_text("x\n")
+    assert gitlab_changed(clone, copy, gitio.rev(clone, "linked")) is True
+
+
+def test_github_s_rule_is_the_general_rule_with_github_s_folders(clone, tmp_path, with_ci, monkeypatch):
+    asked: list = []
+    monkeypatch.setattr(gitio, "changes_ci", lambda *args, **kwargs: asked.append((args, kwargs)) or True)
+    assert gitio.changes_workflows(clone, "a", "b") is True
+    assert asked == [((clone, "a", "b"), {"folders": (".github/workflows/", ".github/actions/"), "files": ()})]
+
+
 def delta_bomb(path: Path, *, base_mb: int = 1, copies: int = 1024) -> None:
     """A bundle of a few kilobytes that asks git for base_mb * copies MiB: one blob of base_mb MiB of zeros, and
     one delta that copies it `copies` times. HEAD names a commit that is nowhere, so it could never be taken; git

@@ -6,6 +6,7 @@ import pytest
 
 from airlock_engine import forge, gitio, lanes
 from airlock_engine.faults import Fault
+from engine_helpers import git
 
 MR = '{"iid": 7, "web_url": "https://gitlab.com/g/p/-/merge_requests/7", "draft": false}'
 
@@ -281,3 +282,125 @@ def test_a_gitlab_repo_is_built_into_a_gitlab_forge_with_its_host_and_pipeline_r
     assert lab._sleep is slept and lab._timeout == 7
     lab = forge.for_repo(lanes.Repo(forge="gitlab", name="g/p", base="main"))
     assert lab.host == "gitlab.com" and lab.pipelines == "on_pass" and lab._timeout == gitio.LIMIT
+
+
+def based(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
+    """A bare clone whose one commit holds these files, as prepare's clone holds the base branch. Returns it and
+    the commit."""
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    git(seed, "init", "-q", "-b", "main")
+    for path, text in {"README.md": "x\n", **files}.items():
+        (seed / path).parent.mkdir(parents=True, exist_ok=True)
+        (seed / path).write_text(text)
+    git(seed, "add", ".")
+    git(seed, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "base")
+    clone = tmp_path / "clone.git"
+    gitio.git("clone", "--quiet", "--bare", str(seed), str(clone))
+    return clone, gitio.rev(clone, "main")
+
+
+def ruled(fake_glab, tmp_path, files: dict[str, str], settings: dict | None = None) -> dict:
+    project = json.dumps({"builds_access_level": "enabled", "ci_config_path": "", **(settings or {})})
+    fake_glab(f"""case "$5 $6" in "GET projects/g%2Fp") echo '{project}';; *) exit 1;; esac\n""")
+    clone, base = based(tmp_path, files)
+    return forge.GitLab(sleep=lambda seconds: None).ci_rule("g/p", clone, base)
+
+
+def test_gitlab_guards_the_default_configuration_file(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "test: {script: [x]}\n"})
+    assert rule == {"folders": [], "files": [".gitlab-ci.yml"], "what": "`.gitlab-ci.yml` or a file it includes"}
+
+
+def test_gitlab_guards_the_default_file_even_where_the_base_has_no_configuration_so_none_can_be_added(fake_glab,
+                                                                                                    tmp_path):
+    assert ruled(fake_glab, tmp_path, {})["files"] == [".gitlab-ci.yml"]
+
+
+def test_gitlab_guards_a_renamed_configuration_path_and_the_default_name_as_well(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {"ci/pipeline.yml": "include: ci/more.yml\n", "ci/more.yml": "a: 1\n"},
+                 {"ci_config_path": "ci/pipeline.yml"})
+    assert rule["files"] == [".gitlab-ci.yml", "ci/more.yml", "ci/pipeline.yml"] and rule["folders"] == []
+    assert rule["what"] == "`ci/pipeline.yml`, `.gitlab-ci.yml` or a file they include"
+
+
+@pytest.mark.parametrize("elsewhere", ["ci.yml@group/other", "ci.yml@group/other:main",
+                                       "https://ci.example.com/pipeline.yml"])
+def test_gitlab_takes_no_file_from_a_configuration_in_another_project_or_at_an_address(fake_glab, tmp_path, elsewhere):
+    # Such a configuration is not in this repository, so no commit to it can change it, and nothing of it is
+    # read; only the default name stays guarded, so that a worker cannot make one live here.
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: local-only.yml\n"},
+                 {"ci_config_path": elsewhere})
+    assert rule["files"] == [".gitlab-ci.yml", "local-only.yml"] and rule["what"].startswith("`.gitlab-ci.yml`")
+
+
+@pytest.mark.parametrize("include", ["ci/a.yml", "/ci/a.yml", "[ci/a.yml]", "{local: ci/a.yml}", "{local: /ci/a.yml}",
+                                     "[{local: './ci/a.yml', rules: [{if: x}]}]"])
+def test_gitlab_guards_a_locally_included_file_however_the_include_is_written(fake_glab, tmp_path, include):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": f"include: {include}\n", "ci/a.yml": "a: 1\n"})
+    assert rule["files"] == [".gitlab-ci.yml", "ci/a.yml"]
+
+
+def test_gitlab_follows_an_include_of_an_include_and_stops_at_a_loop(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: a.yml\n", "a.yml": "include: [{local: b/b.yml}]\n",
+                                       "b/b.yml": "include: [a.yml, .gitlab-ci.yml, c.yml]\n"})
+    assert rule["files"] == [".gitlab-ci.yml", "a.yml", "b/b.yml", "c.yml"]
+
+
+def test_gitlab_follows_includes_ten_deep_and_no_further(fake_glab, tmp_path):
+    chain = {".gitlab-ci.yml": "include: f1.yml\n", **{f"f{n}.yml": f"include: f{n + 1}.yml\n" for n in range(1, 13)}}
+    files = ruled(fake_glab, tmp_path, chain)["files"]
+    assert "f10.yml" in files and "f11.yml" not in files
+
+
+@pytest.mark.parametrize("include, folder", [("'configs/*.yml'", "configs/"), ("{local: 'configs/**/ci.yml'}", "configs/"),
+                                             ("'/a/b/*/c.yml'", "a/b/"), ("'*.yml'", ""), ("'/*.yml'", "")])
+def test_gitlab_guards_the_folder_of_an_include_written_as_a_glob(fake_glab, tmp_path, include, folder):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": f"include: {include}\n"})
+    assert rule["folders"] == [folder] and rule["files"] == [".gitlab-ci.yml"]
+
+
+def test_gitlab_counts_only_local_includes_from_a_list_of_every_kind(fake_glab, tmp_path):
+    config = """include:
+  - local: ci/a.yml
+  - project: group/other
+    file: /templates/ci.yml
+  - remote: https://ci.example.com/remote.yml
+  - template: Auto-DevOps.gitlab-ci.yml
+  - component: gitlab.com/group/component@1.0
+  - https://ci.example.com/bare-remote.yml
+  - ci/b.yml
+"""
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": config, "ci/a.yml": "a: 1\n", "ci/b.yml": "b: 1\n"})
+    assert rule["files"] == [".gitlab-ci.yml", "ci/a.yml", "ci/b.yml"] and rule["folders"] == []
+
+
+@pytest.mark.parametrize("config", ["include:\n  - local: lib/a.yml\n  bad: [\n",
+                                    "include: [{local: lib/a.yml}]\ntest: !reference [.x, script]\n",
+                                    "include: 5\nlocal: 'lib/a.yml'\n",
+                                    "#" + "x" * (1 << 20) + "\ninclude: {local: lib/a.yml}\n"])
+def test_a_gitlab_configuration_that_cannot_be_read_guards_itself_and_the_folder_of_every_local_it_names(
+        fake_glab, tmp_path, config):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": config})
+    assert rule["files"] == [".gitlab-ci.yml"] and rule["folders"] == ["lib/"]
+
+
+def test_an_unreadable_gitlab_configuration_naming_a_local_file_at_the_top_guards_that_file(fake_glab, tmp_path):
+    rule = ruled(fake_glab, tmp_path, {".gitlab-ci.yml": "include: [{local: top.yml}]\nbad: [\n"})
+    assert rule["files"] == [".gitlab-ci.yml", "top.yml"] and rule["folders"] == []
+
+
+def test_gitlab_s_ci_rule_is_not_guessed_when_the_project_cannot_be_asked(fake_glab, tmp_path):
+    fake_glab("""case "$1 $2" in "auth status") exit 0;; *) echo '[]';; esac\n""")   # a list, not a project
+    clone, base = based(tmp_path, {".gitlab-ci.yml": "a: 1\n"})
+    slept: list = []
+    with pytest.raises(Fault) as caught:
+        forge.GitLab(sleep=slept.append).ci_rule("g/p", clone, base)
+    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
+
+
+def test_github_and_local_guard_github_s_workflows_and_actions(tmp_path):
+    rule = {"folders": [".github/workflows/", ".github/actions/"], "files": [],
+            "what": "`.github/workflows/` or `.github/actions/`"}
+    assert forge.GitHub().ci_rule("o/r", tmp_path, "0" * 40) == rule
+    assert forge.Local().ci_rule("/x/origin.git", tmp_path, "0" * 40) == rule

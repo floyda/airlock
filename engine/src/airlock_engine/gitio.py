@@ -96,7 +96,6 @@ def is_ancestor(clone: Path, old: str, new: str) -> bool:
 # What GitHub runs from a branch: its workflows, and the local actions they use. A link or a submodule in
 # place of one of these folders would make GitHub read them from somewhere else.
 CI_FOLDERS = (".github/workflows/", ".github/actions/")
-CI_PLACES = (".github", ".github/workflows", ".github/actions")
 LINK_MODES = {b"120000", b"160000"}   # a symbolic link; a gitlink, which is what a submodule is in a tree
 
 
@@ -134,16 +133,30 @@ def line_counts(clone: Path, base: str, tip: str, path: str) -> tuple[int, int] 
 
 
 def changes_workflows(clone: Path, base: str, tip: str) -> bool:
-    """Whether the range could change what GitHub runs: anything under .github/workflows/ or .github/actions/
-    that differs (added, changed, removed or moved), or a link or a submodule at .github, .github/workflows or
-    .github/actions in the tip. A base branch's own workflows and actions, left alone, are not a change; a link
-    there is judged all the same, since it decides what is read. Compared without regard to case, which refuses
-    a little more than GitHub would run."""
+    """Whether the range could change what GitHub runs: changes_ci with .github/workflows/ and .github/actions/."""
+    return changes_ci(clone, base, tip, folders=CI_FOLDERS, files=())
+
+
+def _parts(path: str) -> list[str]:
+    """A guarded path's parts as git names them, folded for comparing: no leading slash, no . part, no empty part."""
+    return [part.casefold() for part in path.split("/") if part not in ("", ".")]
+
+
+def changes_ci(clone: Path, base: str, tip: str, *, folders: tuple[str, ...], files: tuple[str, ...]) -> bool:
+    """Whether the range could change what the forge's CI runs: anything under one of the folders or at one of the
+    files that differs (added, changed, removed or moved), or anything at a folder above one of them; or, in the
+    tip, a link or a submodule at a file, a folder, or a folder above either. A base branch's own configuration,
+    left alone, is not a change; a link there is judged all the same, since it decides what is read. Compared
+    without regard to case, which refuses a little more than the forge would run. An empty folder guards it all."""
+    guarded = [_parts(each) for each in (*folders, *files)]
+    under = tuple("/".join(parts) + "/" if parts else "" for parts in map(_parts, folders))
+    places = {"/".join(parts[:end]) for parts in guarded for end in range(1, len(parts) + 1)}
     for path in touched(clone, base, tip):
         folded = path.casefold()
-        if folded.startswith(CI_FOLDERS) or folded in CI_PLACES:
+        if folded.startswith(under) or folded in places:
             return True
-    return _linked(clone, tip)
+    seen: dict[str, list[tuple[bytes, bytes, str]]] = {}
+    return any(_linked(clone, tip, parts, seen) for parts in guarded)
 
 
 def _entries(clone: Path, tree: str) -> list[tuple[bytes, bytes, str]]:
@@ -160,15 +173,18 @@ def _entries(clone: Path, tree: str) -> list[tuple[bytes, bytes, str]]:
     return found
 
 
-def _linked(clone: Path, tip: str) -> bool:
-    """Whether .github, or the workflows or actions folder in it, is a link or a submodule in the commit."""
-    for mode, oid, name in _entries(clone, tip):
-        if name.casefold() != ".github":
+def _linked(clone: Path, tree: str, parts: list[str], seen: dict[str, list[tuple[bytes, bytes, str]]]) -> bool:
+    """Whether the path, or a folder above it, is a link or a submodule in the tree, in any letter case."""
+    if not parts:
+        return False
+    if tree not in seen:
+        seen[tree] = _entries(clone, tree)
+    for mode, oid, name in seen[tree]:
+        if name.casefold() != parts[0]:
             continue
         if mode in LINK_MODES:
             return True
-        if mode == b"040000" and any(inner.casefold() in ("workflows", "actions") and inner_mode in LINK_MODES
-                                     for inner_mode, _, inner in _entries(clone, oid.decode())):
+        if mode == b"040000" and _linked(clone, oid.decode(), parts[1:], seen):
             return True
     return False
 

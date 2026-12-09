@@ -16,5 +16,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     images = lane_images.for_run(ctx.lane.images, clone, base)
     # Which image this run's sandboxes start from, so a result can be traced to the harness that judged it. The
     # lane's images are recorded for the ledger only: each stage works them out again.
+    # What CI configuration a worker's commit may not change, worked out once from the base commit, so that a
+    # resumed run goes by the rule it started with.
+    ci_rule = ctx.services.forge.ci_rule(ctx.lane.repo.name, clone, base)
     return "ready", {"clone": str(clone), "branch": branch, "base_commit": base,
-                     "image": ctx.services.sandboxes.image(), "lane_images": images}
+                     "image": ctx.services.sandboxes.image(), "lane_images": images, "ci_rule": ci_rule}

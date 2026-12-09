@@ -12,12 +12,25 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
 
-from . import gitio
+import yaml
+
+from . import crossing, gitio
 from .faults import Fault
 from .lanes import HOST, Repo
 
 DELAYS = (30, 120, 300)   # seconds before the first, second and third retry of a call that could not reach the forge
 T = TypeVar("T")
+
+GITLAB_CI = ".gitlab-ci.yml"   # where GitLab looks for a project's configuration unless its settings say otherwise
+INCLUDE_DEPTH = 10             # how deep `include: local:` is followed, file within file
+CONFIG_MAX = 1 << 20           # a configuration file larger than this is not parsed
+LOCAL_TEXT = re.compile(r"""local['"]?\s*:\s*['"]?([^'"\s,{}\[\]#]+)""")   # a `local:` found by a plain search
+PLAIN_PATH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
+
+
+def github_ci_rule() -> dict:
+    """GitHub's: its workflows and the local actions they use."""
+    return {"folders": list(gitio.CI_FOLDERS), "files": [], "what": crossing.GITHUB_CI}
 
 
 class Unreachable(Exception):
@@ -42,6 +55,11 @@ class Forge:
         raise NotImplementedError
     def _rewrite(self, name: str, found: dict, title: str, body: str, draft: bool) -> None: raise NotImplementedError
     def push_options(self) -> list[str]: return []   # given to every git push, after its own options
+
+    def ci_rule(self, name: str, clone: Path, base_commit: str) -> dict | None:
+        """What CI configuration a worker's commit may not change, worked out once from the base commit: folders,
+        files, and in `what` the plain words a worker is told. GitHub's unless a kind of forge says otherwise."""
+        return github_ci_rule()
 
     def read_file(self, name: str, base: str, path: str) -> str | None: raise NotImplementedError
     def pr_state(self, name: str, branch: str) -> str | None: raise NotImplementedError
@@ -407,20 +425,105 @@ class GitLab(Forge):
         except UnicodeDecodeError:
             raise Unreachable(f"{path} on the base branch is not UTF-8 text") from None
 
+    def _settings(self, name: str) -> dict:
+        """The project's settings, as GitLab gives them. Unreachable when the answer is not a project."""
+        try:
+            project = json.loads(self._api("GET", self._project(name)))
+        except ValueError:
+            project = None
+        if not isinstance(project, dict):
+            raise Unreachable("glab api answered with a project that cannot be read")
+        return project
+
+    @staticmethod
+    def _ci_from(project: dict) -> dict:
+        level, jobs = project.get("builds_access_level"), project.get("jobs_enabled")   # jobs_enabled: older GitLab
+        enabled = level != "disabled" if isinstance(level, str) else jobs if isinstance(jobs, bool) else None
+        path = project.get("ci_config_path")
+        return {"enabled": enabled, "config_path": path if isinstance(path, str) and path else GITLAB_CI}
+
     def ci_settings(self, name: str) -> dict:
         """Whether pipelines are switched on for the project (None when it cannot be asked), and the path of its
         configuration: the project's own setting, or .gitlab-ci.yml when it has none."""
         try:
-            project = json.loads(self._api("GET", self._project(name)))
-        except (Unreachable, Fault, ValueError):
-            project = None
-        if not isinstance(project, dict):
-            project = {}
-        level, jobs = project.get("builds_access_level"), project.get("jobs_enabled")   # jobs_enabled: older GitLab
-        enabled = level != "disabled" if isinstance(level, str) else jobs if isinstance(jobs, bool) else None
-        path = project.get("ci_config_path")
-        return {"enabled": enabled, "config_path": path if isinstance(path, str) and path else ".gitlab-ci.yml"}
+            return self._ci_from(self._settings(name))
+        except (Unreachable, Fault):
+            return self._ci_from({})
 
+    def ci_rule(self, name: str, clone: Path, base_commit: str) -> dict | None:
+        """The project's configuration file, every file it brings in with `include: local:`, and .gitlab-ci.yml
+        always: a change of settings would otherwise make a worker's file live. A path that names another project
+        (`@`) or an address (`://`) gives no file. Not guessed: a project that cannot be asked stops the run."""
+        config = self._ci_from(self._retry("the CI settings", lambda: self._settings(name)))["config_path"]
+        own = _rooted(config) if "@" not in config and "://" not in config else None
+        files, folders = _ci_files(clone, base_commit, [each for each in (own, GITLAB_CI) if each])
+        if own is None or own == GITLAB_CI:
+            what = f"`{GITLAB_CI}` or a file it includes"
+        elif PLAIN_PATH.fullmatch(own):
+            what = f"`{own}`, `{GITLAB_CI}` or a file they include"
+        else:
+            what = f"the configuration file the project's settings name, `{GITLAB_CI}` or a file they include"
+        return {"folders": sorted(folders), "files": sorted(files), "what": what}
+
+
+def _rooted(path: str) -> str:
+    """A path in the repository as GitLab reads one: from its top, with or without a leading slash; no . part."""
+    return "/".join(part for part in path.split("/") if part not in ("", "."))
+
+
+def _includes(text: str) -> list[str] | None:
+    """The `include: local:` paths of a configuration, as written; None when it cannot be read as one. Only
+    safe_load: a configuration with a tag it does not know (`!reference`) is read by the plain search instead."""
+    if len(text.encode()) > CONFIG_MAX:
+        return None
+    try:
+        document = yaml.safe_load(text)
+    except (yaml.YAMLError, RecursionError, ValueError):
+        return None
+    given = document.get("include") if isinstance(document, dict) else None
+    if given is None:
+        return []
+    found: list[str] = []
+    for each in given if isinstance(given, list) else [given]:
+        if isinstance(each, str):
+            if "://" not in each:   # a bare string is local unless it is an address
+                found.append(each)
+        elif isinstance(each, dict):
+            if "local" in each:
+                if not isinstance(each["local"], str):
+                    return None
+                found.append(each["local"])
+            # project, remote, template and component are not in this repository: no commit can change them
+        else:
+            return None
+    return found
+
+
+def _ci_files(clone: Path, base: str, roots: list[str]) -> tuple[set[str], set[str]]:
+    """The files and folders a set of configurations reaches at the base commit, read from the host's own clone.
+    An include written as a glob gives its folder. One that cannot be parsed gives itself, and for every `local:`
+    a plain search finds, its folder (or, at the top, the file): erring towards refusing."""
+    files: set[str] = set()
+    folders: set[str] = set()
+    queue = [(root, 0) for root in roots]
+    while queue:
+        path, depth = queue.pop(0)
+        if path in files:
+            continue
+        files.add(path)
+        text = gitio.show(clone, base, path) if depth < INCLUDE_DEPTH else None
+        if text is None:
+            continue   # not there at the base, or not a file: guarded as a path all the same
+        found = _includes(text)
+        for each in found if found is not None else LOCAL_TEXT.findall(text):
+            if "*" in each:
+                head = _rooted(each[:each.index("*")].rpartition("/")[0])
+                folders.add(f"{head}/" if head else "")   # a glob at the top guards everything
+            elif found is None and "/" in _rooted(each):
+                folders.add(_rooted(each).rpartition("/")[0] + "/")
+            elif _rooted(each):
+                queue.append((_rooted(each), depth + 1))
+    return files, folders
 
 def for_repo(repo: Repo, sleep: Callable[[float], None] = time.sleep, *, timeout: float = gitio.LIMIT) -> Forge:
     if repo.forge == "gitlab":
