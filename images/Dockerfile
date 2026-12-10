@@ -2,8 +2,15 @@
 # Not pinned: the Node download has no checksum, Claude Code's npm dependencies float, and git and the other
 # apt packages are whatever the pinned base's archives serve on the day of the build.
 # The label below and the image id a run records say which image was used; they do not make a rebuild identical.
-# To move the base or uv, replace its digest (docs/openshell-notes.md says how).
-FROM nvcr.io/nvidia/base/ubuntu:24.04@sha256:8b39ffabffe34dbd03644f0d92e82587681bca5ced1cf762a9c9d6523e177b17
+# To move the base or uv, replace its digest (docs/openshell-notes.md says how). Each can be given in place of its
+# default with `airlock-sandbox build-image --build-arg BASE=...` or `--build-arg UV_IMAGE=...`, for example to pull
+# through a mirror; the defaults are what a build with no arguments uses.
+ARG BASE=nvcr.io/nvidia/base/ubuntu:24.04@sha256:8b39ffabffe34dbd03644f0d92e82587681bca5ced1cf762a9c9d6523e177b17
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.12.13@sha256:b485bd65cc2cf1c9a93b3554012c9c3778cf7b1b5fd3d3096ce9e1226c97e1e6
+
+FROM ${UV_IMAGE} AS uv
+
+FROM ${BASE}
 USER root
 ARG TARGETARCH
 
@@ -11,7 +18,18 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git tar xz-utils util-linux procps \
  && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.12.13@sha256:b485bd65cc2cf1c9a93b3554012c9c3778cf7b1b5fd3d3096ce9e1226c97e1e6 /uv /usr/local/bin/uv
+# Extra certificate authorities, for a network that replaces public certificates with its own: any *.crt or *.pem
+# file in images/extra-ca/ (git ignores all but .gitkeep there). It must come after ca-certificates is installed.
+# uv, Python and curl are pointed at the system store, and Node (so npm) is given it as extra trust, for the
+# build's own steps only: these are build arguments, not ENV, so the image's environment is what it was before and
+# nothing here can meet whatever a sandbox's supervisor sets for the commands it runs. The folder and the script are
+# mounted for this one step, never copied: neither is in any layer, and only the store's new files stay. The script
+# refuses a file holding a private key, so a key never reaches the store either. A mount needs BuildKit.
+RUN --mount=type=bind,source=images/extra-ca,target=/tmp/extra-ca --mount=type=bind,source=images/extra-ca.sh,target=/tmp/airlock-extra-ca.sh sh /tmp/airlock-extra-ca.sh /tmp/extra-ca
+ARG SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+ARG NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+
+COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_LINK_MODE=copy
 RUN uv python install 3.14.7 \
  && ln -s "$(uv python find 3.14.7)" /usr/local/bin/python3

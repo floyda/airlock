@@ -1,0 +1,3 @@
+# A made-up private key header in a test of the extra-certificate step, in one commit of this branch's history.
+# The line was rewritten in the next commit so that it no longer reads as a key; the old commit stays in history.
+6c9eb83f841df1bb6109b8015327e81af75de3e7:images/tests/test_image.py:private-key:339
