@@ -43,7 +43,7 @@ def pair(project, tmp_path, monkeypatch):
     (project / "together" / "airlock.yaml").write_text(
         "project: together\ncriteria: [AC-01, AC-02]\nentry_points:\n  one: first/bin/one\n  two: second/bin/two\n")
     (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", JOINT + "graphs:\n", 1))
-    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
     return project
 
@@ -72,7 +72,7 @@ def test_a_joint_lane_builds_each_input_from_its_base_branch_and_passes_when_eve
         ("first", "sh build.sh", "out", "airlock-layer:dev", said["parts"][0][4], 200, 7 * 60),
         ("second", "make all", "dist", said["parts"][1][3], None, 50, 7 * 60)]
     assert "packages.example" in said["parts"][0][4]           # the first input's build may reach its package host
-    assert said["parts"][1][3] == paths.IMAGE                  # no images of its own: the airlock base
+    assert said["parts"][1][3] == paths.DEFAULT_IMAGE          # no images of its own: the airlock base
     assert said["bundles"] == [True, True] and said["test_image"] == "airlock-layer:run" and said["test_limit"] == 7 * 60
     assert box.opened == []                                    # no worker, ever
 
@@ -138,7 +138,7 @@ def test_check_list_status_and_report_all_know_a_joint_lane(pair, tmp_path, monk
 
 def test_images_builds_every_input_of_a_joint_lane(pair, monkeypatch, capsys):
     built: list[str] = []
-    monkeypatch.setattr(cli.layers, "build", lambda text: built.append(text) or
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None: built.append(text) or
                         ("airlock-layer:dev" if "echo dev" in text else "airlock-layer:run"))
     assert cli.main(["images", "--lanes", str(pair / "lanes.yaml"), "--lane", "together"]) == 0
     assert capsys.readouterr().out == "first dev: airlock-layer:dev\nfirst run: airlock-layer:run\n"

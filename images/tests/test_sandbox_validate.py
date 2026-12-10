@@ -179,7 +179,7 @@ def test_a_crafted_archive_lands_nothing_outside_the_built_folder(tmp_path):
     absolute_member(control_tar, "/tmp/control-escape.txt")
     absolute_member(sealed_tar, "/tmp/sealed-escape.txt")
     cap = str(200 * 1024 * 1024)
-    with openshell.sandbox("airlock-test", image=launcher.paths.IMAGE,
+    with openshell.sandbox("airlock-test", image=launcher.paths.base(),
                            policy=launcher.paths.POLICIES / "validator.yaml") as sb:
         assert openshell.exec(sb, ["sh", "-c", "echo original > /tmp/outside.txt"]).returncode == 0
         launcher.transfer.push_file(sb, archive, launcher.BUILT_IN)

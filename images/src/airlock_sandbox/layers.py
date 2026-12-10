@@ -14,14 +14,6 @@ REPO = "airlock-layer"
 BASE_ARG = "AIRLOCK_BASE"
 FROM_BASE = ("${AIRLOCK_BASE}", "$AIRLOCK_BASE")
 DIRECTIVE = re.compile(r"^#\s*[A-Za-z_]+\s*=")
-HARNESS_PYTHON = "/opt/airlock/venv/bin/python"
-# Run in the built image with no network: the harness's own figure for its own source, as it is installed there.
-# Two limits. The Python inside the image reports on itself, so this guards against an accident in merged
-# content, not against a definition written to deceive it. And the figure covers the harness package's own
-# source files, not everything under /opt/airlock.
-INSIDE = ["-I", "-c", "from airlock_harness.scorecard import source_hash; print(source_hash())"]
-
-
 class LayerError(Exception):
     """The image cannot be built, or was built and may not be used."""
 
@@ -91,9 +83,10 @@ def problems(text: str) -> list[str]:
     return found
 
 
-def tag(text: str) -> str:
-    """The image's name: it changes with the definition, with the base image, and with the harness."""
-    base = image.inspect()["id"]
+def tag(text: str, base: str | None = None) -> str:
+    """The image's name: it changes with the definition, with the base image, and with the harness. `base` is a
+    lane file's base_image, if it names one."""
+    base = image.inspect(paths.base(base))["id"]
     if base is None:
         raise LayerError("the base image cannot be asked about, so the layer has no name; "
                          "is Docker running and the base built?")
@@ -120,40 +113,38 @@ def missing(name: str) -> str | None:
 def _discard(image_id: str) -> None:
     """Remove a built image that must not be kept, but only when it has no name. The id may be the base image's
     own, or a good layer's, when the definition adds nothing or the build came from cache; removing it by id
-    would delete those names too."""
+    would delete those names too. A digest counts as a name: a base pulled by digest has no tag."""
     try:
-        asked = subprocess.run(["docker", "image", "inspect", "--format", "{{json .RepoTags}}", image_id],
-                               capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-        names = json.loads(asked.stdout.decode()) if asked.returncode == 0 else ["unknown"]
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+        asked = subprocess.run(["docker", "image", "inspect", "--format", "[{{json .RepoTags}},{{json .RepoDigests}}]",
+                                image_id], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        tags, digests = json.loads(asked.stdout.decode()) if asked.returncode == 0 else (["unknown"], [])
+        names = (tags or []) + (digests or [])
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError):
         return
     if not names:
         subprocess.run(["docker", "image", "rm", image_id], capture_output=True, stdin=subprocess.DEVNULL)
 
 
-def build(text: str) -> str:
+def build(text: str, base: str | None = None) -> str:
     """Build the image for this definition and return its name. The definition goes in on standard input, so
     there is no build context. The harness inside the result must be the one this checkout ships. The image has
-    no name until that is checked, so the name never holds an image that changed it."""
+    no name until that is checked, so the name never holds an image that changed it. `base` is a lane file's
+    base_image, if it names one."""
+    base = paths.base(base)
     if found := problems(text):
         raise LayerError("; ".join(found))
-    if why := image.stale():
+    if why := image.stale(base):
         raise LayerError(why)
-    name = tag(text)
+    name = tag(text, base)
     with tempfile.TemporaryDirectory() as tmp:
         iidfile = Path(tmp) / "id"
         built = subprocess.run(["docker", "build", "--iidfile", str(iidfile), "--build-arg",
-                                f"{BASE_ARG}={paths.IMAGE}", "-"], input=text.encode())
+                                f"{BASE_ARG}={base}", "-"], input=text.encode())
         if built.returncode != 0:
             raise LayerError(f"docker build ended with exit status {built.returncode}")
         built_id = iidfile.read_text().strip()
     try:
-        try:
-            said = subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", HARNESS_PYTHON,
-                                   built_id, *INSIDE], capture_output=True, stdin=subprocess.DEVNULL, timeout=300)
-            inside = said.stdout.decode(errors="replace").strip() if said.returncode == 0 else None
-        except (OSError, subprocess.TimeoutExpired):
-            inside = None
+        inside = image.inside_hash(built_id)
         if inside != image.harness_hash():
             raise LayerError("the harness package inside the built image is not the one this checkout ships: "
                              "the definition must leave /opt/airlock alone. The image was not kept")

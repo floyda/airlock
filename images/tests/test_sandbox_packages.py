@@ -18,7 +18,7 @@ def status(sb: str, rest: str) -> str:
 def test_a_package_host_can_be_downloaded_from_and_not_uploaded_to(tmp_path, text):
     file = tmp_path / "policy.yaml"
     file.write_text(text)
-    with openshell.sandbox("airlock-pkg", image=paths.IMAGE, policy=file) as sb:
+    with openshell.sandbox("airlock-pkg", image=paths.base(), policy=file) as sb:
         assert status(sb, "https://pypi.org/simple/six/") == "200"
         assert status(sb, "-I https://pypi.org/simple/six/") == "200"
         # The package index answers a POST to this path itself, so a 403 here is the proxy's refusal.
@@ -34,5 +34,5 @@ def test_a_package_host_can_be_downloaded_from_and_not_uploaded_to(tmp_path, tex
 
 
 def test_the_test_sandbox_policy_reaches_no_package_host():
-    with openshell.sandbox("airlock-pkg", image=paths.IMAGE, policy=paths.POLICIES / "validator.yaml") as sb:
+    with openshell.sandbox("airlock-pkg", image=paths.base(), policy=paths.POLICIES / "validator.yaml") as sb:
         assert status(sb, "https://pypi.org/simple/six/") == "000"

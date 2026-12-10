@@ -13,7 +13,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     gitio.set_branch(clone, branch, base)
     # The lane's images are named from the base commit in this clone, the same commit the ticket's branch starts
     # at. `airlock check` asked the forge the same question before the run; this is the answer the run goes by.
-    images = lane_images.for_run(ctx.lane.images, clone, base)
+    images = lane_images.for_run(ctx.lane.images, clone, base, ctx.base_image)
     # Which image this run's sandboxes start from, so a result can be traced to the harness that judged it. The
     # lane's images are recorded for the ledger only: each stage works them out again.
     # What CI configuration a worker's commit may not change, worked out once from the base commit, so that a

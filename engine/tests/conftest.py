@@ -44,4 +44,4 @@ def the_image_is_not_asked_about(request, monkeypatch):
     """No test asks Docker about the sandbox image, except those that use real sandboxes."""
     if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
         from airlock_sandbox import image
-        monkeypatch.setattr(image, "stale", lambda: None)
+        monkeypatch.setattr(image, "stale", lambda name=None: None)

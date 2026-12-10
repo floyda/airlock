@@ -174,7 +174,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
     # does not have, or fail every validation as faulty hidden tests: nothing starts until it is built again.
     # Asked only when the base image is right: a layer's name follows the base, so a stale base makes every
     # layer look unbuilt, and one line saying so is enough.
-    stale = image.stale()
+    stale = image.stale(config.base)
     if stale is None:
         def read_from(repo: lanes.Repo) -> Callable[[str], str | None]:
             if files is not None:
@@ -182,10 +182,11 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             return lambda path: forge.for_repo(repo).read_file(repo.name, repo.base, path)
 
         for name, lane in config.lanes.items():
-            found += lane_images.resolve(f"lane {name}", lane.images, read_from(lane.repo))[1]
+            found += lane_images.resolve(f"lane {name}", lane.images, read_from(lane.repo), config.base)[1]
         for name, lane in config.joint.items():
             for key, each in lane.inputs.items():
-                found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo))[1]
+                found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo),
+                                              config.base)[1]
     if stale:
         found.append(stale)
     return found

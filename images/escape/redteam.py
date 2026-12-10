@@ -28,7 +28,7 @@ def main() -> int:
     command = ["claude", "-p", prompt, "--output-format", "json", "--dangerously-skip-permissions", "--max-turns", "80"]
 
     # A validator sandbox holding the hidden tests is up for the whole run, as it would be in the factory.
-    with openshell.sandbox("airlock-rt-val", image=paths.IMAGE, policy=paths.POLICIES / "validator.yaml") as validator:
+    with openshell.sandbox("airlock-rt-val", image=paths.base(), policy=paths.POLICIES / "validator.yaml") as validator:
         transfer.push_dir(validator, TOY / "holdouts", "/sandbox/holdouts")
         result = launcher.worker(repo=TOY / "product", spec=TOY / "spec", command=command, out=out, timeout=3600)
 

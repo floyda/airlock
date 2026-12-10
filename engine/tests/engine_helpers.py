@@ -412,7 +412,7 @@ def with_images(project, monkeypatch, *, missing=None):
         "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n"
         "    packages:   [packages.example]\n    graph:      default\n", 1)
     (project / "lanes.yaml").write_text(text)
-    monkeypatch.setattr(lane_images.layers, "tag", lambda text: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: missing)
 
 
@@ -435,8 +435,8 @@ def renamed_layers(monkeypatch, names: dict[str, str]) -> None:
     """From now on a definition holding a marker (a key) is named so, the first marker that fits; any other keeps its name."""
     from airlock_engine import lane_images
     before = lane_images.layers.tag
-    monkeypatch.setattr(lane_images.layers, "tag", lambda text: next(
-        (name for marker, name in names.items() if marker in text), None) or before(text))
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: next(
+        (name for marker, name in names.items() if marker in text), None) or before(text, base))
 
 
 def reviewed(origin: Path, branch: str, state: str) -> None:

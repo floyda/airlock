@@ -1,9 +1,18 @@
 """Where the image, the policies, the provider profile and the token live."""
 import os
+import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[2]
-IMAGE = os.environ.get("AIRLOCK_IMAGE", "airlock-base:dev")
+DEFAULT_IMAGE = "airlock-base:dev"
+# An image name as `name:tag` or `name:tag@sha256:<digest>`: an optional registry host (with an optional port), then
+# path parts of lower-case letters and digits joined by `.`, `_`, `__` or dashes, then a tag. Docker's own grammar,
+# less the forms with no tag and the other digest kinds.
+IMAGE_NAME = re.compile(
+    r"(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*(?::[0-9]+)?/)?"
+    r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*"
+    r":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+    r"(?:@sha256:[0-9a-f]{64})?")
 POLICIES = HERE / "policies"
 TOKEN_FILE = Path.home() / ".config" / "airlock" / "claude-token"
 TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -12,6 +21,23 @@ PROVIDER = "airlock-model"
 KEY_PROFILE = HERE / "providers" / "airlock-model-key.json"
 KEY_PROVIDER = "airlock-model-key"
 KEY_ENV = "ANTHROPIC_API_KEY"
+
+
+def image_name_problem(name: str) -> str | None:
+    """Why `name` is not an image name airlock takes, or None when it is one."""
+    if len(name) > 255 or not IMAGE_NAME.fullmatch(name):
+        return (f"{name!r} is not an image name: write name:tag or name:tag@sha256:<digest>, such as "
+                "registry.example.com/owner/airlock-base:1")
+    return None
+
+
+def base(chosen: str | None = None) -> str:
+    """The base image's name: `chosen` (a lane file's base_image), else AIRLOCK_IMAGE, else airlock-base:dev.
+    Nothing is kept between calls: whoever holds a lane file passes its base_image to each thing that needs it,
+    so two lane files loaded in one process never change each other's base."""
+    return chosen or os.environ.get("AIRLOCK_IMAGE") or DEFAULT_IMAGE
+
+
 # kind of credential -> (provider name, profile file, environment variable the provider fills)
 CREDENTIALS = {
     "subscription": (PROVIDER, PROFILE, TOKEN_ENV),

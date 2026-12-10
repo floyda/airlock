@@ -16,9 +16,14 @@ NO_RESULTS = {
     "seal_unavailable": "the harness refused to run: it could not seal the program under test (seal_unavailable); "
                         "its words are in harness.log beside the build log",
     "seal_unknown": "the sandbox image's harness does not know --seal: the image is older than this checkout; "
-                    "run `airlock-sandbox build-image`",
+                    "build the base image again with `airlock-sandbox build-image --name {base}`",
     "no_results": "the test stage produced no results; the harness's words are in harness.log beside the build log",
 }
+
+
+def no_results(kind: str, base: str) -> str:
+    """The fixed words for a test stage that left no scorecard, naming the base image the run was given."""
+    return NO_RESULTS.get(kind, NO_RESULTS["no_results"]).format(base=base)
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
@@ -27,7 +32,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     out = folder / "validation"
     # A bundle, not an export: the commit's files are written out only inside the build sandbox.
     prepared = ctx.out("prepare")
-    images = lane_images.for_run(ctx.lane.images, Path(prepared["clone"]), prepared["base_commit"])
+    images = lane_images.for_run(ctx.lane.images, Path(prepared["clone"]), prepared["base_commit"],
+                                 ctx.base_image)
     gitio.bundle(Path(prepared["clone"]), commit, BUILD_BRANCH, folder / "source.bundle")
     try:
         status = ctx.services.sandboxes.validate(
@@ -45,7 +51,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         # A harness that leaves no readable scorecard is a fault in the hidden tests, or in the harness that runs
         # them. Its message quotes the harness, which ran beside them, so none of it is kept: the detail is fixed,
         # one for each kind of fault. The harness's own words are in harness.log, for the operator.
-        raise Fault("holdouts_faulty", NO_RESULTS.get(exc.kind, NO_RESULTS["no_results"])) from None
+        raise Fault("holdouts_faulty", no_results(exc.kind, ctx.base_image)) from None
     except SandboxError as exc:
         # The message can name a hidden test. It goes to the ledger for the operator and never to a worker.
         raise Fault("sandbox_failed", (str(exc).strip().splitlines() or ["validation failed"])[0]) from None
