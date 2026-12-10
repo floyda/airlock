@@ -11,7 +11,7 @@ CRASHING = [{"run": "greet", "args": ["crash"], "env": {"NAMES_CMD": "{twin:name
 def test_version(capsys):
     with pytest.raises(SystemExit) as stop:
         main(["--version"])
-    assert stop.value.code == 0 and capsys.readouterr().out == "airlock-harness 0.1.0\n"
+    assert stop.value.code == 0 and capsys.readouterr().out == "airlock-harness 0.3.0\n"
 
 
 def test_validate_accepts_a_good_folder(project, capsys):

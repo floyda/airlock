@@ -1,6 +1,6 @@
 [project]
 name = "airlock-harness"
-version = "0.1.0"
+version = "0.3.0"
 description = "Runs a project's hidden tests against a build and writes a scorecard"
 requires-python = ">=3.14"
 dependencies = ["pydantic>=2.12", "pyyaml>=6.0.2"]
