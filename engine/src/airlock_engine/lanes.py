@@ -6,7 +6,7 @@ import json
 import os
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -271,6 +271,57 @@ class Joint(_Strict):
         return self
 
 
+class Reader(_Strict):
+    """One reader of an agreement lane: the model it runs, passed to Claude Code as written."""
+    model: str = Field(min_length=1)
+
+
+class Agree(_Strict):
+    """An agreement lane's folders and readers. Paths are host paths; nothing here is a repository's."""
+    spec: Path      # handed to each reader, as a build worker is handed a ticket lane's spec
+    cases: Path     # a folder of chunks; each chunk a folder of case inputs; on the host only
+    answers: Path   # where agreed answers and reports are written, one folder for each chunk; on the host only
+    format: Path    # the shape of one answer, as JSON Schema
+    readers: tuple[Reader, ...] = Field(min_length=2)
+
+
+class AgreeBudgets(_Strict):
+    """An agreement run's limits: what every reader in every round may spend together, and each reader's time.
+    Read by the worker stage's watchdog as a ticket lane's Budgets are."""
+    ticket_usd: float = Field(gt=0, allow_inf_nan=False)
+    stage_minutes: int = Field(ge=1)
+    cap: Literal["engine", "meter"] = "engine"
+    hard_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _hard_is_not_below_the_ticket(self) -> AgreeBudgets:
+        if self.hard_usd is not None and self.hard_usd < self.ticket_usd:
+            raise ValueError("hard_usd is the wall behind ticket_usd and must not be below it")
+        return self
+
+    def hard(self) -> float:
+        """The meter's cap for one run: hard_usd, or one and a half times ticket_usd."""
+        return self.hard_usd if self.hard_usd is not None else self.ticket_usd * 1.5
+
+
+class Agreement(_Strict):
+    """A lane with no repository: readers work out the expected result of each case from the spec alone, and the
+    host compares their answers."""
+    agree: Agree
+    credential: Credential
+    budgets: AgreeBudgets
+
+    @property
+    def web_search(self) -> bool:
+        """Always off for a reader: a search could carry case inputs out."""
+        return False
+
+    @property
+    def packages(self) -> tuple[str, ...]:
+        """A reader's sandbox reaches the model's host alone."""
+        return ()
+
+
 class Notify(_Strict):
     """The lane file's one receiver of run notifications: a program run with no shell, given each event as JSON."""
     command: tuple[str, ...]
@@ -315,6 +366,7 @@ class Config:
     raw: dict
     base_image: str | None = None   # as the file says it; nothing is set here
     notify: Notify | None = None    # the receiver of run notifications, if the file names one
+    agree: dict[str, Agreement] = field(default_factory=dict)   # the agreement lanes, by name
 
     @property
     def dir(self) -> Path:
@@ -337,41 +389,36 @@ class Config:
                                                      default=str).encode()).hexdigest()
 
 
+    def agree_hash(self, lane: str) -> str:
+        """Identifies an agreement lane's settings, whatever the file's layout."""
+        return "sha256:" + hashlib.sha256(json.dumps({"agree": self.raw["lanes"][lane]}, sort_keys=True,
+                                                     default=str).encode()).hexdigest()
+
+
 def load(path: Path) -> Config:
     """Read a lane file. Paths in it are relative to it."""
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise LaneError([f"{path}: {exc}"]) from None
-    # A lane with `inputs` is a joint lane. It is taken out before the rest is parsed, so that a ticket lane's
-    # faults are named exactly as they always were.
+    # A lane with `agree` is an agreement lane, and one with `inputs` a joint lane. Each is taken out before the
+    # rest is parsed, so that a ticket lane's faults are named exactly as they always were.
     listed = raw.get("lanes") if isinstance(raw, dict) else None
+    listed = listed if isinstance(listed, dict) else {}
+    agree_raw = {name: each for name, each in listed.items() if isinstance(each, dict) and "agree" in each}
     joint_raw = {name: each for name, each in listed.items()
-                 if isinstance(each, dict) and "inputs" in each} if isinstance(listed, dict) else {}
-    plain = {**raw, "lanes": {name: each for name, each in listed.items() if name not in joint_raw}} if joint_raw else raw
+                 if isinstance(each, dict) and "inputs" in each and name not in agree_raw}
+    apart = {**agree_raw, **joint_raw}
+    plain = {**raw, "lanes": {name: each for name, each in listed.items() if name not in apart}} if apart else raw
     faults: list[str] = []
     parsed = None
     try:
         parsed = _File.model_validate(plain)
     except ValidationError as exc:
         faults += [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
-    joined: dict[str, Joint] = {}
-    for name, each in joint_raw.items():
-        if not (isinstance(name, str) and NAME.fullmatch(name)):
-            # The name becomes the run's id and its folder, as a ticket's does.
-            faults.append(f"lanes.{name}: a joint lane's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
-            continue
-        if stray := [key for key in each if key not in Joint.model_fields]:
-            # Most likely a ticket lane given inputs, or the other way round: say which kind of lane this is.
-            faults.append(f"lanes.{name}: a lane with inputs is a joint lane and takes only "
-                          f"{', '.join(list(Joint.model_fields)[:-1])} and {list(Joint.model_fields)[-1]}; "
-                          f"it has: {', '.join(map(str, stray))}")
-            continue
-        try:
-            joined[name] = Joint.model_validate(each)
-        except ValidationError as exc:
-            faults += [".".join(["lanes", str(name), *map(str, e["loc"])]) + f": {e['msg'].removeprefix('Value error, ')}"
-                       for e in exc.errors()]
+    joined: dict[str, Joint] = _apart(joint_raw, Joint, "a joint lane", "a lane with inputs is a joint lane", faults)
+    agreed: dict[str, Agreement] = _apart(agree_raw, Agreement, "an agreement lane",
+                                          "a lane with agree is an agreement lane", faults)
     if faults or parsed is None:
         raise LaneError(faults) from None
     base = path.resolve().parent
@@ -405,10 +452,40 @@ def load(path: Path) -> Config:
                 repo = repo.model_copy(update={"name": str(beside(Path(repo.name), f"lanes.{name}.inputs.{key}.repo.name"))})
             inputs[key] = each.model_copy(update={"repo": repo})
         joint[name] = lane.model_copy(update={"inputs": inputs, "holdouts": beside(lane.holdouts, f"lanes.{name}.holdouts")})
+    agree: dict[str, Agreement] = {}
+    for name, lane in agreed.items():
+        where = f"lanes.{name}.agree"
+        paths_ = {key: beside(getattr(lane.agree, key), f"{where}.{key}") for key in ("spec", "cases", "answers", "format")}
+        credential = lane.credential
+        if credential.file is not None:
+            credential = credential.model_copy(update={"file": beside(credential.file, f"lanes.{name}.credential.file")})
+        agree[name] = lane.model_copy(update={"agree": lane.agree.model_copy(update=paths_), "credential": credential})
     if unknown:
         raise LaneError(unknown)
     return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw,
-                  base_image=parsed.base_image, notify=parsed.notify)
+                  base_image=parsed.base_image, notify=parsed.notify, agree=agree)
+
+
+def _apart(listed: dict, model: type[_Strict], kind: str, says: str, faults: list[str]) -> dict:
+    """Parse the lanes of one kind other than a ticket lane, adding a line to faults for each thing wrong."""
+    found: dict = {}
+    for name, each in listed.items():
+        if not (isinstance(name, str) and NAME.fullmatch(name)):
+            # The name becomes the run's id and its folder, as a ticket's does.
+            faults.append(f"lanes.{name}: {kind}'s name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
+            continue
+        if stray := [key for key in each if key not in model.model_fields]:
+            # Most likely a ticket lane given the other kind's key, or the other way round: say which kind this is.
+            fields = list(model.model_fields)
+            faults.append(f"lanes.{name}: {says} and takes only {', '.join(fields[:-1])} and {fields[-1]}; "
+                          f"it has: {', '.join(map(str, stray))}")
+            continue
+        try:
+            found[name] = model.model_validate(each)
+        except ValidationError as exc:
+            faults += [".".join(["lanes", str(name), *map(str, e["loc"])]) + f": {e['msg'].removeprefix('Value error, ')}"
+                       for e in exc.errors()]
+    return found
 
 
 def inside(child: Path, parent: Path) -> bool:
@@ -430,7 +507,7 @@ def inside(child: Path, parent: Path) -> bool:
 
 def credential_files(config: Config) -> list[Path]:
     """The credential files the lanes name. A credential that comes from a command has none."""
-    return [each.credential.file for each in config.lanes.values()
+    return [each.credential.file for each in (*config.lanes.values(), *config.agree.values())
             if each.credential is not None and each.credential.file is not None]
 
 
@@ -446,11 +523,11 @@ def _credential_problems(name: str, credential: Credential | None) -> list[str]:
     return [] if shutil.which(program) else [f"lane {name}: credential command's program not found: {program}"]
 
 
-def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
-    """The whole spec folder goes into a worker's sandbox, so it may hold nothing a worker may not see: not the
-    lane file's folder (the run records are there), nor any lane's hidden tests, credential or tickets. Each
-    question is asked of the file system (`inside`), so no link, `..` or letter case can hide one in another."""
-    spec = lane.spec
+def _spec_problems(config: Config, name: str, spec: Path) -> list[str]:
+    """The whole spec folder goes into a worker's or a reader's sandbox, so it may hold nothing a worker may not see:
+    not the lane file's folder (the run records are there), nor any lane's hidden tests, credential or tickets, nor
+    an agreement lane's cases or answers. Each question is asked of the file system (`inside`), so no link, `..` or
+    letter case can hide one in another."""
     holdouts = [each.holdouts for each in (*config.lanes.values(), *config.joint.values())]
     found: list[str] = []
     if inside(config.dir, spec):
@@ -462,6 +539,10 @@ def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
         found.append(f"lane {name}: spec holds a credential file")
     if any(inside(each.tickets, spec) for each in config.lanes.values()):
         found.append(f"lane {name}: spec holds a tickets folder")
+    held = [folder for each in config.agree.values() for folder in (each.agree.cases, each.agree.answers)]
+    if any(inside(each, spec) or inside(spec, each) for each in held):
+        found.append(f"lane {name}: spec is inside, or holds, an agreement lane's cases or answers; a worker or a "
+                     "reader would be handed them")
     return found
 
 
@@ -521,9 +602,21 @@ def problems(config: Config, *, starting: bool = False) -> list[str]:
         if not lane.spec.is_dir():
             found.append(f"lane {name}: spec is not a folder: {lane.spec}")
         else:
-            found += _spec_problems(config, name, lane)
+            found += _spec_problems(config, name, lane.spec)
         found += _credential_problems(name, lane.credential)
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             found.append(f"lane {name}: holdouts has no airlock.yaml at {lane.holdouts}")
+    for name, lane in config.agree.items():
+        given = lane.agree
+        if not given.spec.is_dir():
+            found.append(f"lane {name}: spec is not a folder: {given.spec}")
+        else:
+            found += _spec_problems(config, name, given.spec)
+        for key in ("cases", "answers"):
+            if not getattr(given, key).is_dir():
+                found.append(f"lane {name}: {key} is not a folder: {getattr(given, key)}")
+        if not given.format.is_file():
+            found.append(f"lane {name}: format is not a file: {given.format}")
+        found += _credential_problems(name, lane.credential)
     return found
