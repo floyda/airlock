@@ -511,3 +511,16 @@ def test_a_host_s_dots_are_matched_as_dots(project):
     (project / "lanes.yaml").write_text(GITLAB % "")
     checkout(project, "https://gitlabxexample.com/g/sub/p.git")
     assert [note for note in checks.notes(project / "lanes.yaml", forges=Lab()) if "inside a checkout" in note] == []
+
+
+def with_branch_template(project, template: str) -> None:
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", f'    footprint:  {{branch: "{template}"}}\n    budgets:'))
+
+
+def test_check_tries_the_template_with_the_lanes_ticket_ids(project):
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    assert checks.problems(project / "lanes.yaml") == []
+    (project / "tickets" / "T-002.md").write_text(TICKET.replace("id: T-001", "id: T..2"))
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    found = checks.problems(project / "lanes.yaml")
+    assert any("lane toy: the branch template makes" in each and "T..2" in each for each in found), found

@@ -1360,3 +1360,18 @@ def test_what_a_run_did_before_feedback_after_its_loop_is_done_again_in_the_new_
            finished_(6, "filter", 2, "passed")]
     assert sorted(control.recorded(log)) == [("filter", 1), ("filter", 2), ("intake", 0), ("prepare", 0)]
     assert ("deliver", 0) in control.recorded(log[:4])
+
+
+def test_the_waiting_rule_finds_a_runs_pull_request_by_the_branch_it_recorded(project, box):
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", '    footprint:  {branch: "feature/{ticket}-{counter}"}\n    budgets:'))
+    second_ticket(project)
+    box.rounds += [commits("thing.py"), commits("other.py")]
+    box.cards += [MET, MET]
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[1] == "passed"
+    assert git(project / "origin.git", "rev-parse", "--verify", "feature/T-001-1")
+    with pytest.raises(control.CannotStart) as caught:
+        control.start(project / "lanes.yaml", "toy", services=services(box))
+    assert caught.value.problems == ["T-001 passed as T-001-1 and its pull request is still open; "
+                                     "merge or close it, then run T-002"]
+    reviewed(project / "origin.git", "feature/T-001-1", "merged")
+    assert control.start(project / "lanes.yaml", "toy", services=services(box))[:2] == ("T-002-1", "passed")

@@ -1003,3 +1003,27 @@ def test_with_host_images_the_body_has_no_line_about_a_changed_image_definition(
     committed_on_the_ticket_branch(ctx, {"host-images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN x\n"})
     run(ctx, "deliver")
     assert "image definition" not in pull_request_body(project)
+
+
+def with_branch_template(project, template: str) -> None:
+    (project / "lanes.yaml").write_text((project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n", f'    footprint:  {{branch: "{template}"}}\n    graph:      default\n', 1))
+
+
+def test_without_a_template_the_branch_is_ticket_slash_run_id(project, tmp_path):
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    assert run(ctx, "prepare")[1]["branch"] == f"ticket/{ctx.run_id}"
+
+
+def test_the_ticket_branch_follows_the_lanes_template(project, tmp_path):
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    assert run(ctx, "prepare")[1]["branch"] == "feature/T-001-1"
+
+
+def test_the_counter_is_the_runs_number_for_that_ticket(project, tmp_path):
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    first = make_context(project, sandboxes=FakeSandboxes(tmp_path / "one"))
+    second = make_context(project, sandboxes=FakeSandboxes(tmp_path / "two"))   # the same ledger
+    assert first.run_id != second.run_id
+    assert run(second, "prepare")[1]["branch"] == "feature/T-001-2"
