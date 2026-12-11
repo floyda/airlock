@@ -567,3 +567,12 @@ def test_a_passed_run_that_passes_again_on_a_new_commit_asks_for_a_pipeline_for_
     box.cards.append(MET)
     assert control.feedback(lanes_file, "T-001-1", said(project), services=services(box, lab)) == ("passed", "")
     assert len(set(lab.asked)) == 2 and lab.asked[-1] == git(project / "origin.git", "rev-parse", "ticket/T-001-1")
+
+
+def test_a_handed_back_pull_request_that_stays_ready_is_recorded_as_not_a_draft(lanes_file, box):
+    project = lanes_file.parent
+    passed(project, box)
+    box.rounds += [idle(text="Nothing to change."), idle(text="Still nothing.")]
+    give(project, box)
+    (handed,) = [e.body["output"] for e in events(project) if e.kind == "stage_finished" and e.body["stage"] == "hand_back"]
+    assert handed["draft"] is False and pull_requests(project)[0]["draft"] is False

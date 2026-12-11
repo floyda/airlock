@@ -182,4 +182,4 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
     ctx.services.forge.push(clone, repo.name, branch)
     # After feedback the pull request is the one the run opened before: made ready, under its plain title.
-    return "delivered", ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text)
+    return "delivered", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}

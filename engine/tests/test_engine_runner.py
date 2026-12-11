@@ -67,7 +67,7 @@ def test_a_ticket_that_passes_first_time_goes_straight_through(ctx):
                           ("deliver", 0, "delivered")]
     kinds = [e.kind for e in ctx.ledger.events(ctx.run_id)]
     assert kinds[-2:] == ["graph_result", "run_closed"] and kinds.count("stage_started") == 7
-    assert result(ctx) == {"result": "passed", "reason": "", "stopped_at": None}
+    assert result(ctx) == {"result": "passed", "reason": "", "stopped_at": None, "code": ""}
 
 
 def test_a_round_that_does_not_pass_is_followed_by_another(ctx):
@@ -368,6 +368,27 @@ def test_a_no_commit_after_a_failed_build_is_one_plain_no_commit(ctx):
     again = make_context(ctx.folder.parents[2], sandboxes=ctx.services.sandboxes)
     assert go_with(again, steps, most=4) == ("failed", "worker_stuck")
     assert iterations(again) == 3
+
+
+def _coded(ctx) -> dict:
+    return {key: value for key, value in result(ctx).items() if key not in ("reason", "stopped_at", "result")}
+
+
+@pytest.mark.parametrize("change, expected", [
+    ({}, {"code": ""}),
+    ({"validate": [Fault("forge_unreachable", "/Users/someone/clone: refused")]}, {"code": "forge_unreachable"}),
+    ({"implement": [Fault("over_budget", "$3.14 of $2.00", ended_by="budget")]}, {"code": "over_budget"}),
+    ({"implement": [Fault("a_kind_never_listed", "detail")]}, {"code": "other"}),
+    ({"intake": [("refused", {"reason": "no hidden tests for AC-09"})]},
+     {"code": "stage_signal", "stage": "intake", "signal": "refused"}),
+    ({"filter": ["not_passed"] * 3, "implement": ["done"] * 3, "collect": ["new_commit"] * 3,
+      "validate": ["scored"] * 3}, {"code": "graph", "fail": "attempts_exhausted"}),
+])
+def test_graph_result_records_a_fixed_code_for_a_pass_a_fault_a_stage_signal_and_a_fail_node(ctx, change, expected):
+    steps = script(round_())
+    steps.update(change)
+    go(ctx, steps)
+    assert _coded(ctx) == expected
 
 
 # pipelines: gate: the build loop ends on the pipeline stage.

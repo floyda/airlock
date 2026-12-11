@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from . import control, forge, lanes
+from . import control, forge, lanes, notify
 from .context import Context, Services
 from .graph import Choice, Fail, Loop, Node, StageNode
 from .ledger import Ledger
@@ -36,6 +36,8 @@ def start(config: lanes.Config, name: str, *, services: Services | None = None,
             ctx = Context(run_id=run_id, lane=lane, ticket_path=config.path, folder=folder, ledger=ledger,
                           services=services or Services(sandboxes=Real(config.base), forge=forge.for_repo(repo)),
                           base_image=config.base)
+            if config.notify is not None:
+                ctx.notifier = notify.Notifier(config, run_id=run_id, ticket=name, lane=name)
             ctx.event("run_started", {"ticket": name, "lane": name, "graph_hash": config.joint_hash(name),
                                       "budgets": {"iterations": 1}, "resumed": False, "joint": sorted(lane.inputs)})
             control._sweep(ctx)

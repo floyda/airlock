@@ -101,6 +101,20 @@ A passed run opens a ready pull request under the ticket's title. A run that did
 
 airlock rewrites the title and body each round (edits to them are lost, comments kept), and the time shown includes waits. A draft holds the lane like a passed run. To answer it, see [Your project](your-project.md#giving-feedback).
 
+## Notifications
+
+A run that stops mostly waits for a person who does not know they are needed. A lane file can name a program to be told of each run started, each attempt, each run ended and each refusal ([Run notifications](interfaces.md#run-notifications)):
+
+```yaml
+notify: {command: [notify/hook]}
+```
+
+The program gets one JSON object on standard input and has 10 seconds. One that posts to a service should queue the event and return, and do its own retries: airlock tries each event once and keeps no queue. Delivery is at least once (a resumed run sends `run_started` again), so order by `seq` and drop repeats. A failure is a `notify_failed` event in the ledger and never changes the run. Try a receiver with `airlock notify --test --lane NAME`, which writes nothing to the ledger.
+
+Keep the program outside the project's repository: `airlock check` refuses one in `.airlock`, a spec folder, hidden tests, a tickets folder or a credential's folder. A program kept in the product's repository runs whatever is merged there.
+
+What is sent is fixed and small: ids, the ticket's title, counts, codes, the pull request's address. Never a scorecard's content, a build log, a fault's detail, the worker's words, the ticket's body or the owner's feedback.
+
 ## When a run stops
 
 A fault is something other than the work failing; each kind has one fixed response ([Faults](interfaces.md#faults)). A fresh worker or a retry happens by itself. After a stop, deal with the cause and run `airlock resume RUN`. A fail ends the run.

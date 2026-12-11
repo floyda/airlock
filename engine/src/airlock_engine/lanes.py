@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from airlock_sandbox import paths
 
 from .tickets import NAME
+from .view import KINDS
 
 
 class LaneError(ValueError):
@@ -270,9 +271,30 @@ class Joint(_Strict):
         return self
 
 
+class Notify(_Strict):
+    """The lane file's one receiver of run notifications: a program run with no shell, given each event as JSON."""
+    command: tuple[str, ...]
+    events: tuple[Literal["run_started", "attempt", "run_ended", "run_refused"], ...] = KINDS
+
+    @field_validator("command")
+    @classmethod
+    def _program(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if not value or not value[0]:
+            raise ValueError("must name a program, then its arguments")
+        return value
+
+    @field_validator("events")
+    @classmethod
+    def _once_each(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(set(value)) != len(value):
+            raise ValueError("an event is named more than once")
+        return value
+
+
 class _File(_Strict):
     version: Literal[1]
     base_image: str | None = None   # the image every sandbox starts from; none: airlock-base:dev
+    notify: Notify | None = None    # none: nothing is told of a run
     lanes: dict[str, Lane]
     graphs: dict[str, list] = {}
 
@@ -292,6 +314,7 @@ class Config:
     joint: dict[str, Joint]
     raw: dict
     base_image: str | None = None   # as the file says it; nothing is set here
+    notify: Notify | None = None    # the receiver of run notifications, if the file names one
 
     @property
     def dir(self) -> Path:
@@ -385,7 +408,7 @@ def load(path: Path) -> Config:
     if unknown:
         raise LaneError(unknown)
     return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw,
-                  base_image=parsed.base_image)
+                  base_image=parsed.base_image, notify=parsed.notify)
 
 
 def inside(child: Path, parent: Path) -> bool:
@@ -442,9 +465,52 @@ def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
     return found
 
 
-def problems(config: Config) -> list[str]:
-    """What is wrong with the lanes' settings beyond their shape: paths and graph names."""
-    found: list[str] = []
+def receiver(config: Config) -> Path | None:
+    """The receiver's program, where the file system has it: a path with a / is taken from the lane file's folder
+    (or as given, when absolute), a bare name is looked up on PATH. None when there is no such file."""
+    if config.notify is None:
+        return None
+    program = config.notify.command[0]
+    if "/" in program:
+        given = Path(program).expanduser() if program.startswith("~") else Path(program)
+        path = given if given.is_absolute() else config.dir / given
+    else:
+        found = shutil.which(program)
+        if found is None:
+            return None
+        path = Path(found)
+    try:
+        return path.resolve() if path.is_file() else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def notify_problems(config: Config, *, missing: bool = True) -> list[str]:
+    """A receiver whose program is not there (when `missing`), or is somewhere a worker's work, the hidden tests, the
+    tickets or a credential could have put it: the host never runs what a worker wrote. Asked of the file system
+    (`inside`), so no link or `..` hides one. The program is never run here. A run does not ask about a missing
+    program: a receiver that is missing never changes a run, and each send records that it could not start."""
+    if config.notify is None:
+        return []
+    program = config.notify.command[0]
+    path = receiver(config)
+    if path is None:
+        return [f"notify: the receiver's program is not found: {program}"] if missing else []
+    places = [([config.dir / ".airlock"], "inside .airlock, where the run records and the worker's branch are"),
+              ([each.spec for each in config.lanes.values()], "inside a lane's spec folder"),
+              ([each.holdouts for each in (*config.lanes.values(), *config.joint.values())], "inside hidden tests"),
+              ([each.tickets for each in config.lanes.values()], "inside a tickets folder"),
+              ([each.parent for each in credential_files(config)], "inside a credential file's folder")]
+    for folders, says in places:
+        if any(inside(path, folder) for folder in folders):
+            return [f"notify: the receiver {program} is {says}; a worker could have written it"]
+    return []
+
+
+def problems(config: Config, *, starting: bool = False) -> list[str]:
+    """What is wrong with the lanes' settings beyond their shape: paths and graph names. `starting`: asked by a run
+    about to start, which goes on without a receiver that is missing."""
+    found: list[str] = notify_problems(config, missing=not starting)
     for name, lane in config.lanes.items():
         if lane.graph not in config.graphs:
             found.append(f"lane {name}: there is no graph {lane.graph}")

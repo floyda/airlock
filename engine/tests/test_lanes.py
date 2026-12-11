@@ -562,3 +562,120 @@ def test_the_lane_file_refuses_review_on_a_joint_lane(project):
         with_joint(project, JOINT + "    review:   {max_added_lines: 100}\n")
     assert any("joint lane" in problem and "it has: review" in problem for problem in caught.value.problems), \
         caught.value.problems
+
+
+# A receiver for run notifications.
+
+def receiver(at: Path) -> Path:
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.write_text("#!/bin/sh\ncat > /dev/null\n")
+    at.chmod(0o755)
+    return at
+
+
+def notifying(project, command: str, extra: str = "") -> lanes.Config:
+    (project / "lanes.yaml").write_text(f"notify: {{command: {command}{extra}}}\n" + LANES)
+    return lanes.load(project / "lanes.yaml")
+
+
+def test_a_lane_file_may_name_a_receiver_and_its_events_default_to_all_four(project):
+    receiver(project / "notify" / "hook")
+    config = notifying(project, "[notify/hook, --quiet]")
+    assert config.notify.command == ("notify/hook", "--quiet")
+    assert config.notify.events == ("run_started", "attempt", "run_ended", "run_refused")
+    assert lanes.load(project / "lanes.yaml").notify is not None and lanes.problems(config) == []
+    (project / "lanes.yaml").write_text(LANES)
+    assert lanes.load(project / "lanes.yaml").notify is None
+
+
+@pytest.mark.parametrize("command, extra", [
+    ("[]", ""), ("['']", ""), ("[notify/hook]", ", events: [run_started, stage_started]"),
+    ("[notify/hook]", ", events: [attempt, attempt]"), ("notify/hook", ""), ("[notify/hook]", ", colour: blue"),
+])
+def test_a_receiver_with_no_program_or_an_unknown_event_is_refused_by_the_lane_file(project, command, extra):
+    with pytest.raises(lanes.LaneError) as caught:
+        notifying(project, command, extra)
+    assert any(problem.startswith("notify") for problem in caught.value.problems)
+
+
+def test_a_relative_receiver_is_found_from_the_lane_files_folder_and_a_bare_name_on_path(project, tmp_path, monkeypatch):
+    hook = receiver(project / "notify" / "hook")
+    assert lanes.receiver(notifying(project, "[notify/hook]")) == hook.resolve()
+    assert lanes.receiver(notifying(project, f"[{hook}]")) == hook.resolve()
+    elsewhere = receiver(tmp_path / "bin" / "send-it")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert lanes.receiver(notifying(project, "[send-it]")) == elsewhere.resolve()
+    assert lanes.receiver(notifying(project, "[not-there]")) is None
+
+
+def test_check_refuses_a_receiver_whose_program_is_not_found(project):
+    found = lanes.problems(notifying(project, "[notify/missing]"))
+    assert found == ["notify: the receiver's program is not found: notify/missing"]
+
+
+WRITTEN = {
+    "the airlock folder": (".airlock/hook", "inside .airlock, where the run records and the worker's branch are"),
+    "a spec folder": ("spec/hook", "inside a lane's spec folder"),
+    "hidden tests": ("holdouts/hook", "inside hidden tests"),
+    "a tickets folder": ("tickets/hook", "inside a tickets folder"),
+    "a credential's folder": ("secrets/hook", "inside a credential file's folder"),
+}
+
+
+def with_credential(project) -> None:
+    (project / "secrets").mkdir(exist_ok=True)
+    (project / "secrets" / "key").write_text("not a real key\n")
+
+
+@pytest.mark.parametrize("where", list(WRITTEN))
+def test_check_refuses_a_receiver_in_the_airlock_folder_a_spec_folder_hidden_tests_a_tickets_folder_or_a_credentials_folder(
+        project, where):
+    path, says = WRITTEN[where]
+    receiver(project / path)
+    with_credential(project)
+    text = LANES.replace("    budgets:", "    credential: {kind: api_key, file: secrets/key}\n    budgets:")
+    (project / "lanes.yaml").write_text(f"notify: {{command: [{path}]}}\n" + text)
+    found = lanes.problems(lanes.load(project / "lanes.yaml"))
+    assert found == [f"notify: the receiver {path} is {says}; a worker could have written it"]
+
+
+@pytest.mark.parametrize("where", list(WRITTEN))
+def test_check_refuses_a_receiver_linked_into_any_of_those_folders(project, where):
+    path, says = WRITTEN[where]
+    real = receiver(project / path)
+    with_credential(project)
+    (project / "notify").mkdir()
+    (project / "notify" / "hook").symlink_to(real)
+    text = LANES.replace("    budgets:", "    credential: {kind: api_key, file: secrets/key}\n    budgets:")
+    (project / "lanes.yaml").write_text("notify: {command: [notify/hook]}\n" + text)
+    found = lanes.problems(lanes.load(project / "lanes.yaml"))
+    assert found == [f"notify: the receiver notify/hook is {says}; a worker could have written it"]
+
+
+def test_a_receiver_reached_through_dot_dot_into_the_airlock_folder_is_refused(project):
+    receiver(project / ".airlock" / "hook")
+    (project / "notify").mkdir()
+    found = lanes.problems(notifying(project, "[notify/../.airlock/hook]"))
+    assert len(found) == 1 and "inside .airlock" in found[0]
+
+
+def test_a_bare_name_found_on_path_inside_a_spec_folder_is_refused(project, monkeypatch):
+    receiver(project / "spec" / "send-it")
+    monkeypatch.setenv("PATH", str(project / "spec"))
+    found = lanes.problems(notifying(project, "[send-it]"))
+    assert len(found) == 1 and "inside a lane's spec folder" in found[0]
+
+
+def test_check_never_runs_the_receiver(project):
+    hook = project / "notify" / "hook"
+    hook.parent.mkdir()
+    hook.write_text(f"#!/bin/sh\ntouch {project / 'ran'}\n")
+    hook.chmod(0o755)
+    assert lanes.problems(notifying(project, "[notify/hook]")) == []
+    assert not (project / "ran").exists()
+
+
+def test_naming_a_receiver_does_not_change_a_lanes_graph_hash(project):
+    before = lanes.load(project / "lanes.yaml").graph_hash("toy")
+    receiver(project / "notify" / "hook")
+    assert notifying(project, "[notify/hook]").graph_hash("toy") == before
