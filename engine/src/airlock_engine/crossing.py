@@ -14,6 +14,11 @@
   read on the host as bytes, decoded with replacement, cleaned of escapes and control characters, cut to the lane's
   caps, and withheld whole when it holds the credential. Never a passed or skipped job's log, an artifact, or
   anything else GitLab says. The owner chose this, every failed job's log tail, on 11 December 2026;
+- to a reader of an agreement lane, and to no build worker: the specification and one chunk's case inputs, which the
+  reader's sandbox holds (the case inputs are hidden-test material: inputs only, never an expected result; the owner
+  agreed this by name with the agreement lane's design, 11 December 2026), the lane's answer format, the fixed reader
+  prompt (reader_prompt), and after the first round the fixed sentence SPEC_CHANGED_FOR_READERS. Never the owner's
+  feedback, another reader's answers, an earlier round's answers, or which cases disagreed;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
 """
 from __future__ import annotations
@@ -37,6 +42,8 @@ MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT|FEEDBACK)@")
 MAX_FEEDBACK_BYTES = 16_000
 SPEC_CHANGED = "The specification may have changed since the last attempt: read it again where the feedback points."
 NOTHING_BEFORE = "Nothing is known about the last attempt."
+SPEC_CHANGED_FOR_READERS = ("The specification may have changed since it was last read. Read it afresh, and answer "
+                            "every case again.")
 
 
 def whole(value: object) -> bool:
@@ -358,6 +365,16 @@ def _fill(template: str, ticket_body: str, build_command: str, result: str = "",
 
 def first_prompt(ticket_body: str, build_command: str, contract: str = "") -> str:
     return _fill("implement.md", ticket_body, build_command, contract=contract)
+
+
+def reader_prompt(round_: int) -> str:
+    """What a reader of an agreement lane is told: fixed words, the same for every reader and every case, and in a
+    round after the first one fixed sentence more. Nothing of the lane, the cases or the format is put in: the
+    reader reads them from its sandbox."""
+    if type(round_) is not int or round_ < 1:
+        raise ValueError("a round is a whole number from 1")
+    changed = SPEC_CHANGED_FOR_READERS + "\n\n" if round_ > 1 else ""
+    return re.sub("@CHANGED@", lambda found: changed, (PROMPTS / "read.md").read_text(), count=1)
 
 
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",
