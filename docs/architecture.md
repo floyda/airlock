@@ -71,6 +71,7 @@ The `.airlock` folder also holds each run's files: clones, bundles, build logs, 
 | Images come from the base branch and are named by content | `engine/src/airlock_engine/lane_images.py`; `images/src/airlock_sandbox/layers.py` |
 | Package hosts are open for downloads only | `images/src/airlock_sandbox/policies.py` |
 | A worker's spend is counted and stopped | `watchdog.py`, `prices.py`; at the gateway, `engine/src/airlock_engine/meter/` ([the spend meter](meter.md)) |
+| What leaves the host about a run, other than its pull request, is a fixed list of fields | `engine/src/airlock_engine/view.py`; the receiver is run by `notify.py` |
 | A sandbox no live process owns is deleted | `images/src/airlock_sandbox/owners.py` |
 | airlock names no project, language or toolchain where a project's rules are kept | `tools/check_generic.py`; `engine/src/airlock_engine/contract.py` |
 
