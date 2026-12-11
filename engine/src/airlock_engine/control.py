@@ -384,6 +384,13 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     return runner.run()
 
 
+def _branch_of(ledger: Ledger, run_id: str) -> str:
+    """The branch a run was prepared with, as it recorded it; ticket/<run id> for a run that recorded none."""
+    prepared = recorded(ledger.events(run_id)).get(("prepare", 0))
+    branch = prepared[1].get("branch") if prepared is not None else None
+    return branch if isinstance(branch, str) else f"ticket/{run_id}"
+
+
 def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Ledger,
                      asked: forge.Forge) -> list[tuple[str | None, str]]:
     """Why this ticket may not start yet: another ticket of the lane passed, or was handed back, and its pull request
@@ -399,7 +406,7 @@ def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Le
         if ended.result != "passed" and not (ended.result == "failed" and ended.handed_back) and not in_round:
             continue
         try:
-            state = asked.pr_state(lane.repo.name, f"ticket/{run.run_id}")
+            state = asked.pr_state(lane.repo.name, _branch_of(ledger, run.run_id))
         except (forge.Unreachable, Fault) as exc:
             said = watch.one_line((str(exc).strip().splitlines() or [type(exc).__name__])[0], watch.LONG)
             return [(None, f"whether the pull request of {run.run_id} is still open could not be asked "

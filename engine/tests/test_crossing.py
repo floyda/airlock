@@ -143,14 +143,14 @@ def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_worker
     assert ".github/workflows/" in prompt and "secret" not in prompt and "No new commit" not in prompt
 
 
-def test_the_list_of_what_may_cross_to_a_worker_is_exactly_five_things():
-    # A sixth thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
+def test_the_list_of_what_may_cross_to_a_worker_is_exactly_six_things():
+    # A seventh thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
     # forge, which chooses between fixed words. The fifth, a red pipeline's jobs, came with pipelines: gate (issue
-    # #13), agreed by the owner.
+    # #13), agreed by the owner. The sixth, a refused word, was agreed in the footprint design note (issue #14).
     import dataclasses
     import typing
     assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed",
-                                                                            "Refused", "PipelineFailed"]
+                                                                            "Refused", "PipelineFailed", "WordRefused"]
     assert [field.name for field in dataclasses.fields(crossing.PipelineFailed)] == ["jobs"]
     assert [field.name for field in dataclasses.fields(crossing.JobLog)] == ["name", "stage", "log", "said"]
     assert dataclasses.fields(crossing.NoCommit) == ()
@@ -158,6 +158,7 @@ def test_the_list_of_what_may_cross_to_a_worker_is_exactly_five_things():
     assert typing.get_args(typing.get_type_hints(crossing.Refused)["forge"]) == ("github", "gitlab")
     assert [field.name for field in dataclasses.fields(crossing.BuildFailed)] == ["log_tail"]
     assert [field.name for field in dataclasses.fields(crossing.Verdicts)] == ["items", "counts", "failing_all", "before"]
+    assert [field.name for field in dataclasses.fields(crossing.WordRefused)] == ["word", "where"]
 
 
 def test_the_refusal_sentence_names_workflows_and_actions_and_nothing_else():
@@ -535,3 +536,34 @@ def test_the_reader_prompt_says_nothing_of_a_build_a_ticket_or_hidden_tests():
     text = crossing.reader_prompt(1).lower()
     for word in ("ticket", "build", "commit", "hidden", "scorecard", "pull request"):
         assert word not in text, word
+
+
+@pytest.mark.parametrize("where, says", [
+    ({"kind": "message"}, "a commit message"),
+    ({"kind": "path", "path": "notes/x.txt"}, "the path `notes/x.txt`"),
+    ({"kind": "line", "path": "x.py", "line": 7}, "line 7 of `x.py`"),
+    ({"kind": "line", "path": "odd`name", "line": 7}, "line 7 of an added file"),
+    ({"kind": "path", "path": "a\nb"}, "the path of an added file"),
+])
+def test_a_refused_word_crosses_with_its_place_in_fixed_words(where, says):
+    outputs = {("collect", 1): {"refused": "words", "word": "airlock", "where": where}}
+    said = crossing.repair_prompt("T", "make", crossing.from_run({("collect", 1): "no_commit"}, outputs, 1))
+    assert '"airlock"' in said and says in said and "commit again" in said
+
+
+def test_a_commit_that_could_not_be_checked_crosses_in_fixed_words():
+    outputs = {("collect", 1): {"refused": "words", "word": None, "where": None}}
+    said = crossing.repair_prompt("T", "make", crossing.from_run({("collect", 1): "no_commit"}, outputs, 1))
+    assert "could not be checked" in said
+
+
+def test_a_recorded_word_that_is_not_plain_does_not_cross():
+    outputs = {("collect", 1): {"refused": "words", "word": "a" * 65, "where": {"kind": "message"}}}
+    with pytest.raises(ValueError):
+        crossing.from_run({("collect", 1): "no_commit"}, outputs, 1)
+
+
+def test_a_word_in_a_commit_message_tells_the_worker_to_rewrite_that_commit():
+    outputs = {("collect", 1): {"refused": "words", "word": "airlock", "where": {"kind": "message"}}}
+    said = crossing.repair_prompt("T", "make", crossing.from_run({("collect", 1): "no_commit"}, outputs, 1))
+    assert "rewrite" in said.casefold()

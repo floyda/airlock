@@ -583,3 +583,16 @@ def test_the_lane_file_init_writes_has_a_gate_graph_that_ends_on_the_pipeline_pa
     assert graphs.check(parsed, SPECS, checks.BUDGETS) == []
     (build,) = [node for node in parsed if isinstance(node, graphs.Loop)]
     assert build.until == ("pipeline", "passed") and build.body[-1].stage == "pipeline"
+
+
+def with_branch_template(project, template: str) -> None:
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", f'    footprint:  {{branch: "{template}"}}\n    budgets:'))
+
+
+def test_check_tries_the_template_with_the_lanes_ticket_ids(project):
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    assert checks.problems(project / "lanes.yaml") == []
+    (project / "tickets" / "T-002.md").write_text(TICKET.replace("id: T-001", "id: T..2"))
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    found = checks.problems(project / "lanes.yaml")
+    assert any("lane toy: the branch template makes" in each and "T..2" in each for each in found), found

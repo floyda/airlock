@@ -175,6 +175,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             found.append(str(exc))
             continue
         seen: dict[str, str] = {}
+        template = lane.footprint.branch if lane.footprint is not None else None
+        ids: list[str] = []
         for file in tickets.load_all(lane.tickets):
             try:
                 ticket = tickets.load(file)
@@ -184,8 +186,11 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             if ticket.id in seen:
                 found.append(f"{file.name}: id {ticket.id} is also used by {seen[ticket.id]}")
             seen.setdefault(ticket.id, file.name)
+            ids.append(ticket.id)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
+        if template is not None:
+            found += [f"lane {name}: {each}" for each in lanes.branch_problems(template, lane.repo.base, ids)]
     found += _login_problems(config, forges or (lambda repo: forge.for_repo(repo, timeout=LOGIN_LIMIT)))
     found += _agreement_problems(config, meter if ask_meter else None, ask_meter)
     for name, lane in config.joint.items():
@@ -214,7 +219,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             return lambda path: forge.for_repo(repo).read_file(repo.name, repo.base, path)
 
         for name, lane in config.lanes.items():
-            found += lane_images.resolve(f"lane {name}", lane.images, read_from(lane.repo), config.base)[1]
+            found += lane_images.resolve(f"lane {name}", lane.images, lane_images.reader(lane, read_from(lane.repo)),
+                                         config.base, base_arg=lane_images.base_arg(lane), host=lane.host_images)[1]
         for name, lane in config.joint.items():
             for key, each in lane.inputs.items():
                 found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo),

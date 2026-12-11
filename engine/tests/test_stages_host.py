@@ -1090,3 +1090,173 @@ def test_after_feedback_with_no_new_commit_a_gate_run_whose_last_pipeline_was_re
     run(ctx, "hand_back")
     (made,) = opened(project)
     assert made["draft"] is True and made["title"].startswith("[not passing]")
+
+
+def test_with_host_images_prepare_names_the_images_from_the_host(project, tmp_path, monkeypatch):
+    from engine_helpers import with_host_images
+    with_host_images(project, monkeypatch, base_arg="BASE_IMAGE")
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    signal, output = run(ctx, "prepare")
+    assert signal == "ready" and output["lane_images"] == {"dev": "airlock-layer:dev", "run": "airlock-layer:run"}
+
+
+def test_with_host_images_the_body_has_no_line_about_a_changed_image_definition(project, tmp_path, monkeypatch):
+    from engine_helpers import with_host_images
+    with_host_images(project, monkeypatch)
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"host-images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN x\n"})
+    run(ctx, "deliver")
+    assert "image definition" not in pull_request_body(project)
+
+
+def with_branch_template(project, template: str) -> None:
+    (project / "lanes.yaml").write_text((project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n", f'    footprint:  {{branch: "{template}"}}\n    graph:      default\n', 1))
+
+
+def test_without_a_template_the_branch_is_ticket_slash_run_id(project, tmp_path):
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    assert run(ctx, "prepare")[1]["branch"] == f"ticket/{ctx.run_id}"
+
+
+def test_the_ticket_branch_follows_the_lanes_template(project, tmp_path):
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    assert run(ctx, "prepare")[1]["branch"] == "feature/T-001-1"
+
+
+def test_the_counter_is_the_runs_number_for_that_ticket(project, tmp_path):
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    first = make_context(project, sandboxes=FakeSandboxes(tmp_path / "one"))
+    second = make_context(project, sandboxes=FakeSandboxes(tmp_path / "two"))   # the same ledger
+    assert first.run_id != second.run_id
+    assert run(second, "prepare")[1]["branch"] == "feature/T-001-2"
+
+
+def plain(project, extra: str = "") -> None:
+    (project / "lanes.yaml").write_text((project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n", f"    footprint:  {{body: plain{extra}}}\n    graph:      default\n", 1))
+
+
+TOOL_WORDS = ("airlock", "worker", "Opened by", "| Criterion", "AC-01", "AC-02", "hidden", "checks fail")
+
+
+def holds_no_tool_words(text: str) -> None:
+    for word in TOOL_WORDS:
+        assert word.casefold() not in text.casefold(), word
+
+
+def test_a_plain_body_on_a_passed_run_holds_no_tool_name_no_criterion_id_and_no_table(project, tmp_path):
+    plain(project)
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    body = pull_request_body(project)
+    holds_no_tool_words(body)
+    assert "Acceptance: passed (2 of 2)." in body and "Write the thing described in `spec/SPEC.md`." in body
+    assert "## Notes from the author\n\n> Wrote the thing. The spec does not say what happens at zero." in body
+
+
+def test_a_plain_body_keeps_the_size_line(project, tmp_path):
+    plain(project)
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    assert "## For the reviewer\n\nThis change adds" in pull_request_body(project)
+
+
+def test_a_plain_body_has_no_opened_by_line(project, tmp_path):
+    plain(project)
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    assert "Opened by" not in pull_request_body(project) and ctx.run_id not in pull_request_body(project)
+
+
+def test_deliver_takes_draft_off_a_ready_pull_requests_title(project, tmp_path):
+    plain(project)
+    ctx = deliverable(project, tmp_path)
+    run(ctx, "deliver")
+    (made,) = opened(project)
+    assert made["title"] == "T-001: Write the thing" and made["draft"] is False
+
+
+def test_a_plain_body_on_a_handed_back_run_holds_no_tool_name_no_criterion_id_and_no_table(project, tmp_path):
+    plain(project)
+    ctx = handable(project, tmp_path, [6, 5, 5])
+    run(ctx, "hand_back")
+    (made,) = opened(project)
+    holds_no_tool_words(made["body"])
+    assert "Acceptance: not passing (1 of 2 met)." in made["body"]
+
+
+def test_a_handed_back_plain_title_is_draft_and_the_title(project, tmp_path):
+    plain(project)
+    ctx = handable(project, tmp_path, [6, 5])
+    run(ctx, "hand_back")
+    (made,) = opened(project)
+    assert (made["title"], made["draft"]) == ("Draft: T-001: Write the thing", True)
+
+
+def test_a_plain_hand_back_section_has_no_per_attempt_counts_of_failing_checks(project, tmp_path):
+    plain(project)
+    ctx = handable(project, tmp_path, [6, 5, 4])
+    run(ctx, "hand_back")
+    assert why(opened(project)[0]["body"]) == ["This run did not pass: every attempt was used.", "Attempts tested: 3."]
+
+
+def test_a_plain_hand_back_of_a_stuck_run_names_no_worker(project, tmp_path):
+    plain(project)
+    ctx = handable(project, tmp_path, [5, 5], ending="stuck")
+    run(ctx, "hand_back")
+    assert why(opened(project)[0]["body"]) == ["This run did not pass: no new commit was made twice running.",
+                                               "Attempts tested: 2."]
+
+
+def test_a_plain_feedback_section_names_no_tool_and_gives_no_counts(project, tmp_path):
+    plain(project)
+    ctx = handable(project, tmp_path, [6, 5, 4, None, 3, 3])
+    ctx.rounds, ctx.feedback = [1, 4], ((2, "Section 4 now says what zero means.\n"),)
+    run(ctx, "hand_back")
+    body = opened(project)[0]["body"]
+    holds_no_tool_words(body)
+    assert "## Feedback\n\nRound 2.\n\nSection 4 now says what zero means.\n" in body
+    assert why(body) == ["This run did not pass: every attempt was used.", "Attempts tested: 5."]
+
+
+def test_a_listed_word_or_criterion_id_in_the_workers_summary_is_replaced_with_removed(project, tmp_path):
+    plain(project, ", words: [airlock], criteria: true")
+    ctx = deliverable(project, tmp_path)
+    Path(ctx.outputs[("implement", 2)]["summary"]).write_text("Airlock said AC-01 met, AC-010 is not a thing.\n")
+    run(ctx, "deliver")
+    body = pull_request_body(project)
+    assert "> [removed] said [removed] met, AC-010 is not a thing." in body
+
+
+def test_the_ledger_records_how_many_times_the_summary_was_redacted_and_not_the_words(project, tmp_path):
+    plain(project, ", words: [airlock], criteria: true")
+    ctx = deliverable(project, tmp_path)
+    Path(ctx.outputs[("implement", 2)]["summary"]).write_text("Airlock said AC-01 met.\n")
+    run(ctx, "deliver")
+    (redacted,) = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "summary_redacted"]
+    assert redacted == {"count": 2}
+
+
+def test_without_footprint_the_body_and_title_are_as_before(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5, 5])
+    run(ctx, "hand_back")
+    (made,) = opened(project)
+    assert made["title"] == "[not passing] T-001: Write the thing"
+    assert "| AC-02 | not met (5 of 21 checks fail) |" in made["body"] and "Opened by airlock" in made["body"]
+    assert "Checks failing after each tested attempt: 6, 5, 5." in made["body"]
+
+
+def test_the_counter_steps_past_a_branch_the_forge_already_has(project, tmp_path):
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    seed = project.parent / "seed"
+    git(seed, "push", "-q", str(project / "origin.git"), "main:refs/heads/feature/T-001-1")
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    assert run(ctx, "prepare")[1]["branch"] == "feature/T-001-2"
+
+
+def test_without_a_template_prepare_does_not_read_the_ticket(project, tmp_path):
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    (project / "tickets" / "T-001.md").write_text("not a ticket")
+    assert run(ctx, "prepare")[1]["branch"] == f"ticket/{ctx.run_id}"

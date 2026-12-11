@@ -138,7 +138,7 @@ def test_check_list_status_and_report_all_know_a_joint_lane(pair, tmp_path, monk
 
 def test_images_builds_every_input_of_a_joint_lane(pair, monkeypatch, capsys):
     built: list[str] = []
-    monkeypatch.setattr(cli.layers, "build", lambda text, base=None: built.append(text) or
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None, arg="AIRLOCK_BASE": built.append(text) or
                         ("airlock-layer:dev" if "echo dev" in text else "airlock-layer:run"))
     assert cli.main(["images", "--lanes", str(pair / "lanes.yaml"), "--lane", "together"]) == 0
     assert capsys.readouterr().out == "first dev: airlock-layer:dev\nfirst run: airlock-layer:run\n"

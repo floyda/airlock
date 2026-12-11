@@ -515,3 +515,20 @@ def _tells_case_apart() -> bool:
 
 # For tests of a path that differs from another only in letter case: real only where that is one folder.
 CASELESS = pytest.mark.skipif(_tells_case_apart(), reason="this file system tells letter case apart")
+
+
+def with_host_images(project, monkeypatch, *, base_arg: str | None = None, missing=None):
+    """Give the toy lane two image definitions kept on the host beside the lane file, not in the repository."""
+    from airlock_engine import lane_images
+    arg = base_arg or "AIRLOCK_BASE"
+    (project / "host-images").mkdir()
+    (project / "host-images" / "dev.Dockerfile").write_text(f"ARG {arg}\nFROM ${{{arg}}}\nRUN echo dev\n")
+    (project / "host-images" / "run.Dockerfile").write_text(f"ARG {arg}\nFROM ${{{arg}}}\n")
+    footprint = "{images: host" + (f", base_arg: {base_arg}" if base_arg else "") + "}"
+    text = (project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n",
+        "    images:     {dev: host-images/dev.Dockerfile, run: host-images/run.Dockerfile}\n"
+        f"    footprint:  {footprint}\n    graph:      default\n", 1)
+    (project / "lanes.yaml").write_text(text)
+    monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
+    monkeypatch.setattr(lane_images.layers, "missing", lambda name: missing)
