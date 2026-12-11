@@ -1,0 +1,205 @@
+"""Comparing the readers' answers, on the host. An answer is bytes a reader wrote: it is parsed strictly as JSON,
+checked against the lane's format by jsonschema in a child process of our own (so a slow pattern can be cut off),
+and compared as a JSON value. Nothing a reader wrote is ever run, and every reason given is a fixed word."""
+from __future__ import annotations
+
+import json
+import multiprocessing
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+ANSWER_MAX_BYTES = 64 * 1024
+UNDECIDED_MAX = 2000          # characters in an undecided paragraph
+FORMAT_SECONDS = 2.0          # the most one answer's format check may take
+START_SECONDS = 60.0          # the most the format checker may take to start
+REASONS = ("missing", "too_large", "not_json", "not_in_format", "format_check_ran_over", "format_check_failed")
+_UNSET = object()
+
+
+@dataclass(frozen=True)
+class Refused:
+    """No answer that can be compared, and why, in one of REASONS."""
+    reason: str
+
+    def __post_init__(self) -> None:
+        if self.reason not in REASONS:
+            raise ValueError(f"not a reason: {self.reason!r}")
+
+
+@dataclass(frozen=True)
+class Undecided:
+    """The reader said the specification does not decide the case, in one paragraph."""
+    text: str
+
+
+def _canon(value: object) -> object:
+    """A value as it is compared: each number as a Decimal from its text, and every kind tagged, so that true is
+    never 1 and "1" is never 1. Raises RecursionError for a value nested past what can be walked."""
+    if isinstance(value, bool) or value is None:
+        return ("b", value)
+    if isinstance(value, (int, Decimal)):
+        return ("n", Decimal(value))
+    if isinstance(value, float):
+        return ("n", Decimal(repr(value)))
+    if isinstance(value, str):
+        return ("s", value)
+    if isinstance(value, list):
+        return ("l", tuple(_canon(each) for each in value))
+    if isinstance(value, dict):
+        return ("o", {key: _canon(each) for key, each in value.items()})
+    raise TypeError(f"not a JSON value: {type(value).__name__}")
+
+
+@dataclass(frozen=True)
+class Value:
+    """An answer: the value as parsed, and the form it is compared in."""
+    value: object
+    canon: object = field(default=_UNSET, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.canon is _UNSET:
+            object.__setattr__(self, "canon", _canon(self.value))
+
+
+Answer = Value | Undecided | Refused
+
+
+def _no_repeats(pairs: list[tuple[str, object]]) -> dict:
+    keys = [key for key, _ in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("a key is repeated")
+    return dict(pairs)
+
+
+def _no_constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def parse(data: bytes | None) -> Answer:
+    """One reader's answer to one case, from the bytes it wrote; None when it wrote none."""
+    if data is None:
+        return Refused("missing")
+    if len(data) > ANSWER_MAX_BYTES:
+        return Refused("too_large")
+    try:
+        text = data.decode("utf-8")
+        value = json.loads(text, object_pairs_hook=_no_repeats, parse_constant=_no_constant)
+        exact = json.loads(text, object_pairs_hook=_no_repeats, parse_constant=_no_constant,
+                           parse_float=Decimal, parse_int=Decimal)
+        canon = _canon(exact)
+    except (ValueError, RecursionError):
+        return Refused("not_json")
+    if (isinstance(value, dict) and list(value) == ["undecided"] and isinstance(value["undecided"], str)
+            and 0 < len(value["undecided"]) <= UNDECIDED_MAX):
+        return Undecided(value["undecided"])
+    return Value(value, canon)
+
+
+def _serve(connection, schema: object) -> None:
+    """The child: check each value it is sent against the format, and answer True or False. Never fetches a
+    reference: the registry refuses every one. Never asserts `format`, so no format code runs."""
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+
+    def refuse(uri: str):
+        raise LookupError("nothing is fetched")
+
+    validator = Draft202012Validator(schema, registry=Registry(retrieve=refuse))
+    connection.send("ready")
+    while True:
+        try:
+            value = connection.recv()
+        except EOFError:
+            return
+        try:
+            fits = bool(validator.is_valid(value))
+        except Exception:
+            fits = False   # a reference that cannot be resolved, a value nested too deeply: not in the format
+        connection.send(fits)
+
+
+class FormatChecker:
+    """Checks answers against the format in one child process at a time. An answer whose check runs past `seconds`
+    fails with format_check_ran_over; the child is killed and a fresh one started for the next."""
+
+    def __init__(self, schema: object, *, seconds: float = FORMAT_SECONDS) -> None:
+        self._schema, self._seconds = schema, seconds
+        self._context = multiprocessing.get_context("spawn")
+        self._process = None
+        self._connection = None
+
+    def __enter__(self) -> FormatChecker:
+        self._start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._stop()
+
+    def _start(self) -> None:
+        ours, theirs = self._context.Pipe()
+        self._process = self._context.Process(target=_serve, args=(theirs, self._schema), daemon=True)
+        self._process.start()
+        theirs.close()
+        self._connection = ours
+        if not (ours.poll(START_SECONDS) and ours.recv() == "ready"):
+            self._stop()
+            raise RuntimeError("the format checker did not start")
+
+    def _stop(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+        if self._process is not None:
+            if self._process.is_alive():
+                self._process.kill()
+            self._process.join(5)
+            self._process = None
+
+    def check(self, answer: Answer) -> Answer:
+        """The answer when it is in the format; else why it fails. Undecided and refused answers come back as
+        they are: an undecided paragraph is never held to the format."""
+        if not isinstance(answer, Value):
+            return answer
+        try:
+            self._connection.send(answer.value)
+            if self._connection.poll(self._seconds):
+                return answer if self._connection.recv() else Refused("not_in_format")
+            reason = "format_check_ran_over"
+        except (EOFError, OSError):
+            reason = "format_check_failed"
+        self._stop()
+        self._start()
+        return Refused(reason)
+
+
+@dataclass(frozen=True)
+class Result:
+    agreed: dict[str, object] | None   # each case's agreed value, in case order; None when any case did not agree
+    disagreed: list[dict]              # each case that did not agree, with what each reader gave
+    undecided: int                     # cases that at least one reader said the specification does not decide
+
+
+def _said(reader: int, answer: Answer) -> dict:
+    if isinstance(answer, Value):
+        return {"reader": reader, "answer": answer.value}
+    if isinstance(answer, Undecided):
+        return {"reader": reader, "undecided": answer.text}
+    return {"reader": reader, "refused": answer.reason}
+
+
+def compare(answers: dict[str, list[Answer]]) -> Result:
+    """Each case agrees when every reader gave a value and every value is equal as JSON. Readers are numbered
+    from 1, in the order given."""
+    agreed: dict[str, object] = {}
+    disagreed: list[dict] = []
+    undecided = 0
+    for case in sorted(answers):
+        given = answers[case]
+        if any(isinstance(each, Undecided) for each in given):
+            undecided += 1
+        values = [each for each in given if isinstance(each, Value)]
+        if given and len(values) == len(given) and all(each.canon == values[0].canon for each in values):
+            agreed[case] = values[0].value
+        else:
+            disagreed.append({"case": case, "readers": [_said(n, each) for n, each in enumerate(given, start=1)]})
+    return Result(None if disagreed else agreed, disagreed, undecided)
