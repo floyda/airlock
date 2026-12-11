@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .faults import RESPONSES
+from .graph import Choice, Fail, Loop, StageNode
 from .ledger import Event
 from .summary import summarise
 
@@ -33,7 +34,8 @@ FIELDS: dict[str, frozenset[str]] = {
 
 # A stage's finish that is an attempt, and what it is called.
 _ATTEMPTS = {("filter", None): "tested", ("validate", "build_failed"): "build_failed",
-             ("assemble", "build_failed"): "build_failed", ("collect", "no_commit"): "no_commit"}
+             ("assemble", "build_failed"): "build_failed", ("collect", "no_commit"): "no_commit",
+             ("pipeline", "failed"): "pipeline_red"}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
@@ -172,3 +174,248 @@ def sample(kind: str, lane: str) -> dict:
     else:
         raise ValueError(f"there is no kind {kind}")
     return {**made, "test": True}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Exports: a run's whole story, for the replay page. A wider set than a notification's: an export also carries the
+# owner's own text (the ticket's body, the feedback) and the worker's closing summary, all three already in the pull
+# request. It never holds hidden-test material: no scenario, scorecard, build log, harness log, checker output, fault
+# detail, a stage's own reason or a pipeline job's log. Every field is named in EXPORT_FIELDS.
+
+EXPORT_SCHEMA = 1   # added fields keep it; a changed meaning raises it
+BODY = 16_000       # the most of the ticket's body, a feedback text or a summary that is kept
+JOB = 120           # the most of a pipeline job's name or stage
+
+_ITEM = frozenset({"kind", "seq", "at"})
+EXPORT_FIELDS: dict[str, frozenset[str]] = {
+    "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
+    "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
+                      "stage", "signal", "fail"}),
+    "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
+    "run_started": _ITEM | {"round", "resumed"},
+    "feedback": _ITEM | {"round", "text"},
+    "stage_started": _ITEM | {"stage", "iteration", "mode"},
+    "sandbox_started": _ITEM | {"role"},
+    "action": _ITEM | {"stage", "iteration", "tool", "text"},
+    "stage_finished": _ITEM | {"stage", "iteration", "signal", "ended_by", "duration_s", "cost_usd", "verdicts",
+                               "failing_all", "pipeline", "state", "url", "jobs", "pull_request"},
+    "summary": _ITEM | {"stage", "iteration", "text"},
+    "fault": _ITEM | {"stage", "iteration", "fault", "response"},
+    "iteration_restarted": _ITEM | {"iteration", "fault"},
+    "repo_refused": _ITEM,
+    "pipeline_started": _ITEM | {"iteration", "pipeline"},
+    "pipeline": _ITEM | {"url"},
+    "result": _ITEM | {"result", "reason", "stage", "signal", "fail"},
+    "run_closed": _ITEM,
+    "size": _ITEM | {"text"},
+}
+_BUDGETS = ("iterations", "ticket_usd", "hard_usd", "stage_minutes", "pipeline_minutes")
+_ROLES = ("worker", "build", "test")
+
+
+@dataclass(frozen=True)
+class Sources:
+    """What an export reads besides the events, each given by the caller so that this module reads no file.
+    actions(seq) and summary(seq) are for the worker stage whose stage_started has that seq; feedback(round) is the
+    owner's text for that round; vouched(url) says whether the lane's forge makes a pipeline's address."""
+    actions: Callable[[int], list] = lambda seq: []
+    summary: Callable[[int], str | None] = lambda seq: None
+    feedback: Callable[[int], str | None] = lambda round_: None
+    vouched: Callable[[str], bool] = lambda url: False
+    size: str | None = None
+
+
+def plain_text(text: object, limit: int = BODY) -> str | None:
+    """Text a person wrote, kept as lines: a line or paragraph separator becomes a newline, any other space a space,
+    and every control, format or unassigned character but newline and tab is dropped. At most limit characters."""
+    if not isinstance(text, str):
+        return None
+    kept = []
+    for char in text.replace("\r\n", "\n"):
+        kind = unicodedata.category(char)
+        if char in "\n\t" or not kind.startswith(("C", "Z")):
+            kept.append(char)
+        elif kind in ("Zl", "Zp"):
+            kept.append("\n")
+        elif kind == "Zs":
+            kept.append(" ")
+    return "".join(kept).strip()[:limit]
+
+
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _https(value: object) -> str | None:
+    """An address shown as a link only when it is plainly https and holds no space or control character."""
+    if isinstance(value, str) and value.startswith("https://") and len(value) <= 2048 and \
+            all(char.isprintable() and not char.isspace() for char in value):
+        return value
+    return None
+
+
+def _item(kind: str, event: Event, **fields) -> dict:
+    made = {"kind": kind, "seq": event.seq, "at": event.at, **fields}
+    assert set(made) <= EXPORT_FIELDS[kind], (kind, set(made) - EXPORT_FIELDS[kind])
+    return made
+
+
+def _verdicts(output: dict) -> list[dict] | None:
+    verdicts = output.get("verdicts")
+    if not isinstance(verdicts, list):
+        return None
+    return [{"criterion": _plain_name(each.get("id")), "met": each.get("verdict") == "met",
+             "failing": _int(each.get("failing")), "checks": _int(each.get("checks"))}
+            for each in verdicts if isinstance(each, dict)]
+
+
+def _jobs(output: dict) -> list[dict] | None:
+    jobs = output.get("jobs")
+    if not isinstance(jobs, list):
+        return None
+    return [{"name": plain_title(each.get("name"))[:JOB] if isinstance(each.get("name"), str) else None,
+             "stage": plain_title(each.get("stage"))[:JOB] if isinstance(each.get("stage"), str) else None}
+            for each in jobs if isinstance(each, dict)]
+
+
+def _finished(event: Event, sources: Sources) -> dict:
+    body = event.body
+    output = body.get("output") if isinstance(body.get("output"), dict) else {}
+    stage = _plain_name(body.get("stage"))
+    fields = {"stage": stage, "iteration": _int(body.get("iteration")), "signal": _plain_name(body.get("signal")),
+              "ended_by": _plain_name(body.get("ended_by")), "duration_s": _number(body.get("duration_s")),
+              "cost_usd": _number(body.get("cost_usd"))}
+    if stage == "filter":
+        fields.update(verdicts=_verdicts(output), failing_all=_int(output.get("failing_all")))
+    elif stage == "pipeline":
+        url = output.get("url")
+        fields.update(pipeline=_int(output.get("pipeline")), state=_plain_name(output.get("state")),
+                      url=url if isinstance(url, str) and _https(url) and sources.vouched(url) else None,
+                      jobs=_jobs(output))
+    elif stage in ("deliver", "hand_back") and isinstance(output.get("url"), str):
+        draft = output.get("draft")
+        fields.update(pull_request={"url": _https(output["url"]), "draft": draft if isinstance(draft, bool) else None})
+    return _item("stage_finished", event, **fields)
+
+
+def _items(events: list[Event], sources: Sources) -> list[dict]:
+    items: list[dict] = []
+    worker: dict | None = None   # the worker stage now running: its stage_started seq, stage and iteration
+    for event in events:
+        body = event.body
+        if event.kind == "run_started":
+            items.append(_item("run_started", event, round=_int(body.get("round")) or 1,
+                               resumed=body.get("resumed") is True))
+        elif event.kind == "feedback":
+            items.append(_item("feedback", event, round=_int(body.get("round")),
+                               text=plain_text(sources.feedback(_int(body.get("round")) or 0))))
+        elif event.kind == "stage_started":
+            stage, iteration = _plain_name(body.get("stage")), _int(body.get("iteration"))
+            items.append(_item("stage_started", event, stage=stage, iteration=iteration,
+                               mode=_plain_name(body.get("mode"))))
+            if body.get("trajectory"):
+                worker = {"seq": event.seq, "stage": stage, "iteration": iteration}
+                for each in sources.actions(event.seq):
+                    items.append({"kind": "action", "seq": event.seq, "at": each.at, "stage": stage,
+                                  "iteration": iteration, "tool": each.tool, "text": each.text})
+        elif event.kind == "sandbox_started":
+            role = body.get("role")
+            items.append(_item("sandbox_started", event, role=role if role in _ROLES else None))
+        elif event.kind == "stage_finished":
+            items.append(_finished(event, sources))
+            if worker is not None and body.get("stage") == worker["stage"] and body.get("signal") is not None:
+                said = plain_text(sources.summary(worker["seq"]))
+                if said:
+                    items.append(_item("summary", event, stage=worker["stage"], iteration=worker["iteration"],
+                                       text=said))
+                worker = None
+        elif event.kind == "fault":
+            kind = body.get("kind")
+            items.append(_item("fault", event, stage=_plain_name(body.get("stage")),
+                               iteration=_int(body.get("iteration")),
+                               fault=kind if isinstance(kind, str) and kind in RESPONSES else "other",
+                               response=_plain_name(body.get("response"))))
+        elif event.kind == "iteration_restarted":
+            reason = body.get("reason")
+            items.append(_item("iteration_restarted", event, iteration=_int(body.get("iteration")),
+                               fault=reason if isinstance(reason, str) and reason in RESPONSES else "other"))
+        elif event.kind == "repo_refused":
+            items.append(_item("repo_refused", event))
+        elif event.kind == "pipeline_started":
+            items.append(_item("pipeline_started", event, iteration=_int(body.get("iteration")),
+                               pipeline=_int(body.get("pipeline"))))
+        elif event.kind == "pipeline":
+            url = body.get("url")
+            items.append(_item("pipeline", event,
+                               url=url if isinstance(url, str) and _https(url) and sources.vouched(url) else None))
+        elif event.kind == "graph_result":
+            result = body.get("result")
+            items.append(_item("result", event, result=result if result in ("passed", "failed", "stopped") else None,
+                               **_reason(body)))
+        elif event.kind == "run_closed":
+            items.append(_item("run_closed", event))
+    return items
+
+
+def _graph(nodes: tuple | None) -> list | None:
+    """The lane's graph as declared, as plain names: enough to draw the path. None when it is not known."""
+    if nodes is None:
+        return None
+
+    def one(node) -> dict:
+        if isinstance(node, StageNode):
+            return {"stage": _plain_name(node.stage)}
+        if isinstance(node, Fail):
+            return {"fail": plain_title(node.reason)}
+        if isinstance(node, Loop):
+            return {"loop": _plain_name(node.name), "max": node.max if isinstance(node.max, int) else
+                    _plain_name(node.max), "body": [one(each) for each in node.body],
+                    "until": [_plain_name(node.until[0]), _plain_name(node.until[1])]}
+        if isinstance(node, Choice):
+            return {"choice": _plain_name(node.loop),
+                    **{name: [one(each) for each in branch] for name, branch in node.branches()}}
+        return {}
+    return [one(node) for node in nodes]
+
+
+def export(run, events: list[Event], *, title: str | None, body: str | None, forge: str | None,
+           graph: tuple | None, sources: Sources = Sources()) -> dict:
+    """A run's whole story as the replay page reads it. graph is the lane's parsed graph when it is the one the run
+    ran (its hash matches), else None."""
+    budgets = next((each.body.get("budgets") for each in events if each.kind == "run_started"), None)
+    budgets = budgets if isinstance(budgets, dict) else {}
+    prepared = next((each.body.get("output") for each in events if each.kind == "stage_finished"
+                     and each.body.get("stage") == "prepare" and isinstance(each.body.get("output"), dict)), {})
+    branch = prepared.get("branch")
+    items = _items(events, sources)
+    if sources.size:
+        last = events[-1] if events else Event(0, "", "", {})
+        items.append({"kind": "size", "seq": last.seq, "at": last.at, "text": plain_text(sources.size, 400)})
+    ended = next((each for each in reversed(items) if each["kind"] == "result"), None)
+    later_feedback = ended is not None and any(each["kind"] == "feedback" and each["seq"] > ended["seq"]
+                                               for each in items)
+    if later_feedback:
+        ended = None
+    finished = [each for each in items if each["kind"] == "stage_finished"]
+    pull = next((each["pull_request"] for each in reversed(finished) if each.get("pull_request")), None)
+    stamps = [each.at for each in events]
+    try:
+        wall = (datetime.fromisoformat(stamps[-1]) - datetime.fromisoformat(stamps[0])).total_seconds()
+    except (IndexError, ValueError, TypeError):
+        wall = None
+    run_part = {"id": run.run_id, "ticket": run.ticket, "title": plain_title(title), "body": plain_text(body),
+                "lane": run.lane, "forge": _plain_name(forge),
+                "branch": plain_title(branch) if isinstance(branch, str) else None, "pull_request": pull,
+                "result": ended["result"] if ended else None, "reason": ended["reason"] if ended else None,
+                "stage": ended["stage"] if ended else None, "signal": ended["signal"] if ended else None,
+                "fail": ended["fail"] if ended else None}
+    totals = {"wall_s": round(wall, 1) if wall is not None else None,
+              "cost_usd": round(sum(each["cost_usd"] or 0 for each in finished), 6),
+              "iterations": max((each["iteration"] or 0 for each in finished), default=0),
+              "rounds": 1 + sum(1 for each in items if each["kind"] == "feedback")}
+    return {"schema": EXPORT_SCHEMA, "source": "recorded", "run": run_part, "graph": _graph(graph),
+            "budgets": {key: _number(budgets.get(key)) for key in _BUDGETS}, "items": items, "totals": totals}
