@@ -38,6 +38,9 @@ def _parser() -> argparse.ArgumentParser:
     init.add_argument("--lanes", type=Path, required=True,
                       help="where the lane file goes: outside the project's repository")
     init.add_argument("--lane", default="main", help="the lane's name (default: main)")
+    init.add_argument("--no-contract", action="store_true",
+                      help="write nothing into the project: only the lane file, with its images kept on the host, "
+                           "and the tickets folder")
     run = commands.add_parser("run", parents=[common], help="run the named ticket, or the next one")
     run.add_argument("--lane", required=True)
     run.add_argument("ticket", nargs="?")
@@ -124,10 +127,11 @@ def _images(config: lanes.Config, name: str) -> int:
 TEMPLATES = Path(__file__).parent / "templates"
 
 
-def _init(target: Path, lane_file: Path, lane: str) -> int:
+def _init(target: Path, lane_file: Path, lane: str, *, contract_files: bool = True) -> int:
     """Write a project's skeleton into target, and the host's files (the lane file and a tickets folder beside it)
     outside it, where no worker's commit can change them. All of it or none: nothing is written in either place
-    unless every file can be, and nothing already there is written over or followed through a symbolic link."""
+    unless every file can be, and nothing already there is written over or followed through a symbolic link.
+    Without contract_files nothing is written into target, and the lane file keeps its images on the host."""
     try:
         reads_back = yaml.safe_load(lane) == lane
     except yaml.YAMLError:
@@ -145,8 +149,15 @@ def _init(target: Path, lane_file: Path, lane: str) -> int:
     project = {"images/dev.Dockerfile": image, "images/run.Dockerfile": image,
                "build.sh": (TEMPLATES / "build.sh").read_text(), "PROJECT-CONTRACT.md": contract.document(),
                ".gitignore": ".airlock/\nout/\n"}   # run files and the build's output must never reach the base branch
-    host = {lane_file.name: (TEMPLATES / "lanes.yaml").read_text().replace("@LANE@", lane)
-            .replace("@FILE@", lane_file.name), "tickets/.gitkeep": ""}
+    text = (TEMPLATES / "lanes.yaml").read_text().replace("@LANE@", lane).replace("@FILE@", lane_file.name)
+    if not contract_files:
+        project = {}
+        text = (text.replace("PROJECT-CONTRACT.md says", "docs/project-contract.md says")
+                .replace("build the two images from the base branch", "build the two images kept on this machine")
+                .replace("    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n",
+                         "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}   # beside this file\n"
+                         "    footprint:  {images: host}             # nothing of the tool in the repository\n"))
+    host = {lane_file.name: text, "tickets/.gitkeep": ""}
     problems = _init_problems(target, project) + _init_problems(lane_file.parent, host)
     tickets_folder = lane_file.parent / "tickets"
     if tickets_folder.is_dir() and not tickets_folder.is_symlink():
@@ -157,6 +168,12 @@ def _init(target: Path, lane_file: Path, lane: str) -> int:
         for name, text in files.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_text(text)
+    if not contract_files:
+        _say(f"wrote {lane_file} with a tickets folder beside it; nothing was written into {target}")
+        _say(f"next: write the build command and the .gitignore in {target} yourself, and the two image definitions "
+             f"beside {lane_file} (docs/project-contract.md says what each must do); then run `airlock images "
+             f"--lanes {lane_file} --lane {lane}` and `airlock check --lanes {lane_file}`")
+        return 0
     _say(f"wrote {len(project)} files into {target}, and {lane_file} with a tickets folder beside it")
     _say(f"next: build the base image once with `airlock-sandbox build-image`, then fill in {lane_file} and put "
          f"the spec and the hidden tests where it points, add what the project needs to the two image definitions "
@@ -392,7 +409,7 @@ def _main(args: argparse.Namespace) -> int:
             _say(f"note: {note}")
         return 0
     if args.command == "init":
-        return _init(args.dir, args.lanes, args.lane)
+        return _init(args.dir, args.lanes, args.lane, contract_files=not args.no_contract)
     config = lanes.load(args.lanes)
     if args.command == "images":
         return _images(config, args.lane)

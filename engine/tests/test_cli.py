@@ -538,3 +538,35 @@ def test_airlock_images_builds_host_definitions_without_asking_the_forge(project
     monkeypatch.setattr(cli.forge, "for_repo", lambda repo: (_ for _ in ()).throw(AssertionError("the forge was asked")))
     assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
     assert [arg for _, arg in built] == ["BASE_IMAGE", "BASE_IMAGE"] and "RUN echo dev" in built[0][0]
+
+
+def test_init_no_contract_writes_nothing_into_the_repository(tmp_path):
+    (tmp_path / "project").mkdir()
+    assert init(tmp_path, "--no-contract") == 0
+    assert written(tmp_path / "project") == []
+
+
+def test_init_no_contract_writes_the_lane_file_and_tickets_folder_on_the_host(tmp_path, capsys):
+    from airlock_engine import lanes
+    assert init(tmp_path, "--no-contract", "--lane", "thing") == 0
+    host = tmp_path / "host"
+    assert written(host) == ["lanes.yaml", "tickets/.gitkeep"]
+    text = (host / "lanes.yaml").read_text()
+    assert "footprint:  {images: host}" in text and "PROJECT-CONTRACT.md" not in text
+    (tmp_path / "spec").mkdir()
+    (tmp_path / "holdouts").mkdir()
+    lane = lanes.load(host / "lanes.yaml").lanes["thing"]
+    assert lane.host_images and lane.images.dev == str((host / "images" / "dev.Dockerfile").resolve())
+    assert "nothing was written into" in capsys.readouterr().out
+
+
+def test_with_host_images_no_file_in_the_repository_names_the_base_argument(tmp_path):
+    (tmp_path / "project").mkdir()
+    assert init(tmp_path, "--no-contract") == 0
+    assert not any("AIRLOCK_BASE" in path.read_text() for path in (tmp_path / "project").rglob("*") if path.is_file())
+
+
+def test_init_without_the_flag_writes_the_skeleton_as_before(tmp_path):
+    assert init(tmp_path) == 0
+    assert written(tmp_path / "project") == [".gitignore", "PROJECT-CONTRACT.md", "build.sh", "images/dev.Dockerfile",
+                                             "images/run.Dockerfile"]
