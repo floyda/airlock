@@ -11,6 +11,8 @@ SPECS: dict[str, StageSpec] = {
     "collect": StageSpec(("new_commit", "no_commit")),
     "validate": StageSpec(("scored", "build_failed")),
     "filter": StageSpec(("passed", "not_passed", "untestable")),
+    # pipelines: gate only, as the build loop's last stage and its until: failed starts the next attempt.
+    "pipeline": StageSpec(("passed", "failed")),
     "deliver": StageSpec(("delivered",)),
     "hand_back": StageSpec(("handed_back", "nothing"), continues=frozenset({"nothing"})),
     "gather": StageSpec(("gathered",)),

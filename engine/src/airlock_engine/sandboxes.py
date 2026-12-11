@@ -5,7 +5,7 @@ import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from airlock_sandbox import image, launcher, openshell, owners, paths, policies, session
+from airlock_sandbox import guard, image, launcher, openshell, owners, paths, policies, session
 
 from . import lanes
 from .faults import Fault
@@ -63,6 +63,11 @@ class Real:
         return session.open_worker(bundle=bundle, branch=branch, identity=identity, spec=spec, credential=held,
                                    on_start=on_start, policy=self.policy(meter, packages),
                                    image=image or self.base)
+
+    def redactor(self, credential: lanes.Credential | None) -> Callable[[bytes], bytes]:
+        """What takes the credential out of data, as a worker session's redact does, for a stage with no session."""
+        found = secret(credential) if credential is not None else ""
+        return lambda data: guard.redact(data, found)
 
     def policy(self, meter: dict | None, packages: Sequence[str] = ()) -> str | None:
         """The worker policy's text when it differs from the file: with the meter attached, or package hosts open."""

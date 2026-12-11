@@ -73,7 +73,8 @@ class Repo(_Strict):
     base: str = Field(min_length=1)
     allow_workflows: bool = False     # let a worker's commit change the CI configuration (CI should then be off)
     host: str | None = None           # gitlab only: the instance; none: gitlab.com
-    pipelines: Literal["on_pass", "skip", "run"] | None = None   # gitlab only: when a pipeline runs; none: on_pass
+    # gitlab only: when a pipeline runs; none: on_pass. gate: the project's pipeline is part of the repair loop.
+    pipelines: Literal["on_pass", "skip", "run", "gate"] | None = None
 
     @model_validator(mode="after")
     def _name_fits_forge(self) -> Repo:
@@ -102,7 +103,7 @@ class Repo(_Strict):
 
     @property
     def pipeline_rule(self) -> str:
-        """When GitLab runs a pipeline for the repo: on_pass, skip or run."""
+        """When GitLab runs a pipeline for the repo: on_pass, skip, run or gate."""
         return self.pipelines or "on_pass"
 
 
@@ -149,6 +150,7 @@ class Budgets(_Strict):
     stage_minutes: int = Field(ge=1)
     cap: Literal["engine", "meter"] = "engine"   # who holds the hard cap: the engine's own count, or the meter at the gateway
     hard_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)   # the meter's cap for one ticket; see hard()
+    pipeline_minutes: int | None = Field(default=None, ge=1, le=240)   # pipelines: gate only; none: 30
 
     @model_validator(mode="after")
     def _hard_is_not_below_the_ticket(self) -> Budgets:
@@ -159,6 +161,13 @@ class Budgets(_Strict):
     def hard(self) -> float:
         """The meter's cap for one ticket: hard_usd, or one and a half times ticket_usd."""
         return self.hard_usd if self.hard_usd is not None else self.ticket_usd * 1.5
+
+
+class PipelineLog(_Strict):
+    """How much of a failed job's log may cross to a worker under pipelines: gate: the tail, cut to these."""
+    lines: int = Field(default=200, ge=1, le=2000)    # the last lines of each job's log
+    job_kb: int = Field(default=16, ge=1, le=64)      # at most this many kilobytes of each job's log
+    total_kb: int = Field(default=64, ge=1, le=256)   # at most this many kilobytes for every job together
 
 
 def _checked_hosts(value: tuple[str, ...]) -> tuple[str, ...]:
@@ -201,6 +210,26 @@ class Lane(_Strict):
 
     budgets: Budgets
     graph: str
+    pipeline_log: PipelineLog | None = None   # pipelines: gate only; none: PipelineLog's own sizes
+
+    @model_validator(mode="after")
+    def _gate_settings(self) -> Lane:
+        if self.repo.pipelines != "gate":
+            for setting, value in (("pipeline_minutes", self.budgets.pipeline_minutes),
+                                   ("pipeline_log", self.pipeline_log)):
+                if value is not None:
+                    raise ValueError(f"{setting} is only for a lane with pipelines: gate")
+        return self
+
+    @property
+    def pipeline_minutes(self) -> int:
+        """How long a gate lane waits for its pipeline."""
+        return self.budgets.pipeline_minutes or 30
+
+    @property
+    def pipeline_caps(self) -> PipelineLog:
+        """How much of a failed job's log may cross to a worker."""
+        return self.pipeline_log or PipelineLog()
 
 
 INPUT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")   # an input's name is also its folder in the test sandbox
