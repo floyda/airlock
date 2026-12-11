@@ -4,18 +4,20 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import os
+import re
 import stat
 import secrets
+import sys
 import time
 from datetime import datetime
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, crossing, forge, gitio, graph, lanes, prices, tickets, watch, worker
+from . import checks, crossing, forge, gitio, graph, lanes, notify, prices, tickets, view, watch, worker
 from .context import Context, Services
 from .faults import Fault
-from .ledger import Event, Ledger
+from .ledger import Event, Ledger, Run
 from .meter import client as meter_client
 from .runner import Runner, _clean_up
 from .sandboxes import Real
@@ -29,10 +31,21 @@ RERUN_FROM = {"filter": "validate"}
 VIEWER_GRACE_S = 0.2
 
 
+# Every refusal's fixed code. A notification gives the code and never the refusal's own words, which hold paths and
+# figures. A refusal not listed is other; a test fails if one is raised without a code.
+REFUSALS = frozenset({
+    "meter_down", "meter_unreadable", "meter_unclear", "daily_limit", "meter_stopped_run", "lane_held",
+    "no_ticket_waiting", "no_such_ticket", "no_such_lane", "no_such_run", "lane_file", "run_ended", "run_still_going",
+    "joint_lane", "feedback_missing", "feedback_unreadable", "other"})
+_PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")   # a name as given on the command line, sent only if plain
+
+
 class CannotStart(Exception):
-    def __init__(self, problems: list[str]) -> None:
+    def __init__(self, code: str, problems: list[str], *, held_by: str | None = None) -> None:
+        if code not in REFUSALS:
+            raise ValueError(f"{code} is not a refusal's code")
         super().__init__("; ".join(problems))
-        self.problems = problems
+        self.code, self.problems, self.held_by = code, problems, held_by
 
 
 class Busy(Exception):
@@ -70,6 +83,16 @@ def locked(folder: Path) -> Iterator[None]:
             except OSError:
                 raise Busy(f"another runner is working on {folder.name}") from None
         yield
+
+
+@contextmanager
+def _resumable(folder: Path) -> Iterator[None]:
+    """The run's lock, for resume: another runner working on the run is a refusal like any other."""
+    try:
+        with locked(folder):
+            yield
+    except Busy as exc:
+        raise CannotStart("run_still_going", [str(exc)]) from None
 
 
 def is_locked(folder: Path) -> bool:
@@ -146,18 +169,18 @@ def _ticket_file(lane: lanes.Lane, lane_name: str, wanted: str | None, ledger: L
         for file, ident in loaded:
             if ident == wanted:
                 return file
-        raise CannotStart([f"there is no ticket {wanted} in {lane.tickets}"])
+        raise CannotStart("no_such_ticket", [f"there is no ticket {wanted} in {lane.tickets}"])
     ran = {run.ticket for run in ledger.runs() if run.lane == lane_name} if ledger is not None else set()
     for file, ident in loaded:
         if ident not in ran:
             return file
-    raise CannotStart(["no ticket is waiting; name a ticket to run it again"])
+    raise CannotStart("no_ticket_waiting", ["no ticket is waiting; name a ticket to run it again"])
 
 
 def _checked(config_path: Path) -> lanes.Config:
     # The meter is asked by _meter_ready, about the lane being run only.
-    if problems := checks.problems(config_path, ask_meter=False):
-        raise CannotStart(problems)
+    if problems := checks.problems(config_path, ask_meter=False, starting=True):
+        raise CannotStart("lane_file", problems)
     return lanes.load(config_path)
 
 
@@ -178,22 +201,22 @@ def _meter_ready(lane: lanes.Lane, services: Services | None, run: str | None = 
     try:
         said = meter.status()
     except meter_client.MeterDown:
-        raise CannotStart(["this lane's hard cap is at the gateway (cap: meter) and the meter is not answering; "
+        raise CannotStart("meter_down", ["this lane's hard cap is at the gateway (cap: meter) and the meter is not answering; "
                            "start it with `airlock meter serve`, or see docs/meter.md"]) from None
     if said.get("config_error"):
-        raise CannotStart(["the meter cannot read its own config file, so it refuses every call; "
+        raise CannotStart("meter_unreadable", ["the meter cannot read its own config file, so it refuses every call; "
                            "set the limit again with `airlock meter limit --daily N`"])
     today, daily = said.get("today_usd") or 0.0, said.get("daily_usd")
     if not isinstance(today, (int, float)) or not isinstance(daily, (int, float, type(None))):
-        raise CannotStart(["the meter answered with figures that are not numbers; see docs/meter.md"])
+        raise CannotStart("meter_unclear", ["the meter answered with figures that are not numbers; see docs/meter.md"])
     if daily is not None and today >= daily:
-        raise CannotStart([f"the meter's daily limit is reached: ${today:.2f} of ${daily:.2f} today; "
+        raise CannotStart("daily_limit", [f"the meter's daily limit is reached: ${today:.2f} of ${daily:.2f} today; "
                            "raise it with `airlock meter limit --daily N`, or resume tomorrow"])
     runs = said.get("runs") if isinstance(said.get("runs"), dict) else {}
     held = runs.get(run) if run is not None else None
     if isinstance(held, dict) and held.get("stopped"):
         code = held["stopped"] if isinstance(held["stopped"], str) else "stopped"
-        raise CannotStart([f"the meter has stopped run {run.split(':', 1)[-1]} ({code}); {meter_client.STOPPED}"])
+        raise CannotStart("meter_stopped_run", [f"the meter has stopped run {run.split(':', 1)[-1]} ({code}); {meter_client.STOPPED}"])
 
 
 def _budgets(lane: lanes.Lane) -> dict:
@@ -204,16 +227,21 @@ def _budgets(lane: lanes.Lane) -> dict:
 
 def _lane(config: lanes.Config, name: str) -> lanes.Lane:
     if name not in config.lanes:
-        raise CannotStart([f"there is no lane {name}"])
+        raise CannotStart("no_such_lane", [f"there is no lane {name}"])
     return config.lanes[name]
 
 
 def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: Ledger,
              services: Services | None) -> Context:
     lane = config.lanes[lane_name]
-    return Context(run_id=run_id, lane=lane, ticket_path=file, folder=home(config) / "runs" / run_id, ledger=ledger,
-                   services=services or Services(sandboxes=Real(config.base), forge=forge.for_repo(lane.repo)),
-                   base_image=config.base)
+    ctx = Context(run_id=run_id, lane=lane, ticket_path=file, folder=home(config) / "runs" / run_id, ledger=ledger,
+                  services=services or Services(sandboxes=Real(config.base), forge=forge.for_repo(lane.repo)),
+                  base_image=config.base)
+    if config.notify is not None:
+        ticket = ledger.run(run_id)
+        ctx.notifier = notify.Notifier(config, run_id=run_id, ticket=ticket.ticket if ticket else file.stem,
+                                       lane=lane_name, ticket_path=file)
+    return ctx
 
 
 def _sweep(ctx: Context) -> None:
@@ -314,7 +342,7 @@ def _rounds(events: list[Event], folder: Path) -> tuple[list[int], tuple[tuple[i
         except OSError:
             data = None
         if data is None or "sha256:" + hashlib.sha256(data).hexdigest() != body["hash"]:
-            raise CannotStart([f"the feedback for round {body['round']} is not in the run's folder as it was given; "
+            raise CannotStart("feedback_missing", [f"the feedback for round {body['round']} is not in the run's folder as it was given; "
                                f"put back {body['file']} in {folder}"])
         starts.append(body["from_iteration"])
         given.append((body["round"], crossing.feedback_text(data)))
@@ -363,11 +391,12 @@ def _branch_of(ledger: Ledger, run_id: str) -> str:
     return branch if isinstance(branch, str) else f"ticket/{run_id}"
 
 
-def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Ledger, asked: forge.Forge) -> list[str]:
+def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Ledger,
+                     asked: forge.Forge) -> list[tuple[str | None, str]]:
     """Why this ticket may not start yet: another ticket of the lane passed, or was handed back, and its pull request
     is still open. A ticket builds on reviewed work, so it waits for the review. A merged or a closed one holds
-    nothing back."""
-    found: list[str] = []
+    nothing back. Each with the run that holds the lane; None when the forge could not be asked."""
+    found: list[tuple[str | None, str]] = []
     for run in ledger.runs():
         if run.lane != lane_name or run.ticket == starting:
             continue
@@ -380,27 +409,72 @@ def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Le
             state = asked.pr_state(lane.repo.name, _branch_of(ledger, run.run_id))
         except (forge.Unreachable, Fault) as exc:
             said = watch.one_line((str(exc).strip().splitlines() or [type(exc).__name__])[0], watch.LONG)
-            return [f"whether the pull request of {run.run_id} is still open could not be asked "
-                    f"({said}); nothing was started"]   # the next would be asked the same way
+            return [(None, f"whether the pull request of {run.run_id} is still open could not be asked "
+                           f"({said}); nothing was started")]   # the next would be asked the same way
         if state == "open" and in_round:
-            found.append(f"{run.ticket} is in round {ended.round} as {run.run_id} and its pull request is still open; "
-                         f"let the round end, then merge or close it, then run {starting}")
+            found.append((run.run_id, f"{run.ticket} is in round {ended.round} as {run.run_id} and its pull request is "
+                                      f"still open; let the round end, then merge or close it, then run {starting}"))
         elif state == "open" and ended.result == "passed":
-            found.append(f"{run.ticket} passed as {run.run_id} and its pull request is still open; "
-                         f"merge or close it, then run {starting}")
+            found.append((run.run_id, f"{run.ticket} passed as {run.run_id} and its pull request is still open; "
+                                      f"merge or close it, then run {starting}"))
         elif state == "open":
-            found.append(f"{run.ticket} was handed back as {run.run_id} and its pull request is still open; "
-                         f"give it feedback, or merge or close it, then run {starting}")
+            found.append((run.run_id, f"{run.ticket} was handed back as {run.run_id} and its pull request is still "
+                                      f"open; give it feedback, or merge or close it, then run {starting}"))
     return found
+
+
+def _refused(config_path: Path, command: str, exc: CannotStart, known: dict) -> None:
+    """Tell the lane file's receiver of a refusal, by its code and what was known: never its words. Nothing is sent
+    when the lane file cannot be read, names no receiver, or names one its check refuses. Never raises."""
+    try:
+        config = lanes.load(config_path)
+    except lanes.LaneError:
+        return   # nothing can be sent; the refusal is on standard error as it always was
+    try:
+        if (config.notify is None or "run_refused" not in config.notify.events
+                or lanes.notify_problems(config, missing=False)):
+            return
+        plain = {key: value if isinstance(value := known.get(key), str) and _PLAIN.fullmatch(value) else None
+                 for key in ("lane", "run_id", "ticket")}
+        payload = view.refused(command, exc.code, held_by=exc.held_by, title=known.get("title"),
+                               problems=len(exc.problems) if exc.code == "lane_file" else None, **plain)
+        sent = notify.send(config, payload)
+    except Exception as error:
+        print(f"notify: run_refused: not sent ({type(error).__name__})", file=sys.stderr)
+        return
+    if not sent.started:
+        print("notify: run_refused: could not start", file=sys.stderr)
+    elif sent.timed_out:
+        print("notify: run_refused: timed out", file=sys.stderr)
+    elif sent.exit_status != 0:
+        print(f"notify: run_refused: exit status {sent.exit_status}", file=sys.stderr)
+
+
+def _ticket_known(known: dict, file: Path) -> None:
+    try:
+        found = tickets.load(file)
+    except tickets.TicketError:
+        return
+    known.update(ticket=found.id, title=found.title)
 
 
 def start(config_path: Path, lane: str, ticket: str | None = None, *, services: Services | None = None,
           on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
+    known: dict = {"lane": lane}
+    try:
+        return _start(config_path, lane, ticket, services, on_run, known)
+    except CannotStart as exc:
+        _refused(config_path, "run", exc, known)
+        raise
+
+
+def _start(config_path: Path, lane: str, ticket: str | None, services: Services | None,
+           on_run: Callable[[str], None] | None, known: dict) -> tuple[str, str, str]:
     config = _checked(config_path)
     if lane in config.joint:
         if ticket is not None:
-            raise CannotStart([f"lane {lane} is a joint lane and has no tickets; run it without naming one"])
+            raise CannotStart("joint_lane", [f"lane {lane} is a joint lane and has no tickets; run it without naming one"])
         from . import joint      # here, not at the top: joint needs this module
         return joint.start(config, lane, services=services, on_run=on_run)
     _lane(config, lane)
@@ -409,10 +483,14 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
     ledger = Ledger(path) if path.is_file() else None
     try:
         file = _ticket_file(config.lanes[lane], lane, ticket, ledger)
+        _ticket_known(known, file)
         if ledger is not None:
             asked = services.forge if services is not None else forge.for_repo(config.lanes[lane].repo)
             if waiting := _awaiting_review(config.lanes[lane], lane, tickets.load(file).id, ledger, asked):
-                raise CannotStart(waiting)
+                held, lines = waiting[0][0], [line for _, line in waiting]
+                if held is None:
+                    raise CannotStart("other", lines)   # the forge could not be asked
+                raise CannotStart("lane_held", lines, held_by=held)
         made_home(config)   # also for a folder an older airlock made without its .gitignore
         ledger = ledger or Ledger(path)
         run_id = ledger.new_run(tickets.load(file).id, lane, config.graph_hash(lane))
@@ -427,22 +505,46 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
 
 def resume(config_path: Path, run_id: str, *, services: Services | None = None) -> tuple[str, str]:
     """Carry a run on from the first stage that did not finish. The lane, ticket and hidden tests are read afresh."""
+    known: dict = {"run_id": run_id}
+    try:
+        return _resume(config_path, run_id, services, known)
+    except CannotStart as exc:
+        _refused(config_path, "resume", exc, known)
+        raise
+
+
+def _named_run(known: dict, run: Run, config: lanes.Config) -> None:
+    """What a refusal may say of a named run once it is found: its lane, ticket and the ticket's title."""
+    known.update(lane=run.lane, ticket=run.ticket)
+    lane = config.lanes.get(run.lane)
+    if lane is not None:
+        for file in tickets.load_all(lane.tickets):
+            try:
+                if tickets.load(file).id == run.ticket:
+                    _ticket_known(known, file)
+                    return
+            except tickets.TicketError:
+                continue
+
+
+def _resume(config_path: Path, run_id: str, services: Services | None, known: dict) -> tuple[str, str]:
     try:
         config = lanes.load(config_path)
     except lanes.LaneError as exc:
-        raise CannotStart(exc.problems) from None
+        raise CannotStart("lane_file", exc.problems) from None
     path = home(config) / "ledger.db"
     if not path.is_file():
-        raise CannotStart([f"there is no run {run_id}"])
+        raise CannotStart("no_such_run", [f"there is no run {run_id}"])
     made_home(config)
     ledger = Ledger(path)
     try:
         run = ledger.run(run_id)
         if run is None:
-            raise CannotStart([f"there is no run {run_id}"])
+            raise CannotStart("no_such_run", [f"there is no run {run_id}"])
+        _named_run(known, run, config)
         if run.lane in config.joint:
-            raise CannotStart([f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
-        with locked(home(config) / "runs" / run_id):
+            raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
+        with _resumable(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)
             ended = summarise(events)
@@ -453,7 +555,7 @@ def resume(config_path: Path, run_id: str, *, services: Services | None = None) 
                     _lane(config, run.lane)
                     ctx = _context(config, run.lane, run_id, Path(run.ticket), ledger, services)
                     ctx.event("run_closed", _clean_up(ctx))
-                raise CannotStart([f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
+                raise CannotStart("run_ended", [f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
             config = _checked(config_path)
             key = _meter_key(events)
             _meter_ready(_lane(config, run.lane), services, f"{key}:{run_id}" if key is not None else None)
@@ -484,31 +586,33 @@ def _given(path: Path, config: lanes.Config) -> bytes:
     a regular file is opened, and never more of it than the limit and one byte is read."""
     try:
         if not stat.S_ISREG(path.stat().st_mode):
-            raise CannotStart([f"the feedback file {path} is not a regular file"])
+            raise CannotStart("feedback_unreadable", [f"the feedback file {path} is not a regular file"])
         if (why := _misplaced(path, config)) is not None:
-            raise CannotStart([why])
+            raise CannotStart("feedback_unreadable", [why])
         # Not blocking: a file that became a pipe after the look above is not waited on.
         handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
             if not stat.S_ISREG(os.fstat(handle).st_mode):
-                raise CannotStart([f"the feedback file {path} is not a regular file"])
+                raise CannotStart("feedback_unreadable", [f"the feedback file {path} is not a regular file"])
             data = os.read(handle, crossing.MAX_FEEDBACK_BYTES + 1)
         finally:
             os.close(handle)
     except OSError as exc:
-        raise CannotStart([f"the feedback file {path} cannot be read ({type(exc).__name__})"]) from None
+        raise CannotStart("feedback_unreadable",
+                          [f"the feedback file {path} cannot be read ({type(exc).__name__})"]) from None
     try:
         return crossing.feedback_text(data).encode()
     except ValueError as exc:
-        raise CannotStart([f"{path}: {exc}"]) from None
+        raise CannotStart("feedback_unreadable", [f"{path}: {exc}"]) from None
 
 
 def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path, asked: forge.Forge) -> list[str]:
-    """Why the run cannot carry on in its pull request, or nothing when it can."""
+    """Why the run cannot carry on in its pull request, or nothing when it can. A run that has not ended raises."""
     ended = summarise(events)
     if ended.result not in ("passed", "failed"):
         state = "stopped" if ended.result == "stopped" else "interrupted"
-        return [f"run {run_id} has not ended ({state}); resume it first with `airlock resume {run_id}`"]
+        raise CannotStart("run_still_going",
+                          [f"run {run_id} has not ended ({state}); resume it first with `airlock resume {run_id}`"])
     if ended.result == "failed" and not ended.handed_back:
         return [f"run {run_id} failed ({watch.one_line(ended.reason, watch.LONG)}) with no pull request to carry on; "
                 "name its ticket to run it again"]
@@ -541,18 +645,28 @@ def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path
 def feedback(config_path: Path, run_id: str, path: Path, *, services: Services | None = None) -> tuple[str, str]:
     """Give a run that ended with a pull request the owner's answer, and carry it on in a new round: the same ticket,
     run, branch and pull request. Nothing is changed when it cannot."""
+    known: dict = {"run_id": run_id}
+    try:
+        return _feedback(config_path, run_id, path, services, known)
+    except CannotStart as exc:
+        _refused(config_path, "feedback", exc, known)
+        raise
+
+
+def _feedback(config_path: Path, run_id: str, path: Path, services: Services | None, known: dict) -> tuple[str, str]:
     config = _checked(config_path)
     text = _given(path, config)
     path_db = home(config) / "ledger.db"
     if not path_db.is_file():
-        raise CannotStart([f"there is no run {run_id}"])
+        raise CannotStart("no_such_run", [f"there is no run {run_id}"])
     ledger = Ledger(path_db)
     try:
         run = ledger.run(run_id)
         if run is None:
-            raise CannotStart([f"there is no run {run_id}"])
+            raise CannotStart("no_such_run", [f"there is no run {run_id}"])
+        _named_run(known, run, config)
         if run.lane in config.joint:
-            raise CannotStart([f"run {run_id} is a joint lane's; feedback is for a ticket lane's run"])
+            raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's; feedback is for a ticket lane's run"])
         lane = _lane(config, run.lane)
         folder = home(config) / "runs" / run_id
         try:
@@ -560,7 +674,7 @@ def feedback(config_path: Path, run_id: str, path: Path, *, services: Services |
                 events = ledger.events(run_id)
                 asked = services.forge if services is not None else forge.for_repo(lane.repo)
                 if problems := _carried_on(lane, run_id, events, folder, asked):
-                    raise CannotStart(problems)
+                    raise CannotStart("other", problems)
                 key = _meter_key(events)
                 _meter_ready(lane, services, f"{key}:{run_id}" if key is not None else None)
                 file = _ticket_file(lane, run.lane, run.ticket, None)
@@ -579,6 +693,7 @@ def feedback(config_path: Path, run_id: str, path: Path, *, services: Services |
                                                 "from_iteration": last + 1})
                 return _go(config, run.lane, run_id, file, ledger, services, ledger.events(run_id))
         except Busy:
-            raise CannotStart([f"run {run_id} is still going; give it feedback once it has ended"]) from None
+            raise CannotStart("run_still_going",
+                              [f"run {run_id} is still going; give it feedback once it has ended"]) from None
     finally:
         ledger.close()

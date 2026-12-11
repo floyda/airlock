@@ -11,19 +11,26 @@ from .specs import SPECS
 from .stages import STAGES, Stage
 
 
+def fault_code(kind: str) -> dict:
+    """The fixed code of a run a fault ended: its kind when the kind is one of the closed list, else other."""
+    return {"code": kind if kind in RESPONSES else "other"}
+
+
 class _Stop(Exception):
     """A person is needed."""
 
-    def __init__(self, reason: str, stopped_at: dict | None = None) -> None:
+    def __init__(self, reason: str, stopped_at: dict | None = None, *, code: dict) -> None:
         super().__init__(reason)
         self.reason, self.stopped_at = reason, stopped_at
+        self.code = code   # set where it is raised, never read back out of the reason: see graph_result
 
 
 class _Failed(Exception):
-    def __init__(self, reason: str, fault: str | None = None) -> None:
+    def __init__(self, reason: str, fault: str | None = None, *, code: dict) -> None:
         super().__init__(reason)
         self.reason = reason
         self.fault = fault   # the fault's kind when a fault's `fail` response ended the run, not the graph's `fail`
+        self.code = code
 
 
 class _Restart(Exception):
@@ -89,14 +96,15 @@ class Runner:
         try:
             try:
                 self._walk(self.graph)
-                result, reason = "passed", ""
+                result, reason, code = "passed", "", {"code": ""}
             except _Stop as stop:
-                result, reason, stopped_at = "stopped", stop.reason, stop.stopped_at
+                result, reason, stopped_at, code = "stopped", stop.reason, stop.stopped_at, stop.code
             except _Failed as failed:
-                result, reason = "failed", failed.reason
+                result, reason, code = "failed", failed.reason, failed.code
                 if failed.fault is not None:
                     self._hand_back(failed.fault)
-            self.ctx.event("graph_result", {"result": result, "reason": reason, "stopped_at": stopped_at})
+            # reason is for the terminal and may hold a fault's detail; code is fixed words only, for what leaves.
+            self.ctx.event("graph_result", {"result": result, "reason": reason, "stopped_at": stopped_at, **code})
         except BaseException:
             # A bug is not a result: the run stays open to be resumed, but nothing it started is left running.
             self.ctx.drop_session()
@@ -119,7 +127,7 @@ class Runner:
                 branch = {"converged": node.converged, "stuck": node.stuck}.get(ending)
                 self._walk(branch if branch is not None else node.exhausted)
             elif isinstance(node, Fail):
-                raise _Failed(node.reason)
+                raise _Failed(node.reason, code={"code": "graph", "fail": node.reason})
 
     def _hand_back(self, fault: str) -> None:
         """A run that a fault fails, outside the graph's choice, is handed back as an exhausted or stuck loop is,
@@ -143,7 +151,8 @@ class Runner:
         if signal in node.stop_on or not handled:
             why = self.ctx.outputs[(node.stage, iteration)].get("reason")
             raise _Stop(f"{node.stage} gave {signal}" + (f": {why}" if why else ""),
-                        {"stage": node.stage, "iteration": iteration})
+                        {"stage": node.stage, "iteration": iteration},
+                        code={"code": "stage_signal", "stage": node.stage, "signal": signal})
         return signal
 
     def _loop(self, loop: Loop) -> str:
@@ -255,7 +264,8 @@ class Runner:
             if self.sleeps >= SLEEPS:
                 record("stop")
                 raise _Stop(f"{fault.kind}: {fault.detail}; that is {SLEEPS} times this ticket, so it waits "
-                            "for a person (is the machine going to sleep?); resume it to go on")
+                            "for a person (is the machine going to sleep?); resume it to go on",
+                            code=fault_code(fault.kind))
             self.sleeps += 1
         if response.action == "fresh_worker" and iteration > 0 and (slept or self.fresh_restarts < response.limit):
             if not slept:
@@ -271,6 +281,6 @@ class Runner:
             record("fail")
             # The reason names the limit, not the figures after it; a gateway's refusal carries only its code.
             raise _Failed(f"{fault.kind}: {fault.detail if fault.ended_by == 'denied' else fault.detail.split(':')[0]}",
-                          fault.kind)
+                          fault.kind, code=fault_code(fault.kind))
         record("stop")
-        raise _Stop(f"{fault.kind}: {fault.detail}")
+        raise _Stop(f"{fault.kind}: {fault.detail}", code=fault_code(fault.kind))

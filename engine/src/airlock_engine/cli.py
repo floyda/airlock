@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 from airlock_sandbox import layers
 
-from . import checks, contract, control, forge, lane_images, lanes, report, tickets, watch
+from . import checks, contract, control, forge, lane_images, lanes, report, tickets, view, watch
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
@@ -57,6 +57,11 @@ def _parser() -> argparse.ArgumentParser:
     feedback.add_argument("file", type=Path, help="the owner's words: UTF-8 text, at most 16,000 bytes")
     feedback.add_argument("--quiet", action="store_true", help="print only the result")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
+    told = commands.add_parser("notify", parents=[common], help="the lane file's receiver of run notifications")
+    told.add_argument("--test", action="store_true", required=True,
+                      help="send it one made-up event; nothing is written to the ledger")
+    told.add_argument("--lane", required=True, help="the lane the made-up event names")
+    told.add_argument("--kind", choices=view.KINDS, default="run_ended", help="the kind of event (default: run_ended)")
     meter = commands.add_parser("meter", help="the optional spend meter at the gateway").add_subparsers(
         dest="meter_command", required=True)
     serve = meter.add_parser("serve", help="run the meter; it must be up before the gateway starts")
@@ -259,6 +264,25 @@ def _live(config: lanes.Config, quiet: bool, after: int = 0, wait: bool = False
     return begin, finish
 
 
+def _notify_test(config: lanes.Config, lane: str, kind: str) -> int:
+    """Send the receiver one made-up event and say what became of it. Opens no ledger."""
+    from . import notify
+    if config.notify is None:
+        return _fail(f"{config.path} names no notify receiver")
+    if lane not in config.lanes and lane not in config.joint:
+        return _fail(f"there is no lane {lane}")
+    if found := lanes.notify_problems(config):
+        return _fail(*found)
+    sent = notify.send(config, view.sample(kind, lane))
+    if not sent.started:
+        _say("could not start")
+    elif sent.timed_out:
+        _say("timed out")
+    else:
+        _say(f"exit status {sent.exit_status}")
+    return 0 if sent.started and not sent.timed_out and sent.exit_status == 0 else 1
+
+
 def _ended(run_id: str, result: str, reason: str) -> int:
     _say(f"{run_id}: {result}" + (f": {watch.one_line(reason, watch.LONG)}" if reason else ""))
     return CODES.get(result, 2)
@@ -411,6 +435,8 @@ def _main(args: argparse.Namespace) -> int:
     if args.command == "init":
         return _init(args.dir, args.lanes, args.lane, contract_files=not args.no_contract)
     config = lanes.load(args.lanes)
+    if args.command == "notify":
+        return _notify_test(config, args.lane, args.kind)
     if args.command == "images":
         return _images(config, args.lane)
     if args.command == "run":

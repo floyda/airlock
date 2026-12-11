@@ -133,7 +133,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                         feedback=ctx.feedback, answered=PLAIN_UNANSWERED if bare else UNANSWERED, pipeline=line,
                         plain=bare)
 
-        return "handed_back", ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text)
+        return "handed_back", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
     paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)
     if ctx.lane.repo.pipelines == "gate" and (red := gated(ctx, "failed", RED)) is not None:
         paragraphs.insert(1, red)
@@ -142,4 +142,5 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # GitLab reads a title that starts "Draft: " as a draft, and never gets the prefix twice.
     title = f"Draft: {ticket.id}: {ticket.title}" if bare else f"[not passing] {ticket.id}: {ticket.title}"
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text, draft=True)
-    return "handed_back", made
+    # What airlock asked the forge for: a notification says whether the pull request waits as a draft.
+    return "handed_back", {**made, "draft": True}
