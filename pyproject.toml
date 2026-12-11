@@ -16,7 +16,8 @@ airlock-sandbox = { workspace = true }
 airlock-engine = { workspace = true }
 
 [dependency-groups]
-dev = ["pytest>=8", "grpcio-tools>=1.86", "airlock-harness", "airlock-sandbox", "airlock-engine"]
+# Playwright drives one test of the replay page in a real browser (marked `browser`, run only when asked).
+dev = ["pytest>=8", "grpcio-tools>=1.86", "airlock-harness", "airlock-sandbox", "airlock-engine", "playwright>=1.66"]
 
 [tool.pytest.ini_options]
 testpaths = ["harness/tests", "images/tests", "engine/tests", "examples/toy/tests", "tools"]
@@ -25,5 +26,6 @@ markers = [
     "real: spends money or touches GitHub; run only on request",
     "meter: needs the meter registered at the OpenShell gateway; run only on request",
     "docker: builds and runs small local Docker images; run with -m docker",
+    "browser: opens the replay page in a real browser (Playwright's Chromium); run with -m browser",
 ]
-addopts = "-m 'not sandbox and not real and not meter and not docker'"
+addopts = "-m 'not sandbox and not real and not meter and not docker and not browser'"

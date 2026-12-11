@@ -1,4 +1,395 @@
 <!doctype html>
-<html><body>placeholder
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>airlock replay</title>
+<style>
+:root{--ground:#E9ECEF;--panel:#FFFFFF;--line:#D9DEE4;--ink:#12161C;--soft:#3B4352;--mute:#5A6372;--hull:#1A2029;--hullink:#E6E9EE;
+--amber:#F2A900;--teal:#0B6B5E;--tealbg:#E2F2EF;--orange:#8A3B00;--orangebg:#FFF0DD;--orangebar:#C86A00;--done:#E6EAEF;--off:#FFFFFF;--offink:#6A7383;--chamber:#F3F5F7}
+@media (prefers-color-scheme: dark){:root{--ground:#11151B;--panel:#1A2029;--line:#2C3440;--ink:#E6E9EE;--soft:#C2C9D3;--mute:#9AA3AF;--hull:#0B0E12;
+--tealbg:#123A34;--orangebg:#3A2A14;--orange:#FFC98A;--teal:#4FC7B2;--done:#262E39;--off:#1A2029;--offink:#8A93A2;--chamber:#141920}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ground);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.sign{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--soft);margin:0}
+header{background:var(--hull);color:var(--hullink);padding:16px 28px}
+.hz{height:6px;background:repeating-linear-gradient(135deg,#F2A900 0 10px,#1A2029 10px 20px)}
+.wrap{max-width:1296px;margin:0 auto}
+.top{display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between}
+h1{margin:4px 0 2px;font-size:22px;color:#FFFFFF}
+.sub{color:#B7C0CC;font-size:14px}
+.badge{font-size:12px;font-weight:600;background:#3A2F12;color:#FFD77A;padding:3px 8px;border-radius:999px;margin-left:8px}
+.status{display:flex;align-items:center;gap:10px;font-weight:600;padding:10px 14px;border-radius:8px;border:1px solid var(--amber)}
+.lamp{width:11px;height:11px;border-radius:50%;flex:none;display:inline-block}
+main{padding:22px 28px 40px}
+.col{display:flex;flex-direction:column;gap:18px}
+.row{display:flex;flex-wrap:wrap;gap:18px;align-items:stretch}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+.path{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.box{min-width:84px;text-align:center;padding:10px;border-radius:8px;border:2px solid var(--line);font-size:13px;font-weight:600}
+.box.on{background:var(--amber);border-color:var(--hull);color:#1A2029}
+.box.done{background:var(--done);border-color:#9AA6BA;color:var(--soft)}
+.box.off{background:var(--off);color:var(--offink)}
+.box.sealed{background:var(--teal);border-color:var(--teal);color:#FFFFFF}
+.box.back{background:var(--orangebg);border-color:var(--orange);color:var(--orange)}
+.chamber{display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;border:3px double var(--hull);border-radius:14px;background:var(--chamber)}
+.chamber .path{gap:8px}
+.arrow{color:#8A93A2}
+.crit{display:flex;gap:12px;align-items:center;padding:7px 10px;border-radius:6px;font-size:13px}
+.crit .id{width:120px;flex:none}
+.crit .v{width:80px;flex:none;font-weight:600}
+.met{background:var(--tealbg)}.met .v{color:var(--teal)}
+.notmet{background:var(--orangebg)}.notmet .v{color:var(--orange)}
+.untested{background:var(--done)}.untested .v{color:var(--offink)}
+.big{font-size:22px;font-weight:700}
+.note{font-size:12px;color:var(--mute);margin:0}
+.bars{display:flex;align-items:flex-end;gap:14px;height:130px;border-bottom:1px solid var(--line);padding:0 4px}
+.bar{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:100%;width:60px;font-size:12px;font-weight:600;text-align:center}
+.bar i{display:block;width:38px;border-radius:4px 4px 0 0}
+.labels{display:flex;gap:14px;padding:0 4px;font-size:12px;color:var(--mute)}
+.labels span{width:60px;text-align:center}
+.meter{height:8px;background:var(--done);border-radius:4px}.meter i{display:block;height:8px;background:var(--teal);border-radius:4px}
+.kv{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}
+.pipe{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:8px;font-size:13px;background:var(--done)}
+.feed{background:var(--hull);color:var(--hullink);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.feed .sign{color:var(--amber)}
+.line{display:flex;gap:10px;font-size:12.5px;min-width:0}
+.line .t{color:#8F99A8;flex:none}.line .tool{color:#F2B36B;width:64px;flex:none}.line .tool.engine{color:#7FD8C8}
+.line .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{font:inherit;cursor:pointer;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+button.primary{background:var(--hull);color:var(--amber);border-color:var(--hull);font-weight:600}
+button.chip{min-height:38px;border-radius:999px;font-size:13px;font-weight:600}
+button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);border-color:var(--hull)}
+.steps{display:flex;flex-wrap:wrap;gap:6px}
+.steps button{flex:1 1 84px;min-height:48px;padding:6px 8px;font-size:12px;text-align:left;line-height:1.3;border-radius:6px}
+.steps button.now{background:var(--amber);color:#1A2029;border-color:var(--hull)}
+.steps button.past{background:var(--done);color:var(--soft)}
+.fold{border-top:1px solid var(--line);padding-top:12px;white-space:pre-line;max-width:860px;font-size:14px}
+.banner{background:var(--orangebg);color:var(--orange);font-weight:600;padding:10px 14px;border-radius:8px}
+a{color:var(--teal)}
+.grow1{flex:1 1 360px}.grow2{flex:1 1 260px}
+</style>
+</head>
+<body>
+<header><div class="wrap top">
+  <div>
+    <div><span class="sign" style="color:#F2A900">airlock · replay</span><span class="badge" id="source"></span></div>
+    <h1 id="title"></h1>
+    <div class="sub" id="sub"></div>
+  </div>
+  <div class="status" id="status"><span class="lamp" id="lamp"></span><span id="statustext"></span></div>
+</div></header>
+<div class="hz"></div>
+<main><div class="wrap col" id="app"></div></main>
 <script type="application/json" id="run">null</script>
-</body></html>
+<script>
+"use strict";
+(function () {
+  const SCHEMA = 1;
+  const app = document.getElementById("app");
+
+  function el(tag, cls, text) {
+    const made = document.createElement(tag);
+    if (cls) made.className = cls;
+    if (text !== undefined && text !== null) made.textContent = String(text);
+    return made;
+  }
+  function add(parent, ...children) { children.forEach((each) => each && parent.appendChild(each)); return parent; }
+  // The one place an address becomes a link: only a plain https address, else it stays text.
+  function safeLink(text, url) {
+    if (typeof url !== "string" || !/^https:\/\/[^\s"'<>\\]+$/.test(url)) return el("span", null, text);
+    const link = el("a", null, text);
+    link.href = url;
+    link.rel = "noopener noreferrer";
+    link.target = "_blank";
+    return link;
+  }
+  function money(value) { return "$" + (Number(value) || 0).toFixed(2); }
+  const zone = (Intl.DateTimeFormat().resolvedOptions().timeZone) || "local time";
+  function clock(stamp) {
+    const when = new Date(stamp);
+    return isNaN(when) ? "--:--:--" : when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  }
+  function minutes(from, to) {
+    const span = (new Date(to) - new Date(from)) / 1000;
+    if (!isFinite(span) || span < 0) return "unknown";
+    return span < 60 ? Math.round(span) + " s" : Math.floor(span / 60) + " min " + String(Math.round(span % 60)).padStart(2, "0") + " s";
+  }
+
+  let data;
+  try { data = JSON.parse(document.getElementById("run").textContent); } catch (error) { data = undefined; }
+  function refuse(words) {
+    document.getElementById("title").textContent = "Nothing to replay";
+    document.getElementById("sub").textContent = "";
+    document.getElementById("status").hidden = true;
+    app.replaceChildren(add(el("div", "card"), el("p", null, words)));
+  }
+  if (data === null) return refuse("This page holds no run. Make one with `airlock export RUN --html`.");
+  if (!data || typeof data !== "object" || data.schema !== SCHEMA) {
+    return refuse("This page was made by another version of airlock, and this replay cannot read it.");
+  }
+
+  const run = data.run || {};
+  const items = Array.isArray(data.items) ? data.items : [];
+  const budgets = data.budgets || {};
+
+  // The path: from the lane's graph when the export has it, else from the stages the run went through.
+  function pathFromGraph(graph) {
+    const before = [], loop = [], after = [];
+    let seenLoop = false;
+    (graph || []).forEach((node) => {
+      if (node.stage && !seenLoop) before.push(node.stage);
+      else if (node.loop) { seenLoop = true; (node.body || []).forEach((each) => each.stage && loop.push(each.stage)); }
+      else if (node.choice) {
+        ["converged", "exhausted", "stuck"].forEach((key) => (node[key] || []).forEach((each) => {
+          const name = each.stage || (each.fail ? "stop: " + each.fail : null);
+          if (name && !after.includes(name)) after.push(name);
+        }));
+      } else if (node.stage) after.push(node.stage);
+    });
+    return { before, loop, after };
+  }
+  function pathFromItems() {
+    const before = [], loop = [], after = [];
+    items.forEach((each) => {
+      if (each.kind !== "stage_started" || !each.stage) return;
+      const list = ["deliver", "hand_back", "verdict"].includes(each.stage) ? after : (each.iteration ? loop : before);
+      if (!list.includes(each.stage)) list.push(each.stage);
+    });
+    return { before, loop, after };
+  }
+  const path = Array.isArray(data.graph) ? pathFromGraph(data.graph) : pathFromItems();
+
+  // Steps: the moments a person steps between. Worker actions are not steps; they fill the feed.
+  const STEP = new Set(["run_started", "feedback", "stage_finished", "pipeline_started", "fault", "result"]);
+  const steps = [];
+  items.forEach((each, index) => { if (STEP.has(each.kind)) steps.push(index); });
+  if (!steps.length) return refuse("This run has nothing recorded yet.");
+  const first = items[0] && items[0].at;
+
+  function label(item) {
+    if (item.kind === "run_started") return item.round > 1 ? "Round " + item.round : (item.resumed ? "Resumed" : "Started");
+    if (item.kind === "feedback") return "Feedback";
+    if (item.kind === "pipeline_started") return "Pipeline #" + (item.pipeline || "?");
+    if (item.kind === "fault") return "Fault: " + item.fault;
+    if (item.kind === "result") return item.result || "ended";
+    if (item.stage === "filter" && Array.isArray(item.verdicts)) {
+      return item.verdicts.filter((v) => v.met).length + " of " + item.verdicts.length + " met";
+    }
+    if (item.stage === "pipeline") return item.signal === "passed" ? "Pipeline green" : "Pipeline red";
+    return (item.stage || "stage") + (item.signal ? ": " + item.signal : "");
+  }
+
+  const state = { step: 0, playing: false, speed: 1, fold: null, timer: null };
+
+  function upTo(index) { return items.slice(0, index + 1); }
+  function last(list, test) { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return list[i]; return null; }
+
+  function render() {
+    const index = steps[state.step];
+    const now = items[index];
+    const seen = upTo(index);
+    const finished = seen.filter((each) => each.kind === "stage_finished");
+    const cost = finished.reduce((sum, each) => sum + (Number(each.cost_usd) || 0), 0);
+    const ended = last(seen, (each) => each.kind === "result");
+    const reopened = ended && seen.some((each) => each.kind === "feedback" && each.seq > ended.seq);
+    const done = ended && !reopened;
+    const started = last(seen, (each) => each.kind === "stage_started");
+    const current = (now.stage) || (started && started.stage) || null;
+    const iteration = (last(seen, (each) => typeof each.iteration === "number" && each.iteration > 0) || {}).iteration || 1;
+
+    document.getElementById("title").textContent = (run.id || "a run") + (run.title ? " · " + run.title : "");
+    document.getElementById("sub").textContent = "Lane " + (run.lane || "?") + (run.forge ? " · " + run.forge : "") +
+      " · times in " + zone;
+    document.getElementById("source").textContent = data.source === "simulated" ? "Simulated run" : "Recorded run";
+    const lamp = document.getElementById("lamp");
+    let status;
+    if (done && ended.result === "passed") { status = "Passed"; lamp.style.background = "#2BB39B"; }
+    else if (done) { status = (ended.result === "stopped" ? "Stopped" : "Not passing") + (ended.reason ? " · " + ended.reason : ""); lamp.style.background = "#C86A00"; }
+    else { status = "Cycling · " + (current || "starting"); lamp.style.background = "#F2A900"; }
+    document.getElementById("statustext").textContent = status;
+
+    const parts = [];
+    if (data.source === "simulated") parts.push(el("div", "banner", "A simulated run: a fake worker, made for showing. Nothing here was built by a model."));
+
+    // The path
+    const lit = (name) => {
+      if (done && name === current) return ended.result === "passed" ? "sealed" : "back";
+      if (name === current) return "on";
+      const passed = seen.some((each) => each.kind === "stage_finished" && each.stage === name &&
+        (path.loop.includes(name) ? each.iteration === iteration : true));
+      return passed ? "done" : "off";
+    };
+    const box = (name) => el("div", "box " + lit(name), name.replace("_", " "));
+    const arrow = (text) => el("span", "arrow", text);
+    const pathCard = add(el("section", "card"),
+      add(el("div", "head"), el("h2", "sign", "The path · host and sandboxes"),
+        add(el("span", null), el("b", null, clock(now.at)), document.createTextNode(" · " + label(now)))));
+    const row = el("div", "path");
+    path.before.forEach((name) => add(row, box(name), arrow("→")));
+    if (path.loop.length) {
+      const inner = el("div", "path");
+      path.loop.forEach((name, i) => add(inner, box(name), arrow(i === path.loop.length - 1 ? "↺" : "→")));
+      const max = typeof budgets.iterations === "number" ? " of " + budgets.iterations : "";
+      add(row, add(el("div", "chamber"), add(el("div", "head"), el("span", "sign", "Sealed chamber · repair loop"),
+        el("span", null, "cycle " + iteration + max)), inner), arrow("→"));
+    }
+    const ends = el("div", "col");
+    ends.style.gap = "8px";
+    path.after.forEach((name) => add(ends, box(name)));
+    add(row, ends);
+    parts.push(add(pathCard, row));
+
+    // Criteria, chart and spend, and the worker's actions
+    const tested = last(seen, (each) => each.kind === "stage_finished" && each.stage === "filter" && Array.isArray(each.verdicts));
+    const anyTested = items.find((each) => each.kind === "stage_finished" && each.stage === "filter" && Array.isArray(each.verdicts));
+    const crit = add(el("section", "card grow1"));
+    const metCount = tested ? tested.verdicts.filter((v) => v.met).length : 0;
+    const total = anyTested ? anyTested.verdicts.length : 0;
+    add(crit, add(el("div", "head"), el("h2", "sign", "Criteria met"),
+      add(el("span", "big", String(metCount)), el("span", "note", " of " + total))));
+    (anyTested ? anyTested.verdicts : []).forEach((shape, i) => {
+      const v = tested ? tested.verdicts[i] : null;
+      const kind = !v ? "untested" : v.met ? "met" : "notmet";
+      const count = !v ? (shape.checks !== null ? shape.checks + " checks" : "") :
+        v.met ? (v.checks !== null ? v.checks + " of " + v.checks + " pass" : "") :
+        (v.failing !== null ? v.failing + " of " + v.checks + " checks fail" : "");
+      add(crit, add(el("div", "crit " + kind), el("span", "id mono", shape.criterion || "?"),
+        el("span", "v", !v ? "not tested" : v.met ? "met" : "not met"), el("span", null, count)));
+    });
+    add(crit, el("p", "note", "Through the airlock: ids, verdicts and counts only. No scenario names, inputs or outputs cross."));
+
+    const middle = add(el("section", "card grow2"), el("h2", "sign", "Each cycle: what stopped it"));
+    const bars = el("div", "bars"), labels = el("div", "labels");
+    finished.forEach((each) => {
+      let value = null, height = 6, colour = "var(--teal)";
+      if (each.stage === "filter" && each.signal === "not_passed") { value = (each.failing_all ?? "?") + " fail"; height = Math.max(8, Math.min(110, (each.failing_all || 1) * 14)); colour = "var(--orangebar)"; }
+      else if (each.stage === "pipeline" && each.signal === "failed") { value = "pipeline red"; height = 40; colour = "var(--hull)"; }
+      else if (each.stage === "validate" && each.signal === "build_failed") { value = "build failed"; height = 40; colour = "var(--orangebar)"; }
+      else if (each.stage === "collect" && each.signal === "no_commit") { value = "no commit"; height = 20; colour = "var(--offink)"; }
+      else if ((each.stage === "pipeline" && each.signal === "passed") || (each.stage === "filter" && each.signal === "passed" && !path.loop.includes("pipeline"))) { value = "all green"; }
+      if (value === null) return;
+      const bar = add(el("div", "bar"), el("span", null, value));
+      const fill = el("i");
+      fill.style.height = height + "px";
+      fill.style.background = colour;
+      add(bars, add(bar, fill));
+      add(labels, el("span", null, "cycle " + (each.iteration || "?")));
+    });
+    add(middle, bars, labels);
+    const pipe = last(seen, (each) => (each.kind === "stage_finished" && each.stage === "pipeline") || each.kind === "pipeline_started");
+    if (pipe) {
+      const waiting = pipe.kind === "pipeline_started";
+      const box2 = el("div", "pipe"), dot = el("span", "lamp");
+      dot.style.background = waiting ? "#F2A900" : pipe.signal === "passed" ? "#2BB39B" : "#C86A00";
+      const words = waiting ? "waiting on the forge; not counted against the worker" : pipe.signal === "passed" ? "green" :
+        "red" + (Array.isArray(pipe.jobs) && pipe.jobs.length ? ": " + pipe.jobs.map((j) => (j.name || "?") + " (" + (j.stage || "?") + ")").join(", ") : "");
+      add(box2, dot, add(el("span", null), el("b", null, "Pipeline #" + (pipe.pipeline || "?") + " "),
+        pipe.url ? safeLink(words, pipe.url) : el("span", null, words)));
+      add(middle, box2);
+    }
+    const share = typeof budgets.ticket_usd === "number" && budgets.ticket_usd > 0 ? Math.min(100, cost / budgets.ticket_usd * 100) : 0;
+    const meter = el("div", "meter"), fill = el("i");
+    fill.style.width = Math.max(1, share).toFixed(1) + "%";
+    add(middle, add(el("div", "kv"), el("b", null, "Spend"), el("span", null, money(cost) + (typeof budgets.ticket_usd === "number" ? " of " + money(budgets.ticket_usd) : ""))),
+      add(meter, fill), add(el("div", "kv"), el("span", null, "Elapsed"), el("span", null, minutes(first, now.at))),
+      add(el("div", "kv"), el("span", null, "Branch"), el("span", "mono", run.branch || "unknown")));
+    if (done && run.pull_request && run.pull_request.url) {
+      add(middle, add(el("div", "kv"), el("span", null, run.pull_request.draft ? "Draft pull request" : "Pull request"),
+        safeLink("open it", run.pull_request.url)));
+    }
+
+    const feed = add(el("section", "feed grow1"), add(el("div", "head"), el("h2", "sign", "Inside the chamber"),
+      el("span", "note", current === "implement" && !done ? "sealed · worker active" : "sealed · worker idle")));
+    const shown = seen.filter((each) => each.kind === "action").slice(-9);
+    if (!shown.length) add(feed, add(el("div", "line mono"), el("span", "t", clock(now.at)), el("span", "tool engine", "engine"), el("span", "x", label(now))));
+    shown.forEach((each) => add(feed, add(el("div", "line mono"), el("span", "t", each.at ? clock(each.at) : ""),
+      el("span", "tool", each.tool), el("span", "x", each.text))));
+    parts.push(add(el("div", "row"), crit, middle, feed));
+
+    // Controls and the timeline
+    const controls = add(el("div", "controls"));
+    const back = el("button", null, "◀ Back"), play = el("button", "primary", state.playing ? "Pause" : "Play"), next = el("button", null, "Next ▶");
+    back.type = play.type = next.type = "button";
+    back.addEventListener("click", () => { stop(); state.step = Math.max(0, state.step - 1); render(); });
+    next.addEventListener("click", () => { stop(); state.step = Math.min(steps.length - 1, state.step + 1); render(); });
+    play.addEventListener("click", () => { state.playing ? stop() : start(); render(); });
+    add(controls, back, play, next);
+    [1, 4, 16].forEach((speed) => {
+      const choose = el("button", "chip", speed + "×");
+      choose.type = "button";
+      choose.setAttribute("aria-pressed", String(state.speed === speed));
+      choose.addEventListener("click", () => { state.speed = speed; if (state.playing) { stop(); start(); } render(); });
+      add(controls, choose);
+    });
+    add(controls, el("span", "note", "Step " + (state.step + 1) + " of " + steps.length));
+    const timeline = el("div", "steps");
+    steps.forEach((at, i) => {
+      const step = el("button", i === state.step ? "now" : i < state.step ? "past" : null);
+      step.type = "button";
+      add(step, el("b", null, clock(items[at].at)), el("br"), document.createTextNode(label(items[at])));
+      step.addEventListener("click", () => { stop(); state.step = i; render(); });
+      add(timeline, step);
+    });
+    parts.push(add(el("section", "card"), controls, timeline));
+
+    // Folded text: open one at a time
+    const summary = last(seen, (each) => each.kind === "summary");
+    const feedback = last(seen, (each) => each.kind === "feedback");
+    const size = items.find((each) => each.kind === "size");
+    const stepText = describe(now);
+    const folds = [["ticket", "Ticket text", run.body], ["summary", "Worker's summary", summary && summary.text],
+      ["feedback", "Owner's feedback", feedback && feedback.text], ["size", "Size of the change", size && size.text],
+      ["step", "This step", stepText]].filter((each) => each[2]);
+    if (folds.length) {
+      const bar = add(el("div", "controls"), el("span", "sign", "More, when you want it"));
+      folds.forEach(([key, words]) => {
+        const chip = el("button", "chip", words);
+        chip.type = "button";
+        chip.setAttribute("aria-pressed", String(state.fold === key));
+        chip.addEventListener("click", () => { state.fold = state.fold === key ? null : key; render(); });
+        add(bar, chip);
+      });
+      const card = add(el("section", "card"), bar);
+      const open = folds.find((each) => each[0] === state.fold);
+      if (open) add(card, add(el("div", "fold"), el("b", null, open[1]), el("br"), document.createTextNode(open[2])));
+      parts.push(card);
+    }
+    app.replaceChildren(...parts);
+  }
+
+  function describe(item) {
+    if (item.kind === "stage_finished" && item.stage === "filter" && Array.isArray(item.verdicts)) {
+      const missed = item.verdicts.filter((v) => !v.met);
+      if (!missed.length) return "Every criterion met.";
+      return "What crossed to the worker:\n" + missed.map((v) => (v.criterion || "?") + " not met, " + v.failing + " of " + v.checks + " checks fail.").join("\n") +
+        "\nNo scenario names, inputs or outputs.";
+    }
+    if (item.kind === "stage_finished" && item.stage === "pipeline" && item.signal === "failed") {
+      return "Every criterion was met and the project's pipeline failed. The worker is told each failed job's name and stage, and the end of its log; the log stays on the host.";
+    }
+    if (item.kind === "fault") return "A fault: " + item.fault + ". airlock's fixed response: " + (item.response || "unknown") + ".";
+    if (item.kind === "result" && item.reason) return "The run ended: " + item.result + " (" + item.reason + ").";
+    return null;
+  }
+
+  function stop() { state.playing = false; if (state.timer) clearInterval(state.timer); state.timer = null; }
+  function start() {
+    if (state.step >= steps.length - 1) state.step = 0;
+    state.playing = true;
+    state.timer = setInterval(() => {
+      if (state.step >= steps.length - 1) { stop(); render(); return; }
+      state.step += 1;
+      render();
+    }, 1600 / state.speed);
+  }
+  render();
+})();
+</script>
+</body>
+</html>
