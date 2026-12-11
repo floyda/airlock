@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from . import control, lanes, tickets
+from . import agreement_files, control, lanes, tickets
 from .ledger import Event, Ledger, Run
 from .summary import StageRow, Summary, clock, summarise
 from .watch import LONG, one_line
@@ -62,6 +62,30 @@ def _left(events: list[Event]) -> list[str]:
     return lines
 
 
+def _agreed_run(events: list[Event]) -> bool:
+    """Whether the run is an agreement lane's, as its start recorded."""
+    return any(event.kind == "run_started" and "agree" in event.body for event in events)
+
+
+def _count(value: object) -> str:
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else "?"
+
+
+def _agreement(run: Run, summary: Summary) -> list[str]:
+    """An agreement run's latest comparison: its chunk, round and counts, and where it wrote. Never a case."""
+    said = summary.agreement
+    if said is None:
+        return []
+    lines = [f"agreement: chunk {one_line(run.ticket, 64)}, round {_count(said.get('round'))}: "
+             f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
+             f"{_count(said.get('undecided'))} undecided"]
+    if said.get("answers"):
+        lines.append(f"answers: {one_line(said['answers'], LONG)}")
+    if said.get("report"):
+        lines.append(f"report: {one_line(said['report'], LONG)}")
+    return lines
+
+
 def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     summary = summarise(events)
     now = state(summary, running)
@@ -70,6 +94,9 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
         lines.append(f"time: {clock(summary.duration_s)}   cost: ${summary.cost_usd:.2f}   iterations: {summary.iterations}")
         if now == "failed":
             lines.append(f"failed: {one_line(summary.reason, LONG)}")
+        lines += _agreement(run, summary)
+        if now == "failed" and summary.reason == "not_agreed":
+            lines.append(f"give feedback: airlock feedback {run.run_id} FILE, or run the chunk again")
         if summary.pull_request is not None:
             lines.append(f"pull request: {one_line(summary.pull_request, LONG)}")
         return "\n".join(lines + _left(events)) + "\n"
@@ -88,10 +115,12 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     lines.append(f"time: {clock(summary.duration_s)}   cost so far: ${summary.cost_usd:.2f}   model calls: {calls}"
                  f"   tokens in: {tokens:,}")
     lines += _left(events)
+    again = (f"airlock run --lane {one_line(run.lane, 64)} {one_line(run.ticket, 64)}" if _agreed_run(events)
+             else f"airlock resume {run.run_id}")   # an agreement run is not resumed: its chunk is run again
     if now == "stopped":
-        lines.append(f"needs a person: {one_line(summary.reason, LONG)}. Then: airlock resume {run.run_id}")
+        lines.append(f"needs a person: {one_line(summary.reason, LONG)}. Then: {again}")
     elif now == "interrupted":
-        lines.append(f"no runner is working on it. To carry on: airlock resume {run.run_id}")
+        lines.append(f"no runner is working on it. To carry on: {again}")
     return "\n".join(lines) + "\n"
 
 
@@ -189,6 +218,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += [f"Iteration {one_line(event.body.get('iteration'), 12)} was restarted: {one_line(event.body.get('reason'), LONG)}."
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
+    notes += _agreement(run, summary)
     if summary.pull_request is not None:
         notes.append(f"Pull request: {one_line(summary.pull_request, LONG)}")
     notes += _metered(run, events, summary.cost_usd, meter_total)
@@ -239,4 +269,16 @@ def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
         latest = mine[-1]
         running = control.is_locked(control.home(config) / "runs" / latest.run_id)
         lines.append(f"  {', '.join(lane.inputs)}  {state(summarise(ledger.events(latest.run_id)), running)} ({latest.run_id})")
+    for name, lane in config.agree.items():
+        lines.append(name)
+        for chunk in agreement_files.chunks(lane.agree.cases):
+            mine = [run for run in runs if run.ticket == chunk and run.lane == name]
+            if not mine:
+                lines.append(f"  {chunk}  none")
+                continue
+            latest = mine[-1]
+            running = control.is_locked(control.home(config) / "runs" / latest.run_id)
+            summary = summarise(ledger.events(latest.run_id))
+            rounded = f", round {summary.round}" if summary.round > 1 else ""
+            lines.append(f"  {chunk}  {state(summary, running)} ({latest.run_id}{rounded})")
     return "\n".join(lines) + "\n"

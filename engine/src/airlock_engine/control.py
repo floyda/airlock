@@ -547,6 +547,9 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
         _named_run(known, run, config)
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
+        if run.lane in config.agree:
+            raise CannotStart("other", [f"run {run_id} is an agreement lane's and is not resumed; run its chunk again: "
+                                        f"airlock run --lane {run.lane} {run.ticket}"])
         with _resumable(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)
@@ -670,6 +673,13 @@ def _feedback(config_path: Path, run_id: str, path: Path, services: Services | N
         _named_run(known, run, config)
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's; feedback is for a ticket lane's run"])
+        if run.lane in config.agree:
+            from . import agreement  # here, not at the top: agreement needs this module
+            try:
+                return agreement.feedback(config, run, text, ledger, services)
+            except Busy:
+                raise CannotStart("run_still_going",
+                                  [f"run {run_id} is still going; give it feedback once it has ended"]) from None
         lane = _lane(config, run.lane)
         folder = home(config) / "runs" / run_id
         try:

@@ -2,13 +2,14 @@
 host. A fixed graph, walked by the same runner as any other. The run is named after the chunk it reads."""
 from __future__ import annotations
 
+import hashlib
 import secrets
 from collections.abc import Callable
 
 from . import agreement_files, control, forge, lanes, notify
 from .context import Context, Services
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
-from .ledger import Ledger
+from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
 from .specs import SPECS
@@ -103,3 +104,51 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
             return run_id, *go(config, name, ctx)
     finally:
         ledger.close()
+
+
+def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> list[str]:
+    """Why the run cannot go on to a new round, or nothing when it can: only a handed-back run, with its cost limit
+    not spent."""
+    ended = summarise(events)
+    again = f"airlock run --lane {name} {run.ticket}"
+    if ended.result == "passed":
+        return [f"run {run.run_id} passed; name its chunk to agree it again: {again}"]
+    if ended.result != "failed" or ended.reason != "not_agreed":
+        state = ended.result or "interrupted"
+        return [f"run {run.run_id} was not handed back ({state}); run its chunk again: {again}"]
+    spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+    if spent >= lane.budgets.ticket_usd:
+        return [f"the run's cost limit is spent: ${spent:.2f} of ${lane.budgets.ticket_usd:.2f}; nothing was "
+                "changed; raise ticket_usd in the lane file to allow the feedback"]
+    return []
+
+
+def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
+             services: Services | None) -> tuple[str, str]:
+    """A new round for a handed-back run: the owner's words are kept in the run's folder and the ledger, and are
+    never given to a reader; fresh readers read the spec as it now is, for every case."""
+    name = run.lane
+    lane = config.agree[name]
+    folder = control.home(config) / "runs" / run.run_id
+    with control.locked(folder):
+        events = ledger.events(run.run_id)
+        if problems := _carried_on(name, run, events, lane):
+            raise control.CannotStart("other", problems)
+        key = control._meter_key(events)
+        control._meter_ready(lane, services, f"{key}:{run.run_id}" if key is not None else None)
+        ctx = context(config, name, run.run_id, run.ticket, ledger, services)
+        ended = summarise(events)
+        if not ended.closed:
+            ctx.event("run_closed", control._clean_up(ctx))
+        number = ended.round + 1
+        kept = folder / f"feedback-{number}.md"
+        kept.write_bytes(text)   # the very bytes that are hashed
+        last = max((event.body["iteration"] for event in events
+                    if event.kind in ("stage_started", "stage_finished")), default=0)
+        ledger.add(run.run_id, "feedback", {"round": number, "file": kept.name,
+                                            "hash": "sha256:" + hashlib.sha256(text).hexdigest(),
+                                            "from_iteration": last + 1})
+        events = ledger.events(run.run_id)
+        rounds, ctx.feedback = control._rounds(events, folder)   # checked as kept; never handed to a reader
+        spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+        return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key)
