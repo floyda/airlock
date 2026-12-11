@@ -5,12 +5,13 @@ from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
 
-from .. import gitio
+from .. import gitio, words
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
 
 WORKFLOWS_REFUSED = "the commit changes CI workflows"
+WORDS_REFUSED = "the commit holds a word the lane refuses"
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
@@ -55,6 +56,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                                                                **_ci_rule(ctx, prepared, clone)):
         ctx.event("repo_refused", {"reason": WORKFLOWS_REFUSED})
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "workflows"}
+    # A lane that keeps its product free of the tool refuses a commit holding one of its words, as CI changes are
+    # refused: the message of each new commit, and the paths and lines the branch adds over the base.
+    if (matcher := words.for_lane(ctx.lane)) and (found := _refused_word(matcher, clone, prepared["base_commit"], before, after)):
+        ctx.event("repo_refused", {"reason": WORDS_REFUSED})
+        return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "words", **found}
     # The branch moves before the push. A failed push is safe only because forge_unreachable stops the run and
     # a resume, with no session, takes the recovery path above, which pushes the branch tip. If that fault is
     # ever retried in the same process, this stage would find after == before and wrongly say no_commit.
@@ -75,3 +81,20 @@ def _ci_rule(ctx: Context, prepared: dict, clone: Path) -> dict[str, tuple[str, 
                                            for key in ("folders", "files"))):
         raise Fault("misconfigured", "the run's recorded CI rule cannot be read")
     return {"folders": tuple(rule["folders"]), "files": tuple(rule["files"])}
+
+
+def _refused_word(matcher: words.Matcher, clone: Path, base: str, before: str, after: str) -> dict | None:
+    """The first refused word and where it is, or None when there is none. A diff or a message that cannot be read
+    refuses the commit, with no word: the check is never skipped."""
+    said = gitio.messages(clone, before, after)
+    added = gitio.added_text(clone, base, after)
+    if said is None or added is None:
+        return {"word": None, "where": None}
+    for message in said:
+        if (word := matcher.first(message)) is not None:
+            return {"word": word, "where": {"kind": "message"}}
+    for path, line, text in added:
+        if (word := matcher.first(text)) is not None:
+            where = {"kind": "path", "path": path} if line is None else {"kind": "line", "path": path, "line": line}
+            return {"word": word, "where": where}
+    return None
