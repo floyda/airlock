@@ -185,3 +185,32 @@ def test_a_may_pass_naming_a_generated_scenarios_id_is_refused(project, write_ex
     project.manifest(generators=["generators/gen"], may_pass=[{"scenario": "gen-1", "stub": "exit-0"}])
     with pytest.raises(HoldoutsError, match=r"gen-1 names no written scenario \(generated scenarios cannot have may_pass\)"):
         project.load()
+
+
+def with_checker(project, write_exec, mode=0o755):
+    write_exec(project.holdouts / "checkers" / "agrees", "#!/bin/sh\nexit 0\n").chmod(mode)
+    project.manifest(checkers={"agrees": "checkers/agrees"})
+
+
+def test_a_checker_listed_in_the_manifest_must_be_present_and_executable(project, write_exec):
+    with_checker(project, write_exec, mode=0o644)
+    with pytest.raises(HoldoutsError, match="checker checkers/agrees is missing or not executable"):
+        project.load()
+    project.manifest(checkers={"agrees": "checkers/gone"})
+    with pytest.raises(HoldoutsError, match="checker checkers/gone is missing or not executable"):
+        project.load()
+
+
+@pytest.mark.parametrize("where", ["stdout", "stderr", "file"])
+def test_a_check_naming_a_checker_not_in_the_manifest_is_refused(project, write_exec, where):
+    with_checker(project, write_exec)
+    expect = {"files": {"out.json": {"check": "ghost"}}} if where == "file" else {where: {"check": "ghost"}}
+    project.add("s1", steps=[{"run": "greet", "expect": expect}])
+    with pytest.raises(HoldoutsError, match="scenario s1: unknown checker ghost"):
+        project.load()
+
+
+def test_a_check_naming_a_listed_checker_loads(project, write_exec):
+    with_checker(project, write_exec)
+    project.add("s1", steps=[{"run": "greet", "expect": {"stdout": {"check": "agrees"}}}])
+    assert project.load().scenarios[0].steps[0].expect.stdout.kind == "check"

@@ -85,7 +85,8 @@ def check_manifest(manifest: Manifest, root: Path) -> list[str]:
     errors: list[str] = []
     if len(set(manifest.criteria)) != len(manifest.criteria):
         errors.append("airlock.yaml: criteria ids repeat")
-    for kind, paths in (("twin", manifest.twins.values()), ("generator", manifest.generators)):
+    for kind, paths in (("twin", manifest.twins.values()), ("checker", manifest.checkers.values()),
+                        ("generator", manifest.generators)):
         for rel in paths:
             path = root / rel
             if not path.is_file() or not os.access(path, os.X_OK):
@@ -141,6 +142,7 @@ def check_scenarios(manifest: Manifest, scenarios: list[Scenario], fixtures: dic
                 errors.append(f"{where}: unknown criterion {criterion}")
         twins = set(scenario.twin_env)
         needed: list[str] = []
+        checkers: set[str] = set()
         for step in scenario.steps:
             if step.run not in manifest.entry_points:
                 errors.append(f"{where}: unknown entry point {step.run}")
@@ -150,10 +152,13 @@ def check_scenarios(manifest: Manifest, scenarios: list[Scenario], fixtures: dic
             needed.extend(step.files.values())
             matches = (step.expect.stdout, step.expect.stderr, *step.expect.files.values())
             needed.extend(m.value for m in matches if m is not None and m.kind == "file")
+            checkers.update(m.value for m in matches if m is not None and m.kind == "check")
         if not any(_expects(step.expect) for step in scenario.steps):
             errors.append(f"{where}: no step expects anything")
         for twin in sorted(twins - set(manifest.twins)):
             errors.append(f"{where}: unknown twin {twin}")
+        for checker in sorted(checkers - set(manifest.checkers)):
+            errors.append(f"{where}: unknown checker {checker}")
         for fixture in needed:
             if fixture not in fixtures:
                 errors.append(f"{where}: fixture {fixture} is missing")

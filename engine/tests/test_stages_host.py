@@ -587,6 +587,37 @@ def test_a_marker_planted_in_a_scorecard_reaches_no_prompt_and_no_pull_request_b
     assert len(bodies) == 1
 
 
+def test_a_marker_a_checker_prints_reaches_no_prompt(project, tmp_path):
+    """A real harness run, with a hidden checker that prints the marker on both streams and says no: its scorecard
+    is fed to filter, and neither prompt nor the filter's output holds the marker."""
+    from airlock_harness import loader, scorecard
+    hidden, build = tmp_path / "hidden", tmp_path / "build"
+    for path, text in ((build / "bin" / "say", "#!/bin/sh\necho hello\n"),
+                       (hidden / "checkers" / "loud", f"#!/bin/sh\necho {PLANTED}\necho {PLANTED} >&2\nexit 1\n")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(0o755)
+    (hidden / "airlock.yaml").write_text("project: tiny\ncriteria: [AC-01, AC-02]\nentry_points: {say: bin/say}\n"
+                                         "checkers: {loud: checkers/loud}\n")
+    (hidden / "scenarios").mkdir()
+    (hidden / "scenarios" / "a.yaml").write_text("id: a\ncriteria: [AC-01]\nsteps: [{run: say, expect: {exit: 0}}]\n")
+    (hidden / "scenarios" / "b.yaml").write_text(
+        "id: b\ncriteria: [AC-02]\nsteps: [{run: say, expect: {stdout: {check: loud}}}]\n")
+    card = scorecard.run_suite(loader.load(hidden), build, build_label="x", seed=0, seal=False)
+    assert card.criteria == {"AC-01": "met", "AC-02": "not_met"}
+    ctx = deliverable(project, tmp_path)
+    path = tmp_path / "checked-scorecard.json"
+    path.write_text(card.model_dump_json())
+    ctx.outputs[("validate", 3)] = {"scorecard": str(path)}
+    signal, output = run(ctx, "filter", iteration=3)
+    assert signal == "not_passed"
+    prompts = [crossing.first_prompt(TICKET, "sh build.sh"),
+               crossing.repair_prompt(TICKET, "sh build.sh", crossing.from_run(ctx.signals, ctx.outputs, 3))]
+    assert "AC-02: not met (1 of 1 check fails)" in prompts[1]
+    for text in (*prompts, json.dumps(output)):
+        assert PLANTED not in text and "loud" not in text and "checker" not in text.lower()
+
+
 ROSE = "The count fell and then rose: the last change undid some of what had been gained."
 UNCLEAR = ("The count fell and then stopped. Where a worker makes progress and then cannot find the fault, the "
            "specification is often unclear at the criteria that still stand: read what the worker says below about "

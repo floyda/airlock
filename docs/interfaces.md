@@ -33,6 +33,7 @@ airlock.yaml      the manifest
 scenarios/*.yaml  one hidden test per file
 fixtures/         input files and expected-output files
 twins/            fake dependencies (executables)
+checkers/         hidden checkers (executables; any folder will do, the manifest names each path)
 generators/       executables that print scenarios
 broken/           broken builds (built folders)
 ```
@@ -52,6 +53,8 @@ entry_points:                     # name -> path inside a built folder
   convert: bin/convert
 twins:                            # name -> executable in this folder (optional)
   rates: twins/rates
+checkers:                         # name -> executable in this folder (optional)
+  verifies: checkers/verifies
 generators:                       # executables in this folder (optional)
   - generators/rounding
 broken_builds:                    # optional
@@ -67,7 +70,7 @@ may_pass:                         # optional: a written scenario that may pass a
 
 `stubs` and `may_pass` are read only by `airlock-harness stubs` ([Commands](#commands)). A stub's folder must exist, and its name may not repeat or be one of the built-in stubs'. A `may_pass` entry must name a written scenario, not a generated one (a generated scenario's id can change with the seed), and a stub that is built in or listed under `stubs`.
 
-Names (project, criteria, entry points, twins, broken builds, scenario ids) are 1 to 64 characters from `A-Z a-z 0-9 . _ -`, starting with a letter or digit.
+Names (project, criteria, entry points, twins, checkers, broken builds, scenario ids) are 1 to 64 characters from `A-Z a-z 0-9 . _ -`, starting with a letter or digit.
 
 ## A scenario
 
@@ -98,9 +101,10 @@ steps:
 - Each scenario gets a fresh, empty working folder. The entry point runs with that folder as its current directory. Files persist between the steps of one scenario.
 - The entry point's environment is `PATH`, `HOME` and `TMPDIR` (both the working folder), `LANG=C.UTF-8`, plus the step's `env`.
 - Placeholders, in `args` and `env` values: `{twin:NAME}` is the path of an executable that stands in for that twin; `{work}` is the working folder.
-- A match is exactly one of: `not_empty: true` (at least one byte, whatever it is; for "prints a message"), `exact` (the bytes of this text), `json` (equal as JSON; member order and whitespace ignored; `1` and `1.0` are equal, `1` and `true` are not), `json_has` (the output is a JSON object holding every member named; a named member that is an object is checked the same way, and everything not named is ignored; a list is compared whole), `file` (the bytes of a file in `fixtures/`, as it was when the folder was loaded: the harness reads every fixture once, before any scenario runs).
+- A match is exactly one of: `not_empty: true` (at least one byte, whatever it is; for "prints a message"), `exact` (the bytes of this text), `json` (equal as JSON; member order and whitespace ignored; `1` and `1.0` are equal, `1` and `true` are not), `json_has` (the output is a JSON object holding every member named; a named member that is an object is checked the same way, and everything not named is ignored; a list is compared whole), `file` (the bytes of a file in `fixtures/`, as it was when the folder was loaded: the harness reads every fixture once, before any scenario runs), `check` (the name of a checker in the manifest, which judges the bytes; see Checkers).
 - Output that holds `NaN`, `Infinity` or a key twice in one object is not JSON. A `json` expectation must hold only JSON values: quote dates (`"2026-12-04"`), and no sets, binary, `.nan`, `.inf` or keys that are not text.
 - A file named in `expect.files` must be a regular file the program left in the working folder. A link (even to the right content), a FIFO or a folder there fails the step; the harness never follows a link in the working folder. Files the harness writes there (`files`, `save_stdout`) replace whatever the program left at that name.
+- A step's matches are judged in this order: `exit`, `stdout`, `stderr`, `files`, `twin_calls`. The first that fails gives the reason, and a checker runs only when every match before it has held.
 - `twin_calls` lists the calls a twin must have received **during that step**, in order. Each entry may give `args`, `stdin`, both or neither. `[]` means the twin must not be called.
 - Anything not listed here is refused.
 
@@ -111,6 +115,16 @@ A twin is an executable. The program under test is handed a stand-in that passes
 A twin must be called by the program or by a process it started that is still its descendant when it calls. The harness takes the caller from the socket and follows its parents up to the step's program; any other caller is refused: its connection is closed unanswered, it is not recorded, the twin does not run, and the stand-in exits 70 with one line on standard error (`twin call refused: …`). That refuses a process left running by an earlier step or scenario, and also one the program detached itself (a double fork, `nohup` or `setsid` in a subshell that exits, a daemon): a product that calls its twin from such a process will see its calls refused. Running the stand-in directly, through `sh -c`, or from a background child the program keeps is fine. A process id that passes to another process cannot carry a call: on Linux the caller is held by a pidfd taken from the socket, and the program, the harness's own child, is not reaped until the step is over, so its id stays its own. A call counts only while both are alive and the chain between them reads the same twice; once the program has ended, no call counts. On a Mac, where the harness's own tests run and nothing is sealed, the caller is checked by its process id only. A call made before the harness has the program's id waits for it; with no step running, every call is refused. Each refused connection is counted in the scenario's `refused_calls` and changes no result. If the harness cannot check callers at all (no pidfds, `/proc` hidden or unreadable, no thread to serve a call), the step is an `error` (`the harness could not check who called a twin`), never a pass.
 
 A twin that exits with status 70, is ended by a signal, cannot be started, or runs longer than 30 seconds has failed, and so has a twin still running when its step hits the time limit: the scenario's result is `error`, not `fail`, and the reason names the twin (`twin rates failed`, `twin rates did not finish`). A program that stops waiting for a twin, or kills its stand-in, and then finishes its step in time has made its own choice: that is not an error, and the call still appears in `twin_calls`.
+
+## Checkers
+
+A checker judges output whose right answer is a property, not a value: a signature that must verify, cases that each declare their own result, a list in any order. It is an executable in the hidden-tests folder, named in the manifest's `checkers`, and a match names it: `stdout: {check: verifies}`, or `files: {cases.json: {check: agrees}}`. `validate` refuses a `check` that names a checker not listed, in written and generated scenarios alike, and a listed checker that is missing or not executable.
+
+- **Input.** The bytes being judged come on standard input: the step's standard output or error, or the file as the harness reads it for any match, with the same 16 MiB limit. A file that is missing, too large or not a regular file fails the step before any checker runs. A checker gets no arguments and no path into the program's working folder.
+- **Verdict.** Exit status `0`: the match holds. `1`: it does not, and the reason is `stdout: checker verifies said no` (or `stderr: …`, `file cases.json: …`). Any other status, a signal, a failure to start, or a run past 60 seconds is no verdict: the scenario's result is `error`, never a pass, with a reason such as `file cases.json: checker agrees failed (exit status 3)`, `… failed (signal 9)`, `… could not be started` or `… timed out`.
+- **What is kept.** Nothing a checker prints. Both its streams go to `/dev/null`, so its words are in no scorecard and reach no worker. Its verdict decides the scenario's result, and so moves the counts a worker is told, as any match does.
+- **How it runs.** Through the same launcher as the program under test, and sealed wherever the program is (see How the program under test is run). Sealed, it can read and run the system folders and the hidden-tests folder, and write only a fresh folder of its own. That folder sits beside the program's working folder, never inside it, and is removed when the checker ends. It is also the checker's working folder, `HOME` and `TMPDIR`. Its environment is `PATH`, `HOME`, `LANG=C.UTF-8` and `TMPDIR`; none of the step's `env` reaches it. It has the program's file-size limit, a process group of its own, and the whole group is killed when it ends or runs out of time. Its run time counts in the scenario's `duration_s`; the step's `timeout` is the program's alone. A sealed run whose checker cannot be sealed is an `error`, never an unsealed check.
+- **What a checker must be.** Small, and wary of its input: the bytes come from the program under test, which may craft them to exploit a bug in the checker's parser. The seal stops an exploited checker writing the scorecard or reaching the program's folder, but not exiting `0`. And deterministic: the same input must give the same verdict, as a generator must give the same output for a seed. The harness runs a checker once and does not check this; `mutants` is where a checker that wrongly accepts or rejects shows up.
 
 ## Generators
 
@@ -148,6 +162,8 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 ## How the program under test is run
 
 Wherever the kernel has Landlock at ABI version 6 or later, the version the seal was proven on (every airlock sandbox has it), the harness starts the program under test sealed. It can read and run the system folders and the built folder, read its twins' stand-ins, and write its own working folder. Everything else is refused by the kernel with "permission denied": the hidden tests, the expected outputs, the scorecard, the harness's own folder, `/tmp`. Whatever the program starts is sealed with it. `airlock-harness run --seal` (which the sandbox launcher always passes) exits 2 rather than run a program it cannot seal, with the line `airlock-harness: seal_unavailable: …` on standard error saying why (no Landlock, or an ABI older than 6); without the flag, on a kernel with no Landlock such as a Mac's, the program runs unsealed.
+
+A checker is sealed wherever the program is, with the hidden-tests folder in place of the built folder (see Checkers). It never sees the program's working folder.
 
 Twins are not sealed. The stand-in handed to the program is a client: the harness itself records the call and runs the twin, with its own environment and the scenario's `twin_env`. The program's environment does not reach a twin.
 

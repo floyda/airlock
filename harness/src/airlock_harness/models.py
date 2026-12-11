@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 
@@ -34,7 +35,8 @@ def is_json(value: Any) -> bool:
     return True
 
 
-Ident = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")]
+IDENT = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+Ident = Annotated[str, Field(pattern=IDENT)]
 RelPath = Annotated[str, AfterValidator(safe_rel)]
 
 
@@ -67,22 +69,26 @@ class Manifest(Strict):
     criteria: list[Ident] = Field(min_length=1)
     entry_points: dict[Ident, RelPath] = Field(min_length=1)
     twins: dict[Ident, RelPath] = {}
+    checkers: dict[Ident, RelPath] = {}
     generators: list[RelPath] = []
     broken_builds: list[BrokenBuild] = []
     stubs: list[Stub] = []
     may_pass: list[MayPass] = []
 
 
+KINDS = ("exact", "json", "json_has", "file", "not_empty", "check")
+
+
 class Match(Strict):
-    kind: Literal["exact", "json", "json_has", "file", "not_empty"]
+    kind: Literal["exact", "json", "json_has", "file", "not_empty", "check"]
     value: Any
 
     @model_validator(mode="before")
     @classmethod
     def _one_form(cls, data: Any) -> Any:
         if isinstance(data, dict) and set(data) != {"kind", "value"}:
-            if len(data) != 1 or next(iter(data)) not in ("exact", "json", "json_has", "file", "not_empty"):
-                raise ValueError("a match has exactly one of: exact, json, json_has, file, not_empty")
+            if len(data) != 1 or next(iter(data)) not in KINDS:
+                raise ValueError(f"a match has exactly one of: {', '.join(KINDS)}")
             kind, value = next(iter(data.items()))
             return {"kind": kind, "value": value}
         return data
@@ -93,6 +99,8 @@ class Match(Strict):
             raise ValueError(f"{self.kind} takes text")
         if self.kind == "file":
             safe_rel(self.value)
+        if self.kind == "check" and not (isinstance(self.value, str) and re.fullmatch(IDENT, self.value)):
+            raise ValueError("check takes the name of a checker listed in airlock.yaml")
         if self.kind == "not_empty" and self.value is not True:
             raise ValueError("not_empty takes only true")
         if self.kind == "json" and not is_json(self.value):
