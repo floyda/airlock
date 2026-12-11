@@ -10,8 +10,9 @@ import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import yaml
 
@@ -40,6 +41,19 @@ LOCAL_TEXT = re.compile(r"""local['"]?\s*:\s*(?:'([^'\n]+)'|"([^"\n]+)"|([^'"\s,
 def github_ci_rule() -> dict:
     """GitHub's: its workflows and the local actions they use."""
     return {"forge": "github", "folders": list(gitio.CI_FOLDERS), "files": []}
+
+
+# A pipeline's states under pipelines: gate: those it ends in, and GitLab's others, which are all on the way.
+PIPELINE_ENDS = ("success", "failed", "canceled", "skipped")
+PIPELINE_ON_THE_WAY = ("created", "waiting_for_resource", "preparing", "pending", "running", "manual", "scheduled")
+
+
+@dataclass(frozen=True)
+class Job:
+    """A failed job of a pipeline: its number, and its name and stage as the project's configuration gives them."""
+    id: int
+    name: str
+    stage: str
 
 
 class Unreachable(Exception):
@@ -483,6 +497,67 @@ class GitLab(Forge):
                 return {"url": self._pipeline_url(name, made["id"]), "started": True}
             why = "unread"
         return {"url": None, "why": PIPELINE_WHY[why]}
+
+    # pipelines: gate. Each call is asked once and raises Unreachable when GitLab cannot be asked or its answer read:
+    # the pipeline stage turns that into a stop for a person, never a pass or a fail.
+
+    def start_branch_pipeline(self, name: str, branch: str, commit: str) -> int | None:
+        """Start the project's pipeline on the ticket's branch, whose tip is the commit, and give its number. None
+        when GitLab gives its plain no (a 4xx): the project starts nothing for the branch."""
+        try:
+            raw = self._api("POST", f"{self._project(name)}/pipeline?ref={urllib.parse.quote(branch, safe='')}")
+        except Unreachable as exc:
+            if re.search(r"\(HTTP 4[0-9][0-9]\)\s*$", str(exc)):
+                return None
+            raise
+        made = self._json(raw, dict)
+        if not self._iid(made.get("id")) or made.get("sha") != commit:
+            raise Unreachable("glab api answered with a pipeline that is not the commit's")
+        return made["id"]
+
+    def pipeline_state(self, name: str, number: int) -> str:
+        """success, failed, canceled, skipped, running (any state on the way), or gone (GitLab has none by that
+        number). Only the state word is kept, read against a fixed list."""
+        try:
+            raw = self._api("GET", f"{self._project(name)}/pipelines/{int(number)}")
+        except Unreachable as exc:
+            if re.search(r"\(HTTP 404\)\s*$", str(exc)):
+                return "gone"
+            raise
+        status = self._json(raw, dict).get("status")
+        if status in PIPELINE_ENDS:
+            return status
+        if status in PIPELINE_ON_THE_WAY:
+            return "running"
+        raise Unreachable("glab api answered with a pipeline state that cannot be read")
+
+    def failed_jobs(self, name: str, number: int) -> list[Job]:
+        """The pipeline's failed jobs, in the order they were made: each one's number, name and stage. Nothing
+        else GitLab says about a job is kept."""
+        listed = self._json(self._api("GET", f"{self._project(name)}/pipelines/{int(number)}/jobs"
+                                             "?scope%5B%5D=failed&per_page=100"), list)
+        jobs = []
+        for each in listed:
+            if not (isinstance(each, dict) and self._iid(each.get("id")) and isinstance(each.get("name"), str)
+                    and isinstance(each.get("stage"), str)):
+                raise Unreachable("glab api answered with a job that cannot be read")
+            if each.get("status") == "failed":
+                jobs.append(Job(each["id"], each["name"], each["stage"]))
+        return sorted(jobs, key=lambda job: job.id)
+
+    def job_trace(self, name: str, job: int, max_bytes: int) -> bytes:
+        """The last max_bytes of a job's log, as bytes. Nothing in it is decoded or run here."""
+        return self._api("GET", f"{self._project(name)}/jobs/{int(job)}/trace")[-max_bytes:]
+
+    @staticmethod
+    def _json(raw: bytes, kind: type) -> Any:
+        try:
+            found = json.loads(raw)
+        except (ValueError, RecursionError):
+            found = None
+        if not isinstance(found, kind):
+            raise Unreachable("glab api answered with something that cannot be read")
+        return found
 
     def pipeline_address(self, name: str, url: object) -> bool:
         return isinstance(url, str) and re.fullmatch(
