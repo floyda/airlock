@@ -36,6 +36,9 @@ RESPONSES: dict[str, Response] = {
     "holdouts_faulty": Response("stop"),             # a fault in the hidden tests, not in the work
     "secret_in_repo": Response("stop"),              # the credential was found in a repo copied out of a worker
     "misconfigured": Response("stop"),               # the lane names something that is not there
+    # pipelines: gate: the pipeline did not finish in time, was cancelled or skipped, or GitLab could not be asked.
+    # A resume asks about the same pipeline again; it never passes or fails the attempt.
+    "pipeline_unfinished": Response("stop"),
     "budget_spent": Response("fail"),
     "over_budget": Response("fail"),                 # the watchdog or the meter stopped a worker for spend
     "meter_unreachable": Response("stop"),           # the meter is registered at the gateway but not answering

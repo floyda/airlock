@@ -193,3 +193,41 @@ def test_the_entry_point_puts_an_ignored_sigchld_back_to_its_default(project, tm
     card = json.loads(out.read_text())
     assert code == 0 and card["criteria"] == {"AC-01": "met"}, card["scenarios"]
     assert after == signal.SIG_DFL
+
+
+def stubs_cmd(project, *extra):
+    return main(["stubs", "--holdouts", str(project.holdouts), *extra])
+
+
+def test_stubs_exits_0_and_prints_the_report_when_every_scenario_fails_on_every_stub(project, capsys):
+    project.add("s1")
+    assert stubs_cmd(project, "--seed", "3") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True and report["proved"] == ["AC-01"]
+
+
+def test_stubs_exits_1_when_a_scenario_passes_a_stub_it_may_not(project, capsys):
+    project.add("s2", steps=[{"run": "greet", "expect": {"exit": 1}}])
+    assert stubs_cmd(project) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_stubs_exits_2_on_an_error_even_when_a_scenario_also_passes(project, write_exec, capsys):
+    write_exec(project.holdouts / "stubs" / "crashy" / "bin" / "greet", '#!/bin/sh\n"$NAMES_CMD" crash\n')
+    project.add("s1")
+    project.add("s2", steps=[{"run": "greet", "expect": {"exit": 1}}])
+    project.manifest(stubs=[{"name": "crashy", "path": "stubs/crashy"}])
+    assert stubs_cmd(project) == 2
+    assert json.loads(capsys.readouterr().out)["error"] is True
+
+
+def test_stubs_exits_2_for_a_malformed_folder(project, capsys):
+    project.manifest(may_pass=[{"scenario": "ghost", "stub": "exit-0"}])
+    assert stubs_cmd(project) == 2
+    assert "ghost" in capsys.readouterr().err
+
+
+def test_stubs_takes_no_good_build(project, capsys):
+    with pytest.raises(SystemExit):
+        stubs_cmd(project, "--good", str(project.build))
+    assert "--good" in capsys.readouterr().err

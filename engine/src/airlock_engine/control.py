@@ -196,6 +196,12 @@ def _meter_ready(lane: lanes.Lane, services: Services | None, run: str | None = 
         raise CannotStart([f"the meter has stopped run {run.split(':', 1)[-1]} ({code}); {meter_client.STOPPED}"])
 
 
+def _budgets(lane: lanes.Lane) -> dict:
+    """The lane's budgets as a run records them; the pipeline's wait only on a gate lane, as it will be used."""
+    said = lane.budgets.model_dump(exclude={"pipeline_minutes"})
+    return said | ({"pipeline_minutes": lane.pipeline_minutes} if lane.repo.pipelines == "gate" else {})
+
+
 def _lane(config: lanes.Config, name: str) -> lanes.Lane:
     if name not in config.lanes:
         raise CannotStart([f"there is no lane {name}"])
@@ -331,7 +337,7 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     keyed = {"meter_key": ctx.meter_key} if ctx.meter_key is not None else {}
     rounded = {"round": len(ctx.rounds)} if len(ctx.rounds) > 1 else {}
     ctx.event("run_started", {"ticket": tickets.load(file).id, "lane": lane_name,
-                              "graph_hash": config.graph_hash(lane_name), "budgets": lane.budgets.model_dump(),
+                              "graph_hash": config.graph_hash(lane_name), "budgets": _budgets(lane),
                               "resumed": before is not None, **keyed, **swept, **rounded})
     # Then whatever any other run on this machine left and will never come back for.
     _sweep(ctx)

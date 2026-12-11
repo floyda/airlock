@@ -586,6 +586,37 @@ def test_a_marker_planted_in_a_scorecard_reaches_no_prompt_and_no_pull_request_b
     assert len(bodies) == 1
 
 
+def test_a_marker_a_checker_prints_reaches_no_prompt(project, tmp_path):
+    """A real harness run, with a hidden checker that prints the marker on both streams and says no: its scorecard
+    is fed to filter, and neither prompt nor the filter's output holds the marker."""
+    from airlock_harness import loader, scorecard
+    hidden, build = tmp_path / "hidden", tmp_path / "build"
+    for path, text in ((build / "bin" / "say", "#!/bin/sh\necho hello\n"),
+                       (hidden / "checkers" / "loud", f"#!/bin/sh\necho {PLANTED}\necho {PLANTED} >&2\nexit 1\n")):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(0o755)
+    (hidden / "airlock.yaml").write_text("project: tiny\ncriteria: [AC-01, AC-02]\nentry_points: {say: bin/say}\n"
+                                         "checkers: {loud: checkers/loud}\n")
+    (hidden / "scenarios").mkdir()
+    (hidden / "scenarios" / "a.yaml").write_text("id: a\ncriteria: [AC-01]\nsteps: [{run: say, expect: {exit: 0}}]\n")
+    (hidden / "scenarios" / "b.yaml").write_text(
+        "id: b\ncriteria: [AC-02]\nsteps: [{run: say, expect: {stdout: {check: loud}}}]\n")
+    card = scorecard.run_suite(loader.load(hidden), build, build_label="x", seed=0, seal=False)
+    assert card.criteria == {"AC-01": "met", "AC-02": "not_met"}
+    ctx = deliverable(project, tmp_path)
+    path = tmp_path / "checked-scorecard.json"
+    path.write_text(card.model_dump_json())
+    ctx.outputs[("validate", 3)] = {"scorecard": str(path)}
+    signal, output = run(ctx, "filter", iteration=3)
+    assert signal == "not_passed"
+    prompts = [crossing.first_prompt(TICKET, "sh build.sh"),
+               crossing.repair_prompt(TICKET, "sh build.sh", crossing.from_run(ctx.signals, ctx.outputs, 3))]
+    assert "AC-02: not met (1 of 1 check fails)" in prompts[1]
+    for text in (*prompts, json.dumps(output)):
+        assert PLANTED not in text and "loud" not in text and "checker" not in text.lower()
+
+
 ROSE = "The count fell and then rose: the last change undid some of what had been gained."
 UNCLEAR = ("The count fell and then stopped. Where a worker makes progress and then cannot find the fault, the "
            "specification is often unclear at the criteria that still stand: read what the worker says below about "
@@ -986,6 +1017,78 @@ def test_a_recorded_reason_beside_an_address_airlock_did_not_make_is_not_written
     run(ctx, "deliver")
     body = pull_request_body(project)
     assert "Pipeline: not known (the reason is not known)" in body and "evil" not in body
+
+
+# pipelines: gate. deliver writes the gate's own green pipeline and starts none; hand_back says a red last one.
+def as_gate(ctx):
+    lane = ctx.lane
+    ctx.lane = lane.model_copy(update={"repo": lane.repo.model_copy(update={"pipelines": "gate"})})
+    return ctx
+
+
+def gate_output(ctx, iteration, state, number=9):
+    return {"pipeline": number, "url": f"https://gitlab.com/g/p/-/pipelines/{number}",
+            "commit": gitio.rev(ctx.folder / "clone.git", "ticket/T-001-1"), "state": state}
+
+
+def test_deliver_under_gate_writes_the_gates_green_pipeline_and_starts_no_second_one(project, tmp_path):
+    ctx = as_gate(piped_deliver(project, tmp_path, {"url": "https://gitlab.com/g/p/-/pipelines/77", "started": True}))
+    ctx.signals[("pipeline", 2)], ctx.outputs[("pipeline", 2)] = "passed", gate_output(ctx, 2, "success")
+    assert run(ctx, "deliver")[0] == "delivered"
+    assert ctx.services.forge.asked == [] and pipeline_events(ctx) == []
+    body = pull_request_body(project)
+    assert "Pipeline: https://gitlab.com/g/p/-/pipelines/9\n" in body and "/77" not in body
+
+
+def test_deliver_under_gate_writes_no_address_it_did_not_make(project, tmp_path):
+    ctx = as_gate(piped_deliver(project, tmp_path, None))
+    output = gate_output(ctx, 2, "success") | {"url": "https://evil.example.com/g/p/-/pipelines/9"}
+    ctx.signals[("pipeline", 2)], ctx.outputs[("pipeline", 2)] = "passed", output
+    run(ctx, "deliver")
+    assert "evil" not in pull_request_body(project) and ctx.services.forge.asked == []
+
+
+def red_hand_back(project, tmp_path, totals=(0, 0)):
+    ctx = as_gate(handable(project, tmp_path, list(totals)))
+    ctx.services = dataclasses.replace(ctx.services, forge=Piped(None))
+    for iteration in range(1, len(totals) + 1):
+        ctx.signals[("filter", iteration)] = "passed"
+        ctx.signals[("pipeline", iteration)] = "failed"
+        ctx.outputs[("pipeline", iteration)] = gate_output(ctx, iteration, "failed", 8 + iteration) | {"jobs": []}
+    return ctx
+
+
+def test_a_run_handed_back_after_a_red_last_pipeline_says_so_in_the_body(project, tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    assert run(ctx, "hand_back")[0] == "handed_back"
+    (made,) = opened(project)
+    assert made["draft"] is True
+    assert "The last pipeline failed: https://gitlab.com/g/p/-/pipelines/10." in why(made["body"])
+    assert "/pipelines/9" not in made["body"]
+
+
+def test_a_hand_back_whose_last_attempt_ran_no_pipeline_says_nothing_of_one(project, tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    ctx.signals[("filter", 3)] = "not_passed"
+    ctx.outputs[("filter", 3)] = ctx.outputs[("filter", 2)]
+    run(ctx, "hand_back")
+    assert "pipeline" not in pull_request_body(project).lower()
+
+
+def test_a_hand_back_never_writes_a_red_pipeline_address_it_did_not_make(project, tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    ctx.outputs[("pipeline", 2)]["url"] = "https://evil.example.com/x"
+    run(ctx, "hand_back")
+    assert "evil" not in pull_request_body(project) and "The last pipeline failed" not in pull_request_body(project)
+
+
+def test_after_feedback_with_no_new_commit_a_gate_run_whose_last_pipeline_was_red_is_handed_back_as_a_draft(project,
+                                                                                                          tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    ctx.rounds, ctx.feedback = [1, 3], ((2, "Look again.\n"),)
+    run(ctx, "hand_back")
+    (made,) = opened(project)
+    assert made["draft"] is True and made["title"].startswith("[not passing]")
 
 
 def test_with_host_images_prepare_names_the_images_from_the_host(project, tmp_path, monkeypatch):

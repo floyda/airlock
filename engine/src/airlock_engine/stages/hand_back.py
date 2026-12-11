@@ -10,7 +10,7 @@ from ..context import Context
 from ..faults import RESPONSES, Fault
 from ..graph import StageNode
 from ..summary import summarise
-from .deliver import body, changes, plain, ready, recorded, redacted, specification, worker_said
+from .deliver import body, changes, gated, plain, ready, recorded, redacted, specification, worker_said
 
 ENDED = {"exhausted": "every attempt was used", "stuck": "the worker made no new commit twice running"}
 # A run a fault failed outside the choice: fixed words for the fault's kind, never the fault's own text.
@@ -22,6 +22,7 @@ UNCLEAR = ("The count fell and then stopped. Where a worker makes progress and t
            "specification is often unclear at the criteria that still stand: read what the worker says below about "
            "what it found unclear.")
 ROSE = "The count fell and then rose: the last change undid some of what had been gained."
+RED = "The last pipeline failed: {}."   # pipelines: gate; the address is one airlock makes
 LATER = ("The commit on the branch {}: the table and the counts above are for an earlier commit, the last that was "
          "tested.")
 # The same, in words that name neither the tool nor the worker, and give no count of the hidden checks.
@@ -97,6 +98,8 @@ def _unanswered(ctx: Context) -> bool:
                                   for (stage, iteration), signal in ctx.signals.items()):
         return False
     tested = [iteration for stage, iteration in ctx.signals if stage == "filter"]
+    if ctx.lane.repo.pipelines == "gate" and tested and ctx.signals.get(("pipeline", max(tested))) != "passed":
+        return False   # under gate a commit passes only when its pipeline did too
     return bool(tested) and ctx.signals[("filter", max(tested))] == "passed"
 
 
@@ -131,8 +134,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                         plain=bare)
 
         return "handed_back", ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text)
-    text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
-                why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare), ctx.feedback, plain=bare)
+    paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)
+    if ctx.lane.repo.pipelines == "gate" and (red := gated(ctx, "failed", RED)) is not None:
+        paragraphs.insert(1, red)
+    text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), paragraphs, ctx.feedback,
+                plain=bare)
     # GitLab reads a title that starts "Draft: " as a draft, and never gets the prefix twice.
     title = f"Draft: {ticket.id}: {ticket.title}" if bare else f"[not passing] {ticket.id}: {ticket.title}"
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text, draft=True)

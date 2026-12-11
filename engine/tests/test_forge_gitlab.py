@@ -286,7 +286,8 @@ def test_gitlab_s_ci_rule_is_not_guessed_when_the_project_does_not_say_where_its
     assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
 
 
-@pytest.mark.parametrize("rule, options", [("on_pass", ["-o", "ci.skip"]), ("skip", ["-o", "ci.skip"]), ("run", [])])
+@pytest.mark.parametrize("rule, options", [("on_pass", ["-o", "ci.skip"]), ("skip", ["-o", "ci.skip"]), ("gate", ["-o", "ci.skip"]),
+                                           ("run", [])])
 def test_a_push_to_gitlab_skips_its_pipeline_unless_the_rule_is_run(monkeypatch, tmp_path, rule, options):
     asked: list = []
     monkeypatch.setattr(forge.gitio, "git", lambda *args, cwd=None, **kwargs: asked.append(args) or "")
@@ -889,3 +890,125 @@ def test_a_refusal_is_told_by_the_status_glab_ends_on_not_one_quoted_before_it(f
 esac\n""", slept)
     looks = [line.split()[-1] for line in said].count(LOOK.split()[1])
     assert looks == 4 and said[-1] == f"api --hostname gitlab.com -X {ON_BRANCH}"   # looked again: a 502 may have made one
+
+
+# pipelines: gate: the calls the pipeline stage makes. Each raises Unreachable when GitLab cannot be asked or read;
+# the stage turns that into a stop for a person.
+GATE_PIPE = f'{{"id": 9, "sha": "{COMMIT}", "status": "created"}}'
+JOBS = "GET projects/g%2Fp/pipelines/9/jobs?scope%5B%5D=failed&per_page=100&page=1"
+
+
+def gated(fake_glab, script: str, slept):
+    log = fake_glab(script)
+    return forge.GitLab(sleep=slept.append, pipelines="gate"), log
+
+
+def test_a_branch_pipeline_is_started_for_the_tickets_branch_and_its_number_is_returned(fake_glab, slept):
+    lab, log = gated(fake_glab, f"""case "$5 $6" in "{ON_BRANCH}") echo '{GATE_PIPE}';; *) exit 1;; esac\n""", slept)
+    assert lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT) == 9
+    assert log.read_text().splitlines() == [f"api --hostname gitlab.com -X {ON_BRANCH}"]
+
+
+@pytest.mark.parametrize("refusal", ["glab: 400 Reference not found (HTTP 400)",
+                                     "glab: 400 {base: [No stages / jobs for this pipeline.]} (HTTP 400)"])
+def test_a_branch_gitlab_will_not_start_a_pipeline_for_gives_none(fake_glab, slept, refusal):
+    lab, _ = gated(fake_glab, f"""echo '{refusal}' >&2; exit 1\n""", slept)
+    assert lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT) is None
+
+
+@pytest.mark.parametrize("answer", ["glab: 502 Bad gateway (HTTP 502)", "glab: connection refused",
+                                    "glab: 401 Unauthorized (HTTP 401)", "glab: 403 Forbidden (HTTP 403)",
+                                    "glab: 429 Too Many Requests (HTTP 429)"])
+def test_a_pipeline_start_with_no_plain_answer_is_unreachable(fake_glab, slept, answer):
+    lab, _ = gated(fake_glab, f"""echo '{answer}' >&2; exit 1\n""", slept)
+    with pytest.raises(forge.Unreachable):
+        lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT)
+
+
+@pytest.mark.parametrize("answer", ['{"id": 9, "sha": "' + "b" * 40 + '"}', '{"sha": "' + COMMIT + '"}', "[]", "x"])
+def test_a_pipeline_started_for_another_commit_or_unreadable_is_unreachable(fake_glab, slept, answer):
+    lab, _ = gated(fake_glab, f"""echo '{answer}'\n""", slept)
+    with pytest.raises(forge.Unreachable):
+        lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT)
+
+
+@pytest.mark.parametrize("status, state", [
+    ("success", "success"), ("failed", "failed"), ("canceled", "canceled"), ("skipped", "skipped"),
+    ("running", "running"), ("pending", "running"), ("created", "running"), ("manual", "running"),
+    ("waiting_for_resource", "running"), ("preparing", "running"), ("scheduled", "running"),
+])
+def test_a_pipelines_state_is_read_against_a_fixed_list(fake_glab, slept, status, state):
+    lab, log = gated(fake_glab, f"""echo '{{"id": 9, "status": "{status}"}}'\n""", slept)
+    assert lab.pipeline_state("g/p", 9) == state
+    assert log.read_text().splitlines() == ["api --hostname gitlab.com -X GET projects/g%2Fp/pipelines/9"]
+
+
+def test_a_pipeline_gitlab_no_longer_has_is_gone(fake_glab, slept):
+    lab, _ = gated(fake_glab, """echo 'glab: 404 Not found (HTTP 404)' >&2; exit 1\n""", slept)
+    assert lab.pipeline_state("g/p", 9) == "gone"
+
+
+@pytest.mark.parametrize("answer", ['{"id": 9, "status": "exploded"}', '{"id": 9}', "[]", "not json"])
+def test_a_pipelines_state_that_cannot_be_read_is_unreachable(fake_glab, slept, answer):
+    lab, _ = gated(fake_glab, f"""echo '{answer}'\n""", slept)
+    with pytest.raises(forge.Unreachable):
+        lab.pipeline_state("g/p", 9)
+
+
+def test_only_failed_jobs_are_listed_in_pipeline_order_with_their_name_and_stage(fake_glab, slept):
+    listed = ('[{"id": 31, "name": "test: unit", "stage": "test", "status": "failed", "web_url": "x"},'
+              ' {"id": 30, "name": "lint", "stage": "check", "status": "failed"},'
+              ' {"id": 32, "name": "deploy", "stage": "release", "status": "success"}]')
+    lab, log = gated(fake_glab, f"""case "$5 $6" in "{JOBS}") echo '{listed}';; *) exit 1;; esac\n""", slept)
+    assert lab.failed_jobs("g/p", 9) == [forge.Job(30, "lint", "check"), forge.Job(31, "test: unit", "test")]
+
+
+@pytest.mark.parametrize("answer", ['{"id": 1}', '[{"id": "x", "name": "a", "stage": "b", "status": "failed"}]',
+                                    '[{"id": 1, "name": 5, "stage": "b", "status": "failed"}]',
+                                    '[{"id": 1, "name": "a", "status": "failed"}]', "nope"])
+def test_failed_jobs_that_cannot_be_read_are_unreachable(fake_glab, slept, answer):
+    lab, _ = gated(fake_glab, f"""echo '{answer}'\n""", slept)
+    with pytest.raises(forge.Unreachable):
+        lab.failed_jobs("g/p", 9)
+
+
+def test_a_job_trace_is_read_as_bytes_and_only_its_tail_is_kept(fake_glab, slept, tmp_path):
+    (tmp_path / "trace").write_bytes(b"\x1b[31mfirst\xff\n" + b"x" * 5000 + b"\nlast line\n")
+    lab, log = gated(fake_glab, f"""case "$5 $6" in "GET projects/g%2Fp/jobs/30/trace") cat {tmp_path / 'trace'};;
+  *) exit 1;; esac\n""", slept)
+    tail, whole = lab.job_trace("g/p", 30, 100)
+    assert len(tail) == 100 and tail.endswith(b"x\nlast line\n") and not whole
+    tail, whole = lab.job_trace("g/p", 30, 10_000)
+    assert tail.startswith(b"\x1b[31mfirst\xff\n") and whole
+
+
+def test_no_artifact_is_ever_fetched():
+    import ast
+    tree = ast.parse(Path(forge.__file__).read_text())
+    docstrings = {id(each.body[0].value) for each in ast.walk(tree)
+                  if isinstance(each, (ast.Module, ast.ClassDef, ast.FunctionDef)) and each.body
+                  and isinstance(each.body[0], ast.Expr) and isinstance(each.body[0].value, ast.Constant)}
+    # No address the forge asks for names an artifact: the host never fetches a file a worker's code made.
+    texts = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+             and id(node) not in docstrings]
+    assert texts and not any("artifact" in text.lower() for text in texts)
+
+
+def test_failed_jobs_are_read_page_by_page(fake_glab, slept, tmp_path):
+    full = "[" + ", ".join(f'{{"id": {n}, "name": "j{n}", "stage": "s", "status": "failed"}}' for n in range(1, 101)) + "]"
+    (tmp_path / "page1").write_text(full)
+    lab, log = gated(fake_glab, f"""case "$6" in
+  *page=1) cat {tmp_path / 'page1'};;
+  *page=2) echo '[{{"id": 500, "name": "last", "stage": "s", "status": "failed"}}]';;
+  *) exit 1;; esac\n""", slept)
+    jobs = lab.failed_jobs("g/p", 9)
+    assert len(jobs) == 101 and jobs[-1] == forge.Job(500, "last", "s")
+    assert len(log.read_text().splitlines()) == 2
+
+
+def test_a_pipeline_with_more_failed_jobs_than_can_be_read_is_unreachable(fake_glab, slept, tmp_path):
+    full = "[" + ", ".join(f'{{"id": {n}, "name": "j", "stage": "s", "status": "failed"}}' for n in range(1, 101)) + "]"
+    (tmp_path / "page").write_text(full)
+    lab, _ = gated(fake_glab, f"cat {tmp_path / 'page'}\n", slept)
+    with pytest.raises(forge.Unreachable):
+        lab.failed_jobs("g/p", 9)

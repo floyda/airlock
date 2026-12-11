@@ -75,7 +75,7 @@ def project(tmp_path):
 
     manifest()
     return SimpleNamespace(
-        holdouts=hold, build=build, manifest=manifest, add=add,
+        holdouts=hold, build=build, manifest=manifest, add=add, doc=scenario_doc,
         scenario=lambda **over: Scenario.model_validate(scenario_doc(**over)),
         load=lambda: loader.load(hold),
     )

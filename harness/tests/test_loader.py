@@ -1,4 +1,5 @@
 import pytest
+import yaml
 
 from airlock_harness import loader
 from airlock_harness.loader import HoldoutsError
@@ -131,3 +132,85 @@ def test_a_scenario_in_a_subfolder_is_refused_not_ignored(project):
     (project.holdouts / "scenarios" / "s1.yaml").rename(project.holdouts / "scenarios" / "more" / "s1.yaml")
     with pytest.raises(HoldoutsError, match="scenarios/more: scenario files go directly in scenarios/"):
         project.load()
+
+
+def add_stub(project, write_exec, name="mine"):
+    write_exec(project.holdouts / "stubs" / name / "bin" / "greet", "#!/bin/sh\nexit 3\n")
+    return {"name": name, "path": f"stubs/{name}"}
+
+
+def test_project_stubs_and_may_pass_entries_load(project, write_exec):
+    project.add("s1")
+    project.manifest(stubs=[add_stub(project, write_exec)],
+                     may_pass=[{"scenario": "s1", "stub": "mine"}, {"scenario": "s1", "stub": "exit-1"}])
+    hold = project.load()
+    assert [s.name for s in hold.manifest.stubs] == ["mine"]
+    assert [(m.scenario, m.stub) for m in hold.manifest.may_pass] == [("s1", "mine"), ("s1", "exit-1")]
+
+
+def test_a_missing_stub_folder_is_refused(project):
+    project.manifest(stubs=[{"name": "gone", "path": "stubs/gone"}])
+    with pytest.raises(HoldoutsError, match="stub gone: folder stubs/gone is missing"):
+        project.load()
+
+
+def test_a_repeated_stub_name_is_refused(project, write_exec):
+    project.manifest(stubs=[add_stub(project, write_exec), add_stub(project, write_exec)])
+    with pytest.raises(HoldoutsError, match="stub names repeat"):
+        project.load()
+
+
+def test_a_stub_named_like_a_built_in_one_is_refused(project, write_exec):
+    project.manifest(stubs=[add_stub(project, write_exec, "echo")])
+    with pytest.raises(HoldoutsError, match="stub echo: the name of a built-in stub"):
+        project.load()
+
+
+def test_a_may_pass_naming_an_unknown_stub_is_refused(project):
+    project.add("s1")
+    project.manifest(may_pass=[{"scenario": "s1", "stub": "nope"}])
+    with pytest.raises(HoldoutsError, match="may_pass: s1 names unknown stub nope"):
+        project.load()
+
+
+def test_a_may_pass_naming_an_unknown_scenario_is_refused(project):
+    project.manifest(may_pass=[{"scenario": "ghost", "stub": "exit-0"}])
+    with pytest.raises(HoldoutsError, match="may_pass: ghost names no written scenario"):
+        project.load()
+
+
+def test_a_may_pass_naming_a_generated_scenarios_id_is_refused(project, write_exec):
+    doc = yaml.safe_dump(project.doc("gen-1"))
+    write_exec(project.holdouts / "generators" / "gen", f"#!/bin/sh\ncat <<'END'\n{doc}END\n")
+    project.manifest(generators=["generators/gen"], may_pass=[{"scenario": "gen-1", "stub": "exit-0"}])
+    with pytest.raises(HoldoutsError, match=r"gen-1 names no written scenario \(generated scenarios cannot have may_pass\)"):
+        project.load()
+
+
+def with_checker(project, write_exec, mode=0o755):
+    write_exec(project.holdouts / "checkers" / "agrees", "#!/bin/sh\nexit 0\n").chmod(mode)
+    project.manifest(checkers={"agrees": "checkers/agrees"})
+
+
+def test_a_checker_listed_in_the_manifest_must_be_present_and_executable(project, write_exec):
+    with_checker(project, write_exec, mode=0o644)
+    with pytest.raises(HoldoutsError, match="checker checkers/agrees is missing or not executable"):
+        project.load()
+    project.manifest(checkers={"agrees": "checkers/gone"})
+    with pytest.raises(HoldoutsError, match="checker checkers/gone is missing or not executable"):
+        project.load()
+
+
+@pytest.mark.parametrize("where", ["stdout", "stderr", "file"])
+def test_a_check_naming_a_checker_not_in_the_manifest_is_refused(project, write_exec, where):
+    with_checker(project, write_exec)
+    expect = {"files": {"out.json": {"check": "ghost"}}} if where == "file" else {where: {"check": "ghost"}}
+    project.add("s1", steps=[{"run": "greet", "expect": expect}])
+    with pytest.raises(HoldoutsError, match="scenario s1: unknown checker ghost"):
+        project.load()
+
+
+def test_a_check_naming_a_listed_checker_loads(project, write_exec):
+    with_checker(project, write_exec)
+    project.add("s1", steps=[{"run": "greet", "expect": {"stdout": {"check": "agrees"}}}])
+    assert project.load().scenarios[0].steps[0].expect.stdout.kind == "check"
