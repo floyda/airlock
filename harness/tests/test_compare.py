@@ -1,3 +1,4 @@
+import pytest
 from airlock_harness.compare import matches
 from airlock_harness.models import Match
 
@@ -84,3 +85,8 @@ def test_json_has_needs_a_json_object_on_the_output():
     assert matches(want, b"[1]", NOWHERE) == "is not a JSON object"
     assert matches(want, b"not json", NOWHERE) == "is not JSON"
     assert matches(want, b'{"a": 1, "a": 1}', NOWHERE) == "is not JSON"
+
+
+def test_a_check_match_is_never_compared_as_text_or_json():
+    with pytest.raises(ValueError, match="a check match is judged by its checker"):
+        matches(m(check="verifies"), b'"verifies"', NOWHERE)

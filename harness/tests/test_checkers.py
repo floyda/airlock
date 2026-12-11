@@ -19,7 +19,7 @@ def judge(tmp_path, write_exec):
     def go(body, data=b"", *, seal=False, name="c"):
         program = write_exec(hidden / "checkers" / name, body)
         folder = tmp_path / f"check-{next(counter)}"
-        return checkers.judge(program, data, hidden=hidden, folder=folder, seal=seal), folder
+        return checkers.judge(program, data, hidden=hidden, folder=folder, seal=seal, fsize=1 << 25), folder
 
     go.hidden = hidden
     return go
@@ -49,7 +49,7 @@ def test_a_checker_killed_by_a_signal_is_an_error(judge):
 @pytest.mark.parametrize("body", ["no shebang, so not a program\n", None])
 def test_a_checker_that_cannot_be_started_is_an_error(judge, tmp_path, body):
     if body is None:
-        verdict = checkers.judge(tmp_path / "missing", b"", hidden=tmp_path, folder=tmp_path / "f", seal=False)
+        verdict = checkers.judge(tmp_path / "missing", b"", hidden=tmp_path, folder=tmp_path / "f", seal=False, fsize=1 << 25)
     else:
         verdict, _ = judge(body)
     assert verdict == checkers.Verdict(held=False, error="could not be started")
@@ -112,7 +112,7 @@ def test_a_checker_folder_that_already_exists_is_refused_not_shared(judge, tmp_p
     folder = tmp_path / "taken"
     folder.mkdir()
     with pytest.raises(FileExistsError):
-        checkers.judge(sys.executable, b"", hidden=judge.hidden, folder=folder, seal=False)
+        checkers.judge(sys.executable, b"", hidden=judge.hidden, folder=folder, seal=False, fsize=1 << 25)
 
 
 def test_what_a_checker_prints_is_not_kept(judge, capfd):
@@ -158,3 +158,22 @@ def test_a_sealed_checker_cannot_read_the_programs_working_folder(judge, tmp_pat
 
 def test_the_checkers_time_limit_is_60_seconds():
     assert checkers.TIMEOUT == 60
+
+
+
+def test_a_folder_the_checker_made_hard_to_remove_is_still_removed(judge):
+    verdict, folder = judge('#!/bin/sh\nmkdir -p "$HOME/locked/inner" && echo copy > "$HOME/locked/inner/f"\n'
+                            'chmod 000 "$HOME/locked/inner" "$HOME/locked"\n')
+    assert verdict.held and not folder.exists()
+
+
+def test_the_checkers_file_size_limit_is_the_one_it_is_given(judge, tmp_path):
+    out = tmp_path / "limit.txt"
+    hidden = judge.hidden
+    program = hidden / "checkers" / "limit"
+    program.parent.mkdir(exist_ok=True)
+    program.write_text(f"#!{sys.executable}\nimport resource\nopen({str(out)!r}, 'w').write("
+                       "str(resource.getrlimit(resource.RLIMIT_FSIZE)[0]))\n")
+    program.chmod(0o755)
+    verdict = checkers.judge(program, b"", hidden=hidden, folder=tmp_path / "f", seal=False, fsize=4096)
+    assert verdict.held and out.read_text() == "4096"

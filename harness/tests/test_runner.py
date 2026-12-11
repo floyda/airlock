@@ -398,3 +398,12 @@ def test_a_sealed_checker_cannot_write_into_the_programs_working_folder(project,
                                        {"run": "show", "args": ["planted"], "expect": {"exit": 1}}])
     outcome = runner.run_scenario(scenario, project.load(), project.build, tmp_path / "s", seal=True)
     assert outcome == runner.Outcome("pass")
+
+
+@pytest.mark.skipif(not runner.sealed.available(), reason="needs Landlock ABI 6, which this kernel lacks")
+def test_a_sealed_checker_cannot_read_the_built_folder(project, write_exec, tmp_path):
+    write_exec(project.holdouts / "checkers" / "peek", f"#!/bin/sh\nls {project.build.resolve()} >/dev/null 2>&1 && exit 4\nexit 0\n")
+    project.manifest(checkers={"peek": "checkers/peek"})
+    scenario = project.scenario(steps=[step(expect={"stdout": {"check": "peek"}})])
+    outcome = runner.run_scenario(scenario, project.load(), project.build, tmp_path / "s", seal=True)
+    assert outcome == runner.Outcome("pass")

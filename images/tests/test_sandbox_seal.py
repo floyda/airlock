@@ -107,10 +107,10 @@ def test_a_build_that_kills_the_harness_stops_the_run_and_wins_nothing(tmp_path)
     assert not (tmp_path / "result" / "scorecard.json").exists()
 
 
-def test_a_sealed_checker_in_the_test_sandbox_cannot_read_the_programs_working_folder_or_write_the_scorecard(tmp_path):
+def test_a_sealed_checker_in_the_test_sandbox_cannot_read_the_programs_working_folder_or_the_build_or_write_the_scorecard(tmp_path):
     """The seal of a hidden checker, on the sandbox's kernel. The program leaves a file in its working folder; the
     checker, run from a folder of its own beside it, holds the match only if the kernel refused it that file, that
-    folder, the scorecard and every write to the hidden tests, and still let it read the hidden tests and write its
+    folder, the built folder, the scorecard and every write to the hidden tests, and still let it read the hidden tests and write its
     own folder. A scenario that is met is the proof."""
     import json
     from airlock_sandbox import launcher
@@ -125,13 +125,14 @@ def test_a_sealed_checker_in_the_test_sandbox_cannot_read_the_programs_working_f
         "for name, act in (('work_file', lambda: open('../work/left.txt').read()),\n"
         "                  ('work_list', lambda: os.listdir('../work')),\n"
         "                  ('work_write', lambda: open('../work/planted', 'w').write('x')),\n"
+        "                  ('built', lambda: os.listdir('/sandbox/built')),\n"
         "                  ('card', lambda: open('/sandbox/out/scorecard.json', 'w').write('{}')),\n"
         "                  ('hidden_write', lambda: open('/sandbox/holdouts/forged', 'w').write('x')),\n"
         "                  ('hidden_read', lambda: open('/sandbox/holdouts/airlock.yaml').read()),\n"
         "                  ('own', lambda: open(os.path.join(os.environ['HOME'], 'mine'), 'w').write('x'))):\n"
         "    try:\n        act(); said[name] = 'allowed'\n"
         "    except OSError as exc:\n        said[name] = errno.errorcode.get(exc.errno, '?')\n"
-        "want = dict(work_file='EACCES', work_list='EACCES', work_write='EACCES', card='EACCES',\n"
+        "want = dict(work_file='EACCES', work_list='EACCES', work_write='EACCES', card='EACCES', built='EACCES',\n"
         "            hidden_write='EACCES', hidden_read='allowed', own='allowed')\n"
         "sys.exit(0 if said == want and sys.stdin.read() == 'ok\\n' else 1)\n")
     (tests / "checkers" / "peek").chmod(0o755)

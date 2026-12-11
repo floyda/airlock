@@ -12,13 +12,13 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import procs, sealed
+from . import procs, recorder, sealed
 
 TIMEOUT = 60
-OUTPUT_LIMIT = 16 * 1024 * 1024   # the file-size limit is twice this, as for the program under test
 
 
 @dataclass(frozen=True)
@@ -27,26 +27,39 @@ class Verdict:
     error: str | None = None   # why the checker gave no verdict; never its own words
 
 
-def judge(program: Path, data: bytes, *, hidden: Path, folder: Path, seal: bool) -> Verdict:
-    """Runs program on data. folder must not exist: it is made for this run alone and removed after it.
-    Raises sealed.Unsealable when a seal was asked for and could not be applied: it never runs unsealed then."""
+def judge(program: Path, data: bytes, *, hidden: Path, folder: Path, seal: bool, fsize: int) -> Verdict:
+    """Runs program on data, with fsize as its file-size limit. folder must not exist: it is made for this run
+    alone and removed after it, whatever the checker left in it. Raises sealed.Unsealable when a seal was asked
+    for and could not be applied: it never runs unsealed then."""
     folder.mkdir(mode=0o700)
     try:
-        return _run(Path(program), data, Path(hidden), folder.resolve(), seal)
+        return _run(Path(program), data, Path(hidden), folder.resolve(), seal, fsize)
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        _remove(folder)
 
 
-def _run(program: Path, data: bytes, hidden: Path, folder: Path, seal: bool) -> Verdict:
+def _remove(folder: Path) -> None:
+    """Removes the folder, opening up any folder the checker made unreadable first. Raises if it cannot: a folder
+    that may hold copies of hidden files is never left behind unseen."""
+    os.chmod(folder, 0o700)
+    for top, dirs, _ in os.walk(folder):   # top down: each folder is opened up before it is walked into
+        for name in dirs:
+            path = os.path.join(top, name)
+            if not os.path.islink(path):
+                os.chmod(path, 0o700)
+    shutil.rmtree(folder)
+
+
+def _run(program: Path, data: bytes, hidden: Path, folder: Path, seal: bool, fsize: int) -> Verdict:
     env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(folder), "LANG": "C.UTF-8",
            "TMPDIR": str(folder)}
-    status_read, status_write = os.pipe()
-    argv = sealed.command([str(program)], read=[hidden], write=[folder], seal=seal, fsize=2 * OUTPUT_LIMIT,
-                          status_fd=status_write)
     # The input from a file outside any folder the program under test had, so nothing need be fed while it runs.
     with tempfile.TemporaryFile() as given:
         given.write(data)
         given.seek(0)
+        status_read, status_write = os.pipe()
+        argv = sealed.command([str(program)], read=[hidden], write=[folder], seal=seal, fsize=fsize,
+                              status_fd=status_write)
         try:
             proc = subprocess.Popen(argv, cwd=folder, env=env, stdin=given, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=[status_write])
@@ -56,11 +69,13 @@ def _run(program: Path, data: bytes, hidden: Path, folder: Path, seal: bool) -> 
         finally:
             os.close(status_write)
         try:
-            code = proc.wait(timeout=TIMEOUT)
-        except subprocess.TimeoutExpired:
-            code = None
+            # Waited for without being reaped, so its group id stays its own until the group is killed.
+            deadline = time.monotonic() + TIMEOUT
+            while not (finished := recorder.ended(proc.pid)) and time.monotonic() < deadline:
+                time.sleep(0.01)
         finally:
-            procs.kill_tree(proc)   # its whole group, so nothing it started outlives it
+            procs.kill_tree(proc)   # its whole group, so nothing it started outlives it; this reaps it
+        code = proc.returncode if finished else None
     with os.fdopen(status_read, "rb") as status:
         os.set_blocking(status.fileno(), False)
         failed = status.read(1) or b""

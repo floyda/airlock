@@ -139,18 +139,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("program", nargs="+")
     args = parser.parse_args(argv)
     os.set_inheritable(args.status_fd, False)   # closed when the program starts, so only a failure here writes to it
-    # The kernel stops any file the program writes at this size, so endless output ends the program early.
-    resource.setrlimit(resource.RLIMIT_FSIZE, (args.fsize, args.fsize))
     try:
+        # The kernel stops any file the program writes at this size, so endless output ends the program early.
+        resource.setrlimit(resource.RLIMIT_FSIZE, (args.fsize, args.fsize))
         if args.seal:
             restrict(args.read, args.write)
+        # Python ignores these at start-up, and an ignored signal stays ignored across exec: without them the
+        # program would carry on writing past the output limit, or into a pipe nobody reads.
+        for each in (signal.SIGPIPE, signal.SIGXFSZ):
+            signal.signal(each, signal.SIG_DFL)
     except Unsealable:
         os.write(args.status_fd, b"s")
         return 127
-    # Python ignores these at start-up, and an ignored signal stays ignored across exec: without them the
-    # program would carry on writing past the output limit, or into a pipe nobody reads.
-    for each in (signal.SIGPIPE, signal.SIGXFSZ):
-        signal.signal(each, signal.SIG_DFL)
+    except Exception:
+        # Any other failure before the program starts is the launcher's: never an exit status the caller could
+        # read as the program's own.
+        os.write(args.status_fd, b"x")
+        return 127
     try:
         os.execv(args.program[0], args.program)
     except OSError:

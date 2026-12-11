@@ -170,7 +170,7 @@ def _judge(where: str, match: Match, actual: bytes, holdouts: Holdouts, folder: 
         return None if why is None else f"{where}: {why}"
     root = holdouts.root.resolve()
     verdict = checkers.judge(root / holdouts.manifest.checkers[match.value], actual, hidden=root, folder=folder,
-                             seal=seal)
+                             seal=seal, fsize=2 * OUTPUT_LIMIT)   # the program's own file-size limit
     name = match.value
     if verdict.error is not None:
         detail = verdict.error if verdict.error in ("could not be started", "timed out") else f"failed ({verdict.error})"
