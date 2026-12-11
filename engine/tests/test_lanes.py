@@ -470,6 +470,69 @@ def test_a_joint_lane_s_gitlab_inputs_must_be_on_one_host(project):
     assert with_joint(project, same).joint["together"].inputs["second"].repo.name == "g/second"
 
 
+GATE_REPO = "{forge: gitlab, name: g/p, base: main, pipelines: gate}"
+
+
+def with_gate(project, repo: str = GATE_REPO, budgets: str = "", lane: str = ""):
+    text = LANES.replace("{forge: local, name: origin.git, base: main}", repo)
+    text = text.replace("stage_minutes: 30}", f"stage_minutes: 30{budgets}}}")
+    text = text.replace("    graph:      default\n", f"{lane}    graph:      default\n")
+    (project / "lanes.yaml").write_text(text)
+    return lanes.load(project / "lanes.yaml").lanes["toy"]
+
+
+def test_gate_is_a_pipelines_value_for_gitlab_only(project):
+    assert with_gate(project).repo.pipeline_rule == "gate"
+    for repo in ("{forge: github, name: o/r, base: main, pipelines: gate}",
+                 "{forge: local, name: origin.git, base: main, pipelines: gate}"):
+        with pytest.raises(lanes.LaneError) as caught:
+            with_gate(project, repo)
+        assert any("pipelines is only for a gitlab repo" in p for p in caught.value.problems), caught.value.problems
+
+
+def test_a_gate_lane_waits_30_minutes_for_its_pipeline_unless_it_says_otherwise_and_never_past_240(project):
+    assert with_gate(project).pipeline_minutes == 30
+    assert with_gate(project, budgets=", pipeline_minutes: 240").pipeline_minutes == 240
+    for minutes in (0, 241):
+        with pytest.raises(lanes.LaneError) as caught:
+            with_gate(project, budgets=f", pipeline_minutes: {minutes}")
+        assert any("lanes.toy.budgets.pipeline_minutes" in p for p in caught.value.problems), caught.value.problems
+
+
+def test_a_gate_lanes_log_caps_default_to_200_lines_16_kb_a_job_and_64_kb_in_all(project):
+    caps = with_gate(project).pipeline_caps
+    assert (caps.lines, caps.job_kb, caps.total_kb) == (200, 16, 64)
+    caps = with_gate(project, lane="    pipeline_log: {lines: 2000, job_kb: 64, total_kb: 256}\n").pipeline_caps
+    assert (caps.lines, caps.job_kb, caps.total_kb) == (2000, 64, 256)
+
+
+@pytest.mark.parametrize("cap", ["lines: 2001", "job_kb: 65", "total_kb: 257", "lines: 0", "job_kb: 0", "total_kb: 0"])
+def test_a_pipeline_log_cap_outside_its_bounds_is_refused(project, cap):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_gate(project, lane=f"    pipeline_log: {{{cap}}}\n")
+    assert any("lanes.toy.pipeline_log" in p for p in caught.value.problems), caught.value.problems
+
+
+@pytest.mark.parametrize("repo", ["{forge: local, name: origin.git, base: main}",
+                                  "{forge: gitlab, name: g/p, base: main}",
+                                  "{forge: gitlab, name: g/p, base: main, pipelines: run}"])
+@pytest.mark.parametrize("budgets, lane, setting", [
+    (", pipeline_minutes: 40", "", "pipeline_minutes"),
+    ("", "    pipeline_log: {lines: 300}\n", "pipeline_log"),
+])
+def test_pipeline_minutes_and_pipeline_log_are_refused_on_a_lane_that_is_not_gate(project, repo, budgets, lane, setting):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_gate(project, repo, budgets, lane)
+    assert any(f"{setting} is only for a lane with pipelines: gate" in p for p in caught.value.problems), \
+        caught.value.problems
+
+
+def test_a_lane_with_no_pipeline_settings_keeps_its_graph_hash(project):
+    # The hash a lane file in the tests' own shape had before pipelines: gate existed.
+    assert lanes.load(project / "lanes.yaml").graph_hash("toy") == (
+        "sha256:9a89070c423b7805cd3e6a89fb38623ed4f734208eacd4f5b57f67110c636f29")
+
+
 def test_a_lane_may_set_a_review_size_in_added_lines(project):
     assert lanes.load(project / "lanes.yaml").lanes["toy"].review is None
     (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    review:     {max_added_lines: 1500}\n    budgets:"))

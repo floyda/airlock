@@ -368,3 +368,53 @@ def test_a_no_commit_after_a_failed_build_is_one_plain_no_commit(ctx):
     again = make_context(ctx.folder.parents[2], sandboxes=ctx.services.sandboxes)
     assert go_with(again, steps, most=4) == ("failed", "worker_stuck")
     assert iterations(again) == 3
+
+
+# pipelines: gate: the build loop ends on the pipeline stage.
+def gate_go(ctx, steps):
+    from engine_helpers import GATE
+    parsed = graph.parse(__import__("yaml").safe_load(GATE)["graphs"]["default"])
+    return Runner(ctx, parsed, stages=scripted(steps)).run()
+
+
+def gate_round(filter_signal="passed", cost=0.0):
+    return round_(filter_signal, cost)
+
+
+def test_a_red_pipeline_uses_an_iteration_and_the_next_attempt_goes_through_the_hidden_tests_again(ctx):
+    steps = script(gate_round(), gate_round(), pipeline=["failed", "passed"])
+    assert gate_go(ctx, steps) == ("passed", "")
+    assert [each for each in trail(ctx) if each[1] > 0] == [
+        ("implement", 1, "done"), ("collect", 1, "new_commit"), ("validate", 1, "scored"), ("filter", 1, "passed"),
+        ("pipeline", 1, "failed"),
+        ("implement", 2, "done"), ("collect", 2, "new_commit"), ("validate", 2, "scored"), ("filter", 2, "passed"),
+        ("pipeline", 2, "passed")]
+
+
+def test_an_attempt_that_does_not_meet_every_criterion_runs_no_pipeline(ctx):
+    steps = script(gate_round(filter_signal="not_passed"), gate_round(), pipeline=["passed"])
+    assert gate_go(ctx, steps) == ("passed", "")
+    assert ("pipeline", 1, "passed") not in trail(ctx) and ("pipeline", 2, "passed") in trail(ctx)
+
+
+def test_red_pipelines_to_the_last_iteration_end_the_loop_exhausted(ctx):
+    steps = script(*[gate_round() for _ in range(3)], pipeline=["failed"] * 3)
+    assert gate_go(ctx, steps) == ("failed", "attempts_exhausted")
+    assert [each for each in trail(ctx) if each[0] == "pipeline"] == [("pipeline", n, "failed") for n in (1, 2, 3)]
+
+
+def test_after_a_red_pipeline_the_next_attempt_is_held_to_the_cost_limit_like_any_other(ctx):
+    # The pipeline costs nothing itself: what this shows is that a red pipeline is an ordinary not-passed attempt,
+    # after which the check before the next worker stage still applies.
+    steps = script(gate_round(cost=2.50), gate_round(), pipeline=["failed", "passed"])
+    assert gate_go(ctx, steps)[0] == "failed"
+    # ticket_usd is 2.00: after an attempt that cost $2.50 and a red pipeline, no second worker is started.
+    assert ("pipeline", 1, "failed") in trail(ctx) and ("implement", 2, "done") not in trail(ctx)
+    assert [kind for _, _, kind in trail(ctx, "fault")] == ["fail"]
+    assert [e.body["kind"] for e in ctx.ledger.events(ctx.run_id) if e.kind == "fault"] == ["budget_spent"]
+
+
+def test_a_pipeline_unfinished_fault_stops_the_run_for_a_person(ctx):
+    steps = script(gate_round(), pipeline=[Fault("pipeline_unfinished", "pipeline 9 did not finish within 30 minutes")])
+    result_, reason = gate_go(ctx, steps)
+    assert result_ == "stopped" and "pipeline_unfinished" in reason

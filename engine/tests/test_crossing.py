@@ -143,12 +143,16 @@ def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_worker
     assert ".github/workflows/" in prompt and "secret" not in prompt and "No new commit" not in prompt
 
 
-def test_the_list_of_what_may_cross_to_a_worker_is_exactly_four_things():
-    # A fifth thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
-    # forge, which chooses between fixed words.
+def test_the_list_of_what_may_cross_to_a_worker_is_exactly_five_things():
+    # A sixth thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
+    # forge, which chooses between fixed words. The fifth, a red pipeline's jobs, came with pipelines: gate (issue
+    # #13), agreed by the owner.
     import dataclasses
     import typing
-    assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed", "Refused"]
+    assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed",
+                                                                            "Refused", "PipelineFailed"]
+    assert [field.name for field in dataclasses.fields(crossing.PipelineFailed)] == ["jobs"]
+    assert [field.name for field in dataclasses.fields(crossing.JobLog)] == ["name", "stage", "log", "said"]
     assert dataclasses.fields(crossing.NoCommit) == ()
     assert [field.name for field in dataclasses.fields(crossing.Refused)] == ["forge"]
     assert typing.get_args(typing.get_type_hints(crossing.Refused)["forge"]) == ("github", "gitlab")
@@ -367,3 +371,140 @@ def test_windows_line_endings_are_taken_as_newlines_and_a_lone_carriage_return_i
     assert crossing.feedback_text(b"one\r\ntwo\r\n") == "one\ntwo\n"
     with pytest.raises(ValueError, match="control character"):
         crossing.feedback_text(b"one\r\ntwo\rthree\n")
+
+
+# pipelines: gate. What crosses from a red pipeline: the fixed sentence, each failed job's name and stage, and the
+# tail of its log, cleaned, redacted and capped. Andy chose this (every failed job's log tail) on 11 December 2026.
+from airlock_engine.crossing import JobLog, PipelineFailed  # noqa: E402
+from airlock_engine.lanes import PipelineLog  # noqa: E402
+
+SECRET = b"glpat-SECRETSECRETSECRET"
+
+
+def redact(data: bytes) -> bytes:
+    return data.replace(SECRET, b"<redacted>")
+
+
+def failed(*jobs, caps=PipelineLog()) -> PipelineFailed:
+    return crossing.pipeline_failed(list(jobs), caps, redact)
+
+
+def test_a_red_pipeline_tells_the_worker_every_criterion_was_met_and_names_each_failed_job_and_stage():
+    crossed = failed(("lint", "check", b"src/a.py:3: E501 line too long\n"), ("test: unit", "test", b"1 failed\n"))
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", crossed)
+    assert crossing.PIPELINE_FAILED in prompt
+    assert "Every acceptance criterion was met" in crossing.PIPELINE_FAILED
+    assert "- `lint` (stage `check`)" in prompt and "- `test: unit` (stage `test`)" in prompt
+    assert "src/a.py:3: E501 line too long" in prompt and "1 failed" in prompt
+    assert "@" not in prompt.replace("@TICKET@", "")
+
+
+def test_every_failed_jobs_log_tail_crosses_with_its_name_and_stage():
+    crossed = failed(("lint", "check", b"lint says\n"), ("types", "check", b"types say\n"))
+    assert [(job.name, job.stage, job.log, job.said) for job in crossed.jobs] == [
+        ("lint", "check", "lint says\n", "whole"), ("types", "check", "types say\n", "whole")]
+
+
+def test_a_log_tail_is_cleaned_of_control_characters_and_escapes():
+    raw = (b"section_start:1733900000:step_script\r\x1b[0K\x1b[32;1mRunning\x1b[0;m\n"
+           b"\x1b]8;;http://x\x07link\x1b]8;;\x07 bad\x00byte \xff\n\ttabbed\r\n"
+           b"section_end:1733900001:step_script\r\x1b[0K")
+    (job,) = failed(("lint", "check", raw)).jobs
+    assert job.log == "Running\nlink badbyte �\n\ttabbed\n"
+    assert all(char in "\n\t" or ord(char) >= 32 for char in job.log)
+
+
+def test_a_log_tail_is_cut_to_the_lanes_lines_and_says_so():
+    raw = b"".join(b"line %d\n" % n for n in range(1, 501))
+    (job,) = failed(("lint", "check", raw)).jobs
+    assert job.said == "cut" and job.log.splitlines() == [f"line {n}" for n in range(301, 501)]
+    (job,) = failed(("lint", "check", raw), caps=PipelineLog(lines=5)).jobs
+    assert job.log.splitlines() == [f"line {n}" for n in range(496, 501)]
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", failed(("lint", "check", raw)))
+    assert "Its log was cut: these are its last lines." in prompt
+
+
+def test_a_log_tail_is_cut_to_the_lanes_kilobytes_at_a_line_and_never_inside_a_character():
+    raw = ("é" * 600 + "\n").encode() * 40   # 1,201 bytes a line
+    (job,) = failed(("lint", "check", raw), caps=PipelineLog(job_kb=2)).jobs
+    assert job.said == "cut" and len(job.log.encode()) <= 2048 and job.log == "é" * 600 + "\n"
+    (job,) = failed(("lint", "check", ("é" * 5000).encode()), caps=PipelineLog(job_kb=1)).jobs
+    assert job.said == "cut" and 0 < len(job.log.encode()) <= 1024 and set(job.log) == {"é"}
+
+
+def test_the_total_cap_names_the_later_jobs_only_and_says_why():
+    big = b"x" * 1000 + b"\n"
+    crossed = failed(*[(f"job{n}", "test", big * 15) for n in range(6)], caps=PipelineLog(total_kb=64))
+    said = [job.said for job in crossed.jobs]
+    assert said[:4] == ["whole"] * 4 and said[4:] == ["over"] * 2
+    assert all(job.log is None for job in crossed.jobs[4:])
+    assert sum(len(job.log.encode()) for job in crossed.jobs[:4]) <= 64 * 1024
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", crossed)
+    assert prompt.count("Its log is not shown: the logs above use all the room there is.") == 2
+
+
+def test_a_log_holding_the_credential_is_withheld_whole_and_only_the_job_is_named():
+    crossed = failed(("deploy", "release", b"token is " + SECRET + b"\nother words\n"), ("lint", "check", b"ok\n"))
+    deploy, lint = crossed.jobs
+    assert (deploy.name, deploy.log, deploy.said) == ("deploy", None, "withheld") and lint.log == "ok\n"
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", crossed)
+    assert "SECRET" not in prompt and "other words" not in prompt and "redacted" not in prompt
+    assert "- `deploy` (stage `release`)\n\nIts log is not shown.\n" in prompt
+
+
+def test_a_credential_hidden_by_escapes_is_still_found_and_the_log_withheld():
+    split = SECRET[:10] + b"\x1b[0m" + SECRET[10:]
+    (job,) = failed(("lint", "check", b"see " + split + b"\n")).jobs
+    assert job.said == "withheld" and job.log is None
+
+
+def test_the_first_line_of_a_log_read_from_its_middle_is_dropped_so_no_part_of_a_cut_line_crosses():
+    (job,) = failed(("lint", "check", SECRET[8:] + b" tail of a cut line\nwhole line\n"), ).jobs
+    assert job.log == SECRET[8:].decode() + " tail of a cut line\nwhole line\n"   # read whole: nothing was cut
+    (job,) = failed(("lint", "check", SECRET[8:] + b" cut\nwhole line\n", False)).jobs
+    assert job.log == "whole line\n" and job.said == "cut"
+
+
+def test_a_log_that_could_not_be_read_is_said_so_and_the_job_still_named():
+    (job,) = failed(("lint", "check", None)).jobs
+    assert (job.name, job.log, job.said) == ("lint", None, "unread")
+    assert "Its log could not be read." in crossing.repair_prompt(TICKET, "sh build.sh", failed(("lint", "check", None)))
+
+
+def test_a_job_name_or_stage_is_one_plain_line_of_at_most_100_characters():
+    (job,) = failed(("lint\n\x1b[31mnext`s", "a" * 300, b"")).jobs
+    assert job.name == "lint next's" and job.stage == "a" * 100
+
+
+def test_a_log_holding_a_fence_cannot_end_its_block():
+    crossed = failed(("lint", "check", b"before\n```\nnot shown as prose\n````\n"))
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", crossed)
+    assert "`````\nbefore\n```\nnot shown as prose\n````\n`````" in prompt
+
+
+@pytest.mark.parametrize("job", [
+    ("a\nb", "s", None, "withheld"), ("a", "s", "x\x1b", "whole"), ("a", "s", "x", "maybe"),
+    ("a", "s", None, "whole"), ("a", "s", "x", "withheld"), ("", "s", None, "unread"), ("a`", "s", None, "unread"),
+    ("a", "s", 5, "whole"), (None, "s", None, "unread"),
+])
+def test_what_crosses_from_a_pipeline_is_refused_unless_it_is_plain(job):
+    with pytest.raises(ValueError):
+        PipelineFailed((JobLog(*job),))
+    assert PipelineFailed((JobLog("a", "s", "x\n", "whole"),)).jobs[0].log == "x\n"
+
+
+def test_a_red_pipeline_with_no_failed_job_listed_still_says_the_pipeline_failed():
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", failed())
+    assert crossing.PIPELINE_FAILED in prompt and "GitLab listed no failed job." in prompt
+
+
+def test_what_crosses_after_a_red_pipeline_is_read_from_the_pipeline_stages_output_not_the_filters():
+    crossed = failed(("lint", "check", b"says\n"))
+    signals = {("filter", 1): "passed", ("pipeline", 1): "failed"}
+    outputs = {("filter", 1): {"verdicts": [{"id": "AC-01", "verdict": "met", "failing": 0, "checks": 1}],
+                               "failing_all": 0},
+               ("pipeline", 1): {"pipeline": 9, "url": "https://gitlab.com/g/p/-/pipelines/9", "state": "failed",
+                                 "jobs": crossed.listed(), "other": "GITLAB SAID THIS"}}
+    found = crossing.from_run(signals, outputs, 1, forge="gitlab")
+    assert found == crossed
+    assert "GITLAB SAID THIS" not in crossing.repair_prompt(TICKET, "sh build.sh", found)
