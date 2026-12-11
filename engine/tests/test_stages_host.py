@@ -986,3 +986,20 @@ def test_a_recorded_reason_beside_an_address_airlock_did_not_make_is_not_written
     run(ctx, "deliver")
     body = pull_request_body(project)
     assert "Pipeline: not known (the reason is not known)" in body and "evil" not in body
+
+
+def test_with_host_images_prepare_names_the_images_from_the_host(project, tmp_path, monkeypatch):
+    from engine_helpers import with_host_images
+    with_host_images(project, monkeypatch, base_arg="BASE_IMAGE")
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    signal, output = run(ctx, "prepare")
+    assert signal == "ready" and output["lane_images"] == {"dev": "airlock-layer:dev", "run": "airlock-layer:run"}
+
+
+def test_with_host_images_the_body_has_no_line_about_a_changed_image_definition(project, tmp_path, monkeypatch):
+    from engine_helpers import with_host_images
+    with_host_images(project, monkeypatch)
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"host-images/dev.Dockerfile": "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\nRUN x\n"})
+    run(ctx, "deliver")
+    assert "image definition" not in pull_request_body(project)

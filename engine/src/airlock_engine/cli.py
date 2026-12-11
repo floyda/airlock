@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 from airlock_sandbox import layers
 
-from . import checks, contract, control, forge, lanes, report, tickets, watch
+from . import checks, contract, control, forge, lane_images, lanes, report, tickets, watch
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
@@ -99,19 +99,23 @@ def _images(config: lanes.Config, name: str) -> int:
         named = [(f"lane {name}", "", lane.images, lane.repo)]
     else:
         return _fail(f"there is no lane {name}")
+    on_host = name in config.lanes and config.lanes[name].host_images
+    arg = lane_images.base_arg(config.lanes[name]) if name in config.lanes else layers.BASE_ARG
+    where_from = "the host" if on_host else "the base branch"
     for where, prefix, images, repo in named:
-        source = forge.for_repo(repo)
         for role in ("dev", "run"):
             path = getattr(images, role)
             try:
-                text = source.read_file(repo.name, repo.base, path)
-            except (forge.Unreachable, Fault) as exc:
-                return _fail(f"{where}: images.{role}: {path} could not be read from the base branch: "
+                # Definitions kept on the host are read there, and the forge is not asked.
+                text = (lane_images.read_host(path) if on_host
+                        else forge.for_repo(repo).read_file(repo.name, repo.base, path))
+            except (forge.Unreachable, Fault, OSError, UnicodeDecodeError) as exc:
+                return _fail(f"{where}: images.{role}: {path} could not be read from {where_from}: "
                              f"{watch.one_line(exc, watch.LONG)}")
             if text is None:
-                return _fail(f"{where}: images.{role}: {path} is not on the base branch")
+                return _fail(f"{where}: images.{role}: {path} is not on {where_from}")
             try:
-                _say(f"{prefix}{role}: {layers.build(text, config.base)}")
+                _say(f"{prefix}{role}: {layers.build(text, config.base, arg)}")
             except layers.LayerError as exc:
                 return _fail(f"{where}: images.{role}: {watch.one_line(exc, watch.LONG)}")
     return 0

@@ -182,7 +182,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             return lambda path: forge.for_repo(repo).read_file(repo.name, repo.base, path)
 
         for name, lane in config.lanes.items():
-            found += lane_images.resolve(f"lane {name}", lane.images, read_from(lane.repo), config.base)[1]
+            found += lane_images.resolve(f"lane {name}", lane.images, lane_images.reader(lane, read_from(lane.repo)),
+                                         config.base, base_arg=lane_images.base_arg(lane), host=lane.host_images)[1]
         for name, lane in config.joint.items():
             for key, each in lane.inputs.items():
                 found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo),

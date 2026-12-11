@@ -2,6 +2,7 @@
 so nothing goes by the default once it is set and one lane file never changes another's base."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -124,7 +125,8 @@ def test_a_run_names_its_layers_after_the_base_it_was_given(monkeypatch, tmp_pat
     monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: asked.append(base) or "airlock-layer:x")
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
     images = lanes.Images(dev="images/dev.Dockerfile", run="images/run.Dockerfile")
-    lane_images.for_run(images, tmp_path, "abc", NAMED)
+    lane = SimpleNamespace(images=images, footprint=None, host_images=False)   # only what for_run reads of a lane
+    lane_images.for_run(lane, tmp_path, "abc", NAMED)
     assert asked == [NAMED, NAMED]
 
 
@@ -171,7 +173,7 @@ def test_images_builds_each_layer_on_the_lane_file_s_base_image(project, monkeyp
     monkeypatch.setenv("AIRLOCK_IMAGE", "from-env:1")
     with_images(project, monkeypatch)
     bases: list = []
-    monkeypatch.setattr(cli.layers, "build", lambda text, base=None: bases.append(base) or "airlock-layer:x")
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None, arg="AIRLOCK_BASE": bases.append(base) or "airlock-layer:x")
     assert cli.main(["images", "--lanes", str(named(project / "lanes.yaml", given)), "--lane", "toy"]) == 0
     assert bases == [base, base]
 

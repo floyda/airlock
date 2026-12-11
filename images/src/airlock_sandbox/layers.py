@@ -12,7 +12,6 @@ from . import image, paths
 
 REPO = "airlock-layer"
 BASE_ARG = "AIRLOCK_BASE"
-FROM_BASE = ("${AIRLOCK_BASE}", "$AIRLOCK_BASE")
 DIRECTIVE = re.compile(r"^#\s*[A-Za-z_]+\s*=")
 class LayerError(Exception):
     """The image cannot be built, or was built and may not be used."""
@@ -58,9 +57,10 @@ def _directives(text: str) -> bool:
     return False
 
 
-def problems(text: str) -> list[str]:
+def problems(text: str, arg: str = BASE_ARG) -> list[str]:
     """What is wrong with a definition's shape. It must start from the airlock base and from nothing else, and it
-    is built with no context, so there are no files for it to copy in."""
+    is built with no context, so there are no files for it to copy in. arg is the build argument the base image is
+    passed in: AIRLOCK_BASE, or a lane's own neutral name."""
     if text.startswith("\ufeff"):
         return ["the file starts with a byte order mark; save it without one"]
     if _directives(text):
@@ -71,10 +71,10 @@ def problems(text: str) -> list[str]:
         # A here-document's body would be read here as instructions, so nothing else said about it could be trusted.
         return ["here-documents are not understood by this check: write the lines out"]
     found: list[str] = []
-    if not listed or listed[0] != ("ARG", BASE_ARG):
-        return [f"must begin with `ARG {BASE_ARG}`, with no default"]
-    if len(listed) < 2 or listed[1][0] != "FROM" or listed[1][1] not in FROM_BASE:
-        found.append("the second instruction must be `FROM ${AIRLOCK_BASE}`, with nothing after it")
+    if not listed or listed[0] != ("ARG", arg):
+        return [f"must begin with `ARG {arg}`, with no default"]
+    if len(listed) < 2 or listed[1][0] != "FROM" or listed[1][1] not in (f"${{{arg}}}", f"${arg}"):
+        found.append(f"the second instruction must be `FROM ${{{arg}}}`, with nothing after it")
     if sum(1 for word, _ in listed if word == "FROM") > 1:
         found.append("only one FROM is allowed: the image is the airlock base with layers on top")
     for word, rest in listed:
@@ -125,13 +125,13 @@ def _discard(image_id: str) -> None:
         subprocess.run(["docker", "image", "rm", image_id], capture_output=True, stdin=subprocess.DEVNULL)
 
 
-def build(text: str, base: str | None = None) -> str:
+def build(text: str, base: str | None = None, arg: str = BASE_ARG) -> str:
     """Build the image for this definition and return its name. The definition goes in on standard input, so
     there is no build context. The harness inside the result must be the one this checkout ships. The image has
     no name until that is checked, so the name never holds an image that changed it. `base` is a lane file's
-    base_image, if it names one."""
+    base_image, if it names one; `arg` the build argument the definition begins with."""
     base = paths.base(base)
-    if found := problems(text):
+    if found := problems(text, arg):
         raise LayerError("; ".join(found))
     if why := image.stale(base):
         raise LayerError(why)
@@ -139,7 +139,7 @@ def build(text: str, base: str | None = None) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         iidfile = Path(tmp) / "id"
         built = subprocess.run(["docker", "build", "--iidfile", str(iidfile), "--build-arg",
-                                f"{BASE_ARG}={base}", "-"], input=text.encode())
+                                f"{arg}={base}", "-"], input=text.encode())
         if built.returncode != 0:
             raise LayerError(f"docker build ended with exit status {built.returncode}")
         built_id = iidfile.read_text().strip()

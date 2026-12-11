@@ -290,7 +290,7 @@ def test_images_builds_the_lane_s_two_definitions_from_the_base_branch_and_print
     from engine_helpers import with_images
     with_images(project, monkeypatch)
     built: list[str] = []
-    monkeypatch.setattr(cli.layers, "build", lambda text, base=None: built.append(text) or f"airlock-layer:{len(built)}")
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None, arg="AIRLOCK_BASE": built.append(text) or f"airlock-layer:{len(built)}")
     assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
     assert capsys.readouterr().out == "dev: airlock-layer:1\nrun: airlock-layer:2\n"
     assert "echo dev" in built[0] and "echo dev" not in built[1]
@@ -300,7 +300,7 @@ def test_images_says_what_stops_it_and_builds_nothing_more(project, monkeypatch,
     from engine_helpers import with_images
     with_images(project, monkeypatch)
 
-    def refuse(text, base=None):
+    def refuse(text, base=None, arg="AIRLOCK_BASE"):
         raise cli.layers.LayerError("docker build ended with exit status 1")
     monkeypatch.setattr(cli.layers, "build", refuse)
     assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 2
@@ -528,3 +528,13 @@ def test_a_run_of_one_round_shows_no_round():
         "T-001-1  toy  running"
     assert watch.event_line(Event(2, "2026-12-08T10:00:00+00:00", "feedback", {"round": 3}), None).endswith(
         "feedback given: round 3")
+
+
+def test_airlock_images_builds_host_definitions_without_asking_the_forge(project, monkeypatch, capsys):
+    from engine_helpers import with_host_images
+    with_host_images(project, monkeypatch, base_arg="BASE_IMAGE")
+    built: list = []
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None, arg="AIRLOCK_BASE": built.append((text, arg)) or "airlock-layer:x")
+    monkeypatch.setattr(cli.forge, "for_repo", lambda repo: (_ for _ in ()).throw(AssertionError("the forge was asked")))
+    assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
+    assert [arg for _, arg in built] == ["BASE_IMAGE", "BASE_IMAGE"] and "RUN echo dev" in built[0][0]

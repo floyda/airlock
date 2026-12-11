@@ -599,3 +599,12 @@ def test_the_lane_file_refuses_footprint_on_a_joint_lane(project):
         with_joint(project, JOINT + "    footprint: {body: plain}\n")
     assert any("joint lane" in problem and "it has: footprint" in problem for problem in caught.value.problems), \
         caught.value.problems
+
+
+@pytest.mark.parametrize("folder", ["spec", "holdouts", "tickets"])
+def test_check_refuses_a_host_image_inside_the_spec_hidden_tests_or_tickets_folder(project, folder):
+    (project / "lanes.yaml").write_text(LANES.replace(
+        "    budgets:", f"    images:     {{dev: {folder}/dev.Dockerfile, run: run.Dockerfile}}\n"
+                       "    footprint:  {images: host}\n    budgets:"))
+    found = lanes.problems(lanes.load(project / "lanes.yaml"))
+    assert any(f"images.dev is inside the lane's {folder} folder" in each for each in found), found

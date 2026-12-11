@@ -34,7 +34,8 @@ def changes(clone: Path, base: str, tip: str, lane: Lane) -> list[str]:
     """What a reviewer should look at before the code: the size of the change, always; a change to the place later
     work is built and judged in; and whether the dependencies moved. The paths are the lane file's own."""
     found: list[str] = [size_line(gitio.change_size(clone, base, tip), lane.review)]
-    for role in ("dev", "run") if lane.images is not None else ():
+    # Definitions kept on the host are not in the change: there is nothing for the reviewer to see.
+    for role in ("dev", "run") if lane.images is not None and not lane.host_images else ():
         path = getattr(lane.images, role)
         if gitio.changed(clone, base, tip, path):
             found.append(f"**This pull request changes the {role} image definition, `{path}`.** This run used the "

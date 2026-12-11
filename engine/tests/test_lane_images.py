@@ -56,3 +56,23 @@ def test_a_base_image_that_cannot_be_asked_about_is_a_problem_and_not_a_crash(mo
     monkeypatch.setattr(lane_images.layers, "tag", cannot)
     _, problems = lane_images.resolve("lane toy", IMAGES, lambda path: GOOD)
     assert problems[0] == "lane toy: images.dev: the base image cannot be asked about"
+
+
+def test_a_lane_s_base_arg_is_the_one_its_definitions_must_begin_with(built):
+    files = {"images/dev.Dockerfile": GOOD, "images/run.Dockerfile": "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\n"}
+    _, problems = lane_images.resolve("lane toy", IMAGES, files.get, base_arg="BASE_IMAGE")
+    assert problems == ["lane toy: images.dev: images/dev.Dockerfile: must begin with `ARG BASE_IMAGE`, with no default"]
+
+
+def test_a_definition_kept_on_the_host_that_is_absent_says_it_is_not_on_the_host(built):
+    _, problems = lane_images.resolve("lane toy", IMAGES, {}.get, host=True)
+    assert problems == ["lane toy: images.dev: images/dev.Dockerfile is not on the host",
+                        "lane toy: images.run: images/run.Dockerfile is not on the host"]
+
+
+def test_host_images_are_read_from_the_host_and_named_as_before(project, monkeypatch):
+    from engine_helpers import with_host_images
+    with_host_images(project, monkeypatch)
+    lane = lanes.load(project / "lanes.yaml").lanes["toy"]
+    clone = project / "no-such-clone"   # nothing is read from the repository
+    assert lane_images.for_run(lane, clone, "0" * 40) == {"dev": "airlock-layer:dev", "run": "airlock-layer:run"}

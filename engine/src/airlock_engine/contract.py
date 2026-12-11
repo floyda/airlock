@@ -61,8 +61,8 @@ def _environment(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str:
 
 
 def _images(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str | None:
-    if lane.images is None:
-        return None
+    if lane.images is None or lane.host_images:
+        return None   # definitions kept on the host are not the worker's to change, nor to know of
     return (f"The project's two image definitions are `{lane.images.dev}` (where you and the build run) and "
             f"`{lane.images.run}` (where the finished program is tested). You may change them in your commit, but "
             "a change takes effect only after a person has merged it: this run uses the images as they are on the "

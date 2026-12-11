@@ -55,3 +55,10 @@ def test_the_document_says_the_worker_reaches_its_model_and_the_build_and_the_te
     assert "Nothing else on the network is reachable" not in hosts and "has no network at all" not in hosts
     assert "the worker reaches only the model it runs on, through the credential's provider" in hosts
     assert "the build reaches nothing else" in hosts and "the test sandbox has no network" in hosts
+
+
+def test_with_host_images_the_worker_is_not_told_it_may_change_the_images(project):
+    (project / "imgs").mkdir()
+    said = contract.brief(lane(project, "    images:     {dev: imgs/dev.Dockerfile, run: imgs/run.Dockerfile}\n"
+                                        "    footprint:  {images: host}\n"), [])
+    assert "image definition" not in said and "imgs/" not in said

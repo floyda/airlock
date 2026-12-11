@@ -519,6 +519,20 @@ def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
     return found
 
 
+def _host_image_problems(name: str, lane: Lane) -> list[str]:
+    """Definitions kept on the host must not sit where a worker is handed files, nor beside the hidden tests or
+    the tickets."""
+    if not lane.host_images or lane.images is None:
+        return []
+    found: list[str] = []
+    for role in ("dev", "run"):
+        path = Path(getattr(lane.images, role))
+        for folder, where in (("spec", lane.spec), ("holdouts", lane.holdouts), ("tickets", lane.tickets)):
+            if inside(path.parent, where):
+                found.append(f"lane {name}: images.{role} is inside the lane's {folder} folder")
+    return found
+
+
 def problems(config: Config) -> list[str]:
     """What is wrong with the lanes' settings beyond their shape: paths and graph names."""
     found: list[str] = []
@@ -534,6 +548,7 @@ def problems(config: Config) -> list[str]:
         else:
             found += _spec_problems(config, name, lane)
         found += _credential_problems(name, lane.credential)
+        found += _host_image_problems(name, lane)
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             found.append(f"lane {name}: holdouts has no airlock.yaml at {lane.holdouts}")
