@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 from pydantic import ValidationError
 
-from .models import Expect, Manifest, Scenario
+from .models import BUILT_IN_STUBS, Expect, Manifest, Scenario
 
 TWIN_REF = re.compile(r"\{twin:([^}]*)\}")
 
@@ -99,6 +99,28 @@ def check_manifest(manifest: Manifest, root: Path) -> list[str]:
         for criterion in broken.must_fail:
             if criterion not in manifest.criteria:
                 errors.append(f"airlock.yaml: broken build {broken.name}: unknown criterion {criterion}")
+    stubs = [stub.name for stub in manifest.stubs]
+    if len(set(stubs)) != len(stubs):
+        errors.append("airlock.yaml: stub names repeat")
+    for stub in manifest.stubs:
+        if stub.name in BUILT_IN_STUBS:
+            errors.append(f"airlock.yaml: stub {stub.name}: the name of a built-in stub")
+        if not (root / stub.path).is_dir():
+            errors.append(f"airlock.yaml: stub {stub.name}: folder {stub.path} is missing")
+    return errors
+
+
+def check_may_pass(manifest: Manifest, scenarios: list[Scenario]) -> list[str]:
+    """Only a written scenario can be allowed to pass a stub: a generated one's id can change with the seed."""
+    errors: list[str] = []
+    written = {scenario.id for scenario in scenarios}
+    stubs = {*BUILT_IN_STUBS, *(stub.name for stub in manifest.stubs)}
+    for entry in manifest.may_pass:
+        if entry.scenario not in written:
+            errors.append(f"airlock.yaml: may_pass: {entry.scenario} names no written scenario "
+                          "(generated scenarios cannot have may_pass)")
+        if entry.stub not in stubs:
+            errors.append(f"airlock.yaml: may_pass: {entry.scenario} names unknown stub {entry.stub}")
     return errors
 
 
@@ -178,5 +200,6 @@ def load(root: Path) -> Holdouts:
             errors.append(str(exc))
     fixtures = _read_fixtures(root)
     errors += check_scenarios(manifest, scenarios, fixtures)
+    errors += check_may_pass(manifest, scenarios)
     require(errors)
     return Holdouts(root, manifest, scenarios, fixtures)
