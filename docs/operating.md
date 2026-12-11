@@ -100,6 +100,12 @@ A passed run opens a ready pull request under the ticket's title. A run that did
 
 airlock rewrites the title and body each round (edits to them are lost, comments kept), and the time shown includes waits. A draft holds the lane like a passed run. To answer it, see [Your project](your-project.md#giving-feedback).
 
+On a lane with `footprint: {body: plain}` the body names neither airlock nor the worker: `Acceptance: passed (N of N).` or `Acceptance: not passing (M of N met).` in place of the table, `Attempts tested: N.` in place of the counts, the summary under `## Notes from the author`, no closing line, and a draft titled `Draft: <id>: <title>`. The table is in `airlock report`.
+
+## Trying airlock on a product that must show no sign of it
+
+Set `footprint` on the lane ([the lane file](interfaces.md#leaving-no-trace-of-the-tool)): `images: host` with the definitions beside the lane file (`airlock init --no-contract` writes the lane file that way and nothing into the repository), a `branch` template, `body: plain`, and `words` with `criteria: true`. Give the lane's `commit` a name and email the team would use. What is left is outside airlock: `gh` and `glab` send their own user agents, and the forge's own records (who pushed, from where) are the forge's.
+
 ## When a run stops
 
 A fault is something other than the work failing; each kind has one fixed response ([Faults](interfaces.md#faults)). A fresh worker or a retry happens by itself. After a stop, deal with the cause and run `airlock resume RUN`. A fail ends the run.
