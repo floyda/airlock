@@ -48,6 +48,20 @@ class BrokenBuild(Strict):
     must_fail: list[Ident] = Field(min_length=1)
 
 
+# The built-in stubs of `airlock-harness stubs`, in the order they run and are reported. Their scripts are in stubs.py.
+BUILT_IN_STUBS = ("exit-0", "exit-1", "exit-2-stderr", "echo", "empty-json")
+
+
+class Stub(Strict):
+    name: Ident
+    path: RelPath
+
+
+class MayPass(Strict):
+    scenario: Ident
+    stub: Ident
+
+
 class Manifest(Strict):
     project: Ident
     criteria: list[Ident] = Field(min_length=1)
@@ -55,6 +69,8 @@ class Manifest(Strict):
     twins: dict[Ident, RelPath] = {}
     generators: list[RelPath] = []
     broken_builds: list[BrokenBuild] = []
+    stubs: list[Stub] = []
+    may_pass: list[MayPass] = []
 
 
 class Match(Strict):

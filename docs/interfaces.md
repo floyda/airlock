@@ -58,7 +58,14 @@ broken_builds:                    # optional
   - name: fixed-rate
     path: broken/fixed-rate       # a built folder inside this folder
     must_fail: [AC-04]            # criteria this build must not meet
+stubs:                            # optional: the project's own stub builds
+  - name: accepts-everything
+    path: stubs/accepts-everything  # a built folder inside this folder
+may_pass:                         # optional: a written scenario that may pass a stub
+  - {scenario: ac05-bad-amounts, stub: exit-2-stderr}
 ```
+
+`stubs` and `may_pass` are read only by `airlock-harness stubs` ([Commands](#commands)). A stub's folder must exist, and its name may not repeat or be one of the built-in stubs'. A `may_pass` entry must name a written scenario, not a generated one (a generated scenario's id can change with the seed), and a stub that is built in or listed under `stubs`.
 
 Names (project, criteria, entry points, twins, broken builds, scenario ids) are 1 to 64 characters from `A-Z a-z 0-9 . _ -`, starting with a letter or digit.
 
@@ -157,6 +164,7 @@ What a sealed program can still do:
 airlock-harness validate <hidden tests>
 airlock-harness run --holdouts <dir> --build <dir> --out <file> [--build-label TEXT] [--seed N] [--seal]
 airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
+airlock-harness stubs --holdouts <dir> [--seed N] [--seal]
 ```
 
 | Command | Exit 0 | Exit 1 | Exit 2 |
@@ -164,10 +172,23 @@ airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
 | `validate` | The folder is well formed and every generator works | | It is not; the problems are on standard error |
 | `run` | Every criterion is `met` | Some criterion is `not_met` or `not_tested` | The folder is malformed, or some criterion is `error` |
 | `mutants` | The good build meets everything and every broken build is caught | Otherwise | Malformed folder, or an `error` anywhere |
+| `stubs` | Every scenario fails on every stub, or passes only where `may_pass` allows | Some scenario passes a stub it may not | Malformed folder, or an `error` on any stub (an error is not a proof of failure, and wins over a pass) |
 
 Any fault in the harness itself (an unreadable folder, an `--out` that cannot be written) also exits 2, with one line on standard error.
 
 `mutants` prints a JSON report: `{"ok": bool, "error": bool, "good": {"ok": bool, "criteria": {...}}, "broken": [{"name", "must_fail", "caught", "criteria"}]}`. A broken build is caught when every criterion in its `must_fail` is `not_met`.
+
+`stubs` needs no good build. It runs every scenario, written and generated with the seed, against each built-in stub and then each of the project's `stubs`, as `mutants` runs a broken build (and `--seal` is the same). Each built-in stub is made fresh in a temporary folder, with its script at the path of every entry point; nothing is written into the hidden-tests folder, and the temporary folder is removed when the command ends, after an error too. It prints a JSON report: `{"ok": bool, "error": bool, "stubs": [{"name", "passed": [{"id", "allowed"}], "errored": [id, ...]}], "proved": [criterion, ...]}`. `passed` lists every scenario that passed that stub, an allowed one marked `"allowed": true`. A scenario fails if any of its steps fails. `proved` lists each criterion where every scenario that names it failed on every stub; a criterion no scenario names is left out.
+
+The built-in stubs are fixed by name: a change to one is a change of meaning. Each is a `#!/bin/sh` script, mode 0755, using no command but `cat`:
+
+| Name | What it does |
+|---|---|
+| `exit-0` | prints nothing, exits 0 |
+| `exit-1` | prints nothing, exits 1 |
+| `exit-2-stderr` | prints `stub` to standard error, exits 2 |
+| `echo` | copies standard input to standard output, exits 0 |
+| `empty-json` | prints `{}`, exits 0 |
 
 ```
 airlock-sandbox build-image [--name NAME] [--build-arg KEY=VALUE]...
