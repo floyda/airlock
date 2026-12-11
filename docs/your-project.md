@@ -52,7 +52,7 @@ uv run airlock-harness stubs --holdouts <dir> [--seed N] [--seal]
 uv run airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
 ```
 
-`validate` checks that the folder is well formed and every generator works. `stubs` needs no build at all, so it can be run as soon as the hidden tests are written. A reviewer of the hidden tests reads its `proved` list first: the criteria where every scenario failed on every stub. On the toy (`harness/tests/test_stubs.py` proves this):
+`validate` checks that the folder is well formed and every generator works. `stubs` needs no build at all, so it can be run as soon as the hidden tests are written. A reviewer of the hidden tests reads its `proved` list first: the criteria where every scenario failed on every stub. On the toy (`test_the_worked_toys_hidden_tests_fail_on_every_stub_or_are_allowed_to_pass` in `harness/tests/test_stubs.py` proves this):
 
 ```
 "proved": ["AC-01", "AC-02", "AC-03", "AC-04", "AC-06"],

@@ -34,7 +34,7 @@ def check(holdouts: Holdouts, seed: int, *, seal: bool | None = None) -> dict:
     error = wrong_pass = False
     failed_everywhere: dict[str, bool] = {}
     # Never in the hidden-tests folder, and removed whatever happens.
-    with tempfile.TemporaryDirectory(prefix="airlock-stubs-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix="airlock-stubs-") as tmp:
         builds = [(name, _write_stub(Path(tmp) / name, SCRIPTS[name], holdouts)) for name in BUILT_IN_STUBS]
         builds += [(stub.name, holdouts.root / stub.path) for stub in holdouts.manifest.stubs]
         for name, build in builds:
