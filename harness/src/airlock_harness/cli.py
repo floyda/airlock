@@ -7,7 +7,7 @@ import signal
 import sys
 from pathlib import Path
 
-from . import __version__, generators, loader, mutants, scorecard, sealed
+from . import __version__, generators, loader, mutants, scorecard, sealed, stubs
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -31,6 +31,11 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("--good", type=Path, required=True)
     check.add_argument("--seed", type=int, default=0)
     check.add_argument("--seal", action="store_true", help="refuse to run if the builds cannot be sealed")
+
+    proof = commands.add_parser("stubs", help="check that every scenario fails on trivial stub programs")
+    proof.add_argument("--holdouts", type=Path, required=True)
+    proof.add_argument("--seed", type=int, default=0)
+    proof.add_argument("--seal", action="store_true", help="refuse to run if the stubs cannot be sealed")
     return parser
 
 
@@ -52,6 +57,10 @@ def main(argv: list[str] | None = None) -> int:
             args.out.write_text(card.model_dump_json(indent=2) + "\n", encoding="utf-8")
             statuses = set(card.criteria.values())
             return 2 if "error" in statuses else 0 if statuses == {"met"} else 1
+        if args.command == "stubs":
+            report = stubs.check(holdouts, args.seed, seal=True if args.seal else None)
+            print(json.dumps(report, indent=2))
+            return 2 if report["error"] else 0 if report["ok"] else 1
         report = mutants.check(holdouts, args.good, args.seed, seal=True if args.seal else None)
         print(json.dumps(report, indent=2))
         return 2 if report["error"] else 0 if report["ok"] else 1
