@@ -528,3 +528,59 @@ def test_a_run_of_one_round_shows_no_round():
         "T-001-1  toy  running"
     assert watch.event_line(Event(2, "2026-12-08T10:00:00+00:00", "feedback", {"round": 3}), None).endswith(
         "feedback given: round 3")
+
+
+# airlock notify --test
+
+def _receiving(project, body=None) -> Path:
+    from test_notify import RECORD, notifying
+    return notifying(project, body or RECORD)
+
+
+@pytest.mark.parametrize("kind", ["run_started", "attempt", "run_ended", "run_refused"])
+def test_notify_test_sends_one_event_with_every_field_and_writes_nothing_to_the_ledger(airlock, project, kind):
+    import json
+    from airlock_engine import view
+    file = _receiving(project)
+    code, out, err = airlock("notify", "--test", "--lane", "toy", "--kind", kind)
+    assert (code, out, err) == (0, "exit status 0\n", "")
+    (said,) = [json.loads(line) for line in file.read_text().splitlines()]
+    assert set(said) == view.FIELDS[kind] | {"test"} and said["test"] is True and said["run_id"] == "test"
+    assert said["kind"] == kind and said["lane"] == "toy"
+    assert not (project / ".airlock").exists()
+
+
+def test_notify_test_sends_run_ended_unless_told_otherwise_and_leaves_a_ledger_as_it_was(airlock, project, box):
+    import json
+    file = _receiving(project)
+    box.rounds.append(commits("thing.py"))
+    box.cards.append(MET)
+    airlock("run", "--lane", "toy", "--quiet")
+    ledger = project / ".airlock" / "ledger.db"
+    before, count = ledger.read_bytes(), len(file.read_text().splitlines())
+    assert airlock("notify", "--test", "--lane", "toy")[0] == 0
+    assert ledger.read_bytes() == before
+    assert json.loads(file.read_text().splitlines()[count])["kind"] == "run_ended"
+
+
+@pytest.mark.parametrize("body, said, code", [
+    ("#!/bin/sh\nexit 5\n", "exit status 5\n", 1),
+    ("#!/bin/sh\nsleep 60\n", "timed out\n", 1),
+])
+def test_notify_test_prints_the_receivers_exit_status_or_that_it_timed_out(airlock, project, monkeypatch, body, said, code):
+    from airlock_engine import notify
+    monkeypatch.setattr(notify, "LIMIT_S", 0.5)
+    _receiving(project, body)
+    assert airlock("notify", "--test", "--lane", "toy")[:2] == (code, said)
+
+
+def test_notify_test_refuses_a_lane_file_with_no_receiver_or_a_refused_one(airlock, project):
+    code, out, err = airlock("notify", "--test", "--lane", "toy")
+    assert code == 2 and "names no notify receiver" in err
+    _receiving(project)
+    assert airlock("notify", "--test", "--lane", "nowhere")[0] == 2
+    moved = project / "spec" / "hook"
+    (project / "notify" / "hook").rename(moved)
+    (project / "notify" / "hook").symlink_to(moved)
+    code, out, err = airlock("notify", "--test", "--lane", "toy")
+    assert code == 2 and "inside a lane's spec folder" in err and out == ""
