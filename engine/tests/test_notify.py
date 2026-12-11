@@ -63,8 +63,18 @@ def test_a_receiver_is_given_no_credential_in_its_environment(project, monkeypat
     notifying(project, PY + f"import json, os\nopen({str(out)!r}, 'w').write(json.dumps(dict(os.environ)))\n")
     notify.send(config(project), {})
     seen = json.loads(out.read_text())
-    assert "not-a-real-secret" not in seen.values()
-    assert {"PATH", "HOME", "LANG", "TZ"} <= set(seen) <= {"PATH", "HOME", "LANG", "TZ", "__CF_USER_TEXT_ENCODING"}
+    # What the receiver reports may hold names its own interpreter added (LC_CTYPE where Python coerces the locale,
+    # __CF_USER_TEXT_ENCODING on macOS); the exact list airlock hands over is the next test's.
+    assert "not-a-real-secret" not in seen.values() and {"PATH", "HOME", "LANG", "TZ"} <= set(seen)
+    assert not {"ANTHROPIC_API_KEY", "GH_TOKEN", "GITLAB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} & set(seen)
+
+
+def test_a_receiver_is_handed_only_path_home_lang_and_tz(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "not-a-real-secret")
+    monkeypatch.setenv("LANG", "en_GB.UTF-8")
+    monkeypatch.delenv("TZ", raising=False)
+    handed = notify.environment()
+    assert set(handed) == {"PATH", "HOME", "LANG"} and handed["LANG"] == "en_GB.UTF-8"
 
 
 def test_a_receiver_runs_in_the_lane_files_folder(project):
