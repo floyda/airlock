@@ -11,14 +11,15 @@ from engine_helpers import LANES, FakeMeter, commits, idle
 from test_control import HALF, MET, box, second_ticket, services, with_meter, metered_lane  # noqa: F401
 from test_notify import RECORD, notifying, received
 
-SOURCES = [Path(airlock_engine.__file__).parent / name for name in ("control.py", "joint.py")]
+SOURCES = [Path(airlock_engine.__file__).parent / name for name in ("control.py", "joint.py", "agreement.py")]
 
 
 def test_every_cannot_start_in_control_and_joint_carries_a_code_from_the_list():
     found = 0
     for source in SOURCES:
         for node in ast.walk(ast.parse(source.read_text())):
-            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "CannotStart":
+            named = getattr(node.func, "id", None) or getattr(node.func, "attr", None) if isinstance(node, ast.Call) else None
+            if named == "CannotStart":
                 found += 1
                 first = node.args[0] if node.args else None
                 assert isinstance(first, ast.Constant) and first.value in control.REFUSALS, \
