@@ -468,3 +468,34 @@ def test_a_joint_lane_s_gitlab_inputs_must_be_on_one_host(project):
                for problem in caught.value.problems), caught.value.problems
     same = both.replace("host: gitlab.example.com, ", "")
     assert with_joint(project, same).joint["together"].inputs["second"].repo.name == "g/second"
+
+
+def test_a_lane_may_set_a_review_size_in_added_lines(project):
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].review is None
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    review:     {max_added_lines: 1500}\n    budgets:"))
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].review.max_added_lines == 1500
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "1.5", "true", "lots", "\"12\""])
+def test_a_review_size_below_1_or_not_a_whole_number_is_refused(project, value):
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", f"    review:     {{max_added_lines: {value}}}\n    budgets:"))
+    with pytest.raises(lanes.LaneError) as caught:
+        lanes.load(project / "lanes.yaml")
+    assert any(problem.startswith("lanes.toy.review.max_added_lines") for problem in caught.value.problems), \
+        caught.value.problems
+
+
+@pytest.mark.parametrize("value, says", [("{max_added_lines: 10, max_files: 3}", "lanes.toy.review.max_files"),
+                                         ("{}", "lanes.toy.review.max_added_lines")])
+def test_review_takes_max_added_lines_and_no_other_key(project, value, says):
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", f"    review:     {value}\n    budgets:"))
+    with pytest.raises(lanes.LaneError) as caught:
+        lanes.load(project / "lanes.yaml")
+    assert any(problem.startswith(says) for problem in caught.value.problems), caught.value.problems
+
+
+def test_the_lane_file_refuses_review_on_a_joint_lane(project):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_joint(project, JOINT + "    review:   {max_added_lines: 100}\n")
+    assert any("joint lane" in problem and "it has: review" in problem for problem in caught.value.problems), \
+        caught.value.problems
