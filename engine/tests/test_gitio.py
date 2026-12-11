@@ -701,3 +701,79 @@ def test_line_counts_refuses_nothing_for_a_digit_that_is_not_ascii_and_takes_a_s
     work, base, tip = two_commits(tmp_path, lambda work: (work / "ab").write_text("one\ntwo\n"))
     assert gitio.line_counts(work, base, tip, "a*") == (0, 0)
     assert gitio.line_counts(work, base, tip, "ab") == (1, 0)
+
+
+def sized(tmp_path, change, setup=None):
+    """A repo with a.txt (three lines) and blob.bin, one more commit made by change(work); returns it, base and tip."""
+    work = tmp_path / "sized"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    git(work, "config", "user.email", "a@example.invalid")
+    git(work, "config", "user.name", "a")
+    (work / "a.txt").write_text("one\ntwo\nthree\n")
+    (work / "blob.bin").write_bytes(b"\0\1\2")
+    if setup is not None:
+        setup(work)
+    git(work, "add", ".")
+    git(work, "commit", "-q", "-m", "one")
+    base = git(work, "rev-parse", "HEAD")
+    change(work)
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "two")
+    return work, base, git(work, "rev-parse", "HEAD")
+
+
+def test_change_size_counts_lines_added_and_removed_and_files_changed(tmp_path):
+    def change(work):
+        (work / "a.txt").write_text("one\n2\nthree\nfour\n")
+        (work / "new.txt").write_text("x\ny\n")
+    work, base, tip = sized(tmp_path, change)
+    assert gitio.change_size(work, base, tip) == gitio.Size(added=4, removed=1, files=2, binary=0)
+    assert gitio.change_size(work, base, base) == gitio.Size(added=0, removed=0, files=0, binary=0)
+
+
+def test_a_binary_file_counts_as_a_changed_file_with_no_lines(tmp_path):
+    def change(work):
+        (work / "blob.bin").write_bytes(b"\0\1\2\3")
+        (work / "a.txt").write_text("one\n")
+    work, base, tip = sized(tmp_path, change)
+    assert gitio.change_size(work, base, tip) == gitio.Size(added=0, removed=2, files=2, binary=1)
+
+
+def test_a_path_with_a_tab_or_newline_is_counted_as_one_file(tmp_path):
+    def change(work):
+        (work / "tab\there").write_text("1\n")
+        (work / "line\nbreak").write_text("1\n2\n")
+    work, base, tip = sized(tmp_path, change)
+    assert gitio.change_size(work, base, tip) == gitio.Size(added=3, removed=0, files=2, binary=0)
+
+
+def test_a_diff_that_git_cannot_make_gives_none(tmp_path):
+    work, base, tip = sized(tmp_path, lambda work: (work / "a.txt").write_text("one\n"))
+    assert gitio.change_size(work, base, "0" * 40) is None
+    assert gitio.change_size(tmp_path / "nowhere", base, tip) is None
+
+
+def test_a_diff_that_runs_past_its_time_limit_gives_none(tmp_path, monkeypatch):
+    work, base, tip = sized(tmp_path, lambda work: (work / "a.txt").write_text("one\n"))
+
+    def slow(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], gitio.LIMIT)
+    monkeypatch.setattr(gitio.subprocess, "run", slow)
+    assert gitio.change_size(work, base, tip) is None
+
+
+def test_change_size_runs_no_diff_driver_or_textconv_from_the_commit(tmp_path):
+    ran = tmp_path / "ran"
+    script = tmp_path / "driver.sh"
+    script.write_text(f"#!/bin/sh\ntouch {ran}\ncat \"$1\" 2>/dev/null\n")
+    script.chmod(0o755)
+
+    def setup(work):
+        (work / ".gitattributes").write_text("*.txt diff=evil\n")
+        git(work, "config", "diff.evil.command", str(script))
+        git(work, "config", "diff.evil.textconv", str(script))
+        git(work, "config", "diff.external", str(script))
+    work, base, tip = sized(tmp_path, lambda work: (work / "a.txt").write_text("changed\n"), setup)
+    assert gitio.change_size(work, base, tip) == gitio.Size(added=1, removed=3, files=1, binary=0)
+    assert not ran.exists()
