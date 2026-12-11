@@ -22,6 +22,7 @@ def with_agree(project, text: str = AGREE, base: str = LANES):
     (project / "cases" / "answer.schema.json").write_text('{"type": "object"}')
     (project / "answers").mkdir(exist_ok=True)
     (project / "token").write_text("")
+    (project / "token").chmod(0o600)
     (project / "lanes.yaml").write_text(base.replace("graphs:\n", text + "graphs:\n", 1))
     return lanes.load(project / "lanes.yaml")
 
