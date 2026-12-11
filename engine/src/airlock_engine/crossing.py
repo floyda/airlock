@@ -13,6 +13,8 @@
   a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
   message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
   checked; and, in the brief, the one fixed sentence contract.NAMING. The list itself never crosses;
+- the name of the branch the worker works on, checked out in its sandbox: ticket/<run id>, or the lane's footprint
+  branch template filled in with the ticket's id, the run id or the run's number for the ticket;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
 """
 from __future__ import annotations
