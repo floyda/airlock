@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -52,13 +53,17 @@ def _canon(value: object) -> object:
 
 @dataclass(frozen=True)
 class Value:
-    """An answer: the value as parsed, and the form it is compared in."""
+    """An answer: the value as parsed (numbers as floats, for the format check), the same value with each number
+    exactly as the reader wrote it (Decimal, for what is written), and the form it is compared in."""
     value: object
     canon: object = field(default=_UNSET, compare=False, repr=False)
+    exact: object = field(default=_UNSET, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.canon is _UNSET:
             object.__setattr__(self, "canon", _canon(self.value))
+        if self.exact is _UNSET:
+            object.__setattr__(self, "exact", self.value)
 
 
 Answer = Value | Undecided | Refused
@@ -87,12 +92,37 @@ def parse(data: bytes | None) -> Answer:
         exact = json.loads(text, object_pairs_hook=_no_repeats, parse_constant=_no_constant,
                            parse_float=Decimal, parse_int=Decimal)
         canon = _canon(exact)
-    except (ValueError, RecursionError):
+        # A lone surrogate (\ud800) is legal in JSON's escapes and is no character: it could be written nowhere.
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError):   # UnicodeError is a ValueError
         return Refused("not_json")
     if (isinstance(value, dict) and list(value) == ["undecided"] and isinstance(value["undecided"], str)
             and 0 < len(value["undecided"]) <= UNDECIDED_MAX):
         return Undecided(value["undecided"])
-    return Value(value, canon)
+    return Value(value, canon, exact)
+
+
+def dumps(value: object) -> str:
+    """JSON text of a value that may hold Decimals, each written exactly as its digits are: never through a float,
+    so 0.10000000000000000001 stays so and 1e400 is never Infinity. Laid out as json.dumps with indent=1."""
+    marks: dict[str, str] = {}
+    tag = uuid.uuid4().hex
+
+    def held(each: object) -> object:
+        if isinstance(each, Decimal):
+            mark = f"{tag}-{len(marks)}"
+            marks[mark] = str(each)
+            return mark
+        if isinstance(each, list):
+            return [held(item) for item in each]
+        if isinstance(each, dict):
+            return {key: held(item) for key, item in each.items()}
+        return each
+
+    text = json.dumps(held(value), indent=1, ensure_ascii=False)
+    for mark, digits in marks.items():
+        text = text.replace(f'"{mark}"', digits, 1)
+    return text
 
 
 def _serve(connection, schema: object) -> None:
@@ -174,14 +204,14 @@ class FormatChecker:
 
 @dataclass(frozen=True)
 class Result:
-    agreed: dict[str, object] | None   # each case's agreed value, in case order; None when any case did not agree
+    agreed: dict[str, object] | None   # each case's agreed value, numbers exact (dumps), in case order; None when any case did not agree
     disagreed: list[dict]              # each case that did not agree, with what each reader gave
     undecided: int                     # cases that at least one reader said the specification does not decide
 
 
 def _said(reader: int, answer: Answer) -> dict:
     if isinstance(answer, Value):
-        return {"reader": reader, "answer": answer.value}
+        return {"reader": reader, "answer": answer.exact}
     if isinstance(answer, Undecided):
         return {"reader": reader, "undecided": answer.text}
     return {"reader": reader, "refused": answer.reason}
@@ -199,7 +229,7 @@ def compare(answers: dict[str, list[Answer]]) -> Result:
             undecided += 1
         values = [each for each in given if isinstance(each, Value)]
         if given and len(values) == len(given) and all(each.canon == values[0].canon for each in values):
-            agreed[case] = values[0].value
+            agreed[case] = values[0].exact
         else:
             disagreed.append({"case": case, "readers": [_said(n, each) for n, each in enumerate(given, start=1)]})
     return Result(None if disagreed else agreed, disagreed, undecided)

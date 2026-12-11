@@ -25,7 +25,8 @@ def parsed(text: str | bytes | None):
 ])
 def test_answers_equal_as_json_values_agree_whatever_their_key_order_or_spacing(one, other):
     result = compare.compare({"c1": [parsed(one), parsed(other)]})
-    assert result.agreed == {"c1": json.loads(one)} and result.disagreed == [] and result.undecided == 0
+    assert json.loads(compare.dumps(result.agreed)) == {"c1": json.loads(one)}
+    assert result.disagreed == [] and result.undecided == 0
 
 
 @pytest.mark.parametrize("one, other", [
@@ -142,3 +143,18 @@ def test_the_format_check_is_closed_on_every_way_out():
 def test_an_agreed_result_holds_each_case_s_value_as_parsed_and_no_more():
     result = compare.compare({"c2": [parsed('{"n": 1.0}'), parsed('{"n": 1}')], "c1": [parsed('"x"'), parsed('"x"')]})
     assert result.agreed == {"c1": "x", "c2": {"n": 1.0}} and list(result.agreed) == ["c1", "c2"]
+
+
+def test_a_lone_surrogate_in_an_answer_is_not_json_and_never_reaches_a_file():
+    assert parsed('{"x": "\\ud800"}') == compare.Refused("not_json")
+    assert parsed('"\\ud83d\\ude00"') == compare.Value("\U0001F600")   # a pair is one character, and is kept
+
+
+def test_agreed_answers_are_written_exactly_as_the_reader_gave_them_never_through_a_float():
+    result = compare.compare({"c1": [parsed("0.10000000000000000001"), parsed("0.100000000000000000010")],
+                              "c2": [parsed("1e400"), parsed("1E+400")]})
+    written = compare.dumps(result.agreed)
+    assert '"c1": 0.10000000000000000001' in written and "Infinity" not in written and "inf" not in written.lower()
+    assert json.loads(written, parse_float=str)["c1"] == "0.10000000000000000001"
+    assert compare.dumps({"a": [True, None, "x\n", 3]}) == json.dumps({"a": [True, None, "x\n", 3]}, indent=1,
+                                                                       ensure_ascii=False)

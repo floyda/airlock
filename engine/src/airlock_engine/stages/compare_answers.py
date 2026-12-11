@@ -58,8 +58,7 @@ def _write(path: Path, value: object) -> None:
     """A new file, never one that is there: a run's answers are not written over."""
     try:
         with open(path, "x", encoding="utf-8") as file:
-            json.dump(value, file, indent=1, ensure_ascii=False)
-            file.write("\n")
+            file.write(compare.dumps(value) + "\n")
     except FileExistsError:
         raise Fault("misconfigured", f"{path} is already there; answers are never written over") from None
 

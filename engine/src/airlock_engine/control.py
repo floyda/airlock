@@ -582,6 +582,11 @@ def _misplaced(path: Path, config: lanes.Config) -> str | None:
         return f"{path} is inside the hidden tests; a worker must never be handed them"
     if any(lanes.inside(path, each.tickets) for each in config.lanes.values()):
         return f"{path} is inside a tickets folder; give the feedback in a file of its own"
+    agreed = [folder for each in config.agree.values()
+              for folder in (each.agree.cases, each.agree.answers, each.agree.format)]
+    if any(lanes.inside(path, each) for each in agreed):
+        return (f"{path} is inside an agreement lane's cases or answers; it is hidden-test material and must never "
+                "cross to a worker")
     if any(lanes.inside(path, each.parent) for each in lanes.credential_files(config)):
         return f"{path} is in a credential file's folder; a worker must never be handed a credential"
     return None

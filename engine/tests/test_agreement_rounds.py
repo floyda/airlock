@@ -212,3 +212,12 @@ def test_a_receiver_is_told_of_a_hand_back_with_counts_and_never_a_case(project,
     text = told.read_text()
     for word in ("ANSWER-ONE", "ANSWER-TWO", "case-1", "input case", "disagreements-1.json"):
         assert word not in text, word
+
+
+@pytest.mark.parametrize("where", ["answers", "cases"])
+def test_feedback_from_inside_an_agreement_lane_s_answers_or_cases_is_refused(project, box, where):
+    path = project_with(project)
+    (project / where / "kept.md").write_text("an agreed answer\n")
+    with pytest.raises(control.CannotStart) as caught:
+        control.feedback(path, "T-001-1", project / where / "kept.md", services=services(box))
+    assert "an agreement lane's cases or answers" in caught.value.problems[0]
