@@ -10,6 +10,7 @@ lanes:
   @LANE@:
     repo:       {forge: github, name: OWNER/REPO, base: main}   # or {forge: local, name: path/to/bare.git, base: main}
     # repo:     {forge: gitlab, host: gitlab.example.com, name: GROUP/PROJECT, base: main}   # host: gitlab.com when left out
+    #           with pipelines: gate, the project's own pipeline is part of the repair loop: use graph: gate
     commit:     {name: airlock worker, email: worker@example.invalid}   # the identity the worker commits with
     spec:       ../spec                      # a folder on this machine, outside the project's repository
     holdouts:   ../holdouts                  # the hidden tests: on the host only, never inside this repository
@@ -33,6 +34,22 @@ graphs:
         - {stage: validate, repeat_on: [build_failed]}
         - {stage: filter,   stop_on: [untestable]}
       until: {filter: passed}
+    - choice: build
+      converged: [{stage: deliver}]
+      exhausted: [{stage: hand_back}, {fail: attempts_exhausted}]
+      stuck:     [{stage: hand_back}, {fail: worker_stuck}]
+  gate:   # pipelines: gate only: an attempt that meets every criterion is tried on the project's own pipeline
+    - {stage: intake, stop_on: [refused]}
+    - {stage: prepare}
+    - loop: build
+      max: iterations
+      body:
+        - {stage: implement, model: claude-sonnet-5-5, max_turns: 60, session: continue, fresh_after: 2}
+        - {stage: collect,  repeat_on: [no_commit]}
+        - {stage: validate, repeat_on: [build_failed]}
+        - {stage: filter,   repeat_on: [not_passed], stop_on: [untestable]}
+        - {stage: pipeline}
+      until: {pipeline: passed}
     - choice: build
       converged: [{stage: deliver}]
       exhausted: [{stage: hand_back}, {fail: attempts_exhausted}]

@@ -47,6 +47,15 @@ graphs:
       exhausted: [{fail: attempts_exhausted}]
 """
 
+# A GitLab lane whose build loop ends on the project's own pipeline passing (pipelines: gate).
+GATE = LANES.replace("{forge: local, name: origin.git, base: main}",
+                     "{forge: gitlab, host: gitlab.example.com, name: g/sub/p, base: main, pipelines: gate}").replace(
+    "        - {stage: filter,   stop_on: [untestable]}\n      until: {filter: passed}\n",
+    "        - {stage: filter,   repeat_on: [not_passed], stop_on: [untestable]}\n"
+    "        - {stage: pipeline}\n      until: {pipeline: passed}\n")
+assert GATE.count("pipeline") == 3
+
+
 TICKET = """\
 ---
 id: T-001

@@ -29,6 +29,11 @@ PIPELINE_NOTES = {
              "airlock does not stop that"),
     "run": ("pipelines: run; a pipeline runs the worker's build and test scripts on the instance's runners at every "
             "push, with whatever variables the project gives unprotected branches; airlock does not stop that"),
+    "gate": ("pipelines: gate; pushes carry ci.skip, and at every attempt that meets every criterion airlock starts "
+             "the project's own pipeline on the ticket's branch, which runs the worker's build and test scripts on "
+             "the project's runners with whatever the project gives unprotected branches; a red pipeline sends the "
+             "worker round again with the failed jobs' names, stages and log tails; opening the merge request "
+             "starts whatever the project's configuration starts for a merge request"),
 }
 PIPELINE_LIMITS = ("a pipeline a person starts runs the worker's build and test scripts too; airlock guards the CI "
                    "configuration files, not the scripts they call, and does not check a configuration brought in "
@@ -65,7 +70,24 @@ def _placement_problems(parsed: tuple[graph.Node, ...]) -> list[str]:
             found.append("stage hand_back is only for a choice's exhausted or stuck branch")
         elif stage == "deliver" and where in ("exhausted", "stuck"):
             found.append("stage deliver is only for a choice's converged branch")
+        elif stage == "pipeline" and where != "in a loop":
+            found.append("stage pipeline is only for a build loop")
     return list(dict.fromkeys(found))
+
+
+def _gate_problems(config: lanes.Config, name: str, lane: lanes.Lane) -> list[str]:
+    """A gate lane's build loop ends on its pipeline passing; no other lane has a pipeline stage."""
+    try:
+        parsed = graph.parse(config.graphs[lane.graph])
+    except (KeyError, graph.GraphError):
+        return []   # reported elsewhere
+    if lane.repo.pipelines == "gate":
+        if not any(isinstance(node, graph.Loop) and node.until == ("pipeline", "passed") for node in parsed):
+            return [f"lane {name}: pipelines: gate needs its graph's build loop to end on the pipeline stage: "
+                    "until: {pipeline: passed}"]
+    elif any(node.stage == "pipeline" for node in stage_nodes(parsed)):
+        return [f"lane {name}: its graph has a pipeline stage, which is only for a lane with pipelines: gate"]
+    return []
 
 
 def _model_hosts() -> set[str]:
@@ -111,6 +133,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             if node.stage in JOINT_STAGES:
                 found.append(f"graph {name}: stage {node.stage} belongs to a joint lane and cannot be used in a lane's graph")
     for name, lane in config.lanes.items():
+        found += _gate_problems(config, name, lane)
         if ask_meter and lane.budgets.cap == "meter":
             try:
                 (meter or meter_client).status()
