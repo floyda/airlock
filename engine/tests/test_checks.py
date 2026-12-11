@@ -532,6 +532,24 @@ def test_check_refuses_a_gate_lane_whose_build_loop_does_not_end_on_its_pipeline
             "until: {pipeline: passed}") in checks.problems(project / "lanes.yaml", forges=Lab())
 
 
+@pytest.mark.parametrize("graph", [
+    # the pipeline before the filter: it would stand in for the hidden tests
+    lambda text: text.replace("        - {stage: filter,   repeat_on: [not_passed], stop_on: [untestable]}\n"
+                              "        - {stage: pipeline}\n",
+                              "        - {stage: pipeline}\n"
+                              "        - {stage: filter,   repeat_on: [not_passed], stop_on: [untestable]}\n"),
+    # no filter at all
+    lambda text: text.replace("        - {stage: filter,   repeat_on: [not_passed], stop_on: [untestable]}\n", ""),
+    # filter's not_passed not sent round again
+    lambda text: text.replace("{stage: filter,   repeat_on: [not_passed], stop_on: [untestable]}",
+                              "{stage: filter,   stop_on: [untestable, not_passed]}"),
+])
+def test_check_refuses_a_gate_loop_that_does_not_end_with_a_passing_filter_then_the_pipeline(project, graph):
+    (project / "lanes.yaml").write_text(graph(GATE))
+    assert ("lane toy: pipelines: gate needs its build loop to end with filter, its not_passed in repeat_on, then "
+            "pipeline") in checks.problems(project / "lanes.yaml", forges=Lab())
+
+
 @pytest.mark.parametrize("rule", ["", ", pipelines: on_pass", ", pipelines: skip", ", pipelines: run"])
 def test_check_refuses_a_pipeline_stage_on_a_lane_that_is_not_gate(project, rule):
     (project / "lanes.yaml").write_text(GATE.replace(", pipelines: gate", rule))

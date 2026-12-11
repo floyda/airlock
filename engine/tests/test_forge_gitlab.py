@@ -895,7 +895,7 @@ esac\n""", slept)
 # pipelines: gate: the calls the pipeline stage makes. Each raises Unreachable when GitLab cannot be asked or read;
 # the stage turns that into a stop for a person.
 GATE_PIPE = f'{{"id": 9, "sha": "{COMMIT}", "status": "created"}}'
-JOBS = "GET projects/g%2Fp/pipelines/9/jobs?scope%5B%5D=failed&per_page=100"
+JOBS = "GET projects/g%2Fp/pipelines/9/jobs?scope%5B%5D=failed&per_page=100&page=1"
 
 
 def gated(fake_glab, script: str, slept):
@@ -916,7 +916,9 @@ def test_a_branch_gitlab_will_not_start_a_pipeline_for_gives_none(fake_glab, sle
     assert lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT) is None
 
 
-@pytest.mark.parametrize("answer", ["glab: 502 Bad gateway (HTTP 502)", "glab: connection refused"])
+@pytest.mark.parametrize("answer", ["glab: 502 Bad gateway (HTTP 502)", "glab: connection refused",
+                                    "glab: 401 Unauthorized (HTTP 401)", "glab: 403 Forbidden (HTTP 403)",
+                                    "glab: 429 Too Many Requests (HTTP 429)"])
 def test_a_pipeline_start_with_no_plain_answer_is_unreachable(fake_glab, slept, answer):
     lab, _ = gated(fake_glab, f"""echo '{answer}' >&2; exit 1\n""", slept)
     with pytest.raises(forge.Unreachable):
@@ -990,3 +992,23 @@ def test_no_artifact_is_ever_fetched():
     texts = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
              and id(node) not in docstrings]
     assert texts and not any("artifact" in text.lower() for text in texts)
+
+
+def test_failed_jobs_are_read_page_by_page(fake_glab, slept, tmp_path):
+    full = "[" + ", ".join(f'{{"id": {n}, "name": "j{n}", "stage": "s", "status": "failed"}}' for n in range(1, 101)) + "]"
+    (tmp_path / "page1").write_text(full)
+    lab, log = gated(fake_glab, f"""case "$6" in
+  *page=1) cat {tmp_path / 'page1'};;
+  *page=2) echo '[{{"id": 500, "name": "last", "stage": "s", "status": "failed"}}]';;
+  *) exit 1;; esac\n""", slept)
+    jobs = lab.failed_jobs("g/p", 9)
+    assert len(jobs) == 101 and jobs[-1] == forge.Job(500, "last", "s")
+    assert len(log.read_text().splitlines()) == 2
+
+
+def test_a_pipeline_with_more_failed_jobs_than_can_be_read_is_unreachable(fake_glab, slept, tmp_path):
+    full = "[" + ", ".join(f'{{"id": {n}, "name": "j", "stage": "s", "status": "failed"}}' for n in range(1, 101)) + "]"
+    (tmp_path / "page").write_text(full)
+    lab, _ = gated(fake_glab, f"cat {tmp_path / 'page'}\n", slept)
+    with pytest.raises(forge.Unreachable):
+        lab.failed_jobs("g/p", 9)

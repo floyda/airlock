@@ -85,6 +85,14 @@ def _gate_problems(config: lanes.Config, name: str, lane: lanes.Lane) -> list[st
         if not any(isinstance(node, graph.Loop) and node.until == ("pipeline", "passed") for node in parsed):
             return [f"lane {name}: pipelines: gate needs its graph's build loop to end on the pipeline stage: "
                     "until: {pipeline: passed}"]
+        # The pipeline runs only for an attempt the hidden tests passed: filter, then pipeline, as the loop's end.
+        for node in parsed:
+            if isinstance(node, graph.Loop) and node.until == ("pipeline", "passed"):
+                body = node.body
+                if not (len(body) >= 2 and body[-2].stage == "filter" and "not_passed" in body[-2].repeat_on
+                        and body[-1].stage == "pipeline"):
+                    return [f"lane {name}: pipelines: gate needs its build loop to end with filter, its not_passed "
+                            "in repeat_on, then pipeline"]
     elif any(node.stage == "pipeline" for node in stage_nodes(parsed)):
         return [f"lane {name}: its graph has a pipeline stage, which is only for a lane with pipelines: gate"]
     return []

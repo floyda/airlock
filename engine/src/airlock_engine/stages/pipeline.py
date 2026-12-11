@@ -33,6 +33,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     lane, lab = ctx.lane, ctx.services.forge
     if lane.repo.pipelines != "gate":
         raise Fault("misconfigured", "the pipeline stage is only for a GitLab lane with pipelines: gate")
+    if ctx.signals.get(("filter", ctx.iteration)) != "passed":
+        # check refuses such a graph; a pipeline must never stand in for the hidden tests.
+        raise Fault("misconfigured", "the pipeline stage runs only after filter passed in the same iteration")
     prepared = ctx.out("prepare")
     name, branch = lane.repo.name, prepared["branch"]
     commit = gitio.rev(Path(prepared["clone"]), branch)

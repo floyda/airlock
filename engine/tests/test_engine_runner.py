@@ -403,7 +403,9 @@ def test_red_pipelines_to_the_last_iteration_end_the_loop_exhausted(ctx):
     assert [each for each in trail(ctx) if each[0] == "pipeline"] == [("pipeline", n, "failed") for n in (1, 2, 3)]
 
 
-def test_a_red_pipeline_counts_against_the_cost_limit_like_any_attempt(ctx):
+def test_after_a_red_pipeline_the_next_attempt_is_held_to_the_cost_limit_like_any_other(ctx):
+    # The pipeline costs nothing itself: what this shows is that a red pipeline is an ordinary not-passed attempt,
+    # after which the check before the next worker stage still applies.
     steps = script(gate_round(cost=2.50), gate_round(), pipeline=["failed", "passed"])
     assert gate_go(ctx, steps)[0] == "failed"
     # ticket_usd is 2.00: after an attempt that cost $2.50 and a red pipeline, no second worker is started.

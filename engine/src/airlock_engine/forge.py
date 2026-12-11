@@ -45,6 +45,7 @@ def github_ci_rule() -> dict:
 
 # A pipeline's states under pipelines: gate: those it ends in, and GitLab's others, which are all on the way.
 PIPELINE_ENDS = ("success", "failed", "canceled", "skipped")
+JOB_PAGES = 10   # pages of 100 failed jobs read at most; past that the pipeline is not read
 PIPELINE_ON_THE_WAY = ("created", "waiting_for_resource", "preparing", "pending", "running", "manual", "scheduled")
 
 
@@ -507,7 +508,9 @@ class GitLab(Forge):
         try:
             raw = self._api("POST", f"{self._project(name)}/pipeline?ref={urllib.parse.quote(branch, safe='')}")
         except Unreachable as exc:
-            if re.search(r"\(HTTP 4[0-9][0-9]\)\s*$", str(exc)):
+            # GitLab's plain no to the request itself: no ref, or nothing in the configuration runs for it. A login
+            # refused, a permission or a rate limit (401, 403, 429) is GitLab that could not be asked.
+            if re.search(r"\(HTTP 400\)\s*$", str(exc)):
                 return None
             raise
         made = self._json(raw, dict)
@@ -534,8 +537,15 @@ class GitLab(Forge):
     def failed_jobs(self, name: str, number: int) -> list[Job]:
         """The pipeline's failed jobs, in the order they were made: each one's number, name and stage. Nothing
         else GitLab says about a job is kept."""
-        listed = self._json(self._api("GET", f"{self._project(name)}/pipelines/{int(number)}/jobs"
-                                             "?scope%5B%5D=failed&per_page=100"), list)
+        listed: list = []
+        for page in range(1, JOB_PAGES + 1):
+            got = self._json(self._api("GET", f"{self._project(name)}/pipelines/{int(number)}/jobs"
+                                              f"?scope%5B%5D=failed&per_page=100&page={page}"), list)
+            listed += got
+            if len(got) < 100:
+                break
+        else:
+            raise Unreachable(f"the pipeline has more than {JOB_PAGES * 100} failed jobs")
         jobs = []
         for each in listed:
             if not (isinstance(each, dict) and self._iid(each.get("id")) and isinstance(each.get("name"), str)

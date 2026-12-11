@@ -76,6 +76,8 @@ def gated(project, tmp_path, lab, *, credential=True, **budgets):
     held = lanes.Credential(kind="api_key", file=tmp_path / "never-read") if credential else None
     ctx.lane = lane.model_copy(update={"repo": lane.repo.model_copy(update={"pipelines": "gate"}), "credential": held,
                                        "budgets": lane.budgets.model_copy(update=budgets)})
+    for iteration in (1, 2):
+        ctx.signals[("filter", iteration)] = "passed"
     return ctx, clock
 
 
@@ -204,6 +206,17 @@ def test_waiting_for_a_pipeline_is_bounded_by_pipeline_minutes_not_stage_minutes
     lab = Lab(["running"] * 100 + ["success"])
     ctx, clock = gated(project, tmp_path, lab, stage_minutes=1, pipeline_minutes=60)
     assert run(ctx, "pipeline", 1)[0] == "passed" and sum(clock.slept) == 3000
+
+
+@pytest.mark.parametrize("filtered", ["not_passed", "untestable", None])
+def test_the_pipeline_stage_runs_nothing_unless_filter_passed_in_the_same_iteration(project, tmp_path, filtered):
+    lab = Lab(["success"])
+    ctx, _ = gated(project, tmp_path, lab)
+    ctx.signals.pop(("filter", 1))
+    if filtered:
+        ctx.signals[("filter", 1)] = filtered
+    fault = faulted(ctx)
+    assert fault.kind == "misconfigured" and lab.calls == []
 
 
 def test_the_pipeline_stage_on_a_lane_that_is_not_gate_is_misconfigured(project, tmp_path):
