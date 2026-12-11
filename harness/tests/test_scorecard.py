@@ -204,3 +204,22 @@ def test_a_scorecard_carries_the_hash_of_the_harness_that_made_it(project):
     project.add()
     card = scorecard.run_suite(project.load(), project.build, build_label="x", seed=0)
     assert card.harness_version == scorecard.source_hash() and card.harness_version.startswith("sha256:")
+
+
+PLANTED = "PLANTED-c4e1"
+
+
+def test_what_a_checker_prints_is_nowhere_in_the_scorecard(project, write_exec, capfd):
+    for name, status in (("yes", 0), ("no", 1), ("broken", 3)):
+        write_exec(project.holdouts / "checkers" / name,
+                   f"#!/bin/sh\necho {PLANTED}-out\necho {PLANTED}-err >&2\nsleep 0.2\nexit {status}\n")
+    project.manifest(checkers={name: f"checkers/{name}" for name in ("yes", "no", "broken")})
+    for name in ("yes", "no", "broken"):
+        project.add(name, steps=[{"run": "greet", "args": ["x"], "env": {"NAMES_CMD": "{twin:names}"},
+                                  "expect": {"stdout": {"check": name}, "stderr": {"check": "yes"}}}])
+    card = scorecard.run_suite(project.load(), project.build, build_label="abc", seed=7)
+    assert {s.id: s.result for s in card.scenarios} == {"yes": "pass", "no": "fail", "broken": "error"}
+    assert PLANTED not in card.model_dump_json()
+    captured = capfd.readouterr()
+    assert PLANTED not in captured.out + captured.err
+    assert all(s.duration_s >= 0.2 for s in card.scenarios)   # a checker's run time is the scenario's

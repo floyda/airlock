@@ -299,3 +299,102 @@ def test_the_broker_forgets_the_program_before_anything_reaps_it(run, monkeypatc
     monkeypatch.setattr(runner.recorder.Broker, "end_step", checked)
     outcome, _ = run(steps=[step(**over)])
     assert seen == ["unreaped"] and outcome.result == ("fail" if over else "pass")
+
+
+# A checker that holds when its input is a JSON greeting, written in shell: grep's answer is its own exit status.
+GREETED = '#!/bin/sh\ngrep -q \'"hello"\'\n'
+
+
+@pytest.fixture
+def checked(project, write_exec, tmp_path):
+    """Runs a scenario whose holdouts list the checkers given as name: body."""
+    counter = iter(range(1000))
+
+    def go(bodies, **over):
+        for name, body in bodies.items():
+            write_exec(project.holdouts / "checkers" / name, body)
+        project.manifest(checkers={name: f"checkers/{name}" for name in bodies})
+        scratch = tmp_path / f"checked-{next(counter)}"
+        return runner.run_scenario(project.scenario(**over), project.load(), project.build, scratch), scratch
+
+    return go
+
+
+def test_a_checker_that_holds_passes_the_scenario(checked):
+    outcome, _ = checked({"greeted": GREETED}, steps=[step(expect={"stdout": {"check": "greeted"}})])
+    assert outcome == runner.Outcome("pass")
+
+
+@pytest.mark.parametrize("where, expect, said", [
+    ("stdout", {"stdout": {"check": "no"}}, "stdout"),
+    ("stderr", {"stderr": {"check": "no"}}, "stderr"),
+    ("file", {"files": {"out.json": {"check": "no"}}}, "file out.json"),
+])
+def test_a_checker_that_says_no_fails_the_scenario_with_the_fixed_reason(checked, where, expect, said):
+    outcome, _ = checked({"no": "#!/bin/sh\necho PLANTED\nexit 1\n"},
+                         steps=[step(save_stdout="out.json", expect=expect)])
+    assert outcome == runner.Outcome("fail", 1, f"{said}: checker no said no")
+
+
+@pytest.mark.parametrize("body, why", [
+    ("#!/bin/sh\nexit 3\n", "failed (exit status 3)"),
+    ("#!/bin/sh\nkill -9 $$\n", "failed (signal 9)"),
+    ("not a program\n", "could not be started"),
+])
+def test_a_checker_error_is_an_error_never_a_pass(checked, body, why):
+    outcome, _ = checked({"broken": body}, steps=[step(expect={"stdout": {"check": "broken"}})])
+    assert outcome == runner.Outcome("error", 1, f"stdout: checker broken {why}")
+
+
+def test_a_checker_past_its_time_limit_is_an_error(checked, monkeypatch):
+    monkeypatch.setattr(runner.checkers, "TIMEOUT", 0.3)
+    outcome, _ = checked({"slow": "#!/bin/sh\nsleep 30\n"}, steps=[step(expect={"stdout": {"check": "slow"}})])
+    assert outcome == runner.Outcome("error", 1, "stdout: checker slow timed out")
+
+
+def test_a_checker_runs_only_when_every_earlier_match_held(checked, tmp_path):
+    ran = tmp_path / "ran"
+    body = f"#!/bin/sh\ntouch {ran}\nexit 0\n"
+    outcome, _ = checked({"mark": body}, steps=[step(expect={"exit": 9, "stdout": {"check": "mark"}})])
+    assert outcome == runner.Outcome("fail", 1, "exit status 0, expected 9") and not ran.exists()
+    outcome, _ = checked({"mark": body}, steps=[step(expect={"stdout": {"exact": "no"}, "stderr": {"check": "mark"}})])
+    assert outcome.result == "fail" and not ran.exists()
+    outcome, _ = checked({"mark": body}, steps=[step(expect={"stdout": {"check": "mark"}, "files": {"gone": {"exact": ""}}})])
+    assert outcome == runner.Outcome("fail", 1, "file gone: missing") and ran.exists()
+
+
+def test_a_checker_after_a_failed_step_never_runs(checked, tmp_path):
+    ran = tmp_path / "ran"
+    outcome, _ = checked({"mark": f"#!/bin/sh\ntouch {ran}\n"},
+                         steps=[step(expect={"exit": 9}), step(expect={"stdout": {"check": "mark"}})])
+    assert outcome.step == 1 and not ran.exists()
+
+
+def test_a_file_is_judged_as_the_other_matches_read_it_and_one_too_large_never_reaches_the_checker(
+        checked, monkeypatch, tmp_path, project, write_exec):
+    ran = tmp_path / "ran"
+    write_exec(project.build / "bin" / "show", '#!/bin/sh\nln -s /etc/hosts linked\nhead -c 2000 /dev/zero > big\n')
+    body = f"#!/bin/sh\ntouch {ran}\n"
+    outcome, _ = checked({"mark": body}, steps=[{"run": "show", "expect": {"files": {"linked": {"check": "mark"}}}}])
+    assert outcome == runner.Outcome("fail", 1, "file linked: is not a regular file") and not ran.exists()
+    monkeypatch.setattr(runner, "OUTPUT_LIMIT", 1000)
+    outcome, _ = checked({"mark": body}, steps=[{"run": "show", "expect": {"files": {"big": {"check": "mark"}}}}])
+    assert outcome == runner.Outcome("fail", 1, "file big: too large") and not ran.exists()
+
+
+def test_a_checker_reads_its_own_hidden_files_and_its_folder_is_gone_after(checked, project):
+    (project.holdouts / "fixtures" / "want.txt").write_text("World")
+    outcome, scratch = checked({"named": '#!/bin/sh\ngrep -q "$(cat "$(dirname "$0")/../fixtures/want.txt")"\n'},
+                               steps=[step(expect={"stdout": {"check": "named"}})])
+    assert outcome == runner.Outcome("pass")
+    assert sorted(path.name for path in scratch.iterdir()) == ["stderr-1", "stdout-1", "twins", "work"]
+
+
+@pytest.mark.skipif(not runner.sealed.available(), reason="needs Landlock ABI 6, which this kernel lacks")
+def test_a_sealed_checker_cannot_write_into_the_programs_working_folder(project, write_exec, tmp_path):
+    write_exec(project.holdouts / "checkers" / "plant", '#!/bin/sh\necho planted > "$PWD/../work/planted"\nexit 0\n')
+    project.manifest(checkers={"plant": "checkers/plant"})
+    scenario = project.scenario(steps=[step(expect={"stdout": {"check": "plant"}}),
+                                       {"run": "show", "args": ["planted"], "expect": {"exit": 1}}])
+    outcome = runner.run_scenario(scenario, project.load(), project.build, tmp_path / "s", seal=True)
+    assert outcome == runner.Outcome("pass")

@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import errno
+import itertools
 import os
 import shutil
 import stat
@@ -14,13 +15,17 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from . import compare, procs, recorder, sealed
+from . import checkers, compare, procs, recorder, sealed
 from .loader import Holdouts
-from .models import Manifest, Scenario, Step, TwinCall
+from .models import Match, Scenario, Step, TwinCall
 
 OUTPUT_LIMIT = 16 * 1024 * 1024
 SEAL_FAILED = "the seal could not be applied"
 CALLER_UNCHECKED = "the harness could not check who called a twin"
+
+
+class Broken(str):
+    """A reason that makes the scenario an error, not a fail: a checker gave no verdict."""
 
 
 @dataclass(frozen=True)
@@ -55,7 +60,7 @@ def _steps(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, s
         broker.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
     for index, step in enumerate(scenario.steps, start=1):
         before = {name: len(broker.calls(name)) for name in manifest.twins}
-        reason = _step(step, index, manifest, holdouts.fixtures, build, scratch, broker, seal)
+        reason = _step(step, index, holdouts, build, scratch, broker, seal)
         if broker.unchecked:
             return Outcome("error", index, CALLER_UNCHECKED)
         for name in manifest.twins:
@@ -68,6 +73,8 @@ def _steps(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, s
                     return Outcome("error", index, f"twin {name} did not finish")
         if reason == SEAL_FAILED:
             raise sealed.Unsealable(0, "the program under test could not be sealed")
+        if isinstance(reason, Broken):
+            return Outcome("error", index, str(reason))
         if reason is not None:
             return Outcome("fail", index, reason)
     return Outcome("pass")
@@ -156,10 +163,25 @@ def _calls_differ(expected: list[TwinCall], got: list[dict]) -> str | None:
     return None
 
 
+def _judge(where: str, match: Match, actual: bytes, holdouts: Holdouts, folder: Path, seal: bool) -> str | None:
+    """None when the match holds; otherwise why not, a Broken when a checker gave no verdict."""
+    if match.kind != "check":
+        why = compare.matches(match, actual, holdouts.fixtures)
+        return None if why is None else f"{where}: {why}"
+    root = holdouts.root.resolve()
+    verdict = checkers.judge(root / holdouts.manifest.checkers[match.value], actual, hidden=root, folder=folder,
+                             seal=seal)
+    name = match.value
+    if verdict.error is not None:
+        detail = verdict.error if verdict.error in ("could not be started", "timed out") else f"failed ({verdict.error})"
+        return Broken(f"{where}: checker {name} {detail}")
+    return None if verdict.held else f"{where}: checker {name} said no"
+
+
 def _step(
-    step: Step, index: int, manifest: Manifest, fixtures: dict[str, bytes], build: Path, scratch: Path,
-    broker: recorder.Broker, seal: bool,
+    step: Step, index: int, holdouts: Holdouts, build: Path, scratch: Path, broker: recorder.Broker, seal: bool,
 ) -> str | None:
+    manifest, fixtures = holdouts.manifest, holdouts.fixtures
     work, twins_dir = scratch / "work", scratch / "twins"
     entry = build / manifest.entry_points[step.run]
     if not entry.is_file() or not os.access(entry, os.X_OK):
@@ -235,15 +257,17 @@ def _step(
     expect = step.expect
     if expect.exit is not None and proc.returncode != expect.exit:
         return f"exit status {proc.returncode}, expected {expect.exit}"
+    # A checker's own folder, one for each match of the step: beside the program's, never inside it.
+    folders = (scratch / f"check-{index}-{number}" for number in itertools.count(1))
     for label, match, actual in (("stdout", expect.stdout, stdout), ("stderr", expect.stderr, stderr)):
-        if match is not None and (why := compare.matches(match, actual, fixtures)):
-            return f"{label}: {why}"
+        if match is not None and (why := _judge(label, match, actual, holdouts, next(folders), seal)):
+            return why
     for name, match in expect.files.items():
         got = _read(work, name)
         if isinstance(got, str):
             return f"file {name}: {got}"
-        if why := compare.matches(match, got, fixtures):
-            return f"file {name}: {why}"
+        if why := _judge(f"file {name}", match, got, holdouts, next(folders), seal):
+            return why
     for name, expected in expect.twin_calls.items():
         if why := _calls_differ(expected, broker.calls(name)[before[name]:]):
             return f"twin {name}: {why}"
