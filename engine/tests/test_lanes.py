@@ -499,3 +499,103 @@ def test_the_lane_file_refuses_review_on_a_joint_lane(project):
         with_joint(project, JOINT + "    review:   {max_added_lines: 100}\n")
     assert any("joint lane" in problem and "it has: review" in problem for problem in caught.value.problems), \
         caught.value.problems
+
+
+def with_footprint(project, value: str) -> lanes.Lane:
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", f"    footprint:  {value}\n    budgets:"))
+    return lanes.load(project / "lanes.yaml").lanes["toy"]
+
+
+def footprint_refused(project, value: str) -> list[str]:
+    with pytest.raises(lanes.LaneError) as caught:
+        with_footprint(project, value)
+    return caught.value.problems
+
+
+def test_a_lane_without_footprint_loads_as_before(project):
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].footprint is None
+
+
+@pytest.mark.parametrize("value, setting, expected", [
+    ("{images: host}", "images", "host"),
+    ("{base_arg: BASE_IMAGE}", "base_arg", "BASE_IMAGE"),
+    ('{branch: "feature/{ticket}-{counter}"}', "branch", "feature/{ticket}-{counter}"),
+    ("{body: plain}", "body", "plain"),
+    ("{words: [airlock, worker]}", "words", ("airlock", "worker")),
+    ("{criteria: true}", "criteria", True),
+])
+def test_a_lane_may_set_each_part_of_footprint_alone(project, value, setting, expected):
+    footprint = with_footprint(project, value).footprint
+    assert getattr(footprint, setting) == expected
+    unset = {"images": None, "base_arg": None, "branch": None, "body": None, "words": (), "criteria": False}
+    assert all(getattr(footprint, other) == default for other, default in unset.items() if other != setting)
+
+
+@pytest.mark.parametrize("value", ["base_image", "1BASE", "BASE-IMAGE", "", "B" * 65, "AIRLOCK BASE"])
+def test_base_arg_must_be_upper_case_letters_digits_and_underscores(project, value):
+    problems = footprint_refused(project, f'{{base_arg: "{value}"}}')
+    assert any(problem.startswith("lanes.toy.footprint.base_arg") for problem in problems), problems
+
+
+@pytest.mark.parametrize("words", [["x"], ["w" * 65], [f"word{n}" for n in range(51)], ["tab\there"],
+                                   ["same", "SAME"]])
+def test_a_words_list_over_50_or_a_word_under_2_or_over_64_characters_is_refused(project, words):
+    listed = ", ".join(f'"{each}"' for each in words)
+    problems = footprint_refused(project, f"{{words: [{listed}]}}")
+    assert any(problem.startswith("lanes.toy.footprint.words") for problem in problems), problems
+
+
+@pytest.mark.parametrize("template", ["feature/{ticket}", "feature/{counter}", "feature/fixed", "x/{ticket}-{other}-{run}",
+                                      "x/{run"])
+def test_a_branch_template_without_run_or_both_ticket_and_counter_is_refused(project, template):
+    problems = footprint_refused(project, f'{{branch: "{template}"}}')
+    assert any(problem.startswith("lanes.toy.footprint.branch") for problem in problems), problems
+
+
+@pytest.mark.parametrize("template", ["feature/{run}", "{ticket}-{counter}", "work/{ticket}/{counter}/{run}"])
+def test_a_branch_template_with_run_or_both_ticket_and_counter_is_taken(project, template):
+    assert with_footprint(project, f'{{branch: "{template}"}}').footprint.branch == template
+
+
+def test_a_branch_name_fills_in_the_ticket_the_counter_and_the_run():
+    assert lanes.branch_name("feature/{ticket}-{counter}", "T-001", 3, "r1") == "feature/T-001-3"
+    assert lanes.branch_name("work/{run}", "T-001", 3, "20261211-abc") == "work/20261211-abc"
+    assert lanes.branch_name(None, "T-001", 3, "r1") == "ticket/r1"
+
+
+@pytest.mark.parametrize("template, ticket", [("feature/{ticket}..{counter}", "T-001"), ("feature/{ticket}-{counter}.lock", "T-001"),
+                                              ("-{ticket}-{counter}", "T-001"), ("x/{ticket}-{counter}", "a..b")])
+def test_a_branch_template_that_makes_a_name_git_refuses_is_refused(template, ticket):
+    assert lanes.branch_problems(template, "main", [ticket])
+
+
+def test_a_branch_template_that_makes_the_base_branch_is_refused():
+    assert lanes.branch_problems("{ticket}{counter}", "main1", ["main"])
+
+
+def test_a_good_branch_template_has_no_problems():
+    assert lanes.branch_problems("feature/{ticket}-{counter}", "main", ["T-001", "T-002"]) == []
+
+
+def test_host_image_paths_are_read_beside_the_lane_file(project):
+    (project / "lanes.yaml").write_text(LANES.replace(
+        "    budgets:", "    images:     {dev: images/dev.Dockerfile, run: /abs/run.Dockerfile}\n"
+                       "    footprint:  {images: host}\n    budgets:"))
+    images = lanes.load(project / "lanes.yaml").lanes["toy"].images
+    assert images.dev == str(project.resolve() / "images" / "dev.Dockerfile")
+    assert images.run == "/abs/run.Dockerfile"
+
+
+def test_repository_image_paths_must_still_be_inside_the_repository(project):
+    (project / "lanes.yaml").write_text(LANES.replace(
+        "    budgets:", "    images:     {dev: /abs/dev.Dockerfile, run: run.Dockerfile}\n    budgets:"))
+    with pytest.raises(lanes.LaneError) as caught:
+        lanes.load(project / "lanes.yaml")
+    assert any("images" in problem for problem in caught.value.problems), caught.value.problems
+
+
+def test_the_lane_file_refuses_footprint_on_a_joint_lane(project):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_joint(project, JOINT + "    footprint: {body: plain}\n")
+    assert any("joint lane" in problem and "it has: footprint" in problem for problem in caught.value.problems), \
+        caught.value.problems
