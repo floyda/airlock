@@ -35,6 +35,7 @@ Paths are relative to the lane file. A credential `command` is run with no shell
 | `on_pass` (default) | Pushes start none. Opening the merge request starts the project's own merge-request pipeline if it has one, a handed-back draft's too. On a pass airlock makes sure one pipeline has run for the final commit, and the pull request's body gives its address or why none was started (or that it is not known) |
 | `skip` | Pushes start none, and airlock starts none; opening the merge request still starts the project's own merge-request pipeline if it has one |
 | `run` | A pipeline at every push, as GitLab does by default |
+| `gate` | Pushes start none. At every attempt that meets every criterion airlock runs the project's pipeline on the ticket's branch and waits for it (`pipeline_minutes`, default 30); a red one sends the worker round again with the failed jobs' names, stages and log tails. The graph needs a `pipeline` stage: use the `gate` graph `airlock init` writes. A branch pipeline skips jobs kept for merge requests only, so run those on branch pipelines too. airlock never retries a job: retry a flaky one yourself, then resume |
 
 Whatever the rule, a pipeline runs the worker's build and test scripts with what the project gives it; [Pipelines on GitLab](interfaces.md#pipelines-on-gitlab) has the detail. Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
 
@@ -112,7 +113,8 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `usage_limit` | Stop | Resume once the model's limit resets |
 | `holdouts_faulty` | Stop | Read `harness.log` in the run's folder; fix the tests or rebuild the image; resume |
 | `secret_in_repo` | Stop | The credential is in the worker's commits; replace it before going on |
-| `misconfigured` | Stop | Fix what the lane names; `airlock check`; resume |
+| `misconfigured` | Stop | Fix what the lane names; `airlock check`; resume. Under `pipelines: gate` it also stops a run whose project starts no pipeline for the ticket's branch |
+| `pipeline_unfinished` | Stop | Under `pipelines: gate`: look at the pipeline; once it has finished, or after retrying a flaky job yourself, resume. Resume asks about the same pipeline |
 | `budget_spent`, `over_budget` | Fail | Raise `ticket_usd` to give feedback, or rethink the ticket |
 | `meter_unreachable` | Stop | Start the meter; resume |
 | `daily_limit` | Stop | Resume tomorrow, or raise the limit |
