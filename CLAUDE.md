@@ -19,6 +19,8 @@ uv run python tools/check_docs.py
 pre-commit run --all-files             # gitleaks on what is staged, and the two checks
 ```
 
+The replay page's browser tests are marked `browser` and run only when asked: `uv run pytest -m browser` (they need Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming one).
+
 In a git worktree the gitleaks hook cannot see the repository (its `.git` is outside the folder Docker is given): run it from a clone. CI runs the checks and the default suite on every push.
 
 After changing `engine/src/airlock_engine/contract.py`: `uv run python -m airlock_engine.contract > docs/project-contract.md`.
