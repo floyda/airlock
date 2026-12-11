@@ -1188,3 +1188,99 @@ def test_the_worker_is_told_the_contract_for_its_lane_and_the_entry_points_by_na
     told = box.commands[0][2]           # the prompt, as this file's other tests read it
     assert "- `thing`: `out/bin/thing`" in told and "there is no network" in told
     assert "AC-03" not in told           # a criterion outside the gate is not named
+
+
+def refusing(ctx, words=("airlock",), criteria=False):
+    ctx.lane = ctx.lane.model_copy(update={"footprint": lanes.Footprint(words=words, criteria=criteria)})
+
+
+def collected_after(ctx, box, round_):
+    box.rounds.append(round_)
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    return drive(ctx, "collect", 1)
+
+
+def test_a_commit_whose_message_holds_a_listed_word_is_refused(ctx, box, project):
+    refusing(ctx)
+    before = git(project / "origin.git", "for-each-ref", "--format=%(refname) %(objectname)")
+    signal, output = collected_after(ctx, box, commits("thing.py", subject="Made with Airlock"))
+    assert signal == "no_commit" and output["refused"] == "words" and output["pushed"] is False
+    assert (output["word"], output["where"]) == ("airlock", {"kind": "message"})
+    assert git(project / "origin.git", "for-each-ref", "--format=%(refname) %(objectname)") == before
+    (refused,) = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "repo_refused"]
+    assert refused == {"reason": "the commit holds a word the lane refuses"}
+
+
+def test_a_commit_that_adds_a_path_holding_a_listed_word_is_refused(ctx, box):
+    refusing(ctx)
+    signal, output = collected_after(ctx, box, commits("airlock_notes.txt", subject="add notes"))
+    assert signal == "no_commit" and output["where"] == {"kind": "path", "path": "airlock_notes.txt"}
+
+
+def test_a_commit_that_adds_a_line_holding_a_listed_word_is_refused(ctx, box):
+    refusing(ctx)
+    signal, output = collected_after(ctx, box, commits("thing.py", "x = 1\n# the AIRLOCK way\n"))
+    assert signal == "no_commit" and output["where"] == {"kind": "line", "path": "thing.py", "line": 2}
+
+
+def test_a_listed_word_in_a_removed_line_or_the_base_is_not_refused(ctx, box):
+    refusing(ctx, words=("README",))   # the base branch's own files already hold the word
+    signal, _ = collected_after(ctx, box, commits("thing.py"))
+    assert signal == "new_commit"
+
+
+def test_with_criteria_set_a_criterion_id_in_an_added_line_is_refused(ctx, box):
+    refusing(ctx, words=(), criteria=True)
+    signal, output = collected_after(ctx, box, commits("thing.py", "covers AC-02 here\n"))
+    assert signal == "no_commit" and output["word"] == "AC-02"
+
+
+def test_with_criteria_set_a_criterion_id_inside_a_longer_word_is_not_refused(ctx, box):
+    refusing(ctx, words=(), criteria=True)
+    signal, _ = collected_after(ctx, box, commits("thing.py", "XAC-02 and AC-020\n"))
+    assert signal == "new_commit"
+
+
+def test_a_diff_that_cannot_be_read_refuses_the_commit(ctx, box, monkeypatch):
+    refusing(ctx)
+    from airlock_engine.stages import collect
+    monkeypatch.setattr(collect.gitio, "added_text", lambda clone, base, tip: None)
+    signal, output = collected_after(ctx, box, commits("thing.py"))
+    assert signal == "no_commit" and output["refused"] == "words" and output["word"] is None
+
+
+def test_the_worker_is_told_the_word_and_where_it_was_found(ctx, box):
+    refusing(ctx)
+    collected_after(ctx, box, commits("thing.py", "x = 1\n# the airlock way\n"))
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    told = box.commands[1][2]
+    assert '"airlock"' in told and "line 2 of `thing.py`" in told and "No new commit was found" not in told
+
+
+def test_a_lane_without_words_takes_the_same_commits_as_before(ctx, box):
+    signal, _ = collected_after(ctx, box, commits("airlock.py", "airlock AC-01\n", subject="airlock"))
+    assert signal == "new_commit"
+
+
+def test_the_words_list_reaches_no_prompt(ctx, box):
+    refusing(ctx, words=("zqxplanted",))
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert "zqxplanted" not in box.commands[0][2]
+    assert "Do not name the tools used to run this work" in box.commands[0][2]
+
+
+def test_with_criteria_set_only_the_tickets_gate_ids_are_refused_in_a_commit(ctx, box):
+    refusing(ctx, words=(), criteria=True)   # the manifest has AC-03, which is not in T-001's gate
+    signal, _ = collected_after(ctx, box, commits("thing.py", "mentions AC-03\n"))
+    assert signal == "new_commit"
+
+
+def test_a_line_number_too_large_to_cross_is_given_as_its_path(ctx, box, monkeypatch):
+    refusing(ctx)
+    from airlock_engine.stages import collect
+    monkeypatch.setattr(collect.gitio, "added_text", lambda clone, base, tip: [
+        gitio.Added("big.txt", False, [2_000_000], "airlock")])
+    signal, output = collected_after(ctx, box, commits("thing.py"))
+    assert output["where"] == {"kind": "path", "path": "big.txt"}

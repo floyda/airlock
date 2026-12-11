@@ -61,8 +61,8 @@ def _environment(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str:
 
 
 def _images(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str | None:
-    if lane.images is None:
-        return None
+    if lane.images is None or lane.host_images:
+        return None   # definitions kept on the host are not the worker's to change, nor to know of
     return (f"The project's two image definitions are `{lane.images.dev}` (where you and the build run) and "
             f"`{lane.images.run}` (where the finished program is tested). You may change them in your commit, but "
             "a change takes effect only after a person has merged it: this run uses the images as they are on the "
@@ -122,10 +122,17 @@ def document() -> str:
     return HEAD + "".join(f"\n## {rule.title}\n\n{rule.people}\n" for rule in RULES)
 
 
+NAMING = ("Do not name the tools used to run this work, or the acceptance criteria's ids, in anything you "
+          "commit.")
+
+
 def brief(lane: lanes.Lane, entry_points: Sequence[tuple[str, str]]) -> str:
     """What the worker is told the project must provide, for this lane. The lane's own values go in as written:
-    they are the owner's. The entry points are the hidden tests' and were checked plain before they got here."""
+    they are the owner's. The entry points are the hidden tests' and were checked plain before they got here. A
+    lane that refuses words gets one fixed sentence about them, never the list."""
     said = [text for rule in RULES if (text := rule.worker(lane, entry_points)) is not None]
+    if lane.footprint is not None and (lane.footprint.words or lane.footprint.criteria):
+        said.append(NAMING)
     return "\n\n".join(said) + "\n"
 
 

@@ -20,6 +20,7 @@ lanes:
     packages:   []                           # hosts the worker and the build may download from
     # lock:     PATH                         # the lock file, once the project has one
     # review:   {max_added_lines: 1500}      # a note in the pull request when a change adds more lines
+    # footprint: {body: plain, words: [airlock], criteria: true}   # leave no sign of the tool in the product
     # credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # without one the worker has no model
     budgets:    {iterations: 4, ticket_usd: 5.00, stage_minutes: 30}
     graph:      default

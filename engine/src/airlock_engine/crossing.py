@@ -14,6 +14,12 @@
   read on the host as bytes, decoded with replacement, cleaned of escapes and control characters, cut to the lane's
   caps, and withheld whole when it holds the credential. Never a passed or skipped job's log, an artifact, or
   anything else GitLab says. The owner chose this, every failed job's log tail, on 11 December 2026;
+- on a lane that refuses words (footprint words or criteria): "the commit was not taken because" a place in it holds
+  a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
+  message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
+  checked; and, in the brief, the one fixed sentence contract.NAMING. The list itself never crosses;
+- the name of the branch the worker works on, checked out in its sandbox: ticket/<run id>, or the lane's footprint
+  branch template filled in with the ticket's id, the run id or the run's number for the ticket;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
 """
 from __future__ import annotations
@@ -88,6 +94,43 @@ class Refused:
     forge: Literal["github", "gitlab"] = "github"
 
 
+@dataclass(frozen=True)
+class WordRefused:
+    """The commit holds a word the lane refuses and was not taken. word is None when the commit could not be
+    checked. where is the place: ("message",), ("path", path) or ("line", path, number); a path that is not plain
+    is given as None."""
+    word: str | None
+    where: tuple | None
+
+    def __post_init__(self) -> None:
+        if self.word is not None and not (isinstance(self.word, str) and 1 <= len(self.word) <= 64
+                                          and self.word.isprintable()):
+            raise ValueError("a refused word is plain text of at most 64 characters")
+
+
+def _plain_path(value: object) -> str | None:
+    """A path as it may be shown: printable, at most 200 characters, with no backtick; otherwise None."""
+    if isinstance(value, str) and 0 < len(value) <= 200 and value.isprintable() and "`" not in value:
+        return value
+    return None
+
+
+def _word_refused(output: Mapping[str, object]) -> WordRefused:
+    word, where = output.get("word"), output.get("where")
+    if word is None:
+        return WordRefused(None, None)
+    if not isinstance(where, dict):
+        raise ValueError("a refused word has a place")
+    kind = where.get("kind")
+    if kind == "message":
+        return WordRefused(word, ("message",))   # type: ignore[arg-type]
+    if kind == "path":
+        return WordRefused(word, ("path", _plain_path(where.get("path"))))   # type: ignore[arg-type]
+    if kind == "line" and whole(where.get("line")):
+        return WordRefused(word, ("line", _plain_path(where.get("path")), where["line"]))   # type: ignore[arg-type]
+    raise ValueError("a refused word's place cannot be read")
+
+
 PIPELINE_FAILED = ("Every acceptance criterion was met, but the project's own pipeline failed for your last commit. "
                    "The work is not done until it passes. These jobs failed:")
 JOB_LINE = 100            # the most characters of a job's name or stage that cross
@@ -134,7 +177,7 @@ class PipelineFailed:
         return [{"name": job.name, "stage": job.stage, "log": job.log, "said": job.said} for job in self.jobs]
 
 
-Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed
+Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed | WordRefused
 
 
 def _job_line(text: str) -> str:
@@ -329,6 +372,20 @@ def _said(crossed: Crossed) -> str:
         return text
     if isinstance(crossed, NoCommit):
         return "No new commit was found on the branch. Only committed work is tested.\n"
+    if isinstance(crossed, WordRefused):
+        if crossed.word is None or crossed.where is None:
+            return "Your last commit was not taken, because it could not be checked. Commit again.\n"
+        if crossed.where[0] == "message":
+            return (f"Your last commit was not taken, because a commit message holds \"{crossed.word}\", which may "
+                    "not be in one. Rewrite that commit so its message does not hold it (a commit on top does not "
+                    "change it), and commit again.\n")
+        elif crossed.where[0] == "path":
+            place = f"the path `{crossed.where[1]}`" if crossed.where[1] else "the path of an added file"
+        else:
+            place = (f"line {crossed.where[2]} of `{crossed.where[1]}`" if crossed.where[1]
+                     else f"line {crossed.where[2]} of an added file")
+        return (f"Your last commit was not taken, because {place} holds \"{crossed.word}\", which may not be "
+                "committed. Take it out and commit again.\n")
     if isinstance(crossed, Refused) and crossed.forge == "gitlab":
         return ("Your last commit was not taken, because it changes the project's CI configuration (`.gitlab-ci.yml`, "
                 "the project's own configuration file, or a file either includes). A worker may not change CI "
@@ -409,7 +466,10 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
         return BuildFailed(tail(Path(log)) if log else "(the build log is missing)\n")
     if signals.get(("collect", iteration)) == "no_commit":
         # Only the fixed word is read from the output; nothing else in it reaches a worker.
-        if outputs.get(("collect", iteration), {}).get("refused") != "workflows":
+        collected = outputs.get(("collect", iteration), {})
+        if collected.get("refused") == "words":
+            return _word_refused(collected)
+        if collected.get("refused") != "workflows":
             return NoCommit()
         # The kind of forge from the run's CI rule, as prepare recorded it, or the lane's when it recorded none
         # (collect then asked the lane's forge); GitHub's words unless it is gitlab.

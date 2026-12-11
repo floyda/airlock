@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -55,11 +56,17 @@ HOST = re.compile(r"(?=.{1,253}$)(?!.*\.[0-9][^.]*$)[a-z0-9]([a-z0-9-]{0,61}[a-z
 
 
 class Images(_Strict):
-    """The lane's two image definitions, as paths in the repository. The host builds them from the base branch."""
+    """The lane's two image definitions, as paths in the repository, which the host builds from the base branch;
+    or, on a lane whose footprint keeps them on the host, paths on the host, relative to the lane file."""
     dev: str = Field(min_length=1)   # for the worker sandbox and the build sandbox
     run: str = Field(min_length=1)   # for the test sandbox
 
     _checked = field_validator("dev", "run")(lambda value: _file_in_repo(value))
+
+
+class HostImages(Images):
+    """Image definitions kept on the host (footprint images: host): any path, resolved beside the lane file."""
+    _checked = field_validator("dev", "run")(lambda value: value)
 
 
 # One part of a GitLab project's path: letters, digits, . _ -, not starting with - or ., not ending in .git or .atom
@@ -179,6 +186,81 @@ def _checked_hosts(value: tuple[str, ...]) -> tuple[str, ...]:
     return value
 
 
+BASE_ARG = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
+MAX_WORDS = 50
+
+
+class Footprint(_Strict):
+    """What a lane does to leave no sign of the tool in the product: each part alone, and with none set, nothing."""
+    images: Literal["host"] | None = None   # host: the image definitions are files on the host, not in the repository
+    base_arg: str | None = None             # the build argument a definition begins with; none: AIRLOCK_BASE
+    branch: str | None = None               # the ticket's branch name, from {ticket}, {counter} and {run}
+    body: Literal["plain"] | None = None    # plain: a pull request body and title with no tool words
+    words: tuple[str, ...] = ()             # plain strings a worker may not commit, in any letter case
+    criteria: bool = False                  # also refuse the hidden tests' criterion ids, as whole words
+
+    @field_validator("base_arg")
+    @classmethod
+    def _base_arg(cls, value: str | None) -> str | None:
+        if value is not None and not BASE_ARG.fullmatch(value):
+            raise ValueError("must be A-Z first, then A-Z, 0-9 and _, at most 64 characters")
+        return value
+
+    @field_validator("branch")
+    @classmethod
+    def _branch(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        named = set(PLACEHOLDER.findall(value))
+        if named - {"ticket", "counter", "run"} or "{" in PLACEHOLDER.sub("", value) or "}" in PLACEHOLDER.sub("", value):
+            raise ValueError("may name only {ticket}, {counter} and {run}")
+        if "run" not in named and not {"ticket", "counter"} <= named:
+            raise ValueError("must hold {run}, or both {ticket} and {counter}, so two runs never get the same name")
+        return value
+
+    @field_validator("words")
+    @classmethod
+    def _words(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) > MAX_WORDS:
+            raise ValueError(f"at most {MAX_WORDS} words")
+        for word in value:
+            if not 2 <= len(word) <= 64:
+                raise ValueError("each word is 2 to 64 characters")
+            if any(not char.isprintable() for char in word):
+                raise ValueError("a word holds no control character")
+        if len({word.casefold() for word in value}) != len(value):
+            raise ValueError("a word is named more than once")
+        return value
+
+
+def branch_name(template: str | None, ticket: str, counter: int, run_id: str) -> str:
+    """The ticket's branch: the lane's template filled in, or ticket/<run id> when the lane has none."""
+    if template is None:
+        return f"ticket/{run_id}"
+    values = {"ticket": ticket, "counter": str(counter), "run": run_id}
+    return PLACEHOLDER.sub(lambda found: values[found.group(1)], template)
+
+
+def branch_problems(template: str | None, base: str, ticket_ids: list[str]) -> list[str]:
+    """Why the template could make a branch name git refuses, or the base branch, for any of these tickets. Git is
+    asked about the text alone, with no repository."""
+    found: list[str] = []
+    for ticket in ticket_ids:
+        for counter in (1, 10):
+            name = branch_name(template, ticket, counter, "20260101-000000-0000")
+            try:
+                good = subprocess.run(["git", "check-ref-format", "--branch", name], capture_output=True,
+                                      stdin=subprocess.DEVNULL, timeout=30).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                good = False
+            if not good or name.startswith("-"):
+                found.append(f"the branch template makes {name!r} for ticket {ticket}, which git refuses")
+            elif name == base:
+                found.append(f"the branch template makes the base branch {base!r} for ticket {ticket}")
+    return sorted(set(found))
+
+
 class Review(_Strict):
     """The size of change a lane's reviewers take in one pull request. Only noted in the body: never a gate."""
     max_added_lines: int = Field(ge=1, strict=True)
@@ -197,6 +279,7 @@ class Lane(_Strict):
     packages: tuple[str, ...] = ()    # hosts the worker and build sandboxes may download from; the test sandbox never
     lock: str | None = None           # the lock file's path in the repo, so a pull request can say it changed
     review: Review | None = None      # none: the body gives the change's size and notes no review size
+    footprint: Footprint | None = None   # none: the tool's name, terms and files are where they always were
 
     @field_validator("lock")
     @classmethod
@@ -230,6 +313,26 @@ class Lane(_Strict):
     def pipeline_caps(self) -> PipelineLog:
         """How much of a failed job's log may cross to a worker."""
         return self.pipeline_log or PipelineLog()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _images_on_the_host(cls, data: object) -> object:
+        """On a lane whose footprint keeps the images on the host, the paths are host paths, not repository ones."""
+        if not isinstance(data, dict):
+            return data
+        footprint, images = data.get("footprint"), data.get("images")
+        if isinstance(footprint, dict) and footprint.get("images") == "host" and isinstance(images, dict):
+            try:
+                return {**data, "images": HostImages.model_validate(images)}
+            except ValidationError as exc:
+                raise ValueError("images: " + "; ".join(
+                    f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())) from None
+        return data
+
+    @property
+    def host_images(self) -> bool:
+        """Whether the lane's image definitions are files on the host rather than in the repository."""
+        return self.footprint is not None and self.footprint.images == "host"
 
 
 INPUT_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")   # an input's name is also its folder in the test sandbox
@@ -395,6 +498,9 @@ def load(path: Path) -> Config:
             changes["credential"] = lane.credential.model_copy(update={"file": beside(lane.credential.file, f"lanes.{name}.credential.file")})
         if lane.repo.forge == "local":
             changes["repo"] = lane.repo.model_copy(update={"name": str(beside(Path(lane.repo.name), f"lanes.{name}.repo.name"))})
+        if lane.host_images and lane.images is not None:
+            changes["images"] = lane.images.model_copy(update={
+                role: str(beside(Path(getattr(lane.images, role)), f"lanes.{name}.images.{role}")) for role in ("dev", "run")})
         found[name] = lane.model_copy(update=changes)
     joint: dict[str, Joint] = {}
     for name, lane in joined.items():
@@ -465,6 +571,20 @@ def _spec_problems(config: Config, name: str, lane: Lane) -> list[str]:
     return found
 
 
+def _host_image_problems(name: str, lane: Lane) -> list[str]:
+    """Definitions kept on the host must not sit where a worker is handed files, nor beside the hidden tests or
+    the tickets."""
+    if not lane.host_images or lane.images is None:
+        return []
+    found: list[str] = []
+    for role in ("dev", "run"):
+        path = Path(getattr(lane.images, role))
+        for folder, where in (("spec", lane.spec), ("holdouts", lane.holdouts), ("tickets", lane.tickets)):
+            if inside(path.parent, where):
+                found.append(f"lane {name}: images.{role} is inside the lane's {folder} folder")
+    return found
+
+
 def receiver(config: Config) -> Path | None:
     """The receiver's program, where the file system has it: a path with a / is taken from the lane file's folder
     (or as given, when absolute), a bare name is looked up on PATH. None when there is no such file."""
@@ -523,6 +643,7 @@ def problems(config: Config, *, starting: bool = False) -> list[str]:
         else:
             found += _spec_problems(config, name, lane)
         found += _credential_problems(name, lane.credential)
+        found += _host_image_problems(name, lane)
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             found.append(f"lane {name}: holdouts has no airlock.yaml at {lane.holdouts}")

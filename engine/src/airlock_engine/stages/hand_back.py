@@ -10,7 +10,7 @@ from ..context import Context
 from ..faults import RESPONSES, Fault
 from ..graph import StageNode
 from ..summary import summarise
-from .deliver import body, changes, gated, ready, recorded, specification, worker_said
+from .deliver import body, changes, gated, plain, ready, recorded, redacted, specification, worker_said
 
 ENDED = {"exhausted": "every attempt was used", "stuck": "the worker made no new commit twice running"}
 # A run a fault failed outside the choice: fixed words for the fault's kind, never the fault's own text.
@@ -25,6 +25,12 @@ ROSE = "The count fell and then rose: the last change undid some of what had bee
 RED = "The last pipeline failed: {}."   # pipelines: gate; the address is one airlock makes
 LATER = ("The commit on the branch {}: the table and the counts above are for an earlier commit, the last that was "
          "tested.")
+# The same, in words that name neither the tool nor the worker, and give no count of the hidden checks.
+PLAIN_ENDED = {"exhausted": "every attempt was used", "stuck": "no new commit was made twice running",
+               "budget_spent": "the ticket's cost limit was reached",
+               "over_budget": "a run was stopped for spending past its limit"}
+PLAIN_UNANSWERED = ("No change was made in answer to the feedback: the branch is still at the commit that passed.")
+PLAIN_LATER = "The commit on the branch {}: the result above is for an earlier commit, the last that was tested."
 
 
 def _trend(counted: list[int], ending: str) -> list[str]:
@@ -38,13 +44,21 @@ def _trend(counted: list[int], ending: str) -> list[str]:
 
 
 def why(ending: str, signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
-        starts: Sequence[int] = (1,)) -> list[str]:
+        starts: Sequence[int] = (1,), *, plain: bool = False) -> list[str]:
     """The paragraphs of "Why this needs a person", in fixed words and whole numbers. starts is the first
-    iteration of each round: a run given feedback has one list of counts for each round."""
-    said = [f"This run did not pass: {_ended(ending)}."]
+    iteration of each round: a run given feedback has one list of counts for each round. plain gives only how
+    many attempts were tested, in words that name neither the tool nor the worker."""
+    said = [f"This run did not pass: {PLAIN_ENDED.get(ending) if plain and ending in PLAIN_ENDED else _ended(ending)}."]
     totals = crossing.failing_totals(signals, outputs, max((iteration for _, iteration in signals), default=0))
     if not totals:
         return said + ["No attempt was tested: no commit that was collected built."]
+    if plain:
+        said.append(f"Attempts tested: {len(totals)}.")
+        taken = _taken(signals)
+        if taken > totals[-1][0]:
+            said.append(PLAIN_LATER.format("did not build" if signals.get(("validate", taken)) == "build_failed"
+                                           else "was not tested"))
+        return said
     counted = [total for _, total in totals]
     # A run begun by an older airlock did not count every attempt: then no trend is given.
     if all(crossing.whole(total) for total in counted):
@@ -60,12 +74,17 @@ def why(ending: str, signals: Mapping[tuple[str, int], str], outputs: Mapping[tu
         # The note is on the round that has just ended: an earlier round's counts were of other feedback.
         said += _trend(rounds[-1], ending)
     # The branch is pushed at the last commit collected, which may be later than the last one tested.
-    taken = max((iteration for (stage, iteration), signal in signals.items()
-                 if stage == "collect" and signal == "new_commit"), default=0)
+    taken = _taken(signals)
     if taken > totals[-1][0]:
         said.append(LATER.format("did not build" if signals.get(("validate", taken)) == "build_failed"
                                  else "was not tested"))
     return said
+
+
+def _taken(signals: Mapping[tuple[str, int], str]) -> int:
+    """The iteration of the last commit collected, which the branch is pushed at; 0 when there was none."""
+    return max((iteration for (stage, iteration), signal in signals.items()
+                if stage == "collect" and signal == "new_commit"), default=0)
 
 
 def _ended(ending: str) -> str:
@@ -102,22 +121,26 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # The worker's last word, which in a stuck run is the one that says what it could not find.
     worked = ctx.outputs.get(("implement", max((i for stage, i in ctx.outputs if stage == "implement"), default=0)), {})
     kept = worked.get("summary")
-    said = worker_said(Path(kept)) if kept else ""
+    said = redacted(ctx, worker_said(Path(kept))) if kept else ""
     listed = changes(clone, prepared["base_commit"], tip, ctx.lane)
+    bare = plain(ctx.lane)
     summary = summarise(ctx.ledger.events(ctx.run_id))
     ctx.services.forge.push(clone, repo.name, branch)
     if _unanswered(ctx):
         # Nothing was changed, and the commit on the branch passed: the pull request stays ready, as it was.
         def text(line: str | None) -> str:
             return body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
-                        feedback=ctx.feedback, answered=UNANSWERED, pipeline=line)
+                        feedback=ctx.feedback, answered=PLAIN_UNANSWERED if bare else UNANSWERED, pipeline=line,
+                        plain=bare)
 
         return "handed_back", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
-    paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds)
+    paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)
     if ctx.lane.repo.pipelines == "gate" and (red := gated(ctx, "failed", RED)) is not None:
         paragraphs.insert(1, red)
-    text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), paragraphs, ctx.feedback)
-    made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"[not passing] {ticket.id}: {ticket.title}",
-                                           text, draft=True)
+    text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), paragraphs, ctx.feedback,
+                plain=bare)
+    # GitLab reads a title that starts "Draft: " as a draft, and never gets the prefix twice.
+    title = f"Draft: {ticket.id}: {ticket.title}" if bare else f"[not passing] {ticket.id}: {ticket.title}"
+    made = ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text, draft=True)
     # What airlock asked the forge for: a notification says whether the pull request waits as a draft.
     return "handed_back", {**made, "draft": True}

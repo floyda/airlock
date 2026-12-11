@@ -228,3 +228,23 @@ def test_a_failed_check_removes_nothing_when_the_image_has_no_tag_but_was_pulled
         layers.build(GOOD)
     assert calls[2][0] == ["docker", "image", "inspect", "--format", INSPECT, "sha256:built"]
     assert removed(calls) == []
+
+
+def test_a_definition_must_begin_with_the_lanes_base_arg():
+    neutral = "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nRUN true\n"
+    assert layers.problems(neutral, "BASE_IMAGE") == []
+    assert layers.problems("ARG BASE_IMAGE\nFROM $BASE_IMAGE\n", "BASE_IMAGE") == []
+    assert layers.problems("ARG BASE_IMAGE\nFROM ubuntu\n", "BASE_IMAGE") == [
+        "the second instruction must be `FROM ${BASE_IMAGE}`, with nothing after it"]
+
+
+def test_a_definition_beginning_with_airlock_base_is_refused_when_base_arg_is_set():
+    assert layers.problems(GOOD, "BASE_IMAGE") == ["must begin with `ARG BASE_IMAGE`, with no default"]
+
+
+def test_the_build_passes_the_base_image_under_the_lanes_base_arg(monkeypatch):
+    neutral = "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nRUN true\n"
+    run, calls = docker([(0, b""), (0, b"sha256:cafe\n"), (0, b"")])
+    monkeypatch.setattr(layers.subprocess, "run", run)
+    layers.build(neutral, None, "BASE_IMAGE")
+    assert calls[0][0][4:] == ["--build-arg", "BASE_IMAGE=airlock-base:dev", "-"]

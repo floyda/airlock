@@ -290,7 +290,7 @@ def test_images_builds_the_lane_s_two_definitions_from_the_base_branch_and_print
     from engine_helpers import with_images
     with_images(project, monkeypatch)
     built: list[str] = []
-    monkeypatch.setattr(cli.layers, "build", lambda text, base=None: built.append(text) or f"airlock-layer:{len(built)}")
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None, arg="AIRLOCK_BASE": built.append(text) or f"airlock-layer:{len(built)}")
     assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
     assert capsys.readouterr().out == "dev: airlock-layer:1\nrun: airlock-layer:2\n"
     assert "echo dev" in built[0] and "echo dev" not in built[1]
@@ -300,7 +300,7 @@ def test_images_says_what_stops_it_and_builds_nothing_more(project, monkeypatch,
     from engine_helpers import with_images
     with_images(project, monkeypatch)
 
-    def refuse(text, base=None):
+    def refuse(text, base=None, arg="AIRLOCK_BASE"):
         raise cli.layers.LayerError("docker build ended with exit status 1")
     monkeypatch.setattr(cli.layers, "build", refuse)
     assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 2
@@ -528,6 +528,48 @@ def test_a_run_of_one_round_shows_no_round():
         "T-001-1  toy  running"
     assert watch.event_line(Event(2, "2026-12-08T10:00:00+00:00", "feedback", {"round": 3}), None).endswith(
         "feedback given: round 3")
+
+
+def test_airlock_images_builds_host_definitions_without_asking_the_forge(project, monkeypatch, capsys):
+    from engine_helpers import with_host_images
+    with_host_images(project, monkeypatch, base_arg="BASE_IMAGE")
+    built: list = []
+    monkeypatch.setattr(cli.layers, "build", lambda text, base=None, arg="AIRLOCK_BASE": built.append((text, arg)) or "airlock-layer:x")
+    monkeypatch.setattr(cli.forge, "for_repo", lambda repo: (_ for _ in ()).throw(AssertionError("the forge was asked")))
+    assert cli.main(["images", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"]) == 0
+    assert [arg for _, arg in built] == ["BASE_IMAGE", "BASE_IMAGE"] and "RUN echo dev" in built[0][0]
+
+
+def test_init_no_contract_writes_nothing_into_the_repository(tmp_path):
+    (tmp_path / "project").mkdir()
+    assert init(tmp_path, "--no-contract") == 0
+    assert written(tmp_path / "project") == []
+
+
+def test_init_no_contract_writes_the_lane_file_and_tickets_folder_on_the_host(tmp_path, capsys):
+    from airlock_engine import lanes
+    assert init(tmp_path, "--no-contract", "--lane", "thing") == 0
+    host = tmp_path / "host"
+    assert written(host) == ["lanes.yaml", "tickets/.gitkeep"]
+    text = (host / "lanes.yaml").read_text()
+    assert "footprint:  {images: host}" in text and "PROJECT-CONTRACT.md" not in text
+    (tmp_path / "spec").mkdir()
+    (tmp_path / "holdouts").mkdir()
+    lane = lanes.load(host / "lanes.yaml").lanes["thing"]
+    assert lane.host_images and lane.images.dev == str((host / "images" / "dev.Dockerfile").resolve())
+    assert "nothing was written into" in capsys.readouterr().out
+
+
+def test_with_host_images_no_file_in_the_repository_names_the_base_argument(tmp_path):
+    (tmp_path / "project").mkdir()
+    assert init(tmp_path, "--no-contract") == 0
+    assert not any("AIRLOCK_BASE" in path.read_text() for path in (tmp_path / "project").rglob("*") if path.is_file())
+
+
+def test_init_without_the_flag_writes_the_skeleton_as_before(tmp_path):
+    assert init(tmp_path) == 0
+    assert written(tmp_path / "project") == [".gitignore", "PROJECT-CONTRACT.md", "build.sh", "images/dev.Dockerfile",
+                                             "images/run.Dockerfile"]
 
 
 # airlock notify --test

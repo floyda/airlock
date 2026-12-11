@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import tarfile
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,6 +87,12 @@ def show(clone: Path, commit: str, path: str) -> str | None:
 
 def set_branch(clone: Path, branch: str, commit: str) -> None:
     git("update-ref", f"refs/heads/{branch}", commit, cwd=clone)
+
+
+def has_branch(clone: Path, branch: str) -> bool:
+    """Whether the repository has the branch."""
+    return subprocess.run(["git", *SAFE, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=clone,
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=LIMIT, env=environment()).returncode == 0
 
 
 def is_ancestor(clone: Path, old: str, new: str) -> bool:
@@ -168,6 +175,92 @@ def change_size(clone: Path, base: str, tip: str) -> Size | None:
         else:
             return None
     return Size(added, removed, files, binary)
+
+
+MAX_ADDED_BYTES = 16 * 1024 * 1024   # the most of a diff read for refused words; past it the read gives None
+# Read only, with nothing the repository's attributes or settings name: no diff driver, textconv or external diff.
+DIFF = ["diff", "--no-color", "--no-renames", "--no-textconv", "--no-ext-diff", "--diff-filter=d"]
+
+
+def _read_capped(args: list[str], clone: Path) -> bytes | None:
+    """What a git command prints, or None if it fails, runs past LIMIT or prints more than MAX_ADDED_BYTES."""
+    try:
+        with subprocess.Popen(["git", *SAFE, "-c", "core.attributesFile=/dev/null", *args], cwd=clone,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                              env=environment(), start_new_session=True) as proc:
+            timer = threading.Timer(LIMIT, proc.kill)
+            timer.start()
+            try:
+                out = proc.stdout.read(MAX_ADDED_BYTES + 1)
+                if len(out) > MAX_ADDED_BYTES:
+                    proc.kill()
+                    return None
+                proc.stdout.read()
+                proc.wait()
+            finally:
+                timer.cancel()
+    except OSError:
+        return None
+    return out if proc.returncode == 0 else None
+
+
+@dataclass(frozen=True)
+class Added:
+    """What a change adds to one file: whether the file itself is new, and its added lines, joined by newlines in
+    text, with each one's line number in numbers, in order."""
+    path: str
+    new: bool
+    numbers: list[int]
+    text: str
+
+
+def added_text(clone: Path, base: str, tip: str) -> list[Added] | None:
+    """What the change from base to tip adds, file by file. A binary file gives its path only. None when the diff
+    cannot be read in full."""
+    listed = _read_capped([*DIFF, "--name-only", "-z", base, tip], clone)
+    added = _read_capped([*DIFF, "--name-only", "-z", "--diff-filter=A", base, tip], clone)
+    text = _read_capped([*DIFF, "-U0", base, tip], clone)
+    if listed is None or added is None or text is None:
+        return None
+    paths = [each.decode(errors="replace") for each in listed.split(b"\0") if each]
+    new = {each.decode(errors="replace") for each in added.split(b"\0") if each}
+    # One section for each path listed, in the same order: a line inside a hunk always begins with +, - or a space,
+    # so only a section's header begins with "diff --git ". A path whose type changed (a file made a link) has two
+    # sections, the old one deleted and the new one added: the deleted half has nothing added, and is dropped.
+    sections = [each for each in text.split(b"\ndiff --git ") if b"\ndeleted file mode " not in each.split(b"\n@@", 1)[0]]
+    if not text:
+        sections = []
+    if len(sections) != len(paths):
+        return None
+    found: list[Added] = []
+    for path, section in zip(paths, sections):
+        numbers: list[int] = []
+        lines: list[bytes] = []
+        line: int | None = None
+        for raw in section.split(b"\n"):
+            if raw.startswith(b"@@ "):
+                parts = raw.split(b" ")
+                try:
+                    line = int(parts[2].lstrip(b"+").split(b",")[0]) if len(parts) > 2 else None
+                except ValueError:
+                    return None
+                if line is None:
+                    return None
+            elif line is not None and raw.startswith(b"+"):
+                numbers.append(line)
+                lines.append(raw[1:])
+                line += 1
+        found.append(Added(path, path in new, numbers, b"\n".join(lines).decode(errors="replace")))
+    return found
+
+
+def messages(clone: Path, before: str, after: str) -> list[str] | None:
+    """The message of each commit after brings beyond before, or None when they cannot be read. No signature is
+    checked: gpg never sees what the worker signed."""
+    out = _read_capped(["log", "--no-show-signature", "-z", "--format=%B", f"{before}..{after}", "--"], clone)
+    if out is None:
+        return None
+    return [each.decode(errors="replace") for each in out.split(b"\0") if each]
 
 
 def changes_workflows(clone: Path, base: str, tip: str) -> bool:

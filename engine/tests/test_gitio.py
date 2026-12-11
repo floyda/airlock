@@ -781,3 +781,81 @@ def test_attributes_in_the_worker_s_commit_neither_hide_its_lines_nor_run_a_driv
         git(bare, "config", key, str(script))
     assert gitio.change_size(bare, base, tip) == gitio.Size(added=3, removed=3, files=2, binary=0)
     assert not ran.exists()
+
+
+
+def items(found) -> list[tuple]:
+    """What added_text gives, as (path, None, path) for each added file and (path, line, text) for each line."""
+    out: list[tuple] = []
+    for each in found:
+        if each.new:
+            out.append((each.path, None, each.path))
+        out += [(each.path, number, text) for number, text in zip(each.numbers, each.text.split("\n")) if each.numbers]
+    return out
+
+
+def test_added_lines_and_added_paths_are_read_with_their_places(tmp_path):
+    def change(work):
+        (work / "a.txt").write_text("one\nnew line\nthree\n")
+        (work / "dir").mkdir()
+        (work / "dir" / "new file.txt").write_text("a\nb\n")
+    work, base, tip = sized(tmp_path, change)
+    found = items(gitio.added_text(work, base, tip))
+    assert ("dir/new file.txt", None, "dir/new file.txt") in found
+    assert ("a.txt", 2, "new line") in found and ("dir/new file.txt", 2, "b") in found
+    assert not any(text == "two" for _, _, text in found)   # a removed line is not added
+    assert not any(path == "a.txt" and line is None for path, line, _ in found)   # nor is a changed file's path
+
+
+def test_the_diff_read_runs_no_diff_driver_or_textconv_from_the_commit(tmp_path):
+    ran = tmp_path / "ran"
+    script = tmp_path / "driver.sh"
+    script.write_text(f"#!/bin/sh\ntouch {ran}\ncat \"$1\" 2>/dev/null\n")
+    script.chmod(0o755)
+
+    def change(work):
+        (work / ".gitattributes").write_text("* -diff\n*.txt diff=evil\n")
+        (work / "a.txt").write_text("changed\n")
+    work, base, tip = sized(tmp_path, change)
+    bare = tmp_path / "bare.git"
+    git(tmp_path, "clone", "-q", "--bare", str(work), str(bare))
+    for key in ("diff.evil.command", "diff.evil.textconv", "diff.external"):
+        git(bare, "config", key, str(script))
+    assert ("a.txt", 1, "changed") in items(gitio.added_text(bare, base, tip))
+    assert not ran.exists()
+
+
+def test_a_diff_that_cannot_be_read_gives_none(tmp_path):
+    work, base, tip = sized(tmp_path, lambda work: (work / "a.txt").write_text("one\n"))
+    assert gitio.added_text(work, base, "0" * 40) is None
+
+
+def test_a_diff_over_its_byte_cap_gives_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(gitio, "MAX_ADDED_BYTES", 10)
+    work, base, tip = sized(tmp_path, lambda work: (work / "a.txt").write_text("x" * 100 + "\n"))
+    assert gitio.added_text(work, base, tip) is None
+
+
+def test_the_messages_of_the_new_commits_are_read(tmp_path):
+    work, base, tip = sized(tmp_path, lambda work: (work / "a.txt").write_text("one\n"))
+    assert gitio.messages(work, base, tip) == ["two\n"]
+    assert gitio.messages(work, base, "0" * 40) is None
+
+
+def test_a_file_turned_into_a_link_is_read_and_not_taken_for_an_unreadable_diff(tmp_path):
+    def change(work):
+        (work / "a.txt").unlink()
+        (work / "a.txt").symlink_to("blob.bin")
+        (work / "b.txt").write_text("airlock\n")
+    work, base, tip = sized(tmp_path, change)
+    found = gitio.added_text(work, base, tip)
+    assert found is not None
+    assert any(each.path == "b.txt" and "airlock" in each.text for each in found)
+
+
+def test_the_messages_are_read_without_asking_gpg_about_signatures(tmp_path, monkeypatch):
+    work, base, tip = sized(tmp_path, lambda work: (work / "a.txt").write_text("one\n"))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "log.showSignature")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+    assert gitio.messages(work, base, tip) == ["two\n"]
