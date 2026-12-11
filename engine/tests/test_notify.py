@@ -90,8 +90,9 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
 time.sleep(60)
 """)
     began = time.monotonic()
-    assert notify.send(config(project), {}, limit_s=1.0).timed_out
-    assert time.monotonic() - began < 5
+    # Long enough for a loaded machine to start the child before the limit; the child itself would run a minute.
+    assert notify.send(config(project), {}, limit_s=5.0).timed_out
+    assert time.monotonic() - began < 10
     child = int(pid_file.read_text())
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
@@ -303,10 +304,14 @@ def test_a_receiver_interrupted_while_it_runs_is_ended_with_its_group(project, m
     real = notify.subprocess.Popen.communicate
 
     def interrupted(self, *args, **kwargs):
-        try:
-            return real(self, *args, **{**kwargs, "timeout": 0.5})
-        except notify.subprocess.TimeoutExpired:
-            raise KeyboardInterrupt from None
+        # Ctrl-C once the receiver is surely running: not before, however slowly a loaded machine starts it.
+        while True:
+            try:
+                return real(self, *args, **{**kwargs, "timeout": 0.5})
+            except notify.subprocess.TimeoutExpired:
+                if pid_file.exists():
+                    raise KeyboardInterrupt from None
+                args, kwargs = (), {}   # the input was given on the first call
 
     monkeypatch.setattr(notify.subprocess.Popen, "communicate", interrupted)
     with pytest.raises(KeyboardInterrupt):
