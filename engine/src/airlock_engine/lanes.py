@@ -428,7 +428,7 @@ class Agreement(_Strict):
 class Notify(_Strict):
     """The lane file's one receiver of run notifications: a program run with no shell, given each event as JSON."""
     command: tuple[str, ...]
-    events: tuple[Literal["run_started", "attempt", "run_ended", "run_refused"], ...] = KINDS
+    events: tuple[Literal["run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back"], ...] = KINDS
 
     @field_validator("command")
     @classmethod

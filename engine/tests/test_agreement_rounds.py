@@ -192,3 +192,23 @@ def test_a_stopped_agreement_run_s_status_says_to_run_its_chunk_again_not_to_res
     run_id, result, _ = control.start(path, "agree-tests", services=services(box))
     text = shown(project, run_id, "status")
     assert result == "stopped" and "Then: airlock run --lane agree-tests chunk-01" in text and "resume" not in text
+
+
+def test_a_receiver_is_told_of_a_hand_back_with_counts_and_never_a_case(project, box):
+    told = project.parent / "told.jsonl"
+    receiver = project.parent / "bin" / "tell"
+    receiver.parent.mkdir()
+    receiver.write_text(f"#!/bin/sh\ncat >> '{told}'\necho >> '{told}'\n")
+    receiver.chmod(0o755)
+    path = project_with(project)
+    path.write_text(path.read_text().replace("version: 1\n", f"version: 1\nnotify: {{command: ['{receiver}']}}\n", 1))
+    box.rounds += [answers({"case-1": '"ANSWER-ONE"', "case-2": "2"}), answers({"case-1": '"ANSWER-TWO"', "case-2": "2"})]
+    run_id, result, _ = control.start(path, "agree-tests", services=services(box))
+    sent = [json.loads(line) for line in told.read_text().splitlines() if line.strip()]
+    kinds = [each["kind"] for each in sent]
+    assert result == "failed" and "agreement_handed_back" in kinds and kinds[-1] == "run_ended"
+    (handed,) = [each for each in sent if each["kind"] == "agreement_handed_back"]
+    assert (handed["run_id"], handed["cases"], handed["disagreed"], handed["undecided"]) == (run_id, 2, 1, 0)
+    text = told.read_text()
+    for word in ("ANSWER-ONE", "ANSWER-TWO", "case-1", "input case", "disagreements-1.json"):
+        assert word not in text, word
