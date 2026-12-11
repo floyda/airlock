@@ -109,9 +109,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             return body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
                         feedback=ctx.feedback, answered=UNANSWERED, pipeline=line)
 
-        return "handed_back", ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text)
+        return "handed_back", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
     text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
                 why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds), ctx.feedback)
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, f"[not passing] {ticket.id}: {ticket.title}",
                                            text, draft=True)
-    return "handed_back", made
+    # What airlock asked the forge for: a notification says whether the pull request waits as a draft.
+    return "handed_back", {**made, "draft": True}

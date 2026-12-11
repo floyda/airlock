@@ -192,7 +192,7 @@ def test_killed_after_opening_the_pull_request_resume_opens_no_second_one(projec
     assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
     assert len(pull_requests(project)) == 1
     delivered = [e.body["output"] for e in events(project) if e.kind == "stage_finished" and e.body["stage"] == "deliver"]
-    assert delivered == [{"number": 1, "url": f"{project.resolve() / 'origin.git'}#1", "opened": False}]
+    assert delivered == [{"number": 1, "url": f"{project.resolve() / 'origin.git'}#1", "opened": False, "draft": False}]
 
 
 def test_a_run_stopped_by_faulty_hidden_tests_validates_again_when_resumed(project, box):

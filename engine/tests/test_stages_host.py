@@ -145,7 +145,8 @@ def deliverable(project, tmp_path):
 def test_deliver_opens_a_pull_request_that_says_what_was_done_and_how_it_was_judged(project, tmp_path):
     ctx = deliverable(project, tmp_path)
     signal, output = run(ctx, "deliver")
-    assert signal == "delivered" and output == {"number": 1, "url": f"{project.resolve() / 'origin.git'}#1", "opened": True}
+    assert signal == "delivered" and output == {"number": 1, "url": f"{project.resolve() / 'origin.git'}#1", "opened": True,
+                                               "draft": False}
     (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
     assert (made["branch"], made["base"], made["title"]) == ("ticket/T-001-1", "main", "T-001: Write the thing")
     body = made["body"]
@@ -637,7 +638,7 @@ def test_hand_back_opens_a_draft_that_says_the_count_fell_and_then_stopped(proje
     ctx = handable(project, tmp_path, [6, 5, 5])
     signal, output = run(ctx, "hand_back")
     assert signal == "handed_back" and output == {"number": 1, "url": f"{project.resolve() / 'origin.git'}#1",
-                                                  "opened": True}
+                                                  "opened": True, "draft": True}
     (made,) = opened(project)
     assert (made["title"], made["draft"], made["branch"]) == ("[not passing] T-001: Write the thing", True, "ticket/T-001-1")
     body = made["body"]
