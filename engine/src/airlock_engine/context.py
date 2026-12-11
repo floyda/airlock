@@ -1,6 +1,7 @@
 """What a stage is given: the run so far, and the outside world it may use."""
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,8 @@ class Services:
     sandboxes: object   # open_worker(...), validate(...), delete(name), names(); see sandboxes.Real
     forge: Forge
     meter: object | None = None   # the meter's control client, for a lane with cap: meter; None means meter.client
+    sleep: Callable[[float], None] = time.sleep   # for a stage that waits on the forge: the pipeline stage
+    clock: Callable[[], float] = time.monotonic
 
 
 class Context:

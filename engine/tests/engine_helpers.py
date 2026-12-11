@@ -256,6 +256,11 @@ class FakeSandboxes:
     def strays(self) -> list[str]:
         return sorted(self.stray)
 
+    def redactor(self, credential):
+        """As the real one: the secret, read only when the lane has a credential, taken out of data."""
+        secret = self.secret if credential is not None else ""
+        return lambda data: data.replace(secret.encode(), b"<redacted>") if secret else data
+
     def image(self) -> dict:
         return {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
 

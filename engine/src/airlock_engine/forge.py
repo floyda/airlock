@@ -565,6 +565,10 @@ class GitLab(Forge):
         return isinstance(url, str) and re.fullmatch(
             rf"https://{re.escape(self.host)}/{re.escape(name)}/-/pipelines/[1-9][0-9]*", url) is not None
 
+    def pipeline_url(self, name: str, number: int) -> str:
+        """The address of the project's pipeline by that number, made by airlock."""
+        return self._pipeline_url(name, number)
+
     def _pipeline_url(self, name: str, number: int) -> str:
         """A pipeline's address, made by airlock from its number: nothing of GitLab's text goes into a body."""
         return f"https://{self.host}/{name}/-/pipelines/{number}"
