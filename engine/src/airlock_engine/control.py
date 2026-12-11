@@ -477,6 +477,9 @@ def _start(config_path: Path, lane: str, ticket: str | None, services: Services 
             raise CannotStart("joint_lane", [f"lane {lane} is a joint lane and has no tickets; run it without naming one"])
         from . import joint      # here, not at the top: joint needs this module
         return joint.start(config, lane, services=services, on_run=on_run)
+    if lane in config.agree:
+        from . import agreement  # here, not at the top: agreement needs this module
+        return agreement.start(config, lane, ticket, services=services, on_run=on_run)
     _lane(config, lane)
     _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"
