@@ -106,3 +106,9 @@ def test_a_seal_insists_on_the_landlock_version_it_was_proven_on_and_says_so(tmp
 def test_a_seal_is_available_from_the_version_it_was_proven_on(monkeypatch):
     monkeypatch.setattr(sealed, "abi", lambda: sealed.NEEDED)
     assert sealed.NEEDED == 6 and sealed.available() is True
+
+
+def test_a_launcher_that_fails_before_the_program_starts_reports_it_as_not_started(tmp_path):
+    """A launcher that cannot set its limits must not exit 1, which a checker's caller would read as a verdict."""
+    proc, status = launch(tmp_path, ["/bin/sh", "-c", "echo ran"], fsize=-5)
+    assert (proc.returncode, proc.stdout, status) == (127, b"", b"x")

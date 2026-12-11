@@ -87,3 +87,21 @@ def test_json_has_takes_a_json_object_and_nothing_else():
     for bad in ([1], "text", 1, None, {}, {"a": float("nan")}):
         with pytest.raises(ValidationError):
             Match.model_validate({"json_has": bad})
+
+
+def test_a_check_match_takes_a_checker_name():
+    match = Match.model_validate({"check": "verifies-with-test-key"})
+    assert (match.kind, match.value) == ("check", "verifies-with-test-key")
+    assert Manifest.model_validate(MANIFEST | {"checkers": {"agrees": "checkers/agrees"}}).checkers == {
+        "agrees": "checkers/agrees"}
+
+
+@pytest.mark.parametrize("bad", ["checkers/agrees", "../x", "", "a b", "-x", 5, True, None, ["agrees"]])
+def test_a_check_match_refuses_a_path_or_anything_that_is_not_a_name(bad):
+    with pytest.raises(ValidationError):
+        Match.model_validate({"check": bad})
+
+
+def test_a_checkers_path_must_stay_inside_the_folder():
+    with pytest.raises(ValidationError):
+        Manifest.model_validate(MANIFEST | {"checkers": {"agrees": "../agrees"}})

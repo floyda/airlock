@@ -40,6 +40,8 @@ def _has(got: object, wanted: object) -> bool:
 
 def matches(match: Match, actual: bytes, fixtures: Mapping[str, bytes]) -> str | None:
     """None when actual matches; otherwise a short reason. Never raises on any actual."""
+    if match.kind == "check":
+        raise ValueError("a check match is judged by its checker, never compared here")
     if match.kind == "exact":
         return None if actual == match.value.encode() else "differs from the expected text"
     if match.kind == "not_empty":

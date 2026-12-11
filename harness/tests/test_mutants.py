@@ -46,3 +46,15 @@ def test_an_error_anywhere_is_flagged(project, write_exec):
     hold = setup(project, write_exec, add_broken(project, write_exec, "crashy", crash, ["AC-01"]))
     report = mutants.check(hold, project.build, seed=0)
     assert report["error"] is True and report["ok"] is False
+
+
+def test_mutants_catches_a_broken_build_through_a_checker(project, write_exec):
+    write_exec(project.holdouts / "checkers" / "greeted", '#!/bin/sh\ngrep -q \'"hello": "World"\'\n')
+    project.manifest(checkers={"greeted": "checkers/greeted"},
+                     broken_builds=[add_broken(project, write_exec, "rude", RUDE, ["AC-01"])])
+    project.add("s1", steps=[{"run": "greet", "args": ["x"], "env": {"NAMES_CMD": "{twin:names}"},
+                              "expect": {"stdout": {"check": "greeted"}}}])
+    project.add("s2", criteria=["AC-02"])
+    report = mutants.check(project.load(), project.build, seed=0)
+    assert report["ok"] is True and report["good"]["criteria"]["AC-01"] == "met"
+    assert report["broken"][0]["caught"] is True
