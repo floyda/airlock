@@ -9,16 +9,24 @@
 - "no new commit was found";
 - "the build failed", with the end of the build log. The build sandbox never holds the hidden tests;
 - "the commit was not taken because it changes CI workflows or actions", in fixed words chosen by the kind of forge;
+- under pipelines: gate, after an attempt that met every criterion and whose pipeline failed: a fixed sentence saying so,
+  each failed job's name and stage (the project's configuration), and the tail of each failed job's log. A log is
+  read on the host as bytes, decoded with replacement, cleaned of escapes and control characters, cut to the lane's
+  caps, and withheld whole when it holds the credential. Never a passed or skipped job's log, an artifact, or
+  anything else GitLab says. The owner chose this, every failed job's log tail, on 11 December 2026;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
 """
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from .lanes import PipelineLog
 
 PROMPTS = Path(__file__).parent / "prompts"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -80,7 +88,146 @@ class Refused:
     forge: Literal["github", "gitlab"] = "github"
 
 
-Crossed = Verdicts | NoCommit | BuildFailed | Refused
+PIPELINE_FAILED = ("Every acceptance criterion was met, but the project's own pipeline failed for your last commit. "
+                   "The work is not done until it passes. These jobs failed:")
+JOB_LINE = 100            # the most characters of a job's name or stage that cross
+MAX_PIPELINE_BYTES = 256 * 1024   # the most log text that can cross from one pipeline, whatever a lane says
+SAID = {"whole": "", "cut": "Its log was cut: these are its last lines.",
+        "withheld": "Its log is not shown.", "over": "Its log is not shown: the logs above use all the room there is.",
+        "unread": "Its log could not be read."}
+ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
+SECTION = re.compile(r"section_(?:start|end):[0-9]+:[A-Za-z0-9_.-]+(?:\[[^\]\n]*\])?\r?")
+
+
+@dataclass(frozen=True)
+class JobLog:
+    """One failed job as it crosses: its name and stage, its log's tail or None, and which fixed words go with it."""
+    name: str
+    stage: str
+    log: str | None
+    said: Literal["whole", "cut", "withheld", "over", "unread"]
+
+    def __post_init__(self) -> None:
+        for text in (self.name, self.stage):
+            if not (isinstance(text, str) and 0 < len(text) <= JOB_LINE and "`" not in text
+                    and all(unicodedata.category(char) != "Cc" for char in text)):
+                raise ValueError("a job's name and stage are one plain line")
+        if self.said not in SAID or (self.log is None) != (self.said in ("withheld", "over", "unread")):
+            raise ValueError("a job's log is shown whole or cut, or not at all with a reason")
+        if self.log is not None and (not isinstance(self.log, str) or _plain(self.log) != self.log):
+            raise ValueError("a job's log has no control character but newline and tab")
+
+
+@dataclass(frozen=True)
+class PipelineFailed:
+    """Every criterion was met and the project's pipeline failed: its failed jobs, in the pipeline's order."""
+    jobs: tuple[JobLog, ...]
+
+    def __post_init__(self) -> None:
+        if not all(isinstance(job, JobLog) for job in self.jobs):
+            raise ValueError("a failed pipeline is a list of jobs")
+        if sum(len(job.log.encode()) for job in self.jobs if job.log) > MAX_PIPELINE_BYTES:
+            raise ValueError("more log text than can cross")
+
+    def listed(self) -> list[dict]:
+        """As the pipeline stage records it."""
+        return [{"name": job.name, "stage": job.stage, "log": job.log, "said": job.said} for job in self.jobs]
+
+
+Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed
+
+
+def _job_line(text: str) -> str:
+    """A job's name or stage as it crosses: one line, no escapes or control characters, no backtick."""
+    text = ESCAPE.sub("", text)
+    text = "".join(" " if char in "\n\t" else char for char in _plain(text.replace("\r\n", "\n")))
+    return " ".join(text.replace("`", "'").split())[:JOB_LINE] or "(unnamed)"
+
+
+def _clean_log(data: bytes) -> str:
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    return _plain(ESCAPE.sub("", SECTION.sub("", text)))
+
+
+def _cut(text: str, caps: PipelineLog, whole: bool) -> tuple[str, bool]:
+    """The last lines of text within the caps, cut at a line where it can be and never inside a character. When
+    the text was read from the middle of a log, its first line is a part of one and never crosses."""
+    lines = text.splitlines(keepends=True)
+    cut = not whole
+    if not whole and lines:
+        lines = lines[1:]
+    if len(lines) > caps.lines:
+        lines, cut = lines[-caps.lines:], True
+    limit = caps.job_kb * 1024
+    while lines and sum(len(line.encode()) for line in lines) > limit:
+        if len(lines) == 1:
+            data = lines[0].encode()[-limit:]
+            start = 0
+            while start < len(data) and 0x80 <= data[start] < 0xC0:
+                start += 1
+            lines = [data[start:].decode()]
+        else:
+            lines = lines[1:]
+        cut = True
+    return "".join(lines), cut
+
+
+def pipeline_failed(jobs: Sequence[tuple], caps: PipelineLog, redact: Callable[[bytes], bytes]) -> PipelineFailed:
+    """What crosses from a red pipeline. Each job is (name, stage, the tail of its log as bytes or None when it could
+    not be read[, whether that tail is the whole log]). redact is the session's: a log it would change holds the
+    credential and is withheld whole."""
+    room = min(caps.total_kb * 1024, MAX_PIPELINE_BYTES)
+    crossed = []
+    for name, stage, data, *rest in jobs:
+        whole = rest[0] if rest else True
+        name, stage = _job_line(name), _job_line(stage)
+        if data is None:
+            crossed.append(JobLog(name, stage, None, "unread"))
+            continue
+        text = _clean_log(data)
+        if redact(data) != data or redact(text.encode()) != text.encode():
+            crossed.append(JobLog(name, stage, None, "withheld"))
+            continue
+        text, cut = _cut(text, caps, whole)
+        size = len(text.encode())
+        if size > room:
+            crossed.append(JobLog(name, stage, None, "over"))
+            continue
+        room -= size
+        crossed.append(JobLog(name, stage, text, "cut" if cut else "whole"))
+    return PipelineFailed(tuple(crossed))
+
+
+def from_pipeline(output: Mapping[str, object]) -> PipelineFailed:
+    """A pipeline stage's output as what crosses. Only each job's name, stage, log and word are taken."""
+    listed = output.get("jobs")
+    if not isinstance(listed, list) or not all(isinstance(each, dict) for each in listed):
+        raise ValueError("the pipeline output has no jobs")
+    return PipelineFailed(tuple(JobLog(each.get("name"), each.get("stage"), each.get("log"), each.get("said"))
+                                for each in listed))  # type: ignore[arg-type]
+
+
+def _fence(text: str) -> str:
+    """A code fence longer than any run of backticks in text, so the text cannot end its block."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
+def _pipeline_said(crossed: PipelineFailed) -> str:
+    text = PIPELINE_FAILED + "\n"
+    if not crossed.jobs:
+        return text + "\nGitLab listed no failed job.\n"
+    for job in crossed.jobs:
+        text += f"\n- `{job.name}` (stage `{job.stage}`)\n\n"
+        if job.log is None:
+            text += SAID[job.said] + "\n"
+            continue
+        if job.said == "cut":
+            text += SAID["cut"] + "\n\n"
+        log = job.log if job.log.endswith("\n") or not job.log else job.log + "\n"
+        fence = _fence(log)
+        text += f"{fence}\n{log}{fence}\n"
+    return text
 
 
 def _feedback_problem(text: str) -> str | None:
@@ -168,6 +315,8 @@ def results(crossed: Verdicts) -> tuple[tuple[str, str], ...]:
 
 
 def _said(crossed: Crossed) -> str:
+    if isinstance(crossed, PipelineFailed):
+        return _pipeline_said(crossed)
     if isinstance(crossed, Verdicts):
         text = "".join(f"- {ident}: {word}\n" for ident, word in results(crossed))
         if crossed.failing_all is None:
@@ -244,6 +393,9 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
              iteration: int, *, forge: str = "github") -> Crossed | None:
     """What crosses to the worker from that iteration, or None when there is nothing. forge is the lane's kind of
     forge, for a refusal when the run recorded no CI rule."""
+    if signals.get(("pipeline", iteration)) == "failed":
+        # Every criterion was met; what crosses is the pipeline's, and nothing more of the filter's.
+        return from_pipeline(outputs.get(("pipeline", iteration), {}))
     if ("filter", iteration) in signals:
         output = outputs.get(("filter", iteration), {})
         if output.get("verdicts") is None:

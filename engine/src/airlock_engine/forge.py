@@ -545,9 +545,11 @@ class GitLab(Forge):
                 jobs.append(Job(each["id"], each["name"], each["stage"]))
         return sorted(jobs, key=lambda job: job.id)
 
-    def job_trace(self, name: str, job: int, max_bytes: int) -> bytes:
-        """The last max_bytes of a job's log, as bytes. Nothing in it is decoded or run here."""
-        return self._api("GET", f"{self._project(name)}/jobs/{int(job)}/trace")[-max_bytes:]
+    def job_trace(self, name: str, job: int, max_bytes: int) -> tuple[bytes, bool]:
+        """The last max_bytes of a job's log, as bytes, and whether that is the whole log. Nothing in it is decoded
+        or run here."""
+        raw = self._api("GET", f"{self._project(name)}/jobs/{int(job)}/trace")
+        return raw[-max_bytes:], len(raw) <= max_bytes
 
     @staticmethod
     def _json(raw: bytes, kind: type) -> Any:

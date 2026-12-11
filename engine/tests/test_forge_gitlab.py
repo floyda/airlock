@@ -974,9 +974,10 @@ def test_a_job_trace_is_read_as_bytes_and_only_its_tail_is_kept(fake_glab, slept
     (tmp_path / "trace").write_bytes(b"\x1b[31mfirst\xff\n" + b"x" * 5000 + b"\nlast line\n")
     lab, log = gated(fake_glab, f"""case "$5 $6" in "GET projects/g%2Fp/jobs/30/trace") cat {tmp_path / 'trace'};;
   *) exit 1;; esac\n""", slept)
-    tail = lab.job_trace("g/p", 30, 100)
-    assert len(tail) == 100 and tail.endswith(b"x\nlast line\n")
-    assert lab.job_trace("g/p", 30, 10_000).startswith(b"\x1b[31mfirst\xff\n")
+    tail, whole = lab.job_trace("g/p", 30, 100)
+    assert len(tail) == 100 and tail.endswith(b"x\nlast line\n") and not whole
+    tail, whole = lab.job_trace("g/p", 30, 10_000)
+    assert tail.startswith(b"\x1b[31mfirst\xff\n") and whole
 
 
 def test_no_artifact_is_ever_fetched():
