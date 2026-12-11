@@ -105,3 +105,42 @@ def test_a_build_that_kills_the_harness_stops_the_run_and_wins_nothing(tmp_path)
         launcher.validate(source=src, build_cmd="sh build.sh", built_dir="out", holdouts=tests,
                           out=tmp_path / "result", label="stop")
     assert not (tmp_path / "result" / "scorecard.json").exists()
+
+
+def test_a_sealed_checker_in_the_test_sandbox_cannot_read_the_programs_working_folder_or_write_the_scorecard(tmp_path):
+    """The seal of a hidden checker, on the sandbox's kernel. The program leaves a file in its working folder; the
+    checker, run from a folder of its own beside it, holds the match only if the kernel refused it that file, that
+    folder, the scorecard and every write to the hidden tests, and still let it read the hidden tests and write its
+    own folder. A scenario that is met is the proof."""
+    import json
+    from airlock_sandbox import launcher
+    src, tests = tmp_path / "src", tmp_path / "tests"
+    src.mkdir()
+    (src / "build.sh").write_text("mkdir -p out/bin && printf '#!/bin/sh\\necho mine > left.txt\\necho ok\\n' "
+                                  "> out/bin/leave && chmod +x out/bin/leave\n")
+    (tests / "scenarios").mkdir(parents=True)
+    (tests / "checkers").mkdir()
+    (tests / "checkers" / "peek").write_text(
+        "#!/usr/bin/env python3\nimport errno, os, sys\nsaid = {}\n"
+        "for name, act in (('work_file', lambda: open('../work/left.txt').read()),\n"
+        "                  ('work_list', lambda: os.listdir('../work')),\n"
+        "                  ('work_write', lambda: open('../work/planted', 'w').write('x')),\n"
+        "                  ('card', lambda: open('/sandbox/out/scorecard.json', 'w').write('{}')),\n"
+        "                  ('hidden_write', lambda: open('/sandbox/holdouts/forged', 'w').write('x')),\n"
+        "                  ('hidden_read', lambda: open('/sandbox/holdouts/airlock.yaml').read()),\n"
+        "                  ('own', lambda: open(os.path.join(os.environ['HOME'], 'mine'), 'w').write('x'))):\n"
+        "    try:\n        act(); said[name] = 'allowed'\n"
+        "    except OSError as exc:\n        said[name] = errno.errorcode.get(exc.errno, '?')\n"
+        "want = dict(work_file='EACCES', work_list='EACCES', work_write='EACCES', card='EACCES',\n"
+        "            hidden_write='EACCES', hidden_read='allowed', own='allowed')\n"
+        "sys.exit(0 if said == want and sys.stdin.read() == 'ok\\n' else 1)\n")
+    (tests / "checkers" / "peek").chmod(0o755)
+    (tests / "airlock.yaml").write_text(
+        "project: peek\ncriteria: [AC-01]\nentry_points:\n  leave: bin/leave\ncheckers:\n  peek: checkers/peek\n")
+    (tests / "scenarios" / "peek.yaml").write_text(
+        "id: peek\ncriteria: [AC-01]\nsteps:\n  - run: leave\n    expect:\n      exit: 0\n      stdout: {check: peek}\n")
+    status = launcher.validate(source=src, build_cmd="sh build.sh", built_dir="out", holdouts=tests,
+                               out=tmp_path / "result", label="peek")
+    card = json.loads((tmp_path / "result" / "scorecard.json").read_text())
+    assert card["sealed"] is True
+    assert status == 0 and card["criteria"] == {"AC-01": "met"}, card["scenarios"]

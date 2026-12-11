@@ -12,7 +12,7 @@ The repository is one `uv` workspace with three Python packages. Each has its ow
 |---|---|---|---|
 | `airlock-engine` | `engine/src/airlock_engine/` | `airlock` | The lane file, the graph and its runner, the stages, the ledger, the forge (GitHub or a local bare repository), the watchdog and the spend meter, and every word a worker is given |
 | `airlock-sandbox` | `images/src/airlock_sandbox/` | `airlock-sandbox` | Everything that touches OpenShell: starting and deleting sandboxes, the policies, the worker session, copying files in and out, building the images, the credential's provider, and the scan for the credential |
-| `airlock-harness` | `harness/src/airlock_harness/` | `airlock-harness` | Running a project's hidden tests against a built folder and writing a scorecard; sealing the program under test; the fake dependencies (twins) and their broker; checking that broken builds are caught |
+| `airlock-harness` | `harness/src/airlock_harness/` | `airlock-harness` | Running a project's hidden tests against a built folder and writing a scorecard; sealing the program under test; the fake dependencies (twins) and their broker; running hidden checkers (`checkers.py`); checking that broken builds are caught |
 
 The engine imports the sandbox package and nothing else of airlock. Neither imports the harness: it is installed into the sandbox image (`images/Dockerfile`) and runs only inside a test sandbox. The sandbox package reads the harness's source only to hash it, so that an image can be told apart from the checkout it was built from (`images/src/airlock_sandbox/image.py`).
 
@@ -64,6 +64,7 @@ The `.airlock` folder also holds each run's files: clones, bundles, build logs, 
 | The build sandbox never holds the hidden tests; the test sandbox has no network | `images/src/airlock_sandbox/launcher.py`; `images/policies/validator.yaml` |
 | The program under test is sealed | `harness/src/airlock_harness/sealed.py`; the launcher always passes `--seal` |
 | Only the program's own processes reach the twins | `harness/src/airlock_harness/recorder.py` |
+| A hidden checker is sealed as the program is, and what it prints is never read | `harness/src/airlock_harness/checkers.py` |
 | The credential is read, or its command run, in one engine module, and goes to a provider, never a sandbox | `engine/src/airlock_engine/sandboxes.py`; `images/src/airlock_sandbox/session.py`; `images/providers/` |
 | A worker's output and commits are checked for the credential | `images/src/airlock_sandbox/guard.py` |
 | Host git never reads a worker's folder and takes in only a checked bundle | `engine/src/airlock_engine/gitio.py` (`SAFE`, `FROM_BUNDLE`, `fetch_bundle`) |
