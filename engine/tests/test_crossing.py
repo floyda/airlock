@@ -567,3 +567,9 @@ def test_a_word_in_a_commit_message_tells_the_worker_to_rewrite_that_commit():
     outputs = {("collect", 1): {"refused": "words", "word": "airlock", "where": {"kind": "message"}}}
     said = crossing.repair_prompt("T", "make", crossing.from_run({("collect", 1): "no_commit"}, outputs, 1))
     assert "rewrite" in said.casefold()
+
+
+def test_a_reader_is_told_that_a_case_s_id_keeps_its_extension_and_the_answer_adds_json():
+    first = crossing.reader_prompt(1)
+    assert "/sandbox/answers/example-8.json.json" in first and "with any extension it has" in first
+    assert "An undecided answer need not fit the shape" in first
