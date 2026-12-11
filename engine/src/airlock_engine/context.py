@@ -53,6 +53,7 @@ class Context:
         # what the meter books between two stages lands in the second. None on a lane without the meter.
         self.meter_last: float | None = None
         self.meter_key: str | None = None   # a metered run's own random part of its key, kept in the ledger
+        self.notifier = None            # notify.Notifier when the lane file names a receiver: told of each event
 
     @property
     def run_key(self) -> str:
@@ -73,7 +74,10 @@ class Context:
         raise KeyError(f"stage {stage} has no output yet")
 
     def event(self, kind: str, body: dict) -> int:
-        return self.ledger.add(self.run_id, kind, body)
+        seq = self.ledger.add(self.run_id, kind, body)
+        if self.notifier is not None:
+            self.notifier.after(self, seq, kind, body)   # only once the ledger has it; never raises
+        return seq
 
     def stage_dir(self) -> Path:
         """Where the current stage keeps its files."""
