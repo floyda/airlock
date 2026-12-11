@@ -62,3 +62,29 @@ def test_with_host_images_the_worker_is_not_told_it_may_change_the_images(projec
     said = contract.brief(lane(project, "    images:     {dev: imgs/dev.Dockerfile, run: imgs/run.Dockerfile}\n"
                                         "    footprint:  {images: host}\n"), [])
     assert "image definition" not in said and "imgs/" not in said
+
+
+def test_the_brief_has_the_fixed_sentence_when_words_or_criteria_is_set(project):
+    for footprint in ("{words: [zqxplanted]}", "{criteria: true}"):
+        said = contract.brief(lane(project, f"    footprint:  {footprint}\n"), [])
+        assert contract.NAMING in said and "zqxplanted" not in said
+    assert contract.NAMING not in contract.brief(lane(project, "    footprint:  {body: plain}\n"), [])
+    assert contract.NAMING not in contract.brief(lane(project), [])
+
+
+def test_with_footprint_set_the_contract_the_worker_is_given_does_not_name_the_tool(project):
+    said = contract.brief(lane(project, "    images:     {dev: images/dev.Dockerfile, run: images/run.Dockerfile}\n"
+                                        "    packages:   [packages.example]\n    lock:       deps.lock\n"
+                                        "    footprint:  {words: [airlock], criteria: true}\n"),
+                          [("thing", "bin/thing")])
+    assert "airlock" not in said.casefold() and "/opt/" not in said
+
+
+def test_the_prompts_a_worker_is_given_do_not_name_the_tool():
+    from airlock_engine import crossing
+    for name in ("implement.md", "repair.md"):
+        assert "airlock" not in (crossing.PROMPTS / name).read_text().casefold()
+
+
+def test_the_contract_in_the_docs_still_names_the_tool():
+    assert "airlock" in contract.document()
