@@ -9,6 +9,7 @@ import signal
 import subprocess
 import tarfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 # No hooks, no helper programs, and no lazy fetch (which runs the command a promisor remote names), whatever
@@ -130,6 +131,43 @@ def line_counts(clone: Path, base: str, tip: str, path: str) -> tuple[int, int] 
         return 0, 0
     added, removed = line.split("\t")[:2]
     return (int(added), int(removed)) if all(each.isascii() and each.isdigit() for each in (added, removed)) else None
+
+
+@dataclass(frozen=True)
+class Size:
+    """How big a change is: lines added and removed, files changed, and how many of those git takes for binary."""
+    added: int
+    removed: int
+    files: int
+    binary: int
+
+
+def change_size(clone: Path, base: str, tip: str) -> Size | None:
+    """The size of the change between two commits, or None when it cannot be counted. Git only reads: no diff
+    driver, textconv or external diff runs. A file git takes for binary is a changed file with no lines."""
+    try:
+        proc = subprocess.run(["git", *SAFE, "diff", "--numstat", "-z", "--no-renames", "--no-textconv",
+                               "--no-ext-diff", base, tip], cwd=clone, capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=LIMIT, env=environment())
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    added = removed = files = binary = 0
+    for row in proc.stdout.split(b"\0"):
+        if not row:
+            continue
+        counts = row.split(b"\t", 2)
+        if len(counts) != 3:
+            return None
+        files += 1
+        if counts[0] == b"-" and counts[1] == b"-":
+            binary += 1
+        elif counts[0].isdigit() and counts[1].isdigit():
+            added, removed = added + int(counts[0]), removed + int(counts[1])
+        else:
+            return None
+    return Size(added, removed, files, binary)
 
 
 def changes_workflows(clone: Path, base: str, tip: str) -> bool:
