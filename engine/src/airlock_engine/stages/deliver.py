@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from .. import crossing, forge, gitio
+from .. import crossing, forge, gitio, words
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -65,13 +65,66 @@ def specification(given: dict) -> str | None:
     return f"Specification: {short} (not a clean git checkout)."
 
 
+def acceptance(verdicts: crossing.Verdicts | None) -> str:
+    """The result in fixed words and totals only, for a plain body: no criterion's id and no count of checks."""
+    if verdicts is None:
+        return "Acceptance: not tested."
+    met, total = sum(1 for _, word in verdicts.items if word == "met"), len(verdicts.items)
+    return f"Acceptance: passed ({total} of {total})." if met == total else f"Acceptance: not passing ({met} of {total} met)."
+
+
+def plain(lane: Lane) -> bool:
+    """Whether the lane's pull requests carry no word of the tool."""
+    return lane.footprint is not None and lane.footprint.body == "plain"
+
+
+def redacted(ctx: Context, said: str) -> str:
+    """The worker's summary with each of the lane's refused words taken out; the ledger is told how many, never
+    which."""
+    matcher = words.for_lane(ctx.lane)
+    if not matcher:
+        return said
+    text, count = matcher.redact(said)
+    if count:
+        ctx.event("summary_redacted", {"count": count})
+    return text
+
+
+def _plain_body(ticket: Ticket, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
+                changes: Sequence[str], spec: str | None, why: Sequence[str], feedback: Sequence[tuple[int, str]],
+                answered: str | None, pipeline: str | None) -> str:
+    """The pull request's text with no word of the tool: totals in place of the table, the owner's feedback under
+    plain headings, the summary as the author's notes, and no closing line."""
+    parts = [ticket.body.rstrip(), acceptance(verdicts)]
+    if pipeline is not None:
+        parts.append(pipeline)
+    parts.append(f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}.")
+    if spec is not None:
+        parts.append(spec)
+    if feedback:
+        parts += ["## Feedback", "\n\n".join(f"Round {number}.\n\n{text.strip(chr(10))}" for number, text in feedback)]
+    if answered is not None:
+        parts.append(answered)
+    if why:
+        parts += ["## Why this needs a person", "\n\n".join(why)]
+    if changes:
+        parts += ["## For the reviewer", "\n\n".join(changes)]
+    if said.strip():
+        quoted = "\n".join(f"> {line}".rstrip() for line in said.strip().splitlines())
+        parts += ["## Notes from the author", quoted]
+    return "\n\n".join(parts) + "\n"
+
+
 def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
          changes: Sequence[str] = (), spec: str | None = None, why: Sequence[str] = (),
-         feedback: Sequence[tuple[int, str]] = (), answered: str | None = None, pipeline: str | None = None) -> str:
+         feedback: Sequence[tuple[int, str]] = (), answered: str | None = None, pipeline: str | None = None,
+         *, plain: bool = False) -> str:
     """The pull request's text. verdicts is None when no attempt was tested; why, when given, says in fixed words
     why the run needs a person; feedback is each later round's number and the owner's words, given as written, and
     answered a fixed sentence on what the last round did about it; pipeline the line on the pipeline run for it.
-    Of a scorecard only the verdicts and their counts are in it."""
+    Of a scorecard only the verdicts and their counts are in it. plain gives the body with no word of the tool."""
+    if plain:
+        return _plain_body(ticket, verdicts, summary, said, changes, spec, why, feedback, answered, pipeline)
     parts = [ticket.body.rstrip()]
     if verdicts is not None:
         rows = "".join(f"| {ident} | {result} |\n" for ident, result in crossing.results(verdicts))
@@ -160,14 +213,14 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     last = max(iteration for stage, iteration in ctx.outputs if stage == "filter")
     worked = ctx.outputs.get(("implement", last), {})
     kept = worked.get("summary")
-    said = worker_said(Path(kept)) if kept else ""
+    said = redacted(ctx, worker_said(Path(kept))) if kept else ""
     clone = Path(prepared["clone"])
     listed = changes(clone, prepared["base_commit"], gitio.rev(clone, branch), ctx.lane)
     verdicts, summary = recorded(ctx.outputs[("filter", last)]), summarise(ctx.ledger.events(ctx.run_id))
 
     def text(line: str | None) -> str:
         return body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), feedback=ctx.feedback,
-                    pipeline=line)
+                    pipeline=line, plain=plain(ctx.lane))
 
     ctx.services.forge.push(clone, repo.name, branch)
     # After feedback the pull request is the one the run opened before: made ready, under its plain title.
