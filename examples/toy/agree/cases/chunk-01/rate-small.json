@@ -1,0 +1,1 @@
+{"args": ["--from", "USD", "--to", "GBP", "0.5"], "rates_command": {"stdout": "0.125\n", "exit": 0}}
