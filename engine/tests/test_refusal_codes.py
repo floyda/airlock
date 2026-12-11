@@ -167,3 +167,22 @@ def test_resume_of_a_run_that_has_ended_sends_run_ended(project, box):
     exc, sent = refused(project, box, lambda: control.resume(project / "lanes.yaml", "T-001-1", services=services(box)))
     assert exc.code == "run_ended" and (sent[-1]["reason"], sent[-1]["command"], sent[-1]["run_id"]) == \
         ("run_ended", "resume", "T-001-1")
+
+
+def test_resume_of_a_run_another_runner_is_working_on_sends_run_still_going(project, box):
+    notifying(project)
+    box.rounds.append(commits("thing.py"))
+    box.cards += [SandboxError("not ready")] * 3
+    assert start(project, box)[1] == "stopped"
+    with control.locked(project / ".airlock" / "runs" / "T-001-1"):
+        exc, sent = refused(project, box, lambda: control.resume(project / "lanes.yaml", "T-001-1",
+                                                                  services=services(box)))
+    assert exc.code == "run_still_going" and "another runner is working on" in str(exc)
+    assert (sent[-1]["reason"], sent[-1]["command"]) == ("run_still_going", "resume")
+
+
+def test_check_still_reports_a_missing_receiver_though_a_run_goes_on_without_it(project):
+    from airlock_engine import checks
+    (project / "lanes.yaml").write_text("notify: {command: [notify/not-there]}\n" + LANES)
+    assert checks.problems(project / "lanes.yaml") == ["notify: the receiver's program is not found: notify/not-there"]
+    assert checks.problems(project / "lanes.yaml", ask_meter=False, starting=True) == []

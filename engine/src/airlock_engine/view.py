@@ -105,7 +105,9 @@ def _reason(body: dict) -> dict:
     elif code == "stage_signal":
         said.update(reason=code, stage=_plain_name(body.get("stage")), signal=_plain_name(body.get("signal")))
     elif code == "graph":
-        said.update(reason=code, fail=_plain_name(body.get("fail")))
+        # The lane file's own words for the ending, made plain as a title is: the operator's, not a worker's.
+        fail = body.get("fail")
+        said.update(reason=code, fail=plain_title(fail) or None if isinstance(fail, str) else None)
     return said
 
 

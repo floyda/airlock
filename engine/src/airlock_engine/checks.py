@@ -87,7 +87,7 @@ def _model_host_problems(config: lanes.Config) -> list[str]:
 
 def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
              files: Callable[[lanes.Repo, str], str | None] | None = None,
-             forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
+             forges: Callable[[lanes.Repo], forge.Forge] | None = None, starting: bool = False) -> list[str]:
     """Every reason the lane file cannot be run. Empty when it can. `meter` is the meter's client; None means
     meter.client, asked only about a lane whose hard cap is at the gateway, and only when `ask_meter`: a run asks
     the meter about its own lane alone, so that a lane beside it is never stopped by a meter it does not use.
@@ -97,7 +97,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
         config = lanes.load(path)
     except lanes.LaneError as exc:
         return exc.problems
-    found = lanes.problems(config) + _model_host_problems(config)
+    found = lanes.problems(config, starting=starting) + _model_host_problems(config)
     for name, raw in config.graphs.items():
         try:
             parsed = graph.parse(raw)

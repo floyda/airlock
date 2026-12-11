@@ -85,6 +85,16 @@ def locked(folder: Path) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def _resumable(folder: Path) -> Iterator[None]:
+    """The run's lock, for resume: another runner working on the run is a refusal like any other."""
+    try:
+        with locked(folder):
+            yield
+    except Busy as exc:
+        raise CannotStart("run_still_going", [str(exc)]) from None
+
+
 def is_locked(folder: Path) -> bool:
     """Whether a runner is working on the run. Creates nothing; holds the lock only for the moment it asks."""
     try:
@@ -169,7 +179,7 @@ def _ticket_file(lane: lanes.Lane, lane_name: str, wanted: str | None, ledger: L
 
 def _checked(config_path: Path) -> lanes.Config:
     # The meter is asked by _meter_ready, about the lane being run only.
-    if problems := checks.problems(config_path, ask_meter=False):
+    if problems := checks.problems(config_path, ask_meter=False, starting=True):
         raise CannotStart("lane_file", problems)
     return lanes.load(config_path)
 
@@ -405,7 +415,11 @@ def _refused(config_path: Path, command: str, exc: CannotStart, known: dict) -> 
     when the lane file cannot be read, names no receiver, or names one its check refuses. Never raises."""
     try:
         config = lanes.load(config_path)
-        if config.notify is None or "run_refused" not in config.notify.events or lanes.notify_problems(config):
+    except lanes.LaneError:
+        return   # nothing can be sent; the refusal is on standard error as it always was
+    try:
+        if (config.notify is None or "run_refused" not in config.notify.events
+                or lanes.notify_problems(config, missing=False)):
             return
         plain = {key: value if isinstance(value := known.get(key), str) and _PLAIN.fullmatch(value) else None
                  for key in ("lane", "run_id", "ticket")}
@@ -517,7 +531,7 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
         _named_run(known, run, config)
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
-        with locked(home(config) / "runs" / run_id):
+        with _resumable(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)
             ended = summarise(events)

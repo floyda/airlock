@@ -569,7 +569,8 @@ def test_notify_test_sends_run_ended_unless_told_otherwise_and_leaves_a_ledger_a
 ])
 def test_notify_test_prints_the_receivers_exit_status_or_that_it_timed_out(airlock, project, monkeypatch, body, said, code):
     from airlock_engine import notify
-    monkeypatch.setattr(notify, "LIMIT_S", 0.5)
+    if said == "timed out\n":
+        monkeypatch.setattr(notify, "LIMIT_S", 0.5)
     _receiving(project, body)
     assert airlock("notify", "--test", "--lane", "toy")[:2] == (code, said)
 

@@ -408,8 +408,9 @@ def test_two_runners_cannot_work_on_one_run(project, box):
     assert control.is_locked(folder) is False
     with control.locked(folder):
         assert control.is_locked(folder) is True
-        with pytest.raises(control.Busy):
+        with pytest.raises(control.CannotStart, match="another runner is working on T-001-1") as caught:
             control.resume(project / "lanes.yaml", "T-001-1", services=services(box))
+        assert caught.value.code == "run_still_going"
     assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box)) == ("passed", "")
 
 

@@ -456,16 +456,17 @@ def receiver(config: Config) -> Path | None:
         return None
 
 
-def notify_problems(config: Config) -> list[str]:
-    """A receiver whose program is not there, or is somewhere a worker's work, the hidden tests, the tickets or a
-    credential could have put it: the host never runs what a worker wrote. Asked of the file system (`inside`), so
-    no link or `..` hides one. The program is never run here."""
+def notify_problems(config: Config, *, missing: bool = True) -> list[str]:
+    """A receiver whose program is not there (when `missing`), or is somewhere a worker's work, the hidden tests, the
+    tickets or a credential could have put it: the host never runs what a worker wrote. Asked of the file system
+    (`inside`), so no link or `..` hides one. The program is never run here. A run does not ask about a missing
+    program: a receiver that is missing never changes a run, and each send records that it could not start."""
     if config.notify is None:
         return []
     program = config.notify.command[0]
     path = receiver(config)
     if path is None:
-        return [f"notify: the receiver's program is not found: {program}"]
+        return [f"notify: the receiver's program is not found: {program}"] if missing else []
     places = [([config.dir / ".airlock"], "inside .airlock, where the run records and the worker's branch are"),
               ([each.spec for each in config.lanes.values()], "inside a lane's spec folder"),
               ([each.holdouts for each in (*config.lanes.values(), *config.joint.values())], "inside hidden tests"),
@@ -477,9 +478,10 @@ def notify_problems(config: Config) -> list[str]:
     return []
 
 
-def problems(config: Config) -> list[str]:
-    """What is wrong with the lanes' settings beyond their shape: paths and graph names."""
-    found: list[str] = notify_problems(config)
+def problems(config: Config, *, starting: bool = False) -> list[str]:
+    """What is wrong with the lanes' settings beyond their shape: paths and graph names. `starting`: asked by a run
+    about to start, which goes on without a receiver that is missing."""
+    found: list[str] = notify_problems(config, missing=not starting)
     for name, lane in config.lanes.items():
         if lane.graph not in config.graphs:
             found.append(f"lane {name}: there is no graph {lane.graph}")

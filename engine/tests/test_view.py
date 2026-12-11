@@ -147,3 +147,8 @@ def test_a_made_up_event_of_each_kind_has_every_field_and_says_it_is_a_test():
         payload = view.sample(kind, "toy")
         assert set(payload) == view.FIELDS[kind] | {"test"}
         assert payload["test"] is True and payload["run_id"] == "test" and payload["lane"] == "toy"
+
+
+def test_a_fail_nodes_reason_is_sent_as_the_lane_file_wrote_it_made_plain():
+    result = ended({"code": "graph", "fail": "needs a person\nto look"})
+    assert view.ended(FACTS, result, [started(), result])["fail"] == "needs a person to look"

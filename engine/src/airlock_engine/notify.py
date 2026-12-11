@@ -10,6 +10,7 @@ import os
 import signal
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import lanes, tickets, view
@@ -33,11 +34,23 @@ def environment() -> dict[str, str]:
     return {name: os.environ[name] for name in ENVIRONMENT if name in os.environ}
 
 
-def send(config: lanes.Config, payload: dict, *, limit_s: float | None = None) -> Sent:
-    """Hand one notification to the lane file's receiver. Never raises. The program run is the one lanes.receiver
-    resolved, so a link changed since it was checked is not followed again."""
+_UNSET = object()
+
+
+def pinned(config: lanes.Config) -> Path | None:
+    """The receiver's program as resolved now, if it passes its check: a run resolves it once, when it starts, and
+    runs that file for every event, so a link re-pointed later is not followed."""
+    if config.notify is None or lanes.notify_problems(config, missing=False):
+        return None
+    return lanes.receiver(config)
+
+
+def send(config: lanes.Config, payload: dict, *, limit_s: float | None = None, program=_UNSET) -> Sent:
+    """Hand one notification to the lane file's receiver. Never raises, but for an interrupt, which first ends the
+    receiver's group. `program` is a pinned path (see pinned); left out, it is resolved now."""
     limit = LIMIT_S if limit_s is None else limit_s
-    program = lanes.receiver(config) if config.notify is not None else None
+    if program is _UNSET:
+        program = lanes.receiver(config) if config.notify is not None else None
     if program is None:
         return Sent(None, False, False)
     data = json.dumps(payload, ensure_ascii=False).encode()
@@ -51,17 +64,24 @@ def send(config: lanes.Config, payload: dict, *, limit_s: float | None = None) -
         process.communicate(data, timeout=limit)
         return Sent(process.returncode, False, True)
     except subprocess.TimeoutExpired:
-        # Its whole group: a child it started cannot keep the run waiting either.
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        try:
-            process.stdin.close()
-        except OSError:
-            pass
-        process.wait()
+        _end(process)
         return Sent(None, True, True)
+    except BaseException:
+        _end(process)   # Ctrl-C or SIGTERM: in a session of its own, the receiver would not hear them
+        raise
+
+
+def _end(process: subprocess.Popen) -> None:
+    """Kill the receiver's whole group: a child it started cannot keep the run waiting, or outlive an interrupt."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        process.stdin.close()
+    except OSError:
+        pass
+    process.wait()
 
 
 def failure(kind: str, sent: Sent) -> dict:
@@ -80,6 +100,7 @@ class Notifier:
         self.config, self.run_id, self.ticket, self.lane = config, run_id, ticket, lane
         self.ticket_path = ticket_path   # None for a joint lane, which has no ticket and so no title
         self._facts: view.RunFacts | None = None
+        self.program = pinned(config)    # the file run for every event of this run
 
     def facts(self) -> view.RunFacts:
         if self._facts is None:
@@ -107,7 +128,7 @@ class Notifier:
                 payload = view.ended(self.facts(), event, events, pipeline_ok=lambda url: _vouched(ctx, url))
             if payload is None or payload["kind"] not in self.config.notify.events:
                 return
-            sent = send(self.config, payload)
+            sent = send(self.config, payload, program=self.program)
             if sent.started and not sent.timed_out and sent.exit_status == 0:
                 return
             ctx.ledger.add(self.run_id, "notify_failed", failure(payload["kind"], sent))

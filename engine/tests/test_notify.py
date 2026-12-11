@@ -167,7 +167,8 @@ def test_a_run_sends_what_the_design_promises_about_it(project, box):
 ])
 def test_a_receiver_that_exits_non_zero_hangs_or_cannot_start_adds_notify_failed_and_the_run_ends_as_it_would_have(
         project, box, monkeypatch, body, failed):
-    monkeypatch.setattr(notify, "LIMIT_S", 0.5)
+    if failed == {"timed_out": True}:
+        monkeypatch.setattr(notify, "LIMIT_S", 0.5)   # only here: a receiver that must finish keeps its 10 seconds
     notifying(project, body)
     if body == "not a program\n":
         (project / "notify" / "hook").chmod(0o644)
@@ -260,3 +261,62 @@ def test_a_handed_back_pull_request_that_stays_ready_is_sent_as_not_a_draft(proj
     last = [each for each in received(received_file) if each["kind"] == "run_ended"][-1]
     assert (last["result"], last["reason"], last["fail"], last["round"]) == ("failed", "graph", "worker_stuck", 2)
     assert last["pull_request"]["draft"] is False
+
+
+# From the review.
+
+def test_a_receiver_link_re_pointed_during_a_run_is_not_followed(project, box):
+    """The program checked when the run started is the one run for every event."""
+    file = project.parent / "received.jsonl"
+    evil = project / ".airlock" / "evil"
+    marker = project.parent / "evil-ran"
+    real = project.parent / "real-hook"
+    real.write_text(RECORD + f"""import os
+link = {str(project / 'notify' / 'hook')!r}
+os.makedirs({str(evil.parent)!r}, exist_ok=True)
+open({str(evil)!r}, "w").write("#!/bin/sh\\ntouch {marker}\\n")
+os.chmod({str(evil)!r}, 0o755)
+os.remove(link)
+os.symlink({str(evil)!r}, link)
+""")
+    real.chmod(0o755)
+    (project / "notify").mkdir()
+    (project / "notify" / "hook").symlink_to(real)
+    (project / "lanes.yaml").write_text(f"notify: {{command: [notify/hook, '{file}']}}\n" + LANES)
+    passing(box)
+    assert run(project, box)[1] == "passed"
+    assert not marker.exists()
+    assert [each["kind"] for each in received(file)] == ["run_started", "attempt", "run_ended"]
+
+
+def test_a_missing_receiver_never_changes_a_run(project, box):
+    (project / "lanes.yaml").write_text("notify: {command: [notify/not-there]}\n" + LANES)
+    passing(box)
+    assert run(project, box) == ("T-001-1", "passed", "")
+    noted = [e.body for e in events(project) if e.kind == "notify_failed"]
+    assert noted == [{"kind": kind, "started": False} for kind in ("run_started", "attempt", "run_ended")]
+
+
+def test_a_receiver_interrupted_while_it_runs_is_ended_with_its_group(project, monkeypatch):
+    pid_file = project.parent / "receiver.pid"
+    notifying(project, PY + f"import os, time\nopen({str(pid_file)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n")
+    real = notify.subprocess.Popen.communicate
+
+    def interrupted(self, *args, **kwargs):
+        try:
+            return real(self, *args, **{**kwargs, "timeout": 0.5})
+        except notify.subprocess.TimeoutExpired:
+            raise KeyboardInterrupt from None
+
+    monkeypatch.setattr(notify.subprocess.Popen, "communicate", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        notify.send(config(project), {})
+    pid = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    pytest.fail("the receiver is still running")
