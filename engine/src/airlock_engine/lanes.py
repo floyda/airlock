@@ -178,6 +178,11 @@ def _checked_hosts(value: tuple[str, ...]) -> tuple[str, ...]:
     return value
 
 
+class Review(_Strict):
+    """The size of change a lane's reviewers take in one pull request. Only noted in the body: never a gate."""
+    max_added_lines: int = Field(ge=1, strict=True)
+
+
 class Lane(_Strict):
     repo: Repo
     commit: Commit
@@ -190,6 +195,7 @@ class Lane(_Strict):
     images: Images | None = None      # none: every sandbox starts from the airlock base image
     packages: tuple[str, ...] = ()    # hosts the worker and build sandboxes may download from; the test sandbox never
     lock: str | None = None           # the lock file's path in the repo, so a pull request can say it changed
+    review: Review | None = None      # none: the body gives the change's size and notes no review size
 
     @field_validator("lock")
     @classmethod

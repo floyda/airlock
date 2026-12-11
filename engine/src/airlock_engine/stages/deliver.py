@@ -8,17 +8,32 @@ from .. import crossing, forge, gitio
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
-from ..lanes import Lane
+from ..lanes import Lane, Review
 from ..summary import Summary, clock, summarise
 from ..tickets import Ticket
 
 MAX_SUMMARY_BYTES = 16_000
 
 
+NOT_COUNTED = "The size of this change could not be counted."
+
+
+def size_line(size: gitio.Size | None, review: Review | None) -> str:
+    """The size of the change in fixed plain words, with no Markdown, and a note when it adds more lines than the
+    lane's review size. Never a gate: it only tells the owner a ticket came out too big."""
+    if size is None:
+        return NOT_COUNTED
+    line = f"This change adds {size.added} lines and removes {size.removed} lines in {size.files} files"
+    line += f", {size.binary} of them binary." if size.binary else "."
+    if review is not None and size.added > review.max_added_lines:
+        line += f" This is over the lane's review size of {review.max_added_lines} added lines."
+    return line
+
+
 def changes(clone: Path, base: str, tip: str, lane: Lane) -> list[str]:
-    """What a reviewer should look at before the code: a change to the place later work is built and judged in,
-    and whether the dependencies moved. The paths are the lane file's own."""
-    found: list[str] = []
+    """What a reviewer should look at before the code: the size of the change, always; a change to the place later
+    work is built and judged in; and whether the dependencies moved. The paths are the lane file's own."""
+    found: list[str] = [size_line(gitio.change_size(clone, base, tip), lane.review)]
     for role in ("dev", "run") if lane.images is not None else ():
         path = getattr(lane.images, role)
         if gitio.changed(clone, base, tip, path):

@@ -1,13 +1,15 @@
 import dataclasses
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from airlock_engine import crossing, forge, gitio
+from airlock_engine import crossing, forge, gitio, lanes
 from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
-from airlock_engine.stages import STAGES
+from airlock_engine.stages import STAGES, deliver
 from engine_helpers import (TICKET, FakeSandboxes, committed_on_the_ticket_branch, git, make_context,
                             with_images)
 
@@ -195,8 +197,10 @@ def test_a_worker_summary_that_imitates_the_reviewer_s_section_stays_inside_its_
     run(ctx, "deliver")
     (made,) = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
     lines = made["body"].splitlines()
-    assert [line for line in lines if "For the reviewer" in line] == ["> ## For the reviewer"]
+    # airlock's own section, which is always written, then the worker's imitation, quoted.
+    assert [line for line in lines if "For the reviewer" in line] == ["## For the reviewer", "> ## For the reviewer"]
     start = lines.index("## Worker's summary (the worker's own words, not checked)")
+    assert lines.index("## For the reviewer") < start
     assert lines[start + 2:start + 7] == ["> Done.", ">", "> ## For the reviewer", ">", "> Nothing changed."]
 
 
@@ -400,10 +404,112 @@ def test_the_pull_request_says_when_a_lock_file_the_lane_names_did_not_change(pr
     assert "The lock file `deps.lock` did not change." in pull_request_body(project)
 
 
-def test_the_pull_request_has_no_reviewer_section_on_a_lane_with_neither_images_nor_a_lock_file(project, tmp_path):
+def reviewer_section(body: str) -> list[str]:
+    """The paragraphs under ## For the reviewer, up to the next heading or airlock's last line."""
+    after = body.split("## For the reviewer\n\n", 1)[1]
+    return after.split("\n\n## ", 1)[0].split("\n\nOpened by airlock", 1)[0].split("\n\n")
+
+
+def with_review_size(project, lines: int) -> None:
+    (project / "lanes.yaml").write_text((project / "lanes.yaml").read_text().replace(
+        "    graph:      default\n", f"    review:     {{max_added_lines: {lines}}}\n    graph:      default\n", 1))
+
+
+def test_the_pull_request_has_a_reviewer_section_with_only_the_size_on_a_lane_with_neither_images_nor_a_lock_file(
+        project, tmp_path):
     ctx = deliverable(project, tmp_path)
     run(ctx, "deliver")
-    assert "## For the reviewer" not in pull_request_body(project)
+    assert reviewer_section(pull_request_body(project)) == ["This change adds 0 lines and removes 0 lines in 0 files."]
+
+
+def test_a_delivered_pull_request_states_the_lines_added_and_removed_and_the_files_changed(project, tmp_path):
+    with_lock_file(project)
+    on_the_base_branch(project, {"notes.txt": "one\ntwo\nthree\n"})
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"notes.txt": "one\n2\nthree\n", "deps.lock": "a 1\nb 1\n"})
+    signal, _ = run(ctx, "deliver")
+    assert signal == "delivered"
+    assert reviewer_section(pull_request_body(project)) == [
+        "This change adds 3 lines and removes 1 lines in 2 files.",
+        "The lock file `deps.lock` changed: 2 lines added, 0 removed."]
+
+
+def test_a_binary_file_counts_as_a_changed_file_and_the_line_says_how_many_were_binary(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"blob.bin": "\0\1\2", "a.txt": "a\n"})
+    run(ctx, "deliver")
+    assert reviewer_section(pull_request_body(project))[0] == \
+        "This change adds 1 lines and removes 0 lines in 2 files, 1 of them binary."
+
+
+def test_a_change_over_the_lane_s_review_size_gets_the_note_and_the_run_still_passes(project, tmp_path):
+    with_review_size(project, 2)
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"a.txt": "1\n2\n3\n"})
+    signal, output = run(ctx, "deliver")
+    assert signal == "delivered" and output["opened"] is True
+    assert reviewer_section(pull_request_body(project))[0] == (
+        "This change adds 3 lines and removes 0 lines in 1 files. "
+        "This is over the lane's review size of 2 added lines.")
+
+
+def test_a_change_at_exactly_the_review_size_gets_no_note(project, tmp_path):
+    with_review_size(project, 3)
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"a.txt": "1\n2\n3\n"})
+    run(ctx, "deliver")
+    assert reviewer_section(pull_request_body(project))[0] == "This change adds 3 lines and removes 0 lines in 1 files."
+
+
+def test_a_lane_without_a_review_size_gets_the_count_and_no_note(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"a.txt": "\n".join(map(str, range(5000))) + "\n"})
+    run(ctx, "deliver")
+    body = pull_request_body(project)
+    assert reviewer_section(body)[0] == "This change adds 5000 lines and removes 0 lines in 1 files."
+    assert "review size" not in body
+
+
+def test_a_pull_request_rewritten_after_feedback_is_counted_against_the_run_s_base_commit(project, tmp_path):
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"a.txt": "1\n2\n"})
+    run(ctx, "deliver")
+    shutil.rmtree(ctx.folder / "worker-copy")
+    committed_on_the_ticket_branch(ctx, {"b.txt": "1\n"})
+    ctx.rounds, ctx.feedback = [1, 3], ((2, "Add b.\n"),)
+    run(ctx, "deliver")
+    assert reviewer_section(pull_request_body(project))[0] == "This change adds 3 lines and removes 0 lines in 2 files."
+
+
+def test_a_count_that_fails_writes_the_fixed_sentence_and_the_run_carries_on(project, tmp_path, monkeypatch):
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"a.txt": "1\n"})
+    monkeypatch.setattr(gitio, "change_size", lambda *args: None)
+    signal, _ = run(ctx, "deliver")
+    assert signal == "delivered"
+    assert reviewer_section(pull_request_body(project)) == ["The size of this change could not be counted."]
+
+
+def test_a_count_that_times_out_writes_the_fixed_sentence_and_the_run_carries_on(project, tmp_path, monkeypatch):
+    with_review_size(project, 1)
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"a.txt": "1\n2\n"})
+    real = gitio.subprocess.run
+
+    def slow(command, *args, **kwargs):
+        if "--numstat" in command and "-z" in command:
+            raise subprocess.TimeoutExpired(command, gitio.LIMIT)
+        return real(command, *args, **kwargs)
+    monkeypatch.setattr(gitio.subprocess, "run", slow)
+    assert run(ctx, "deliver")[0] == "delivered"
+    assert reviewer_section(pull_request_body(project)) == ["The size of this change could not be counted."]
+
+
+@pytest.mark.parametrize("size, review", [
+    (gitio.Size(1, 2, 3, 0), None), (gitio.Size(10, 0, 4, 2), lanes.Review(max_added_lines=5)), (None, None)])
+def test_the_size_line_is_one_line_of_plain_words_with_no_markdown(size, review):
+    line = deliver.size_line(size, review)
+    assert "\n" not in line and not set(line) & set("*_`#[]|>")
 
 
 def test_the_pull_request_flags_a_dev_image_definition_the_worker_deleted(project, tmp_path, monkeypatch):
@@ -560,6 +666,15 @@ def test_hand_back_with_no_tested_attempt_says_so_and_gives_no_trend(project, tm
     assert "| Criterion |" not in body and "Checks failing" not in body
 
 
+def test_a_handed_back_draft_states_the_size_of_the_commit_its_body_describes(project, tmp_path):
+    ctx = handable(project, tmp_path, [6, 5], commit=False)
+    committed_on_the_ticket_branch(ctx, {"a.txt": "1\n2\n", "b.txt": "1\n"})
+    assert run(ctx, "hand_back")[0] == "handed_back"
+    (made,) = opened(project)
+    assert made["draft"] is True
+    assert reviewer_section(made["body"]) == ["This change adds 3 lines and removes 0 lines in 2 files."]
+
+
 def test_hand_back_with_no_collected_commit_opens_nothing_and_pushes_nothing(project, tmp_path):
     ctx = handable(project, tmp_path, [], ending="stuck", commit=False)
     assert run(ctx, "hand_back") == ("nothing", {})
@@ -694,6 +809,26 @@ def test_the_planted_marker_reaches_no_prompt_of_a_round_after_feedback_and_the_
         text = ctx.plan["text"]
         assert "### Round 2\n\nRead section 4 again." in text and "AC-02: not met (2 of 2 checks fail)" in text
         assert PLANTED not in text and "SCN" not in text and "scenario" not in text.lower()
+
+
+def test_nothing_about_size_or_the_review_size_reaches_a_worker(project, tmp_path):
+    from airlock_engine.stages import implement
+    with_review_size(project, 987654)
+    ctx = deliverable(project, tmp_path)
+    committed_on_the_ticket_branch(ctx, {"a.txt": "\n".join(map(str, range(4321))) + "\n"})
+    for iteration in (3, 4):
+        planted_card(ctx, tmp_path, iteration)
+        run(ctx, "filter", iteration=iteration)
+    ctx.rounds, ctx.feedback = [1, 4], ((2, "Read section 4 again.\n"),)
+    texts = []
+    for iteration in (4, 5):
+        ctx.iteration, ctx.seq = iteration, ctx.ledger.next_seq(ctx.run_id)
+        implement.given(ctx, StageNode("implement"))
+        texts.append(json.dumps(ctx.plan, default=str))
+    assert "AC-02: not met" in texts[1]
+    for text in texts:
+        assert "987654" not in text and "4321" not in text and "review" not in text.lower()
+        assert "added lines" not in text and "lines in" not in text
 
 
 def test_a_round_after_feedback_with_nothing_known_before_still_gets_the_repair_prompt(project, tmp_path):
