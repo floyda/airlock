@@ -8,9 +8,9 @@
 <title>airlock replay</title>
 <style>
 :root{--ground:#E9ECEF;--panel:#FFFFFF;--line:#D9DEE4;--ink:#12161C;--soft:#3B4352;--mute:#5A6372;--hull:#1A2029;--hullink:#E6E9EE;
---amber:#F2A900;--teal:#0B6B5E;--tealbg:#E2F2EF;--orange:#8A3B00;--orangebg:#FFF0DD;--orangebar:#C86A00;--done:#E6EAEF;--off:#FFFFFF;--offink:#6A7383;--chamber:#F3F5F7}
+--amber:#F2A900;--teal:#0B6B5E;--tealbg:#E2F2EF;--orange:#8A3B00;--orangebg:#FFF0DD;--orangebar:#C86A00;--done:#E6EAEF;--off:#FFFFFF;--offink:#6A7383;--chamber:#F3F5F7;--pipered:#1A2029}
 @media (prefers-color-scheme: dark){:root{--ground:#11151B;--panel:#1A2029;--line:#2C3440;--ink:#E6E9EE;--soft:#C2C9D3;--mute:#9AA3AF;--hull:#0B0E12;
---tealbg:#123A34;--orangebg:#3A2A14;--orange:#FFC98A;--teal:#4FC7B2;--done:#262E39;--off:#1A2029;--offink:#8A93A2;--chamber:#141920}}
+--tealbg:#123A34;--orangebg:#3A2A14;--orange:#FFC98A;--teal:#4FC7B2;--done:#262E39;--off:#1A2029;--offink:#8A93A2;--chamber:#141920;--pipered:#AEB6C2}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--ground);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -225,7 +225,7 @@ a{color:var(--teal)}
         (path.loop.includes(name) ? each.iteration === iteration : true));
       return passed ? "done" : "off";
     };
-    const box = (name) => el("div", "box " + lit(name), name.replace("_", " "));
+    const box = (name) => el("div", "box " + lit(name), name.replace(/_/g, " "));
     const arrow = (text) => el("span", "arrow", text);
     const pathCard = add(el("section", "card"),
       add(el("div", "head"), el("h2", "sign", "The path · host and sandboxes"),
@@ -269,7 +269,7 @@ a{color:var(--teal)}
     finished.forEach((each) => {
       let value = null, height = 6, colour = "var(--teal)";
       if (each.stage === "filter" && each.signal === "not_passed") { value = (each.failing_all ?? "?") + " fail"; height = Math.max(8, Math.min(110, (each.failing_all || 1) * 14)); colour = "var(--orangebar)"; }
-      else if (each.stage === "pipeline" && each.signal === "failed") { value = "pipeline red"; height = 40; colour = "var(--hull)"; }
+      else if (each.stage === "pipeline" && each.signal === "failed") { value = "pipeline red"; height = 40; colour = "var(--pipered)"; }
       else if (each.stage === "validate" && each.signal === "build_failed") { value = "build failed"; height = 40; colour = "var(--orangebar)"; }
       else if (each.stage === "collect" && each.signal === "no_commit") { value = "no commit"; height = 20; colour = "var(--offink)"; }
       else if ((each.stage === "pipeline" && each.signal === "passed") || (each.stage === "filter" && each.signal === "passed" && !path.loop.includes("pipeline"))) { value = "all green"; }
