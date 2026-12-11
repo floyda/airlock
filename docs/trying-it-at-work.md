@@ -55,7 +55,7 @@ The full list is the findings' [Not proven](https://github.com/floyda/airlock-la
 ## A first trial
 
 - **One small component with a written contract**: a command-line tool, a library behind a command, a parser or a format. Something whose correct behaviour can be stated as inputs and expected outputs.
-- **Write the hidden tests first**, by someone other than the operator, and prove them before any run: a test that passes anything proves nothing. Proving them before a product exists is the project's own work; airlock has no command for it. Once a passing build exists, `airlock-harness mutants` checks that each deliberately wrong build fails every criterion it must ([Your project](your-project.md)).
+- **Write the hidden tests first**, by someone other than the operator, and prove them before any run: a test that passes anything proves nothing. `airlock-harness stubs` shows that every scenario fails on trivial stub programs, before any product exists. Once a passing build exists, `airlock-harness mutants` checks that each deliberately wrong build fails every criterion it must ([Your project](your-project.md)).
 - **Keep the specification outside the product's repository**, as airlock expects, and let its owner answer each hand-back in it.
 - **Turn web search off** (`web_search: false` in the lane) if the component's code, or something like it, is public: a worker that searches could find it, and the run would no longer test the specification.
 - **Record the time spent writing the hidden tests beside the model's cost.** On the worked example it was the larger by far, and it is the figure a decision to adopt turns on.

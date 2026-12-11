@@ -4,8 +4,6 @@ import tempfile
 import pytest
 import yaml
 
-from conftest import scenario_doc
-
 from airlock_harness import stubs
 from airlock_harness.models import BUILT_IN_STUBS
 
@@ -64,7 +62,7 @@ def test_a_scenario_that_errors_on_a_stub_sets_error(project, write_exec):
 
 
 def test_a_generated_scenario_that_checks_stderr_is_not_empty_fails_on_exit_1(project, write_exec):
-    doc = scenario_doc("gen-refuses", criteria=["AC-02"],
+    doc = project.doc("gen-refuses", criteria=["AC-02"],
                        steps=[{"run": "greet", "expect": {"exit": 1, "stderr": {"not_empty": True}}}])
     write_exec(project.holdouts / "generators" / "gen", f"#!/bin/sh\ncat <<'END'\n{yaml.safe_dump(doc)}END\n")
     project.manifest(generators=["generators/gen"])

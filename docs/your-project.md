@@ -42,16 +42,34 @@ Do not write a hidden reference implementation to check them against: it would b
 
 ### How they are proved
 
-A test that passes anything proves nothing. Proving the scenarios before any program exists is the project's own work: airlock has no command that shows every scenario can fail before a passing build exists. The worked example did it with trivial stub builds and a script of its own ([the hidden tests' design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-05-piece5a-holdouts-design.md#stubs)).
+A test that passes anything proves nothing. `airlock-harness stubs` shows that every scenario can fail before a passing build exists. It runs every scenario, written and generated, against five trivial programs, each standing for a lazy program a worker might write: one that does nothing (`exit-0`), one that refuses everything (`exit-1`), one that crashes (`exit-2-stderr`), one that echoes its input (`echo`) and one that answers `{}` (`empty-json`). A project can add stub builds of its own under `stubs` in the manifest ([Interfaces](interfaces.md#the-manifest-airlockyaml)).
 
 What airlock checks:
 
 ```
 uv run airlock-harness validate <hidden tests>
+uv run airlock-harness stubs --holdouts <dir> [--seed N] [--seal]
 uv run airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
 ```
 
-`validate` checks that the folder is well formed and every generator works. `mutants` needs `--good`, a built folder that passes, so it can be run once one exists (the toy has one). It checks that the good build meets every criterion and that each deliberately wrong build listed under `broken_builds` fails every criterion in its `must_fail`. `airlock-sandbox validate ... --mutants` does the same in sandboxes ([Interfaces](interfaces.md#commands)).
+`validate` checks that the folder is well formed and every generator works. `stubs` needs no build at all, so it can be run as soon as the hidden tests are written. A reviewer of the hidden tests reads its `proved` list first: the criteria where every scenario failed on every stub. On the toy (`harness/tests/test_stubs.py` proves this):
+
+```
+"proved": ["AC-01", "AC-02", "AC-03", "AC-04", "AC-06"],
+"error": false,
+"ok": true
+```
+
+AC-05 is missing from that list because the toy's spec says only that a usage error exits 2 with some message on standard error, which is what `exit-2-stderr` does. Its four scenarios rightly pass that stub, so the toy's manifest allows it:
+
+```yaml
+may_pass:
+  - {scenario: ac05-bad-amounts, stub: exit-2-stderr}
+```
+
+Use `may_pass` only when there is no better way. The better way is to check standard error too. When the spec decides the words of an error, check them. When it decides only that an error is printed, `stderr: {not_empty: true}` is the most a scenario can check, and that is enough to fail `exit-1`, which prints nothing. A generated scenario cannot have `may_pass`, since its id can change with the seed: if one passes a stub, fix the generator.
+
+`mutants` needs `--good`, a built folder that passes, so it can be run once one exists (the toy has one). It checks that the good build meets every criterion and that each deliberately wrong build listed under `broken_builds` fails every criterion in its `must_fail`. `airlock-sandbox validate ... --mutants` does the same in sandboxes ([Interfaces](interfaces.md#commands)).
 
 ### How they are kept from the worker
 

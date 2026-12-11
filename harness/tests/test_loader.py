@@ -1,8 +1,6 @@
 import pytest
 import yaml
 
-from conftest import scenario_doc
-
 from airlock_harness import loader
 from airlock_harness.loader import HoldoutsError
 
@@ -182,7 +180,7 @@ def test_a_may_pass_naming_an_unknown_scenario_is_refused(project):
 
 
 def test_a_may_pass_naming_a_generated_scenarios_id_is_refused(project, write_exec):
-    doc = yaml.safe_dump(scenario_doc("gen-1"))
+    doc = yaml.safe_dump(project.doc("gen-1"))
     write_exec(project.holdouts / "generators" / "gen", f"#!/bin/sh\ncat <<'END'\n{doc}END\n")
     project.manifest(generators=["generators/gen"], may_pass=[{"scenario": "gen-1", "stub": "exit-0"}])
     with pytest.raises(HoldoutsError, match=r"gen-1 names no written scenario \(generated scenarios cannot have may_pass\)"):
