@@ -149,3 +149,17 @@ def test_each_built_in_stub_does_what_its_row_in_the_table_says(tmp_path, name, 
 
 def test_the_built_in_stubs_are_the_five_in_the_table():
     assert list(stubs.SCRIPTS) == BUILT_IN == ["exit-0", "exit-1", "exit-2-stderr", "echo", "empty-json"]
+
+
+def test_the_worked_toys_hidden_tests_fail_on_every_stub_or_are_allowed_to_pass():
+    from pathlib import Path
+
+    from airlock_harness import loader
+
+    toy = Path(__file__).resolve().parents[2] / "examples" / "toy" / "holdouts"
+    report = stubs.check(loader.load(toy), seed=0)
+    assert report["ok"] is True
+    assert report["proved"] == ["AC-01", "AC-02", "AC-03", "AC-04", "AC-06"]
+    assert {p["id"] for p in passed(report, "exit-2-stderr")} == {
+        "ac05-bad-amounts", "ac05-bad-currencies", "ac05-rates-cmd-missing", "ac05-wrong-arguments"}
+    assert all(p["allowed"] for p in passed(report, "exit-2-stderr"))

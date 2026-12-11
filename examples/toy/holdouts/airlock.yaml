@@ -13,3 +13,10 @@ broken_builds:
   - name: half-even
     path: broken/half-even
     must_fail: [AC-02]
+# The spec fixes only that a usage error exits 2 with some message on standard error, which is what
+# the exit-2-stderr stub does. These scenarios rightly pass it; they still fail on every other stub.
+may_pass:
+  - {scenario: ac05-bad-amounts, stub: exit-2-stderr}
+  - {scenario: ac05-bad-currencies, stub: exit-2-stderr}
+  - {scenario: ac05-rates-cmd-missing, stub: exit-2-stderr}
+  - {scenario: ac05-wrong-arguments, stub: exit-2-stderr}
