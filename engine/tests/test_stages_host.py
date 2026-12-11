@@ -851,3 +851,75 @@ def test_a_recorded_reason_beside_an_address_airlock_did_not_make_is_not_written
     run(ctx, "deliver")
     body = pull_request_body(project)
     assert "Pipeline: not known (the reason is not known)" in body and "evil" not in body
+
+
+# pipelines: gate. deliver writes the gate's own green pipeline and starts none; hand_back says a red last one.
+def as_gate(ctx):
+    lane = ctx.lane
+    ctx.lane = lane.model_copy(update={"repo": lane.repo.model_copy(update={"pipelines": "gate"})})
+    return ctx
+
+
+def gate_output(ctx, iteration, state, number=9):
+    return {"pipeline": number, "url": f"https://gitlab.com/g/p/-/pipelines/{number}",
+            "commit": gitio.rev(ctx.folder / "clone.git", "ticket/T-001-1"), "state": state}
+
+
+def test_deliver_under_gate_writes_the_gates_green_pipeline_and_starts_no_second_one(project, tmp_path):
+    ctx = as_gate(piped_deliver(project, tmp_path, {"url": "https://gitlab.com/g/p/-/pipelines/77", "started": True}))
+    ctx.signals[("pipeline", 2)], ctx.outputs[("pipeline", 2)] = "passed", gate_output(ctx, 2, "success")
+    assert run(ctx, "deliver")[0] == "delivered"
+    assert ctx.services.forge.asked == [] and pipeline_events(ctx) == []
+    body = pull_request_body(project)
+    assert "Pipeline: https://gitlab.com/g/p/-/pipelines/9\n" in body and "/77" not in body
+
+
+def test_deliver_under_gate_writes_no_address_it_did_not_make(project, tmp_path):
+    ctx = as_gate(piped_deliver(project, tmp_path, None))
+    output = gate_output(ctx, 2, "success") | {"url": "https://evil.example.com/g/p/-/pipelines/9"}
+    ctx.signals[("pipeline", 2)], ctx.outputs[("pipeline", 2)] = "passed", output
+    run(ctx, "deliver")
+    assert "evil" not in pull_request_body(project) and ctx.services.forge.asked == []
+
+
+def red_hand_back(project, tmp_path, totals=(0, 0)):
+    ctx = as_gate(handable(project, tmp_path, list(totals)))
+    ctx.services = dataclasses.replace(ctx.services, forge=Piped(None))
+    for iteration in range(1, len(totals) + 1):
+        ctx.signals[("filter", iteration)] = "passed"
+        ctx.signals[("pipeline", iteration)] = "failed"
+        ctx.outputs[("pipeline", iteration)] = gate_output(ctx, iteration, "failed", 8 + iteration) | {"jobs": []}
+    return ctx
+
+
+def test_a_run_handed_back_after_a_red_last_pipeline_says_so_in_the_body(project, tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    assert run(ctx, "hand_back")[0] == "handed_back"
+    (made,) = opened(project)
+    assert made["draft"] is True
+    assert "The last pipeline failed: https://gitlab.com/g/p/-/pipelines/10." in why(made["body"])
+    assert "/pipelines/9" not in made["body"]
+
+
+def test_a_hand_back_whose_last_attempt_ran_no_pipeline_says_nothing_of_one(project, tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    ctx.signals[("filter", 3)] = "not_passed"
+    ctx.outputs[("filter", 3)] = ctx.outputs[("filter", 2)]
+    run(ctx, "hand_back")
+    assert "pipeline" not in pull_request_body(project).lower()
+
+
+def test_a_hand_back_never_writes_a_red_pipeline_address_it_did_not_make(project, tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    ctx.outputs[("pipeline", 2)]["url"] = "https://evil.example.com/x"
+    run(ctx, "hand_back")
+    assert "evil" not in pull_request_body(project) and "The last pipeline failed" not in pull_request_body(project)
+
+
+def test_after_feedback_with_no_new_commit_a_gate_run_whose_last_pipeline_was_red_is_handed_back_as_a_draft(project,
+                                                                                                          tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    ctx.rounds, ctx.feedback = [1, 3], ((2, "Look again.\n"),)
+    run(ctx, "hand_back")
+    (made,) = opened(project)
+    assert made["draft"] is True and made["title"].startswith("[not passing]")

@@ -86,6 +86,8 @@ def pipeline(ctx: Context, clone: Path, branch: str) -> str | None:
     """Make sure one pipeline has run for the commit that passed, once the pull request is open and ready (opening it
     may have started one): the line for the body, or None when the lane's forge starts none. The answer is kept in
     the ledger, so a resumed run does not ask again for the same commit."""
+    if ctx.lane.repo.pipelines == "gate":
+        return gated(ctx, "passed", "Pipeline: {}")
     commit = gitio.rev(clone, branch)
     found = next((event.body for event in ctx.ledger.events(ctx.run_id)
                   if event.kind == "pipeline" and event.body.get("commit") == commit), None)
@@ -102,6 +104,16 @@ def pipeline(ctx: Context, clone: Path, branch: str) -> str | None:
         state = "not known" if found["why"] == forge.PIPELINE_WHY["unasked"] else "not started"
         return f"Pipeline: {state} ({found['why']})"
     return "Pipeline: not known (the reason is not known)"
+
+
+def gated(ctx: Context, signal: str, line: str) -> str | None:
+    """pipelines: gate. The line for the last tested attempt's pipeline when its stage gave that signal, else None.
+    Only an address airlock makes for the project is written; the gate started the pipeline, so none is started."""
+    tested = max((iteration for stage, iteration in ctx.signals if stage == "filter"), default=None)
+    if tested is None or ctx.signals.get(("pipeline", tested)) != signal:
+        return None
+    url = ctx.outputs.get(("pipeline", tested), {}).get("url")
+    return line.format(url) if ctx.services.forge.pipeline_address(ctx.lane.repo.name, url) else None
 
 
 def ready(ctx: Context, clone: Path, branch: str, title: str, text: Callable[[str | None], str]) -> dict:
