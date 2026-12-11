@@ -5,7 +5,7 @@ from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
 
-from .. import gitio, words
+from .. import crossing, gitio, words
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -58,7 +58,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "workflows"}
     # A lane that keeps its product free of the tool refuses a commit holding one of its words, as CI changes are
     # refused: the message of each new commit, and the paths and lines the branch adds over the base.
-    if (matcher := words.for_lane(ctx.lane)) and (found := _refused_word(matcher, clone, prepared["base_commit"], before, after)):
+    if (matcher := words.for_lane(ctx.lane, ctx.ticket().gate if ctx.lane.footprint is not None else None)) and (found := _refused_word(matcher, clone, prepared["base_commit"], before, after)):
         ctx.event("repo_refused", {"reason": WORDS_REFUSED})
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "words", **found}
     # The branch moves before the push. A failed push is safe only because forge_unreachable stops the run and
@@ -93,8 +93,13 @@ def _refused_word(matcher: words.Matcher, clone: Path, base: str, before: str, a
     for message in said:
         if (word := matcher.first(message)) is not None:
             return {"word": word, "where": {"kind": "message"}}
-    for path, line, text in added:
-        if (word := matcher.first(text)) is not None:
-            where = {"kind": "path", "path": path} if line is None else {"kind": "line", "path": path, "line": line}
-            return {"word": word, "where": where}
+    for each in added:
+        if each.new and (word := matcher.first(each.path)) is not None:
+            return {"word": word, "where": {"kind": "path", "path": each.path}}
+        if (found := matcher.first_at(each.text)) is not None:
+            number = each.numbers[each.text.count("\n", 0, found[0])]
+            # A line number too large to cross is given as the file alone.
+            where = ({"kind": "line", "path": each.path, "line": number} if number <= crossing.MAX_COUNT
+                     else {"kind": "path", "path": each.path})
+            return {"word": found[1], "where": where}
     return None

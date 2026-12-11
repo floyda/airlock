@@ -33,3 +33,20 @@ def test_letters_whose_lower_case_is_longer_do_not_shift_a_match():
 def test_an_empty_matcher_finds_nothing():
     assert not words.Matcher((), ())
     assert words.Matcher((), ()).first("airlock") is None
+
+
+def test_the_longer_of_two_words_starting_at_one_place_is_removed_whole():
+    assert words.Matcher(("air", "airlock"), ()).redact("Built by airlock.") == ("Built by [removed].", 1)
+
+
+def test_a_word_in_the_owners_list_is_matched_as_plain_text_never_as_a_pattern():
+    found = words.Matcher(("a.c", "(x"), ())
+    assert found.first("abc") is None and found.first("a.c") == "a.c" and found.first("((x") == "(x"
+
+
+def test_the_first_match_is_found_quickly_in_a_large_text_with_many_near_misses():
+    import time
+    text = "AC-10" * 1_000_000 + " AC-1"
+    started = time.monotonic()
+    assert words.Matcher(("airlock",), tuple(f"AC-{n}" for n in range(1, 51))).first_at(text) == (len(text) - 4, "AC-1")
+    assert time.monotonic() - started < 10

@@ -9,7 +9,7 @@ from ..graph import StageNode
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     clone = ctx.folder / "clone.git"
     base = ctx.services.forge.clone(ctx.lane.repo.name, ctx.lane.repo.base, clone)
-    branch = lanes.branch_name(_template(ctx), ctx.ticket().id, _counter(ctx), ctx.run_id)
+    branch = _branch(ctx, clone)
     gitio.set_branch(clone, branch, base)
     # The lane's images are named from the base commit in this clone, the same commit the ticket's branch starts
     # at. `airlock check` asked the forge the same question before the run; this is the answer the run goes by.
@@ -21,6 +21,20 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     ci_rule = None if ctx.lane.repo.allow_workflows else ctx.services.forge.ci_rule(ctx.lane.repo.name, clone, base)
     return "ready", {"clone": str(clone), "branch": branch, "base_commit": base,
                      "image": ctx.services.sandboxes.image(), "lane_images": images, "ci_rule": ci_rule}
+
+
+def _branch(ctx: Context, clone) -> str:
+    """The ticket's branch: ticket/<run id>, or the lane's template filled in. The counter steps past any branch the
+    forge already has, so a ledger started again (another folder, another machine) never reuses a name."""
+    template = _template(ctx)
+    if template is None:
+        return lanes.branch_name(None, "", 0, ctx.run_id)
+    ticket, counter = ctx.ticket().id, _counter(ctx)
+    while gitio.has_branch(clone, name := lanes.branch_name(template, ticket, counter, ctx.run_id)):
+        if "{counter}" not in template:
+            break
+        counter += 1
+    return name
 
 
 def _template(ctx: Context) -> str | None:

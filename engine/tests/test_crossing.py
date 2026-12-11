@@ -394,3 +394,9 @@ def test_a_recorded_word_that_is_not_plain_does_not_cross():
     outputs = {("collect", 1): {"refused": "words", "word": "a" * 65, "where": {"kind": "message"}}}
     with pytest.raises(ValueError):
         crossing.from_run({("collect", 1): "no_commit"}, outputs, 1)
+
+
+def test_a_word_in_a_commit_message_tells_the_worker_to_rewrite_that_commit():
+    outputs = {("collect", 1): {"refused": "words", "word": "airlock", "where": {"kind": "message"}}}
+    said = crossing.repair_prompt("T", "make", crossing.from_run({("collect", 1): "no_commit"}, outputs, 1))
+    assert "rewrite" in said.casefold()

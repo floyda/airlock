@@ -225,7 +225,9 @@ def _said(crossed: Crossed) -> str:
         if crossed.word is None or crossed.where is None:
             return "Your last commit was not taken, because it could not be checked. Commit again.\n"
         if crossed.where[0] == "message":
-            place = "a commit message"
+            return (f"Your last commit was not taken, because a commit message holds \"{crossed.word}\", which may "
+                    "not be in one. Rewrite that commit so its message does not hold it (a commit on top does not "
+                    "change it), and commit again.\n")
         elif crossed.where[0] == "path":
             place = f"the path `{crossed.where[1]}`" if crossed.where[1] else "the path of an added file"
         else:

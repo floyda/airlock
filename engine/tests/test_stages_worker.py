@@ -1269,3 +1269,18 @@ def test_the_words_list_reaches_no_prompt(ctx, box):
     drive(ctx, "implement", 1, **IMPLEMENT)
     assert "zqxplanted" not in box.commands[0][2]
     assert "Do not name the tools used to run this work" in box.commands[0][2]
+
+
+def test_with_criteria_set_only_the_tickets_gate_ids_are_refused_in_a_commit(ctx, box):
+    refusing(ctx, words=(), criteria=True)   # the manifest has AC-03, which is not in T-001's gate
+    signal, _ = collected_after(ctx, box, commits("thing.py", "mentions AC-03\n"))
+    assert signal == "new_commit"
+
+
+def test_a_line_number_too_large_to_cross_is_given_as_its_path(ctx, box, monkeypatch):
+    refusing(ctx)
+    from airlock_engine.stages import collect
+    monkeypatch.setattr(collect.gitio, "added_text", lambda clone, base, tip: [
+        gitio.Added("big.txt", False, [2_000_000], "airlock")])
+    signal, output = collected_after(ctx, box, commits("thing.py"))
+    assert output["where"] == {"kind": "path", "path": "big.txt"}

@@ -1142,3 +1142,17 @@ def test_without_footprint_the_body_and_title_are_as_before(project, tmp_path):
     assert made["title"] == "[not passing] T-001: Write the thing"
     assert "| AC-02 | not met (5 of 21 checks fail) |" in made["body"] and "Opened by airlock" in made["body"]
     assert "Checks failing after each tested attempt: 6, 5, 5." in made["body"]
+
+
+def test_the_counter_steps_past_a_branch_the_forge_already_has(project, tmp_path):
+    with_branch_template(project, "feature/{ticket}-{counter}")
+    seed = project.parent / "seed"
+    git(seed, "push", "-q", str(project / "origin.git"), "main:refs/heads/feature/T-001-1")
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    assert run(ctx, "prepare")[1]["branch"] == "feature/T-001-2"
+
+
+def test_without_a_template_prepare_does_not_read_the_ticket(project, tmp_path):
+    ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
+    (project / "tickets" / "T-001.md").write_text("not a ticket")
+    assert run(ctx, "prepare")[1]["branch"] == f"ticket/{ctx.run_id}"
