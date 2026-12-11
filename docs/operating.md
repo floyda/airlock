@@ -24,6 +24,7 @@ lanes:
     budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}   # see "Budgets and the meter"
     graph:      default                    # the graph of stages, under graphs:
     # optional: images, packages and lock (see the project contract); web_search: false
+    # review:   {max_added_lines: 1500}      # optional: a note in the pull request when a change adds more lines
 ```
 
 Paths are relative to the lane file. A credential `command` is run with no shell each time a worker starts, and what it prints is the secret; `check` only looks its program up on `PATH` and never runs it ([a lane file](interfaces.md#a-lane-file)). `images`, `packages` and `lock` are explained in [the project contract](project-contract.md).

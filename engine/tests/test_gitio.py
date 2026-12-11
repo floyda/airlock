@@ -763,17 +763,21 @@ def test_a_diff_that_runs_past_its_time_limit_gives_none(tmp_path, monkeypatch):
     assert gitio.change_size(work, base, tip) is None
 
 
-def test_change_size_runs_no_diff_driver_or_textconv_from_the_commit(tmp_path):
+def test_attributes_in_the_worker_s_commit_neither_hide_its_lines_nor_run_a_driver(tmp_path):
+    """The host's clone is bare: a .gitattributes the commit adds cannot mark its files binary, and a driver or
+    textconv it names does not run, even one the host's clone happened to configure."""
     ran = tmp_path / "ran"
     script = tmp_path / "driver.sh"
     script.write_text(f"#!/bin/sh\ntouch {ran}\ncat \"$1\" 2>/dev/null\n")
     script.chmod(0o755)
 
-    def setup(work):
-        (work / ".gitattributes").write_text("*.txt diff=evil\n")
-        git(work, "config", "diff.evil.command", str(script))
-        git(work, "config", "diff.evil.textconv", str(script))
-        git(work, "config", "diff.external", str(script))
-    work, base, tip = sized(tmp_path, lambda work: (work / "a.txt").write_text("changed\n"), setup)
-    assert gitio.change_size(work, base, tip) == gitio.Size(added=1, removed=3, files=1, binary=0)
+    def change(work):
+        (work / ".gitattributes").write_text("* -diff\n*.txt diff=evil\n")
+        (work / "a.txt").write_text("changed\n")
+    work, base, tip = sized(tmp_path, change)
+    bare = tmp_path / "bare.git"
+    git(tmp_path, "clone", "-q", "--bare", str(work), str(bare))
+    for key in ("diff.evil.command", "diff.evil.textconv", "diff.external"):
+        git(bare, "config", key, str(script))
+    assert gitio.change_size(bare, base, tip) == gitio.Size(added=3, removed=3, files=2, binary=0)
     assert not ran.exists()
