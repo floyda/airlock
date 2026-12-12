@@ -221,3 +221,4 @@ def test_an_agreement_run_shows_its_readers_and_how_many_cases_agree_in_place_of
     assert "reader 1" in panel and "reader 2" in panel and "2 disagree, 1 undecided" in panel
     assert page.inner_text("#statustext") == "Not passing · not agreed"
     assert "Criteria met" not in page.inner_text("main") and asked == [own]
+    assert "Branch" not in page.inner_text(".facts") and "chunk-01" in page.inner_text(".facts")

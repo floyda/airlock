@@ -362,8 +362,9 @@ a{color:var(--teal)}
     fill.style.width = Math.max(1, share).toFixed(1) + "%";
     add(facts, add(el("div", "spend"), add(el("div", "kv"), el("b", null, "Spend"), el("span", null, money(cost) + (typeof budgets.ticket_usd === "number" ? " of " + money(budgets.ticket_usd) : ""))),
       add(meter, fill)), add(el("div", "kv"), el("span", null, "Elapsed"), el("span", null, minutes(first, now.at) + (roundOf(now) > 1 ? ", with waits for feedback" : ""))),
-      add(el("div", "kv"), el("span", null, "Time in stages"), el("span", null, minutes(0, finished.reduce((sum, each) => sum + (Number(each.duration_s) || 0), 0) * 1000))),
-      add(el("div", "kv"), el("span", null, "Branch"), el("span", "mono", run.branch || "unknown")));
+      add(el("div", "kv"), el("span", null, "Time in stages"), el("span", null, minutes(0, finished.reduce((sum, each) => sum + (Number(each.duration_s) || 0), 0) * 1000))));
+    if (agreeing) add(facts, add(el("div", "kv"), el("span", null, "Chunk"), el("span", "mono", run.ticket || "unknown")));
+    else add(facts, add(el("div", "kv"), el("span", null, "Branch"), el("span", "mono", run.branch || "unknown")));
     if (done && run.pull_request && run.pull_request.url) {
       add(facts, add(el("div", "kv"), el("span", null, run.pull_request.draft ? "Draft pull request" : "Pull request"),
         safeLink("open it", run.pull_request.url)));
