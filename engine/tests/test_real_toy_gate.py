@@ -36,5 +36,7 @@ def test_the_toy_ticket_passes_the_hidden_tests_and_the_repositorys_own_lint_run
             # What crossed: the lint job, named with its workflow, and no token-like text in any log.
             assert any(job["name"] == "lint" and job["stage"] == "gate" for job in output["jobs"])
             assert not any("sk-ant-" in (job["log"] or "") for job in output["jobs"])
+            # The lint job's log tail crossed: GitHub's logs hold colour codes, which must not stop it being read.
+            assert any(job["said"] in ("whole", "cut") and "D10" in job["log"] for job in output["jobs"])
         if not red:
             pytest.skip("the first attempt's lint run was green, so the repair loop was not shown: run it again")

@@ -363,8 +363,20 @@ class GitHub(Forge):
     def job_log(self, name: str, job: int, max_bytes: int) -> tuple[bytes, bool]:
         """The last max_bytes of a job's log, as bytes, and whether that is the whole log. GitHub answers with a
         short-lived address of one plain text file, which gh follows. A log longer than LOG_MAX is not kept. Nothing
-        in it is decoded, unpacked or run here."""
-        args = ["gh", "api", f"repos/{name}/actions/jobs/{int(job)}/logs"]
+        in it is decoded, unpacked or run here.
+
+        A newer gh will not print an answer holding terminal escapes unless told to, and most logs hold colour codes;
+        an older gh does not know the switch and prints such an answer anyway. The escapes never reach a worker:
+        crossing takes them out."""
+        path = f"repos/{name}/actions/jobs/{int(job)}/logs"
+        try:
+            return self._job_log(["gh", "api", "--allow-escape-sequences", path], max_bytes)
+        except Unreachable as exc:
+            if "allow-escape-sequences" not in str(exc) or "unknown flag" not in str(exc):
+                raise
+        return self._job_log(["gh", "api", path], max_bytes)
+
+    def _job_log(self, args: list[str], max_bytes: int) -> tuple[bytes, bool]:
         deadline = time.monotonic() + self._timeout
         try:
             errors = tempfile.TemporaryFile()   # a file, never a pipe: what gh says can never fill and stall it

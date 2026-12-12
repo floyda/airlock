@@ -160,13 +160,32 @@ def fake_gh(tmp_path, monkeypatch):
 
 def test_a_job_log_is_read_as_bytes_and_only_its_tail_is_kept(fake_gh, tmp_path):
     (tmp_path / "log").write_bytes(b"2026-12-12T00:00:00.0000000Z first\xff\n" + b"x" * 5000 + b"\nlast line\n")
-    log = fake_gh(f"""case "$2" in "repos/o/r/actions/jobs/31/logs") cat {tmp_path / 'log'};; *) exit 1;; esac\n""")
+    log = fake_gh(f"""case "$3" in "repos/o/r/actions/jobs/31/logs") cat {tmp_path / 'log'};; *) exit 1;; esac\n""")
     made = forge.GitHub(sleep=lambda seconds: None)
     tail, whole = made.job_log("o/r", 31, 100)
     assert len(tail) == 100 and tail.endswith(b"x\nlast line\n") and not whole
     tail, whole = made.job_log("o/r", 31, 10_000)
     assert tail.startswith(b"2026-12-12T00:00:00.0000000Z first\xff\n") and whole
-    assert log.read_text().splitlines() == ["api repos/o/r/actions/jobs/31/logs"] * 2
+    assert log.read_text().splitlines() == ["api --allow-escape-sequences repos/o/r/actions/jobs/31/logs"] * 2
+
+
+def test_a_log_with_colour_codes_is_asked_for_with_escapes_allowed_and_kept_as_bytes(fake_gh, tmp_path):
+    # A newer gh refuses to print an answer holding terminal escapes unless told it may; crossing cleans them out.
+    (tmp_path / "log").write_bytes(b"\x1b[1msrc/convert.py\x1b[0m:1:1: D100 Missing docstring\n")
+    fake_gh(f"""[ "$2" = --allow-escape-sequences ] || {{ echo 'the response contains terminal escape sequences' >&2; exit 1; }}
+cat {tmp_path / 'log'}\n""")
+    tail, whole = forge.GitHub(sleep=lambda seconds: None).job_log("o/r", 31, 10_000)
+    assert tail == (tmp_path / "log").read_bytes() and whole
+
+
+def test_an_older_gh_without_the_escapes_switch_is_asked_again_without_it(fake_gh, tmp_path):
+    (tmp_path / "log").write_bytes(b"\x1b[31mred\x1b[0m\n")
+    log = fake_gh(f"""if [ "$2" = --allow-escape-sequences ]; then echo 'unknown flag: --allow-escape-sequences' >&2; exit 1; fi
+cat {tmp_path / 'log'}\n""")
+    tail, whole = forge.GitHub(sleep=lambda seconds: None).job_log("o/r", 31, 10_000)
+    assert tail == b"\x1b[31mred\x1b[0m\n" and whole
+    assert log.read_text().splitlines() == ["api --allow-escape-sequences repos/o/r/actions/jobs/31/logs",
+                                            "api repos/o/r/actions/jobs/31/logs"]
 
 
 def test_a_job_log_longer_than_its_limit_is_unreadable_and_not_kept(fake_gh, monkeypatch):
