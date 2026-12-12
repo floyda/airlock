@@ -329,6 +329,24 @@ class FakeSandboxes:
         self.alive.add(name)
         return FakeSession(self, name, root)
 
+    def open_explainer(self, *, spec, disagreements, answer_format, credential, on_start, meter=None, image=None):
+        """What the real explainer sandbox holds, as a folder standing for /sandbox: the spec, the cases that did not
+        agree and the format. A round's function is handed that folder, and writes explanation.md in it."""
+        if self.fail_open:
+            raise SandboxError("openshell sandbox create failed: no capacity")
+        name = f"airlock-explainer-{len(self.opened)}"
+        on_start(name)
+        root = self.tmp / name
+        root.mkdir(parents=True)
+        shutil.copytree(spec, root / "spec")
+        shutil.copytree(disagreements, root / "disagreements")
+        shutil.copyfile(answer_format, root / "answer.schema.json")
+        self.opened.append({"name": name, "role": "explainer", "files": sorted(p.name for p in root.iterdir()),
+                            "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
+                            "meter": meter, "image": image, "root": root})
+        self.alive.add(name)
+        return FakeSession(self, name, root)
+
     def validate(self, *, bundle, build_cmd, built_dir, holdouts, out, label, test_limit, max_mb, on_start,
                  build_image=None, test_image=None, packages=(), build_limit=1800):
         count = len(self.validated)

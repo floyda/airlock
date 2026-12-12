@@ -19,6 +19,12 @@
   agreed this by name with the agreement lane's design, 11 December 2026), the lane's answer format, the fixed reader
   prompt (reader_prompt), and after the first round the fixed sentence SPEC_CHANGED_FOR_READERS. Never the owner's
   feedback, another reader's answers, an earlier round's answers, or which cases disagreed;
+- to the explainer of a handed-back agreement run, and to no reader or build worker: the specification, the answer
+  format, the inputs of at most EXPLAIN_MAX_CASES cases that did not agree, each reader's answer, undecided
+  paragraph or refusal reason for those cases with the readers named by number and never by model, and the fixed
+  explainer prompt (explainer_prompt). The readers' answers reach no other model; the owner agreed by name that they
+  cross to the explainer, 12 December 2026. Never an agreed case, an earlier round, the owner's feedback or a hidden
+  test. What the explainer writes goes to the owner on the host and to no worker, reader, notification or export;
 - on a lane that refuses words (footprint words or criteria): "the commit was not taken because" a place in it holds
   a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
   message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
@@ -455,6 +461,15 @@ def reader_prompt(round_: int) -> str:
         raise ValueError("a round is a whole number from 1")
     changed = SPEC_CHANGED_FOR_READERS + "\n\n" if round_ > 1 else ""
     return re.sub("@CHANGED@", lambda found: changed, (PROMPTS / "read.md").read_text(), count=1)
+
+
+EXPLAIN_MAX_CASES = 50
+
+
+def explainer_prompt() -> str:
+    """What the explainer of a handed-back agreement run is told: fixed words, the same every time. Nothing of the
+    lane, the cases or the readers is put in: it reads them from its sandbox."""
+    return (PROMPTS / "explain.md").read_text()
 
 
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",
