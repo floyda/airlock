@@ -410,7 +410,7 @@ The failed jobs of each red run are listed with `GET /repos/OWNER/REPO/actions/r
 
 The `gh` login does all of this, as it does the pull request; airlock never reads its token. A classic token needs `repo`, which `gh auth login` gives; a fine-grained token needs Actions: read. airlock starts nothing, so it needs no write permission on Actions. `airlock check` notes, for a GitHub `gate` lane, what runs and what is judged, and when Actions is off that every attempt that meets the criteria will stop.
 
-A known limit, the same as GitLab's: a push run has no pull request, so jobs kept for `pull_request` do not run before delivery. A `gate` repository should run them on push too. GitHub hides its own registered secrets in logs as `***`; airlock does not count on that, and scans each log for the lane's credential itself. Not yet run against GitHub itself: the unit tests fake `gh`.
+A known limit, the same as GitLab's: a push run has no pull request, so jobs kept for `pull_request` do not run before delivery. A `gate` repository should run them on push too. GitHub hides its own registered secrets in logs as `***`; airlock does not count on that, and scans each log for the lane's credential itself. Run for real on 12 December 2026 (`engine/tests/test_real_toy_gate.py`, the toy's `toy-gate` lane, with a `lint` job running `ruff check --select D`): the first attempt met every criterion, its lint run went red, the worker was told the job, its workflow, its failed step and its whole log tail, and the second attempt was delivered with its green run's line. In two of five tries the first worker wrote docstrings, and the run was delivered on its first green run.
 
 ### A joint lane
 
