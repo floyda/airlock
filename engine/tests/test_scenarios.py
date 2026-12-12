@@ -184,3 +184,10 @@ def test_undoing_a_write_puts_the_folder_back_as_it_was(tmp_path):
     done = scenarios.write_chunk(holdouts, "c1", "c1-2", "f" * 40, {"z.json": two_cases(tmp_path, "c1")["a.json"]})
     done.undo()
     assert written(holdouts) == before
+
+
+def test_a_rule_may_give_its_own_fixed_criteria(tmp_path):
+    made = template(tmp_path, TEMPLATE.replace("  - when: {exit: 2}\n", "  - when: {exit: 2}\n    criteria: [AC-05]\n"))
+    usage = scenarios.render(made, "c", "x.json", case(), {"exit": 2, "stdout": None})
+    quote = scenarios.render(made, "c", "x.json", case(), {"exit": 0, "stdout": {"p": 1}})
+    assert (usage["criteria"], quote["criteria"]) == (["AC-05"], ["AC-01"])

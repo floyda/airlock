@@ -42,13 +42,14 @@ class StrayFile(ValueError):
 @dataclass(frozen=True)
 class Rule:
     when: dict
-    body: dict   # the scenario's members other than id and criteria: steps, and twin_env if given
+    body: dict                       # the scenario's members other than id and criteria: steps, and twin_env if given
+    criteria: list | None = None     # a fixed list for this rule's scenarios, in place of the template's
 
 
 @dataclass(frozen=True)
 class Template:
     id: str
-    criteria: list | dict
+    criteria: list | dict | None   # None only when every rule gives its own
     rules: tuple[Rule, ...]
 
 
@@ -120,6 +121,9 @@ def load_template(path: Path) -> Template:
                 not all(isinstance(each, list) and each and all(isinstance(name, str) for name in each)
                         for each in criteria["map"].values()):
             problems.append("the template's criteria are a list, or {from: case, member: NAME, map: {VALUE: [...]}}")
+    elif criteria is None and isinstance(raw.get("rules"), list) and raw["rules"] and \
+            all(isinstance(rule, dict) and "criteria" in rule for rule in raw["rules"]):
+        pass   # every rule gives its own
     elif not (isinstance(criteria, list) and criteria and all(isinstance(each, str) for each in criteria)):
         problems.append("the template's criteria are a list, or {from: case, member: NAME, map: {VALUE: [...]}}")
     rules = raw.get("rules")
@@ -132,13 +136,17 @@ def load_template(path: Path) -> Template:
         if not isinstance(rule, dict) or not isinstance(rule.get("when"), dict) or "steps" not in rule:
             problems.append(f"{where}: a rule is a mapping with when (a mapping) and steps")
             continue
-        if stray := sorted(set(map(str, rule)) - {"when", "steps", "twin_env"}):
-            problems.append(f"{where}: a rule takes only when, steps and twin_env; it has: {', '.join(stray)}")
+        if stray := sorted(set(map(str, rule)) - {"when", "steps", "twin_env", "criteria"}):
+            problems.append(f"{where}: a rule takes only when, steps, twin_env and criteria; it has: "
+                            f"{', '.join(stray)}")
+        own = rule.get("criteria")
+        if own is not None and not (isinstance(own, list) and own and all(isinstance(each, str) for each in own)):
+            problems.append(f"{where}: a rule's criteria are a fixed list")
         if _holes(rule["when"]):
             problems.append(f"{where}: when holds no hole")
         body = {key: value for key, value in rule.items() if key in ("steps", "twin_env")}
         problems += _hole_problems(body, where)
-        made.append(Rule(rule["when"], body))
+        made.append(Rule(rule["when"], body, own if isinstance(own, list) else None))
     if problems:
         raise TemplateError("; ".join(problems))
     return Template(ident, criteria, tuple(made))  # type: ignore[arg-type]
@@ -222,7 +230,9 @@ def render(template: Template, chunk: str, case_id: str, case: object, answer: o
     rule = next((each for each in template.rules if _has(answer, each.when)), None)
     if rule is None:
         raise TemplateError("no rule's when holds for the answer", case_id)
-    if isinstance(template.criteria, dict):
+    if rule.criteria is not None:
+        criteria = list(rule.criteria)
+    elif isinstance(template.criteria, dict):
         member = template.criteria["member"]
         if not isinstance(case, dict) or member not in case:
             raise TemplateError("the case has no member named by criteria", case_id)
