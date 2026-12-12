@@ -80,7 +80,8 @@ class Repo(_Strict):
     base: str = Field(min_length=1)
     allow_workflows: bool = False     # let a worker's commit change the CI configuration (CI should then be off)
     host: str | None = None           # gitlab only: the instance; none: gitlab.com
-    # gitlab only: when a pipeline runs; none: on_pass. gate: the project's pipeline is part of the repair loop.
+    # gitlab: when a pipeline runs; none: on_pass. gate: the project's pipeline is part of the repair loop. github: only
+    # gate, which judges the runs the repository's own push workflows started.
     pipelines: Literal["on_pass", "skip", "run", "gate"] | None = None
 
     @model_validator(mode="after")
@@ -98,9 +99,13 @@ class Repo(_Strict):
             if self.host is not None and not HOST.fullmatch(self.host):
                 raise ValueError(f"{self.host!r} is not a host name: lower case, dots, no scheme, port, path or user")
         else:
-            for setting in ("host", "pipelines"):
-                if getattr(self, setting) is not None:
-                    raise ValueError(f"{setting} is only for a gitlab repo")
+            if self.host is not None:
+                raise ValueError("host is only for a gitlab repo")
+            if self.forge == "github" and self.pipelines not in (None, "gate"):
+                # GitHub has no push option to skip CI: a push's workflows always run, so only the gate has a meaning.
+                raise ValueError("on a github repo, pipelines takes only gate")
+            if self.forge == "local" and self.pipelines is not None:
+                raise ValueError("pipelines is only for a gitlab or github repo")
         return self
 
     @property

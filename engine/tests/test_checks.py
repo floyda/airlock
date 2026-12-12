@@ -1,7 +1,7 @@
 import pytest
 
 from airlock_engine import checks
-from engine_helpers import GATE, LANES, TICKET, git
+from engine_helpers import GATE, GITHUB_GATE, LANES, TICKET, git
 
 
 def test_a_good_project_has_no_problems(project):
@@ -513,8 +513,9 @@ def test_a_host_s_dots_are_matched_as_dots(project):
     assert [note for note in checks.notes(project / "lanes.yaml", forges=Lab()) if "inside a checkout" in note] == []
 
 
-def test_a_gate_lane_whose_build_loop_ends_on_its_pipeline_passing_has_no_problems(project):
-    (project / "lanes.yaml").write_text(GATE)
+@pytest.mark.parametrize("gate", [GATE, GITHUB_GATE], ids=["gitlab", "github"])
+def test_a_gate_lane_whose_build_loop_ends_on_its_pipeline_passing_has_no_problems(project, gate):
+    (project / "lanes.yaml").write_text(gate)
     assert checks.problems(project / "lanes.yaml", forges=Lab()) == []
 
 
@@ -526,8 +527,9 @@ def test_a_gate_lane_whose_build_loop_ends_on_its_pipeline_passing_has_no_proble
     lambda text: text.replace("        - {stage: pipeline}\n", "        - {stage: pipeline, stop_on: [failed]}\n").replace(
         "until: {pipeline: passed}", "until: {filter: passed}"),
 ])
-def test_check_refuses_a_gate_lane_whose_build_loop_does_not_end_on_its_pipeline_passing(project, graph):
-    (project / "lanes.yaml").write_text(graph(GATE))
+@pytest.mark.parametrize("gate", [GATE, GITHUB_GATE], ids=["gitlab", "github"])
+def test_check_refuses_a_gate_lane_whose_build_loop_does_not_end_on_its_pipeline_passing(project, graph, gate):
+    (project / "lanes.yaml").write_text(graph(gate))
     assert ("lane toy: pipelines: gate needs its graph's build loop to end on the pipeline stage: "
             "until: {pipeline: passed}") in checks.problems(project / "lanes.yaml", forges=Lab())
 
@@ -544,8 +546,9 @@ def test_check_refuses_a_gate_lane_whose_build_loop_does_not_end_on_its_pipeline
     lambda text: text.replace("{stage: filter,   repeat_on: [not_passed], stop_on: [untestable]}",
                               "{stage: filter,   stop_on: [untestable, not_passed]}"),
 ])
-def test_check_refuses_a_gate_loop_that_does_not_end_with_a_passing_filter_then_the_pipeline(project, graph):
-    (project / "lanes.yaml").write_text(graph(GATE))
+@pytest.mark.parametrize("gate", [GATE, GITHUB_GATE], ids=["gitlab", "github"])
+def test_check_refuses_a_gate_loop_that_does_not_end_with_a_passing_filter_then_the_pipeline(project, graph, gate):
+    (project / "lanes.yaml").write_text(graph(gate))
     assert ("lane toy: pipelines: gate needs its build loop to end with filter, its not_passed in repeat_on, then "
             "pipeline") in checks.problems(project / "lanes.yaml", forges=Lab())
 
@@ -571,6 +574,31 @@ def test_check_notes_that_a_gate_lane_runs_the_workers_scripts_on_the_projects_r
     gate = checks.PIPELINE_NOTES["gate"]
     assert "at every attempt that meets every criterion" in gate and "project's runners" in gate
     assert "unprotected branches" in gate and "pushes carry ci.skip" in gate
+
+
+def test_a_github_pipeline_stage_on_a_lane_that_is_not_gate_is_refused(project):
+    (project / "lanes.yaml").write_text(GITHUB_GATE.replace(", pipelines: gate", ""))
+    assert ("lane toy: its graph has a pipeline stage, which is only for a lane with pipelines: gate"
+            in checks.problems(project / "lanes.yaml", forges=Lab()))
+
+
+def test_check_notes_what_a_github_gate_lane_runs_and_judges(project):
+    (project / "lanes.yaml").write_text(GITHUB_GATE)
+    found = checks.notes(project / "lanes.yaml", actions=lambda name: True)
+    assert f"lane toy: {checks.GITHUB_GATE_NOTE}" in found
+    assert f"lane toy: {checks.PIPELINE_NOTES['gate']}" not in found   # GitLab's words are not GitHub's
+    note = checks.GITHUB_GATE_NOTE
+    assert "push workflows" in note and "at every push" in note and "starting none" in note
+    assert "failed steps" in note and "log tails" in note
+    assert "only on pull requests" in note and "skips CI" in note
+
+
+def test_a_github_gate_lane_with_actions_off_is_told_every_attempt_that_meets_the_criteria_will_stop(project):
+    (project / "lanes.yaml").write_text(GITHUB_GATE)
+    found = checks.notes(project / "lanes.yaml", actions=lambda name: False)
+    assert ("lane toy: Actions is off for o/r, so pipelines: gate finds no workflow runs and stops every run whose "
+            "attempt meets the criteria") in found
+    assert f"lane toy: {checks.GITHUB_GATE_NOTE}" in found
 
 
 def test_the_lane_file_init_writes_has_a_gate_graph_that_ends_on_the_pipeline_passing():

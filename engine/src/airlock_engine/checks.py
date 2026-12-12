@@ -35,6 +35,13 @@ PIPELINE_NOTES = {
              "worker round again with the failed jobs' names, stages and log tails; opening the merge request "
              "starts whatever the project's configuration starts for a merge request"),
 }
+# What a GitHub lane with pipelines: gate lets run and what it judges, said by `check`. airlock starts nothing on GitHub.
+GITHUB_GATE_NOTE = ("pipelines: gate; the repository's own push workflows run the worker's build and test scripts at "
+                    "every push, with whatever the repository gives a push to an unprotected branch; at every attempt "
+                    "that meets every criterion airlock waits for the workflow runs that push started and judges "
+                    "them, starting none; a red run sends the worker round again with the failed jobs' names, "
+                    "workflows, failed steps and log tails; jobs that run only on pull requests do not run before "
+                    "delivery; a commit whose message skips CI stops the run for a person")
 PIPELINE_LIMITS = ("a pipeline a person starts runs the worker's build and test scripts too; airlock guards the CI "
                    "configuration files, not the scripts they call, and does not check a configuration brought in "
                    "from another project or an address")
@@ -386,6 +393,11 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                     state = "Actions is on" if enabled else "whether Actions is on could not be asked"
                     found.append(f"lane {name}: workflows are allowed and {state} for {lane.repo.name}; "
                                  "a workflow a worker commits would run outside any sandbox")
+            if lane.repo.pipelines == "gate":
+                if enabled is False:
+                    found.append(f"lane {name}: Actions is off for {lane.repo.name}, so pipelines: gate finds no "
+                                 "workflow runs and stops every run whose attempt meets the criteria")
+                found.append(f"lane {name}: {GITHUB_GATE_NOTE}")
         if lane.repo.forge == "gitlab":
             found += _gitlab_notes(name, lane.repo, (forges or forge.for_repo)(lane.repo))
         found += _open_credential(name, lane.credential)

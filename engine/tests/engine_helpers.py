@@ -54,6 +54,10 @@ GATE = LANES.replace("{forge: local, name: origin.git, base: main}",
     "        - {stage: filter,   repeat_on: [not_passed], stop_on: [untestable]}\n"
     "        - {stage: pipeline}\n      until: {pipeline: passed}\n")
 assert GATE.count("pipeline") == 3
+# The same lane on GitHub: the build loop judges the runs the repository's own push workflows started.
+GITHUB_GATE = GATE.replace("{forge: gitlab, host: gitlab.example.com, name: g/sub/p, base: main, pipelines: gate}",
+                           "{forge: github, name: o/r, base: main, pipelines: gate}")
+assert GITHUB_GATE.count("forge: github") == 1
 
 
 TICKET = """\

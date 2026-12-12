@@ -240,8 +240,7 @@ def test_a_gitlab_repo_may_name_its_own_host_and_pipeline_rule(project):
 @pytest.mark.parametrize("repo, says", [
     ("{forge: github, name: o/r, base: main, host: gitlab.example.com}", "host is only for a gitlab repo"),
     ("{forge: local, name: origin.git, base: main, host: gitlab.example.com}", "host is only for a gitlab repo"),
-    ("{forge: github, name: o/r, base: main, pipelines: run}", "pipelines is only for a gitlab repo"),
-    ("{forge: local, name: origin.git, base: main, pipelines: skip}", "pipelines is only for a gitlab repo"),
+    ("{forge: local, name: origin.git, base: main, pipelines: skip}", "pipelines is only for a gitlab or github repo"),
     ("{forge: gitlab, name: g/p, base: main, pipelines: sometimes}", "lanes.toy.repo.pipelines"),
 ])
 def test_a_gitlab_setting_on_another_forge_or_an_unknown_pipeline_rule_is_refused(project, repo, says):
@@ -481,13 +480,29 @@ def with_gate(project, repo: str = GATE_REPO, budgets: str = "", lane: str = "")
     return lanes.load(project / "lanes.yaml").lanes["toy"]
 
 
-def test_gate_is_a_pipelines_value_for_gitlab_only(project):
+def test_gate_is_a_pipelines_value_for_gitlab_and_github_but_not_for_a_local_repo(project):
     assert with_gate(project).repo.pipeline_rule == "gate"
-    for repo in ("{forge: github, name: o/r, base: main, pipelines: gate}",
-                 "{forge: local, name: origin.git, base: main, pipelines: gate}"):
-        with pytest.raises(lanes.LaneError) as caught:
-            with_gate(project, repo)
-        assert any("pipelines is only for a gitlab repo" in p for p in caught.value.problems), caught.value.problems
+    assert with_gate(project, "{forge: github, name: o/r, base: main, pipelines: gate}").repo.pipelines == "gate"
+    with pytest.raises(lanes.LaneError) as caught:
+        with_gate(project, "{forge: local, name: origin.git, base: main, pipelines: gate}")
+    assert any("pipelines is only for a gitlab or github repo" in p for p in caught.value.problems), \
+        caught.value.problems
+
+
+@pytest.mark.parametrize("rule", ["on_pass", "skip", "run"])
+def test_gate_is_the_only_pipelines_value_for_a_github_repo(project, rule):
+    # GitHub cannot skip a push's workflows, so only the gate, which judges the runs a push started, has a meaning.
+    with pytest.raises(lanes.LaneError) as caught:
+        with_gate(project, f"{{forge: github, name: o/r, base: main, pipelines: {rule}}}")
+    assert any("on a github repo, pipelines takes only gate" in p for p in caught.value.problems), \
+        caught.value.problems
+
+
+def test_pipeline_minutes_and_pipeline_log_are_taken_on_a_github_gate_lane(project):
+    lane = with_gate(project, "{forge: github, name: o/r, base: main, pipelines: gate}",
+                     ", pipeline_minutes: 40", "    pipeline_log: {lines: 300, job_kb: 8, total_kb: 32}\n")
+    assert lane.pipeline_minutes == 40
+    assert (lane.pipeline_caps.lines, lane.pipeline_caps.job_kb, lane.pipeline_caps.total_kb) == (300, 8, 32)
 
 
 def test_a_gate_lane_waits_30_minutes_for_its_pipeline_unless_it_says_otherwise_and_never_past_240(project):
@@ -514,6 +529,7 @@ def test_a_pipeline_log_cap_outside_its_bounds_is_refused(project, cap):
 
 
 @pytest.mark.parametrize("repo", ["{forge: local, name: origin.git, base: main}",
+                                  "{forge: github, name: o/r, base: main}",
                                   "{forge: gitlab, name: g/p, base: main}",
                                   "{forge: gitlab, name: g/p, base: main, pipelines: run}"])
 @pytest.mark.parametrize("budgets, lane, setting", [
