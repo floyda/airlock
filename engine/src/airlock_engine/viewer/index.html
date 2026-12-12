@@ -47,11 +47,12 @@ main{padding:22px 28px 40px}
 .untested{background:var(--done)}.untested .v{color:var(--offink)}
 .big{font-size:22px;font-weight:700}
 .note{font-size:12px;color:var(--mute);margin:0}
-.bars{display:flex;align-items:flex-end;gap:14px;height:130px;border-bottom:1px solid var(--line);padding:0 4px}
-.bar{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:100%;width:60px;font-size:12px;font-weight:600;text-align:center}
+.chart{overflow-x:auto;max-width:100%}
+.bars{display:flex;align-items:flex-end;gap:14px;height:130px;width:max-content;min-width:100%;box-sizing:border-box;border-bottom:1px solid var(--line);padding:0 4px}
+.bar{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:100%;width:60px;font-size:12px;font-weight:600;text-align:center}
 .bar i{display:block;width:38px;border-radius:4px 4px 0 0}
-.labels{display:flex;gap:14px;padding:0 4px;font-size:12px;color:var(--mute)}
-.labels span{width:60px;text-align:center}
+.labels{display:flex;width:max-content;gap:14px;padding:0 4px;font-size:12px;color:var(--mute)}
+.labels span{flex:none;width:60px;text-align:center}
 .meter{height:8px;background:var(--done);border-radius:4px}.meter i{display:block;height:8px;background:var(--teal);border-radius:4px}
 .kv{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}
 .pipe{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:8px;font-size:13px;background:var(--done)}
@@ -188,6 +189,17 @@ a{color:var(--teal)}
   const state = { step: 0, playing: false, speed: 1, fold: null, timer: null };
 
   function upTo(index) { return items.slice(0, index + 1); }
+  // A round starts at each feedback item. Iterations count on across rounds, but the cycle limit is for one round,
+  // so a cycle is numbered within its round: its iteration less the highest iteration before the round began.
+  const roundStarts = items.filter((each) => each.kind === "feedback").map((each) => each.seq);
+  function roundOf(item) { return 1 + roundStarts.filter((seq) => seq <= item.seq).length; }
+  function cycleIn(item, iteration) {
+    const start = roundStarts.filter((seq) => seq <= item.seq).pop();
+    if (start === undefined) return iteration;
+    const before = items.filter((each) => each.seq < start && typeof each.iteration === "number")
+      .reduce((most, each) => Math.max(most, each.iteration), 0);
+    return iteration > before ? iteration - before : iteration;
+  }
   function last(list, test) { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return list[i]; return null; }
 
   function render() {
@@ -237,7 +249,7 @@ a{color:var(--teal)}
       path.loop.forEach((name, i) => add(inner, box(name), arrow(i === path.loop.length - 1 ? "↺" : "→")));
       const max = typeof budgets.iterations === "number" ? " of " + budgets.iterations : "";
       add(row, add(el("div", "chamber"), add(el("div", "head"), el("span", "sign", "Sealed chamber · repair loop"),
-        el("span", null, "cycle " + iteration + max)), inner), arrow("→"));
+        el("span", null, (roundStarts.length ? "round " + roundOf(now) + " · " : "") + "cycle " + cycleIn(now, iteration) + max)), inner), arrow("→"));
     }
     const ends = el("div", "col");
     ends.style.gap = "8px";
@@ -279,9 +291,15 @@ a{color:var(--teal)}
       fill.style.height = height + "px";
       fill.style.background = colour;
       add(bars, add(bar, fill));
-      add(labels, el("span", null, "cycle " + (each.iteration || "?")));
+      const cycle = typeof each.iteration === "number" ? cycleIn(each, each.iteration) : "?";
+      add(labels, el("span", null, roundStarts.length ? "R" + roundOf(each) + " · " + cycle : "cycle " + cycle));
     });
-    add(middle, bars, labels);
+    const chart = add(el("div", "chart"), bars, labels);
+    add(middle, chart);
+    requestAnimationFrame(() => {
+      chart.scrollLeft = chart.scrollWidth;
+      if (chart.scrollWidth > chart.clientWidth + 1) chart.after(el("p", "note", "The latest cycles are shown: scroll sideways for earlier ones."));
+    });
     const pipe = last(seen, (each) => (each.kind === "stage_finished" && each.stage === "pipeline") || each.kind === "pipeline_started");
     if (pipe) {
       const waiting = pipe.kind === "pipeline_started";
@@ -297,7 +315,8 @@ a{color:var(--teal)}
     const meter = el("div", "meter"), fill = el("i");
     fill.style.width = Math.max(1, share).toFixed(1) + "%";
     add(middle, add(el("div", "kv"), el("b", null, "Spend"), el("span", null, money(cost) + (typeof budgets.ticket_usd === "number" ? " of " + money(budgets.ticket_usd) : ""))),
-      add(meter, fill), add(el("div", "kv"), el("span", null, "Elapsed"), el("span", null, minutes(first, now.at))),
+      add(meter, fill), add(el("div", "kv"), el("span", null, "Elapsed"), el("span", null, minutes(first, now.at) + (roundOf(now) > 1 ? ", with the waits for your feedback" : ""))),
+      add(el("div", "kv"), el("span", null, "Time in stages"), el("span", null, minutes(0, finished.reduce((sum, each) => sum + (Number(each.duration_s) || 0), 0) * 1000))),
       add(el("div", "kv"), el("span", null, "Branch"), el("span", "mono", run.branch || "unknown")));
     if (done && run.pull_request && run.pull_request.url) {
       add(middle, add(el("div", "kv"), el("span", null, run.pull_request.draft ? "Draft pull request" : "Pull request"),

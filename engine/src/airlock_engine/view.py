@@ -102,7 +102,9 @@ def _reason(body: dict) -> dict:
     """graph_result's fixed code as the notification's reason, with what goes beside it. Never its free text."""
     code = body.get("code")
     said = {"reason": "other", "stage": None, "signal": None, "fail": None}
-    if code == "" or (isinstance(code, str) and code in RESPONSES):
+    if code is None and body.get("result") == "passed":
+        said["reason"] = ""     # a pass recorded before code was kept: a pass has no reason, whatever the ledger's age
+    elif code == "" or (isinstance(code, str) and code in RESPONSES):
         said["reason"] = code
     elif code == "stage_signal":
         said.update(reason=code, stage=_plain_name(body.get("stage")), signal=_plain_name(body.get("signal")))

@@ -75,6 +75,11 @@ def test_an_older_graph_result_with_no_code_is_sent_as_other():
     assert payload["reason"] == "other" and "/tmp/x" not in repr(payload)
 
 
+def test_an_older_pass_with_no_code_has_no_reason():
+    result = ended({"result": "passed", "reason": ""})
+    assert view.ended(FACTS, result, [started(), result])["reason"] == ""
+
+
 def test_a_code_that_is_not_a_known_fault_kind_is_sent_as_other():
     result = ended({"code": "something new: with detail"})
     assert view.ended(FACTS, result, [started(), result])["reason"] == "other"

@@ -201,7 +201,7 @@ def test_an_old_ledger_with_missing_or_odd_fields_still_exports_with_unknowns():
                                "output": {"url": "javascript:alert(1)", "draft": "no"}})
     led.add("graph_result", {"result": "passed", "reason": "old free text REASON-MARKER"})
     made = exported(led.events, graph=None, sources=view.Sources())
-    assert made["run"]["branch"] is None and made["run"]["reason"] == "other"
+    assert made["run"]["branch"] is None and made["run"]["reason"] == ""   # a pass has no reason, however old
     tested = next(each for each in made["items"] if each.get("stage") == "filter")
     assert tested["verdicts"] is None and tested["failing_all"] is None
     assert made["run"]["pull_request"] == {"url": None, "draft": None}
