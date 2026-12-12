@@ -70,7 +70,7 @@ airlock itself needs only a repository it can clone, with the `base` branch (`ma
 - `build.sh`, copied from `examples/toy/product/build.sh`;
 - `spec/SPEC.md`, copied from `examples/toy/spec/SPEC.md`. The worker is also handed the lane's specification folder, beside the repository; this copy is the one the ticket names.
 
-Keep GitHub Actions off for it: workflows already on the base branch run the worker's scripts when its branch is pushed, and `airlock check` says so when Actions is on.
+Keep GitHub Actions off for it: workflows already on the base branch run the worker's scripts when its branch is pushed, and `airlock check` says so when Actions is on. The exception is a lane with `pipelines: gate`, which makes those runs part of the repair loop ([the lane file](operating.md#the-lane-file)).
 
 A GitLab project works in place of GitHub: `examples/toy/lanes-gitlab.yaml` is the toy lane for gitlab.com, with the project's path as `OWNER/airlock-toy` to replace. The host needs `glab` logged in to the host (`glab auth login --hostname gitlab.com`). Every push carries `ci.skip`, so no pipeline runs while the worker iterates; opening the merge request starts the project's own merge-request pipeline if it has one; on a pass airlock makes sure one has run, or says in the pull request why not ([the pipeline rules](operating.md#the-lane-file)). On 9 December 2026 the toy ticket passed end to end on gitlab.com (`engine/tests/test_real_gitlab_toy.py`), and a handed-back draft and `airlock feedback` were run there by hand; a self-hosted instance, an older GitLab and a pipeline whose jobs really run have not been tried.
 

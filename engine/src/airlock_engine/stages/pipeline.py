@@ -1,6 +1,9 @@
 """pipelines: gate. Runs the project's own pipeline on the ticket's branch for an attempt that met every criterion,
 and waits for it. Green passes; red sends the worker round again with what crosses; anything else stops the run for
-a person, never passing or failing it. airlock never retries a job or a pipeline."""
+a person, never passing or failing it. airlock never retries a job or a pipeline.
+
+On GitHub airlock starts nothing: the pipeline is every workflow run the push of the passing commit started, which the
+stage waits for until the set has settled and every run has ended."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -12,6 +15,12 @@ from ..graph import StageNode
 
 WAIT = 30            # seconds between two looks at a running pipeline
 SPARE = 4 * 1024     # bytes read past a job's cap, for the escapes cleaning takes out
+SETTLE = 120         # GitHub: seconds after the stage starts before the set of a push's runs can be complete,
+QUIET = 60           # and seconds with no new run before it is
+MOST_JOBS = 1000     # GitHub: failed jobs read at most across a push's red runs
+NEITHER = ("cancelled", "skipped", "action_required", "startup_failure", "stale")   # GitHub: neither pass nor fail
+NO_RUNS = ("no workflow runs for a push to the ticket's branch; gate needs one that does (Actions may be off, no "
+           "workflow may run on a push to the branch, or the commit message may skip CI)")
 
 
 def _recorded(ctx: Context, commit: str) -> int | None:
@@ -32,13 +41,15 @@ def _unfinished(detail: str) -> Fault:
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     lane, lab = ctx.lane, ctx.services.forge
     if lane.repo.pipelines != "gate":
-        raise Fault("misconfigured", "the pipeline stage is only for a GitLab lane with pipelines: gate")
+        raise Fault("misconfigured", "the pipeline stage is only for a lane with pipelines: gate")
     if ctx.signals.get(("filter", ctx.iteration)) != "passed":
         # check refuses such a graph; a pipeline must never stand in for the hidden tests.
         raise Fault("misconfigured", "the pipeline stage runs only after filter passed in the same iteration")
     prepared = ctx.out("prepare")
     name, branch = lane.repo.name, prepared["branch"]
     commit = gitio.rev(Path(prepared["clone"]), branch)
+    if lane.repo.forge == "github":
+        return _github(ctx, lab, name, branch, commit)
     number = _recorded(ctx, commit)
     try:
         if number is not None and lab.pipeline_state(name, number) == "gone":
@@ -91,3 +102,108 @@ def _crossed(ctx: Context, lab, name: str, number: int) -> crossing.PipelineFail
             data, whole = None, True
         jobs.append((job.name, job.stage, data, whole))
     return crossing.pipeline_failed(jobs, caps, redact)
+
+
+# GitHub.
+
+def _seen(ctx: Context, commit: str) -> dict[int, forge.Run]:
+    """The runs this iteration has seen for the commit, as the ledger has them: a resumed run asks about them again,
+    even once GitHub's listing no longer gives them."""
+    found: dict[int, forge.Run] = {}
+    for event in ctx.ledger.events(ctx.run_id):
+        body = event.body
+        if (event.kind == "pipeline_started" and body.get("iteration") == ctx.iteration
+                and body.get("commit") == commit and type(body.get("run")) is int
+                and isinstance(body.get("workflow"), str)):
+            found[body["run"]] = forge.Run(body["run"], body["workflow"])
+    return found
+
+
+def _asked(what: str, exc: Exception) -> Fault:
+    """GitHub that could not be asked, in airlock's own words: the permission likely missing when it refused, or
+    that it answered with more than airlock reads."""
+    if isinstance(exc, forge.TooMany):
+        return _unfinished(f"GitHub answered about {what} with more than airlock reads: {exc}")
+    hint = "; the gh login may lack Actions: read" if "Actions: read" in str(exc) else ""
+    return _unfinished(f"GitHub could not be asked about {what}{hint}")
+
+
+def _github(ctx: Context, hub, name: str, branch: str, commit: str) -> tuple[str, dict]:
+    """Wait for the runs the push of the commit started to settle and end, then judge them. Starts nothing."""
+    clock, sleep = ctx.services.clock, ctx.services.sleep
+    start = clock()
+    minutes = ctx.lane.pipeline_minutes
+    deadline = start + max(minutes * 60, SETTLE)
+    runs = _seen(ctx, commit)
+    ended: dict[int, str] = {}
+    newest = start
+    while True:
+        try:
+            listed = hub.push_runs(name, branch, commit)
+        except (forge.Unreachable, OSError) as exc:
+            raise _asked("the workflow runs", exc) from None
+        for each in listed:
+            if each.id not in runs:
+                runs[each.id] = each
+                newest = clock()
+                ctx.event("pipeline_started", {"iteration": ctx.iteration, "commit": commit, "run": each.id,
+                                               "workflow": each.workflow})
+        for number in sorted(runs):
+            if number in ended:
+                continue
+            try:
+                state = hub.run_state(name, number, commit)
+            except (forge.Unreachable, OSError) as exc:
+                raise _asked(f"workflow run {number}", exc) from None
+            if state == "gone":
+                raise _unfinished(f"workflow run {number} is gone")
+            if state != "running":
+                ended[number] = state
+        now = clock()
+        settled = now - start >= SETTLE and now - newest >= QUIET
+        if settled and not runs:
+            raise Fault("misconfigured", NO_RUNS)
+        if settled and len(ended) == len(runs):
+            break
+        if now >= deadline:
+            raise _unfinished(f"the workflow runs did not finish within {minutes} minutes")
+        sleep(WAIT)
+    order = sorted(runs)
+    for number in order:
+        if ended[number] in NEITHER:
+            raise _unfinished(f"workflow run {number} ended {ended[number]}; it neither passes nor fails the attempt")
+    red = [number for number in order if ended[number] == "failed"]
+    found = {"runs": order, "urls": [hub.pipeline_url(name, number) for number in order],
+             "red": [hub.pipeline_url(name, number) for number in red], "commit": commit,
+             "state": "failed" if red else "success"}
+    if not red:
+        return "passed", found
+    return "failed", {**found, "jobs": _crossed_runs(ctx, hub, name, [runs[number] for number in red]).listed()}
+
+
+def _crossed_runs(ctx: Context, hub, name: str, red: list) -> crossing.PipelineFailed:
+    """What crosses from the red runs: each failed job, run by run, and its log's tail when it can be read."""
+    caps = ctx.lane.pipeline_caps
+    redact = (ctx.session.redact if ctx.session is not None
+              else ctx.services.sandboxes.redactor(ctx.lane.credential))
+    failed = []
+    for each in red:
+        try:
+            failed += hub.run_jobs_failed(name, each)
+        except (forge.Unreachable, OSError) as exc:
+            raise _asked(f"the failed jobs of workflow run {each.id}", exc) from None
+        if len(failed) > MOST_JOBS:
+            raise _unfinished(f"the workflow runs have more than {MOST_JOBS} failed jobs")
+    jobs = []
+    for job in failed:
+        try:
+            data, whole = hub.job_log(name, job.id, caps.job_kb * 1024 + SPARE)
+        except forge.Unreachable as exc:
+            if forge.REFUSED.search(str(exc)):
+                # A refused login, permission or rate limit is GitHub that could not be asked, never a red attempt.
+                raise _asked(f"the log of job {job.id}", exc) from None
+            data, whole = None, True   # too long, timed out, or otherwise not to be had: named, not shown
+        except OSError:
+            data, whole = None, True
+        jobs.append((job.name, job.stage, data, whole, job.step))
+    return crossing.pipeline_failed(jobs, caps, redact, forge="github")

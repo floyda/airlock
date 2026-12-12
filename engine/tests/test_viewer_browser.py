@@ -40,10 +40,18 @@ def an_export(**change):
 
 @pytest.fixture
 def browser():
+    """Playwright's Chromium, or the one AIRLOCK_CHROMIUM names. With none on this machine the tests are skipped,
+    saying why: installing a browser is the owner's call, never a test's."""
     sync = pytest.importorskip("playwright.sync_api")
     with sync.sync_playwright() as driver:
         given = os.environ.get("AIRLOCK_CHROMIUM")
-        launched = driver.chromium.launch(**({"executable_path": given} if given else {}))
+        try:
+            launched = driver.chromium.launch(**({"executable_path": given} if given else {}))
+        except sync.Error as error:
+            if "Executable doesn't exist" not in str(error) and not (given and not os.path.exists(given)):
+                raise
+            pytest.skip("no Chromium for Playwright here: run `uv run playwright install chromium`, or name one "
+                        "with AIRLOCK_CHROMIUM")
         yield launched
         launched.close()
 
