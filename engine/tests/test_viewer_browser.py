@@ -187,3 +187,37 @@ def test_an_old_run_cut_short_reads_plainly(browser, tmp_path):
     assert page.inner_text("#statustext") == "No result recorded"
     assert "null" not in page.inner_text("main")
     assert asked == [own]
+
+
+def an_agreement_run():
+    """Two readers of eight cases; the host finds two that disagree, one of them undecided, and hands it back."""
+    run = Run(run_id="chunk-01-1", ticket="chunk-01", lane="agree", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "budgets": {"ticket_usd": 2},
+                                                                     "agree": {"readers": ["m-1", "m-2"]}})]
+    for number in (1, 2):
+        events += [
+            Event(2 * number, f"2026-12-11T10:0{2 * number}:00+00:00", "stage_started",
+                  {"stage": f"read-{number}", "iteration": 1, "trajectory": f"trajectory-{2 * number}.jsonl"}),
+            Event(2 * number + 1, f"2026-12-11T10:0{2 * number + 1}:00+00:00", "stage_finished",
+                  {"stage": f"read-{number}", "iteration": 1, "signal": "done", "cost_usd": 0.3,
+                   "output": {"reader": number, "cases": 8, "taken": 8, "missing": 0}})]
+    events += [Event(6, "2026-12-11T10:06:00+00:00", "stage_finished",
+                     {"stage": "compare", "iteration": 1, "signal": "not_agreed",
+                      "output": {"cases": 8, "disagreed": 2, "undecided": 1}}),
+               Event(7, "2026-12-11T10:06:10+00:00", "graph_result",
+                     {"result": "failed", "code": "graph", "fail": "not_agreed"})]
+    from airlock_engine.graph import Choice, Fail, Loop, StageNode
+    nodes = (Loop("once", 1, (StageNode("read-1"), StageNode("read-2"), StageNode("compare")), ("compare", "agreed")),
+             Choice("once", (), (Fail("not_agreed"),)))
+    return view.export(run, events, title=None, body=None, forge=None, graph=nodes, sources=view.Sources(),
+                       agreement=True)
+
+
+def test_an_agreement_run_shows_its_readers_and_how_many_cases_agree_in_place_of_criteria(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, an_agreement_run())
+    page.locator(".steps button").last.click()
+    panel = page.inner_text(".split .card")
+    assert "READERS AGREE" in panel.upper() and "6" in panel and "of 8 cases" in panel
+    assert "reader 1" in panel and "reader 2" in panel and "2 disagree, 1 undecided" in panel
+    assert page.inner_text("#statustext") == "Not passing · not agreed"
+    assert "Criteria met" not in page.inner_text("main") and asked == [own]

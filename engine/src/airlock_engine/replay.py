@@ -98,8 +98,12 @@ def _out_problem(out: Path, config: lanes.Config) -> str | None:
         return f"{out} is inside the hidden tests"
     if any(lanes.inside(folder, each.tickets) for each in config.lanes.values()):
         return f"{out} is inside a tickets folder"
-    if any(lanes.inside(folder, each.spec) for each in config.lanes.values()):
+    if any(lanes.inside(folder, each.spec) for each in config.lanes.values()) or \
+            any(lanes.inside(folder, each.agree.spec) for each in config.agree.values()):
         return f"{out} is inside a spec folder, which every worker is handed"
+    if any(lanes.inside(folder, place) for each in config.agree.values()
+           for place in (each.agree.cases, each.agree.answers)):
+        return f"{out} is inside an agreement lane's cases or answers"
     if any(lanes.inside(folder, each.parent) for each in lanes.credential_files(config)):
         return f"{out} is in a credential file's folder"
     return None
@@ -109,7 +113,8 @@ def build(config: lanes.Config, ledger: Ledger, run: Run) -> dict:
     """The run's export, from its events and its own files."""
     events = ledger.events(run.run_id)
     folder = control.home(config) / "runs" / run.run_id
-    lane = config.lanes.get(run.lane) or config.joint.get(run.lane)
+    lane = config.lanes.get(run.lane) or config.joint.get(run.lane) or config.agree.get(run.lane)
+    agreeing = config.agree.get(run.lane)
     title = body = None
     ticket_lane = config.lanes.get(run.lane)
     if ticket_lane is not None:
@@ -127,6 +132,9 @@ def build(config: lanes.Config, ledger: Ledger, run: Run) -> dict:
             nodes = graph.parse(config.graphs[ticket_lane.graph])
         except (graph.GraphError, KeyError):
             nodes = None
+    if agreeing is not None and config.agree_hash(run.lane) == run.graph_hash:
+        from . import agreement   # the agreement lane's fixed graph, as its runner walks it
+        nodes = agreement.graph(len(agreeing.agree.readers))
     repo = getattr(lane, "repo", None)
     made_forge = None
     if repo is not None:
@@ -157,6 +165,10 @@ def build(config: lanes.Config, ledger: Ledger, run: Run) -> dict:
         size = _size(events, ticket_lane)
     except (OSError, ValueError):
         size = None
+    if agreeing is not None:   # a reader's trajectory and summary can hold cases and answers: they are not read
+        sources = view.Sources(feedback=lambda round_: _read_text(_within(folder, feedback_files.get(round_))))
+        return view.export(run, events, title=None, body=None, forge=None, graph=nodes, sources=sources,
+                           agreement=True)
     sources = view.Sources(actions=lambda seq: _actions(_within(folder, starts.get(seq))), summary=summary,
                            feedback=lambda round_: _read_text(_within(folder, feedback_files.get(round_))),
                            vouched=vouched, vouched_pull=vouched_pull, size=size)
@@ -188,7 +200,7 @@ def _strings(value: object) -> list[str]:
 
 
 def _secret(config: lanes.Config, run: Run) -> str:
-    lane = config.lanes.get(run.lane)
+    lane = config.lanes.get(run.lane) or config.agree.get(run.lane)
     if lane is None or getattr(lane, "credential", None) is None:
         return ""
     try:

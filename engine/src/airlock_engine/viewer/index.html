@@ -145,6 +145,9 @@ a{color:var(--teal)}
   const run = data.run || {};
   const items = Array.isArray(data.items) ? data.items : [];
   const budgets = data.budgets || {};
+  // An agreement run: readers work out each case's expected result, and the host compares them. Counts only.
+  const agreeing = typeof run.readers === "number";
+  const isRead = (stage) => typeof stage === "string" && /^read-[0-9]+$/.test(stage);
 
   // The path: from the lane's graph when the export has it, else from the stages the run went through.
   function pathFromGraph(graph) {
@@ -192,6 +195,7 @@ a{color:var(--teal)}
     if (item.stage === "filter" && Array.isArray(item.verdicts)) {
       return item.verdicts.filter((v) => v.met).length + " of " + item.verdicts.length + " met";
     }
+    if (item.stage === "compare" && known(item.cases) && known(item.disagreed)) return (item.cases - item.disagreed) + " of " + item.cases + " agree";
     if (item.stage === "pipeline") return item.signal === "passed" ? "Pipeline green" : "Pipeline red";
     return (item.stage || "stage") + (item.signal ? ": " + item.signal : "") + (item.ended_by === "killed" ? " (killed)" : "");
   }
@@ -233,7 +237,11 @@ a{color:var(--teal)}
     const lamp = document.getElementById("lamp");
     let status;
     if (done && ended.result === "passed") { status = "Passed"; lamp.style.background = "#2BB39B"; }
-    else if (done) { status = (ended.result === "stopped" ? "Stopped" : "Not passing") + (ended.reason ? " · " + ended.reason : ""); lamp.style.background = "#C86A00"; }
+    else if (done) {
+      const why = ended.reason === "graph" && ended.fail ? ended.fail.replace(/_/g, " ") : ended.reason;
+      status = (ended.result === "stopped" ? "Stopped" : "Not passing") + (why ? " · " + why : "");
+      lamp.style.background = "#C86A00";
+    }
     else if (state.step === steps.length - 1) { status = "No result recorded"; lamp.style.background = "#9AA3AF"; }
     else { status = "Cycling · " + (current || "starting"); lamp.style.background = "#F2A900"; }
     document.getElementById("statustext").textContent = status;
@@ -260,8 +268,8 @@ a{color:var(--teal)}
       const inner = el("div", "path");
       path.loop.forEach((name, i) => add(inner, box(name), arrow(i === path.loop.length - 1 ? "↺" : "→")));
       const max = typeof budgets.iterations === "number" ? " of " + budgets.iterations : "";
-      add(row, add(el("div", "chamber"), add(el("div", "head"), el("span", "sign", "Sealed chamber · repair loop"),
-        el("span", null, (roundStarts.length ? "round " + roundOf(now) + " · " : "") + "cycle " + cycleIn(now, iteration) + max)), inner), arrow("→"));
+      add(row, add(el("div", "chamber"), add(el("div", "head"), el("span", "sign", agreeing ? "Sealed chambers · readers, then the host compares" : "Sealed chamber · repair loop"),
+        el("span", null, agreeing ? "round " + roundOf(now) : (roundStarts.length ? "round " + roundOf(now) + " · " : "") + "cycle " + cycleIn(now, iteration) + max)), inner), arrow("→"));
     }
     const ends = el("div", "col");
     ends.style.gap = "8px";
@@ -273,6 +281,27 @@ a{color:var(--teal)}
     const tested = last(seen, (each) => each.kind === "stage_finished" && each.stage === "filter" && Array.isArray(each.verdicts));
     const anyTested = items.find((each) => each.kind === "stage_finished" && each.stage === "filter" && Array.isArray(each.verdicts));
     const crit = add(el("section", "card grow1"));
+    if (agreeing) {
+      const compared = last(seen, (each) => each.kind === "stage_finished" && each.stage === "compare");
+      const cases = compared && known(compared.cases) ? compared.cases : null;
+      const split = compared && known(compared.disagreed) ? compared.disagreed : null;
+      add(crit, add(el("div", "head"), el("h2", "sign", "Readers agree"),
+        add(el("span", "big", cases !== null && split !== null ? String(cases - split) : "–"),
+          el("span", "note", " of " + (cases !== null ? cases : "?") + " cases"))));
+      for (let number = 1; number <= run.readers; number++) {
+        const readHere = last(seen, (each) => each.kind === "stage_finished" && each.stage === "read-" + number);
+        const said = !readHere ? "not yet read" : known(readHere.taken) && known(readHere.cases) ?
+          readHere.taken + " of " + readHere.cases + " answered" + (readHere.missing ? ", " + readHere.missing + " missing" : "") : "read";
+        add(crit, add(el("div", "crit " + (readHere ? "met" : "untested")), el("span", "id mono", "reader " + number),
+          el("span", "v", readHere ? "done" : "waiting"), el("span", null, said)));
+      }
+      if (compared) {
+        add(crit, add(el("div", "crit " + (split ? "notmet" : "met")), el("span", "id mono", "compare"),
+          el("span", "v", split ? "not agreed" : "agreed"),
+          el("span", null, (split !== null ? split + " disagree" : "") + (known(compared.undecided) && compared.undecided ? ", " + compared.undecided + " undecided" : ""))));
+      }
+      add(crit, el("p", "note", "Through the airlock: counts only. No case, input or answer leaves the host, and a reader's actions are not shown."));
+    } else {
     const metCount = tested ? tested.verdicts.filter((v) => v.met).length : 0;
     const total = anyTested ? anyTested.verdicts.length : 0;
     add(crit, add(el("div", "head"), el("h2", "sign", "Criteria met"),
@@ -287,8 +316,9 @@ a{color:var(--teal)}
         el("span", "v", !v ? "not tested" : v.met ? "met" : "not met"), el("span", null, count)));
     });
     add(crit, el("p", "note", "Through the airlock: ids, verdicts and counts only. No scenario names, inputs or outputs cross."));
+    }
 
-    const middle = add(el("section", "card"), el("h2", "sign", "Each cycle: what stopped it"));
+    const middle = add(el("section", "card"), el("h2", "sign", agreeing ? "Each round: how many disagree" : "Each cycle: what stopped it"));
     const plot = el("div", "plot"), facts = el("div", "facts");
     add(middle, add(el("div", "cyclerow"), plot, facts));
     const bars = el("div", "bars"), labels = el("div", "labels");
@@ -297,6 +327,8 @@ a{color:var(--teal)}
       if (each.stage === "filter" && each.signal === "not_passed") { value = (each.failing_all ?? "?") + " fail"; height = Math.max(8, Math.min(110, (each.failing_all || 1) * 14)); colour = "var(--orangebar)"; }
       else if (each.stage === "pipeline" && each.signal === "failed") { value = "pipeline red"; height = 40; colour = "var(--pipered)"; }
       else if (each.stage === "validate" && each.signal === "build_failed") { value = "build failed"; height = 40; colour = "var(--orangebar)"; }
+      else if (each.stage === "compare" && each.signal === "not_agreed") { value = (each.disagreed ?? "?") + " disagree"; height = Math.max(8, Math.min(110, (each.disagreed || 1) * 14)); colour = "var(--orangebar)"; }
+      else if (each.stage === "compare" && each.signal === "agreed") { value = "all agree"; }
       else if (each.stage === "collect" && each.signal === "no_commit") { value = "no commit"; height = 20; colour = "var(--offink)"; }
       else if ((each.stage === "pipeline" && each.signal === "passed") || (each.stage === "filter" && each.signal === "passed" && !path.loop.includes("pipeline"))) { value = "all green"; }
       if (value === null) return;
@@ -306,7 +338,7 @@ a{color:var(--teal)}
       fill.style.background = colour;
       add(bars, add(bar, fill));
       const cycle = typeof each.iteration === "number" ? cycleIn(each, each.iteration) : "?";
-      add(labels, el("span", null, roundStarts.length ? "R" + roundOf(each) + " · " + cycle : "cycle " + cycle));
+      add(labels, el("span", null, agreeing ? "round " + roundOf(each) : roundStarts.length ? "R" + roundOf(each) + " · " + cycle : "cycle " + cycle));
     });
     const chart = add(el("div", "chart"), bars, labels);
     add(plot, chart);
@@ -338,8 +370,10 @@ a{color:var(--teal)}
     }
 
     const feed = add(el("section", "feed"), add(el("div", "head"), el("h2", "sign", "Inside the chamber"),
-      el("span", "note", current === "implement" && !done ? "sealed · worker active" : "sealed · worker idle")));
+      el("span", "note", (current === "implement" || isRead(current)) && !done ? (agreeing ? "sealed · reader active" : "sealed · worker active") : (agreeing ? "sealed · reader idle" : "sealed · worker idle"))));
     const shown = seen.filter((each) => each.kind === "action").slice(-12);
+    if (agreeing) add(feed, add(el("div", "line mono"), el("span", "t", ""), el("span", "tool engine", "engine"),
+      el("span", "x", "A reader's actions stay on the host: they hold the cases and the answers.")));
     if (!shown.length) add(feed, add(el("div", "line mono"), el("span", "t", clock(now.at)), el("span", "tool engine", "engine"), el("span", "x", label(now))));
     shown.forEach((each) => add(feed, add(el("div", "line mono"), el("span", "t", each.at ? clock(each.at) : ""),
       el("span", "tool", each.tool), el("span", "x", each.text))));

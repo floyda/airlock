@@ -228,3 +228,21 @@ def test_a_pull_request_address_the_forge_does_not_vouch_for_is_left_out():
     made = exported(events, workers, sources=sources(workers, vouched_pull=lambda url: False))
     assert made["run"]["pull_request"] == {"url": None, "draft": False}
     assert "merge_requests" not in json.dumps(made)
+
+
+def test_an_agreement_run_never_reads_a_reader_s_actions_or_summary_whatever_it_is_given():
+    led = Ledger()
+    led.add("run_started", {"ticket": "chunk-01", "lane": "agree", "agree": {"readers": ["m-1", "m-2"]}})
+    led.add("stage_started", {"stage": "read-1", "iteration": 1, "trajectory": "trajectory-2.jsonl"})
+    led.add("stage_finished", {"stage": "read-1", "iteration": 1, "signal": "done",
+                               "output": {"reader": 1, "cases": 8, "taken": 8, "missing": 0,
+                                          "answers_dir": "ANSWERS-MARKER", "summary": "PATH-MARKER"}})
+    led.add("stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed",
+                               "output": {"cases": 8, "disagreed": 2, "undecided": 1, "report": "REPORT-MARKER"}})
+    given = view.Sources(actions=lambda seq: [Action(None, "write", "answers/CASE-MARKER.json")],
+                         summary=lambda seq: "ANSWER-MARKER")
+    made = exported(led.events, sources=given)
+    for marker in ("CASE-MARKER", "ANSWER-MARKER", "ANSWERS-MARKER", "PATH-MARKER", "REPORT-MARKER"):
+        assert marker not in json.dumps(made)
+    compared = made["items"][-1]
+    assert made["run"]["readers"] == 2 and (compared["disagreed"], compared["undecided"]) == (2, 1)

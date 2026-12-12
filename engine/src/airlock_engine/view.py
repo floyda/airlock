@@ -213,7 +213,7 @@ _ITEM = frozenset({"kind", "seq", "at"})
 EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
-                      "stage", "signal", "fail"}),
+                      "stage", "signal", "fail", "readers"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
     "feedback": _ITEM | {"round", "text"},
@@ -221,7 +221,9 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "sandbox_started": _ITEM | {"role"},
     "action": _ITEM | {"stage", "iteration", "tool", "text"},
     "stage_finished": _ITEM | {"stage", "iteration", "signal", "ended_by", "duration_s", "cost_usd", "verdicts",
-                               "failing_all", "pipeline", "state", "url", "jobs", "pull_request"},
+                               "failing_all", "pipeline", "state", "url", "jobs", "pull_request",
+                               # an agreement run's: a reader's counts, and the comparison's. Never a case or answer.
+                               "reader", "cases", "taken", "missing", "disagreed", "undecided"},
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
@@ -321,6 +323,12 @@ def _finished(event: Event, sources: Sources) -> dict:
         fields.update(pipeline=_int(output.get("pipeline")), state=_plain_name(output.get("state")),
                       url=url if isinstance(url, str) and _https(url) and sources.vouched(url) else None,
                       jobs=_jobs(output))
+    elif stage is not None and re.fullmatch(r"read-[1-9][0-9]*", stage):
+        fields.update(reader=_int(output.get("reader")), cases=_int(output.get("cases")),
+                      taken=_int(output.get("taken")), missing=_int(output.get("missing")))
+    elif stage == "compare":
+        fields.update(cases=_int(output.get("cases")), disagreed=_int(output.get("disagreed")),
+                      undecided=_int(output.get("undecided")))
     elif stage in ("deliver", "hand_back") and isinstance(output.get("url"), str):
         draft = output.get("draft")
         url = output["url"]
@@ -329,7 +337,9 @@ def _finished(event: Event, sources: Sources) -> dict:
     return _item("stage_finished", event, **fields)
 
 
-def _items(events: list[Event], sources: Sources) -> list[dict]:
+def _items(events: list[Event], sources: Sources, *, agreement: bool = False) -> list[dict]:
+    """The run's items in ledger order. On an agreement run a reader's actions and summary are never read: a reader
+    is handed the cases and writes the answers, so what it did or said can hold either."""
     items: list[dict] = []
     worker: dict | None = None   # the worker stage now running: its stage_started seq, stage and iteration
     for event in events:
@@ -344,7 +354,7 @@ def _items(events: list[Event], sources: Sources) -> list[dict]:
             stage, iteration = _plain_name(body.get("stage")), _int(body.get("iteration"))
             items.append(_item("stage_started", event, stage=stage, iteration=iteration,
                                mode=_plain_name(body.get("mode"))))
-            if body.get("trajectory"):
+            if body.get("trajectory") and not agreement:
                 worker = {"seq": event.seq, "stage": stage, "iteration": iteration}
                 for each in sources.actions(event.seq):
                     items.append({"kind": "action", "seq": event.seq, "at": each.at, "stage": stage,
@@ -409,16 +419,29 @@ def _graph(nodes: tuple | None) -> list | None:
     return [one(node) for node in nodes]
 
 
+def _readers(named: list | None, events: list[Event]) -> int:
+    """How many readers an agreement run has: as its run_started names them, else as many read stages as it ran."""
+    if named is not None:
+        return len(named)
+    return len({each.body.get("stage") for each in events if each.kind == "stage_started"
+                and isinstance(each.body.get("stage"), str) and re.fullmatch(r"read-[1-9][0-9]*", each.body["stage"])})
+
+
 def export(run, events: list[Event], *, title: str | None, body: str | None, forge: str | None,
-           graph: tuple | None, sources: Sources = Sources()) -> dict:
+           graph: tuple | None, sources: Sources = Sources(), agreement: bool = False) -> dict:
     """A run's whole story as the replay page reads it. graph is the lane's parsed graph when it is the one the run
-    ran (its hash matches), else None."""
+    ran (its hash matches), else None. An agreement run (the caller says so, or its run_started names readers) has
+    counts only: no reader's actions or summary, no case and no answer."""
+    started = next((each.body for each in events if each.kind == "run_started"), {})
+    agree = started.get("agree") if isinstance(started.get("agree"), dict) else None
+    named = agree.get("readers") if agree is not None and isinstance(agree.get("readers"), list) else None
+    agreement = agreement or agree is not None
     budgets = next((each.body.get("budgets") for each in events if each.kind == "run_started"), None)
     budgets = budgets if isinstance(budgets, dict) else {}
     prepared = next((each.body.get("output") for each in events if each.kind == "stage_finished"
                      and each.body.get("stage") == "prepare" and isinstance(each.body.get("output"), dict)), {})
     branch = prepared.get("branch")
-    items = _items(events, sources)
+    items = _items(events, sources, agreement=agreement)
     if sources.size:
         last = events[-1] if events else Event(0, "", "", {})
         items.append({"kind": "size", "seq": last.seq, "at": last.at, "text": plain_text(sources.size, 400)})
@@ -439,7 +462,8 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
                 "branch": plain_title(branch) if isinstance(branch, str) else None, "pull_request": pull,
                 "result": ended["result"] if ended else None, "reason": ended["reason"] if ended else None,
                 "stage": ended["stage"] if ended else None, "signal": ended["signal"] if ended else None,
-                "fail": ended["fail"] if ended else None}
+                "fail": ended["fail"] if ended else None,
+                "readers": _readers(named, events) if agreement else None}
     totals = {"wall_s": round(wall, 1) if wall is not None else None,
               "cost_usd": round(sum(each["cost_usd"] or 0 for each in finished), 6),
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),
