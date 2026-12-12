@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import time
 from collections.abc import Callable
+from pathlib import Path
 
 from . import agreement_files, control, forge, lanes, notify
 from .context import Context, Services
@@ -158,3 +160,49 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
         rounds, ctx.feedback = control._rounds(events, folder)   # checked as kept; never handed to a reader
         spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
         return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key)
+
+
+def explain_again(config: lanes.Config, run: Run, ledger: Ledger, services: Services | None) -> dict:
+    """The explainer once more, by hand, on a handed-back run's latest round: recorded in the run as one more stage,
+    written to a new file, explanation-<round>-<n>.md. The run stays handed back. Returns the stage's output."""
+    name = run.lane
+    lane = config.agree[name]
+    if lane.agree.explain is None:
+        raise control.CannotStart("other", [f"lane {name} has no explain setting; add explain: {{model, usd}} under "
+                                            "agree"])
+    folder = control.home(config) / "runs" / run.run_id
+    with control.locked(folder):
+        events = ledger.events(run.run_id)
+        ended = summarise(events)
+        if ended.result != "failed" or ended.reason != "not_agreed":
+            state = ended.result or "interrupted"
+            raise control.CannotStart("other", [f"run {run.run_id} was not handed back ({state}); there is nothing "
+                                                "to explain"])
+        report = (ended.agreement or {}).get("report")
+        if not isinstance(report, str):
+            raise control.CannotStart("other", [f"run {run.run_id} has no disagreements report to explain"])
+        key = control._meter_key(events)
+        control._meter_ready(lane, services, f"{key}:{run.run_id}" if key is not None else None)
+        ctx = context(config, name, run.run_id, run.ticket, ledger, services)
+        ctx.rounds = [1] * ended.round
+        ctx.spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+        if lane.budgets.cap == "meter":
+            ctx.meter_key, ctx.meter_last = key or secrets.token_hex(8), ctx.spent
+        path = Path(report)
+        number = 2
+        while (path.parent / f"explanation-{ended.round}-{number}.md").exists():
+            number += 1
+        ctx.iteration = max((event.body["iteration"] for event in events
+                             if event.kind in ("stage_started", "stage_finished")), default=0) + 1
+        ctx.seq = ledger.next_seq(run.run_id)
+        ctx.event("stage_started", {"stage": "explain", "iteration": ctx.iteration, "by_hand": True})
+        started = time.monotonic()
+        try:
+            output = explain.explain(ctx, path, path.parent / f"explanation-{ended.round}-{number}.md")
+        finally:
+            ctx.drop_session()
+        ctx.event("stage_finished", {"stage": "explain", "iteration": ctx.iteration, "signal": "done",
+                                     "output": output, "duration_s": round(time.monotonic() - started, 1),
+                                     "cost_usd": output.get("cost_usd") or 0.0})
+        ctx.event("run_closed", control._clean_up(ctx))
+        return output

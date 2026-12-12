@@ -6,11 +6,13 @@ printed as plain lines cut to a length, as `watch` does it.
 from __future__ import annotations
 
 import threading
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
 from . import agreement_files, control, lanes, tickets
 from .ledger import Event, Ledger, Run
+from .stages import explain
 from .summary import StageRow, Summary, clock, summarise
 from .watch import LONG, one_line
 
@@ -90,7 +92,42 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
         lines.append(f"answers: {one_line(said['answers'], LONG)}")
     if said.get("report"):
         lines.append(f"report: {one_line(said['report'], LONG)}")
+    explained = summary.explained
+    if explained is not None:
+        if explained.get("explained") and explained.get("file"):
+            lines.append(f"explanation: {one_line(explained['file'], LONG)}")
+        else:
+            why = explain.REASONS.get(explained.get("reason"), "the explainer did not finish")
+            lines.append(f"explained: no ({why})")
     return lines
+
+
+def escaped(text: str) -> str:
+    """Text a model wrote, safe to print: every control character but the line break shown as an escape, so it
+    cannot move the terminal's cursor, clear it or change its title. A tab is four spaces."""
+    def one(char: str) -> str:
+        if char == "\n":
+            return char
+        if char == "\t":
+            return "    "
+        if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"):
+            code = ord(char)
+            return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}"
+        return char
+    return "".join(one(char) for char in text.replace("\r\n", "\n"))
+
+
+def _explanation(summary: Summary) -> list[str]:
+    """The latest explanation of a handed-back agreement run, read from the host as text and escaped."""
+    explained = summary.explained
+    if explained is None or not explained.get("explained") or not isinstance(explained.get("file"), str):
+        return []
+    try:
+        with open(explained["file"], "rb") as file:
+            text = file.read(explain.MAX_BYTES + 1024).decode("utf-8", errors="replace")
+    except OSError:
+        return ["", f"The explanation is not at {one_line(explained['file'], LONG)}."]
+    return ["", f"Why they disagreed ({one_line(explained['file'], LONG)}):", "", *escaped(text).rstrip("\n").split("\n")]
 
 
 def status_text(run: Run, events: list[Event], *, running: bool) -> str:
@@ -244,6 +281,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
         life = "a one-hour" if long_lived == written else "a five-minute" if long_lived == 0 else "a mixed"
         lines += ["", f"Cache written with {life} life."]
     lines += ["", "Costs are Claude Code's own figures at API prices. A subscription is not billed per run."]
+    lines += _explanation(summary)
     kept = [row for row in summary.rows if row.summary]
     for row in reversed(kept):
         if closing := _closing(row):

@@ -724,3 +724,26 @@ def _feedback(config_path: Path, run_id: str, path: Path, services: Services | N
                               [f"run {run_id} is still going; give it feedback once it has ended"]) from None
     finally:
         ledger.close()
+
+
+def explain(config_path: Path, run_id: str, *, services: Services | None = None) -> dict:
+    """Run a handed-back agreement run's explainer again, by hand. Returns what the explain stage recorded."""
+    config = _checked(config_path)
+    path_db = home(config) / "ledger.db"
+    if not path_db.is_file():
+        raise CannotStart("no_such_run", [f"there is no run {run_id}"])
+    ledger = Ledger(path_db)
+    try:
+        run = ledger.run(run_id)
+        if run is None:
+            raise CannotStart("no_such_run", [f"there is no run {run_id}"])
+        if run.lane not in config.agree:
+            raise CannotStart("other", [f"run {run_id} is not an agreement lane's; only a handed-back agreement run "
+                                        "is explained"])
+        from . import agreement  # here, not at the top: agreement needs this module
+        try:
+            return agreement.explain_again(config, run, ledger, services)
+        except Busy:
+            raise CannotStart("run_still_going", [f"run {run_id} is still going; explain it once it has ended"]) from None
+    finally:
+        ledger.close()

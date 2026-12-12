@@ -56,6 +56,9 @@ def _parser() -> argparse.ArgumentParser:
     feedback.add_argument("run")
     feedback.add_argument("file", type=Path, help="the owner's words: UTF-8 text, at most 16,000 bytes")
     feedback.add_argument("--quiet", action="store_true", help="print only the result")
+    commands.add_parser("explain", parents=[common],
+                        help="explain a handed-back agreement run's disagreements again, into a new file"
+                        ).add_argument("run")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
     export = commands.add_parser("export", parents=[common],
                                  help="write a run's whole story to one file, to replay; the latest run if none is named")
@@ -483,6 +486,13 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
     if args.command == "list":
         print(report.list_text(config, ledger), end="")
         return 0
+    if args.command == "explain":
+        said = control.explain(args.lanes, args.run, services=SERVICES)
+        if said.get("explained"):
+            _say(f"explanation: {said['file']}")
+            return 0
+        from .stages import explain
+        return _fail(f"not explained: {explain.REASONS.get(said.get('reason'), 'the explainer did not finish')}")
     run = _find(ledger, args.run)
     if run is None:
         return _fail(f"there is no run {args.run}" if args.run else "there are no runs yet")

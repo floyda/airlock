@@ -253,3 +253,125 @@ def test_the_ledger_of_an_explained_run_holds_no_word_of_the_explanation_or_a_ca
     for event in events(project, run_id):
         said = json.dumps(event.body)
         assert "EXPLANATION-MARKER" not in said and "input case-2" not in said
+
+
+def shown(project, run_id, kind):
+    from airlock_engine import report
+    from airlock_engine.ledger import Ledger
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    try:
+        run = ledger.run(run_id)
+        if kind == "status":
+            return report.status_text(run, ledger.events(run_id), running=False)
+        return report.report_text(run, ledger.events(run_id))
+    finally:
+        ledger.close()
+
+
+def test_status_gives_the_explanations_path(project, box):
+    _, run_id, _, _ = handed_back(project, box, explainer=explains())
+    text = shown(project, run_id, "status")
+    assert f"explanation: {chunk_folder(project, run_id) / 'explanation-1.md'}" in text
+    assert "EXPLANATION-MARKER" not in text
+
+
+def test_status_says_explained_no_and_why(project, box):
+    _, run_id, _, _ = handed_back(project, box, explainer=explains("x" * (32 * 1024 + 1)))
+    assert "explained: no (the explainer's report was over 32 KB)" in shown(project, run_id, "status")
+
+
+def test_status_of_a_lane_without_explain_says_nothing_of_an_explanation(project, box):
+    _, run_id, _, _ = handed_back(project, box, text=AGREE)
+    assert "explain" not in shown(project, run_id, "status")
+
+
+def test_report_prints_the_explanation_with_control_characters_escaped(project, box):
+    _, run_id, _, _ = handed_back(project, box, explainer=explains("# Groups\n\x1b]0;owned\x07title \x1b[2Jcleared\n\ttabbed\r\n"))
+    text = shown(project, run_id, "report")
+    assert "\x1b" not in text and "\x07" not in text and "\r" not in text
+    assert "Why they disagreed (" in text
+    assert "\\x1b]0;owned\\x07title \\x1b[2Jcleared" in text and "    tabbed" in text and "# Groups" in text
+
+
+def test_report_prints_the_latest_explanation_only(project, box):
+    path, run_id, _, _ = handed_back(project, box, explainer=explains("first\n"))
+    box.rounds.append(explains("second\n"))
+    control.explain(path, run_id, services=services(box))
+    text = shown(project, run_id, "report")
+    assert "second" in text and "\nfirst" not in text
+
+
+def test_airlock_explain_writes_a_new_file_and_leaves_the_earlier_one_as_it_was(project, box):
+    path, run_id, _, _ = handed_back(project, box, explainer=explains())
+    box.rounds.append(explains("again\n"))
+    said = control.explain(path, run_id, services=services(box))
+    assert said["explained"] is True
+    folder = chunk_folder(project, run_id)
+    assert (folder / "explanation-1.md").read_text() == REPORT
+    assert (folder / "explanation-1-2.md").read_text() == "again\n"
+    box.rounds.append(explains("third\n"))
+    control.explain(path, run_id, services=services(box))
+    assert (folder / "explanation-1-3.md").read_text() == "third\n"
+
+
+def test_airlock_explain_works_on_a_run_of_a_lane_that_had_no_explain_key_once_it_is_set(project, box):
+    path, run_id, _, _ = handed_back(project, box, text=AGREE)
+    path.write_text(path.read_text().replace(AGREE, EXPLAIN))
+    box.rounds.append(explains())
+    assert control.explain(path, run_id, services=services(box))["explained"] is True
+    assert (chunk_folder(project, run_id) / "explanation-1-2.md").read_text() == REPORT
+
+
+def test_airlock_explain_refuses_a_lane_with_no_explain_key(project, box):
+    path, run_id, _, _ = handed_back(project, box, text=AGREE)
+    with pytest.raises(control.CannotStart) as caught:
+        control.explain(path, run_id, services=services(box))
+    assert caught.value.problems == ["lane agree-tests has no explain setting; add explain: {model, usd} under agree"]
+
+
+def test_airlock_explain_refuses_a_run_that_was_not_handed_back(project, box):
+    path = project_with(project, text=EXPLAIN)
+    box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
+    run_id, _, _ = control.start(path, "agree-tests", services=services(box))
+    with pytest.raises(control.CannotStart) as caught:
+        control.explain(path, run_id, services=services(box))
+    assert caught.value.problems == [f"run {run_id} was not handed back (passed); there is nothing to explain"]
+
+
+def test_airlock_explain_refuses_a_run_that_is_not_there(project, box):
+    path = project_with(project, text=EXPLAIN)
+    with pytest.raises(control.CannotStart) as caught:
+        control.explain(path, "no-such-run", services=services(box))
+    assert caught.value.problems == ["there is no run no-such-run"]
+
+
+def test_after_airlock_explain_the_run_is_still_handed_back_and_feedback_still_starts_a_round(project, box):
+    path, run_id, _, _ = handed_back(project, box, explainer=explains())
+    box.rounds.append(explains("again\n"))
+    control.explain(path, run_id, services=services(box))
+    ended = summarise(events(project, run_id))
+    assert (ended.result, ended.reason, ended.closed) == ("failed", "not_agreed", True)
+    assert "give feedback" in shown(project, run_id, "status")
+    (project.parent / "notes").mkdir(exist_ok=True)
+    (project.parent / "notes" / "note.md").write_text("fixed\n")
+    box.rounds += [answers({"case-1": "1", "case-2": "3"})] * 2
+    assert control.feedback(path, run_id, project.parent / "notes" / "note.md", services=services(box)) == ("passed", "")
+
+
+def test_airlock_explain_counts_its_cost_towards_the_runs_limit(project, box):
+    text = EXPLAIN.replace("ticket_usd: 2.00", "ticket_usd: 0.80")
+    path, run_id, _, _ = handed_back(project, box, text=text, explainer=explains(cost=0.20))
+    box.rounds.append(explains(cost=0.20))
+    said = control.explain(path, run_id, services=services(box))
+    assert said["explained"] is False and said["reason"] == "budget"   # 0.40 spent, 0.40 left, the cap 0.50
+    assert summarise(events(project, run_id)).cost_usd == pytest.approx(0.40)
+
+
+def test_the_cli_runs_airlock_explain_and_says_where_the_report_is(project, box, monkeypatch, capsys):
+    from airlock_engine import cli
+    path, run_id, _, _ = handed_back(project, box, text=AGREE)
+    path.write_text(path.read_text().replace(AGREE, EXPLAIN))
+    box.rounds.append(explains())
+    monkeypatch.setattr(cli, "SERVICES", services(box))
+    assert cli.main(["explain", run_id, "--lanes", str(path)]) == 0
+    assert f"explanation: {chunk_folder(project, run_id) / 'explanation-1-2.md'}" in capsys.readouterr().out
