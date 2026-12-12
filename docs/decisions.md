@@ -81,6 +81,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** a project's comparer would run the project's code over what readers wrote, on the host. Readers in turn are seen by the cost limit as worker stages are. A reader told which cases disagreed, or what the owner said about them, is led to an answer, and agreement then proves less.
 - [The agreement lane design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-agreement-lane-design.md#comparing)
 
+## 12. Agreed answers become hidden tests in the lane, by a template, with no model
+
+- **Chosen:** an agreement lane may end with a `scenarios` stage that writes each agreed chunk's scenarios into a hidden-tests folder, from a template the owner writes once, on the host. Each scenario names the spec it came from, and no build is judged on scenarios from two specs.
+- **Turned down:** a separate command for it; a model writing the scenarios; leaving the step to the project.
+- **Why:** turning answers into scenarios is mechanical, and done by hand it was the slow, unwatched step the lane was meant to remove. A template applied the same way every time needs no model, so nothing new crosses. It is the one place airlock writes into hidden tests, and only files it can recognise as its own.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-scenarios-from-answers-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.
