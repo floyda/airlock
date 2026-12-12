@@ -399,3 +399,21 @@ esac\n""")
     forge.GitHub(sleep=slept.append).pull_request("o/r", "ticket/T-001-1", "main", "t", "body", draft=True)
     create = log.read_text().splitlines()[1]
     assert create.startswith("pr create --repo o/r --head ticket/T-001-1 --base main --title t --draft --body-file ")
+
+
+@pytest.mark.parametrize("made, url, ok", [
+    (forge.GitHub(), "https://github.com/owner/repo/pull/12", True),
+    (forge.GitHub(), "https://github.com/Owner/Repo/pull/12", True),
+    (forge.GitHub(), "https://github.com/owner/repo/pull/012", False),
+    (forge.GitHub(), "https://github.com/owner/other/pull/12", False),
+    (forge.GitHub(), "https://github.com/owner/repo/pull/12/files", False),
+    (forge.GitHub(), "https://github.com.evil.example/owner/repo/pull/12", False),
+    (forge.GitHub(), "http://github.com/owner/repo/pull/12", False),
+    (forge.GitLab(host="gitlab.example.com"), "https://gitlab.example.com/owner/repo/-/merge_requests/4", True),
+    (forge.GitLab(host="gitlab.example.com"), "https://gitlab.example.com/owner/repo/-/merge_requests/4x", False),
+    (forge.GitLab(host="gitlab.example.com"), "https://evil.example/owner/repo/-/merge_requests/4", False),
+    (forge.Local(), "https://github.com/owner/repo/pull/12", False),
+    (forge.GitHub(), None, False),
+])
+def test_only_the_forge_s_own_address_for_a_pull_request_of_the_project_is_taken_for_one(made, url, ok):
+    assert made.pull_address("owner/repo", url) is ok

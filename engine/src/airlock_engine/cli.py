@@ -57,6 +57,11 @@ def _parser() -> argparse.ArgumentParser:
     feedback.add_argument("file", type=Path, help="the owner's words: UTF-8 text, at most 16,000 bytes")
     feedback.add_argument("--quiet", action="store_true", help="print only the result")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
+    export = commands.add_parser("export", parents=[common],
+                                 help="write a run's whole story to one file, to replay; the latest run if none is named")
+    export.add_argument("run", nargs="?")
+    export.add_argument("--out", type=Path, help="the file to write (default: the run id, here); never over a file")
+    export.add_argument("--html", action="store_true", help="write the replay page with the run inside it")
     told = commands.add_parser("notify", parents=[common], help="the lane file's receiver of run notifications")
     told.add_argument("--test", action="store_true", required=True,
                       help="send it one made-up event; nothing is written to the ledger")
@@ -477,6 +482,16 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
         return _fail(f"there is no run {args.run}" if args.run else "there are no runs yet")
     folder = control.home(config) / "runs" / run.run_id
     running = control.is_locked(folder)
+    if args.command == "export":
+        from . import replay
+        try:
+            written = replay.write(config, ledger, run, args.out, html=args.html)
+        except replay.ExportError as exc:
+            return _fail(str(exc))
+        except OSError as exc:
+            return _fail(f"the export could not be written: {_plain(exc)}")
+        _say(f"wrote {written}")
+        return 0
     if args.command == "report":
         from .meter import client       # light: the control port's client; asked only about a metered run
         meter = (SERVICES.meter if SERVICES is not None else None) or client

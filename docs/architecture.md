@@ -47,7 +47,7 @@ A joint lane, which builds several repositories and tests them together with no 
 
 An agreement lane, which works out expected results with no repository, runs a fixed graph of its own (`agreement.py`): `read-1`, `read-2` and on (`stages/read.py`), each a reader in a fresh sandbox (`airlock_sandbox/session.open_reader`) holding the spec, one chunk's cases (`agreement_files.py`) and the answer format, then `compare` (`stages/compare_answers.py`), which parses each answer, holds it to the format in a child process and compares the values (`compare.py`), and writes the agreed answers or a report on the host.
 
-`airlock resume` and `airlock feedback` are `control.resume` and `control.feedback`: both read the ledger to find where the run got to and carry it on through the same runner. `status`, `report`, `list` and `watch` (`report.py`, `summary.py`, `watch.py`) only read.
+`airlock resume` and `airlock feedback` are `control.resume` and `control.feedback`: both read the ledger to find where the run got to and carry it on through the same runner. `status`, `report`, `list` and `watch` (`report.py`, `summary.py`, `watch.py`) only read. `export` (`replay.py`) only reads too, and writes one file outside `.airlock`: the run's story, as `view.py` names it, alone or inside the replay page (`viewer/index.html`).
 
 ## The ledger
 
@@ -75,7 +75,8 @@ The `.airlock` folder also holds each run's files: clones, bundles, build logs, 
 | Images come from the base branch and are named by content | `engine/src/airlock_engine/lane_images.py`; `images/src/airlock_sandbox/layers.py` |
 | Package hosts are open for downloads only | `images/src/airlock_sandbox/policies.py` |
 | A worker's spend is counted and stopped | `watchdog.py`, `prices.py`; at the gateway, `engine/src/airlock_engine/meter/` ([the spend meter](meter.md)) |
-| What leaves the host about a run, other than its pull request, is a fixed list of fields | `engine/src/airlock_engine/view.py`; the receiver is run by `notify.py` |
+| What leaves the host about a run, other than its pull request, is a fixed list of fields | `engine/src/airlock_engine/view.py` (a notification's fields, and an export's); the receiver is run by `notify.py`; an export is read and written by `replay.py` |
+| The replay page loads nothing and shows a worker's words only as text | `engine/src/airlock_engine/viewer/index.html` |
 | A sandbox no live process owns is deleted | `images/src/airlock_sandbox/owners.py` |
 | airlock names no project, language or toolchain where a project's rules are kept | `tools/check_generic.py`; `engine/src/airlock_engine/contract.py` |
 

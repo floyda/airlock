@@ -324,3 +324,28 @@ def test_the_view_gives_a_handed_back_run_s_pull_request_address():
     assert lines_for(ev("stage_finished", {"stage": "hand_back", "iteration": 0, "signal": "handed_back", "duration_s": 2.0,
                                            "output": {"url": "https://github.com/o/r/pull/8", "number": 8, "opened": True}})
                      ) == ["10:41:07  hand_back  handed_back  2 s  https://github.com/o/r/pull/8"]
+
+
+def test_an_action_gives_the_tool_and_what_it_was_given_as_plain_parts():
+    made = watch.action(tool("Edit", file_path="/sandbox/repo/src/convert.py"))
+    assert made == watch.Action(at="2026-12-05T10:41:19.000Z", tool="edit", text="src/convert.py")
+    said = {"type": "assistant", "message": {"content": [{"type": "text", "text": "\nDone.\nMore."}]}}
+    assert watch.action(said) == watch.Action(at=None, tool="says", text="Done.")
+    failed = {"type": "user", "timestamp": "2026-12-05T10:41:21Z", "message": {"content": [
+        {"type": "tool_result", "is_error": True, "content": [{"type": "text", "text": "nope\nmore"}]}]}}
+    assert watch.action(failed) == watch.Action(at="2026-12-05T10:41:21Z", tool="failed", text="nope")
+    assert watch.action({"type": "system", "subtype": "init"}) is None
+
+
+def test_an_action_s_text_is_one_plain_capped_line_whatever_the_worker_wrote():
+    made = watch.action(tool("Bash", command="\x1b[2Jrm -rf x then\x07" + "y" * 10_000 + "\nsecond line"))
+    assert "\x1b" not in made.text and " " not in made.text and "\x07" not in made.text and "\n" not in made.text
+    assert len(made.text) <= 80
+    assert watch.action(tool("Bash", command="\x1b[31m" + "y" * 10_000)).text.endswith("y" * 70 + "...")
+    assert len(watch.action(tool("A" * 500)).tool) <= watch.NAME
+
+
+def test_an_action_s_time_is_kept_only_when_it_is_a_string():
+    odd = tool("Read", file_path="x")
+    odd["timestamp"] = {"not": "a time"}
+    assert watch.action(odd).at is None

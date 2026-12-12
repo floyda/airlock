@@ -114,6 +114,11 @@ class Forge:
         """Whether a recorded address is one airlock makes for a pipeline of the project. False on a forge without."""
         return False
 
+    def pull_address(self, name: str, url: object) -> bool:
+        """Whether a recorded address is the forge's own for a pull request of the project. False on a forge whose
+        pull requests have no web address."""
+        return False
+
     def ci_rule(self, name: str, clone: Path, base_commit: str) -> dict | None:
         """What CI configuration a worker's commit may not change, worked out once from the base commit: folders,
         files, and the kind of forge, which chooses the words a worker is told. GitHub's unless a kind of forge says
@@ -192,6 +197,11 @@ class Forge:
 
 class GitHub(Forge):
     """GitHub, through git over HTTPS and the `gh` login already on the host."""
+
+    def pull_address(self, name: str, url: object) -> bool:
+        # GitHub's owner and repository names are the same whatever their case, and gh gives them as GitHub spells them.
+        return isinstance(url, str) and re.fullmatch(rf"https://github\.com/(?i:{re.escape(name)})/pull/[1-9][0-9]*",
+                                                     url) is not None
 
     def _url(self, name: str) -> str:
         return f"https://github.com/{name}.git"
@@ -774,6 +784,10 @@ class GitLab(Forge):
     def pipeline_address(self, name: str, url: object) -> bool:
         return isinstance(url, str) and re.fullmatch(
             rf"https://{re.escape(self.host)}/{re.escape(name)}/-/pipelines/[1-9][0-9]*", url) is not None
+
+    def pull_address(self, name: str, url: object) -> bool:
+        return isinstance(url, str) and re.fullmatch(
+            rf"https://{re.escape(self.host)}/{re.escape(name)}/-/merge_requests/[1-9][0-9]*", url) is not None
 
     def pipeline_url(self, name: str, number: int) -> str:
         """The address of the project's pipeline by that number, made by airlock."""

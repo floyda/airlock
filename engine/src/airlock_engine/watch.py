@@ -17,6 +17,7 @@ import sqlite3
 import time
 import unicodedata
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from pathlib import Path
 
@@ -65,24 +66,44 @@ def _said(content: object) -> str:
     return content if isinstance(content, str) else ""
 
 
-def action_line(obj: dict, zone: tzinfo | None = None) -> str | None:
+@dataclass(frozen=True)
+class Action:
+    """One thing the worker did, already plain: its time as the trajectory gave it (or None), a short tool name
+    (or `says` or `failed`), and one capped line of what it was given or said."""
+    at: str | None
+    tool: str
+    text: str
+
+
+def action(obj: dict) -> Action | None:
     """One thing the worker did, from one object of its trajectory. None for what is not shown."""
     message = obj.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, list) or not content or not isinstance(content[0], dict):
         return None
-    block, at = content[0], _time(obj.get("timestamp"), zone) if obj.get("timestamp") else BLANK
+    block, at = content[0], obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None
     if obj.get("type") == "assistant" and block.get("type") == "tool_use" and isinstance(block.get("name"), str):
         given = block.get("input") if isinstance(block.get("input"), dict) else {}
         shown = next((given[key] for key in SHOWN if isinstance(given.get(key), str)), "")
         if shown.startswith(REPO):
             shown = shown[len(REPO):]
-        return f"{at} > {_short(block['name'], NAME).lower():<6} {_short(shown)}".rstrip()
+        return Action(at, _short(block["name"], NAME).lower(), _short(shown))
     if obj.get("type") == "assistant" and block.get("type") == "text" and isinstance(block.get("text"), str):
-        return f"{at} > says   {_short(block['text'])}"
+        return Action(at, "says", _short(block["text"]))
     if obj.get("type") == "user" and block.get("type") == "tool_result" and block.get("is_error") is True:
-        return f"{at} > failed {_short(_said(block.get('content')))}".rstrip()
+        return Action(at, "failed", _short(_said(block.get("content"))))
     return None
+
+
+def action_line(obj: dict, zone: tzinfo | None = None) -> str | None:
+    """One thing the worker did, as a line of the live view. None for what is not shown."""
+    made = action(obj)
+    if made is None:
+        return None
+    at = _time(made.at, zone) if made.at else BLANK
+    if made.tool == "says":
+        return f"{at} > says   {made.text}"
+    return f"{at} > {made.tool:<6} {made.text}".rstrip()
 
 
 def _where(body: dict) -> str:
