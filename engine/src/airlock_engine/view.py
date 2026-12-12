@@ -196,7 +196,7 @@ def sample(kind: str, lane: str) -> dict:
         opened = Event(2, at, "stage_finished", {"stage": "hand_back", "iteration": 0, "signal": "handed_back",
                                                  "output": {"url": "https://example.invalid/pull/1", "draft": True}})
         result = Event(3, at, "graph_result", {"result": "failed", "code": "graph", "fail": "attempts_exhausted"})
-        made = ended(facts, result, [first, opened, result])
+        made = ended(facts, result, [first, opened, result], pull_ok=lambda url: True)
     elif kind == "agreement_handed_back":
         facts = RunFacts(run_id="test", ticket="chunk-01", lane=lane, title=None)
         compared = Event(2, at, "stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed",
