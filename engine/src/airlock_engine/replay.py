@@ -288,6 +288,11 @@ class Reader:
             room = None if room is None else room - trail.read(room, ended)
             self.behind = self.behind or trail.behind
 
+    @property
+    def closed(self) -> bool:
+        """The latest event read is the run's close."""
+        return bool(self._events) and self._events[-1].kind == "run_closed"
+
     def items_after(self, after: int | view.Place, *, room: int | None = watch.MAX_CHUNK) -> list:
         """What is new past `after`, each with its place, as view.items_after gives it. Reads the ledger's new events
         and at most room bytes of trajectory; `behind` then says whether more is waiting."""
@@ -296,7 +301,7 @@ class Reader:
         else:
             last = self._events[-1].seq if self._events else 0
             self._events += self._ledger.events(self._run.run_id, after=last)
-        closed = bool(self._events) and self._events[-1].kind == "run_closed"
+        closed = self.closed
         if closed and self._size is None and not self.behind:
             self._size = self._sized(self._events) or ""
         sources = self._sources(self._events, lambda seq: list(self._trails[seq].actions) if seq in self._trails

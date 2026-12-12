@@ -5,6 +5,7 @@ import json
 import shutil
 import socket
 import threading
+import time
 
 import pytest
 
@@ -190,3 +191,151 @@ def test_a_port_in_use_is_one_plain_message_and_status_2(project, capsys):
         assert cli.main(["serve", "--lanes", str(project / "lanes.yaml"), "--port", str(port)]) == 2
     err = capsys.readouterr().err
     assert err.count("\n") == 1 and f"port {port}" in err
+
+
+def follow(port, run_id, *, after=None, last_id=None, limit=30.0):
+    """Follow a run's stream to its `closed`; gives the (id, item) pairs and the events' names in order."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=limit)
+    path = f"/runs/{run_id}/items" + (f"?after={after}" if after is not None else "")
+    headers = {"Host": f"127.0.0.1:{port}", **({"Last-Event-ID": last_id} if last_id else {})}
+    conn.request("GET", path, headers=headers)
+    answer = conn.getresponse()
+    assert answer.status == 200 and answer.getheader("Content-Type").startswith("text/event-stream")
+    got, names, block = [], [], {}
+    while True:
+        raw = answer.fp.readline()
+        if not raw:
+            break
+        text = raw.decode().rstrip("\n")
+        if text:
+            if not text.startswith(":"):
+                key, _, value = text.partition(": ")
+                block[key] = value
+            continue
+        if block:
+            names.append(block.get("event", "message"))
+            if "event" not in block:
+                got.append((block["id"], json.loads(block["data"])))
+            if block.get("event") == "closed":
+                break
+        block = {}
+    conn.close()
+    return got, names
+
+
+def trajectory_line(n):
+    return json.dumps({"type": "assistant", "timestamp": f"2026-12-11T10:00:{n:02d}Z", "message": {
+        "content": [{"type": "tool_use", "name": "Bash", "input": {"command": f"step {n}"}}]}}) + "\n"
+
+
+def a_run_being_written(project):
+    """A run that has started and whose worker is at work: the writer and how to carry it on to its close."""
+    writer = Ledger(project / ".airlock" / "ledger.db")
+    run_id = writer.new_run("T-001", "toy", "sha256:00")
+    folder = project / ".airlock" / "runs" / run_id
+    folder.mkdir(parents=True)
+    writer.add(run_id, "run_started", {"ticket": "T-001", "lane": "toy", "resumed": False})
+    writer.add(run_id, "stage_started", {"stage": "implement", "iteration": 1, "trajectory": "trajectory-2.jsonl"})
+    trajectory = folder / "trajectory-2.jsonl"
+    trajectory.write_text("")
+
+    def carry_on(pause=0.02):
+        for n in range(1, 6):
+            with trajectory.open("a") as handle:
+                handle.write(trajectory_line(n))
+            threading.Event().wait(pause)
+        writer.add(run_id, "stage_finished", {"stage": "implement", "iteration": 1, "signal": "done", "cost_usd": 0.2})
+        threading.Event().wait(pause)
+        writer.add(run_id, "graph_result", {"result": "failed", "code": "graph"})
+        writer.add(run_id, "run_closed", {})
+    return writer, run_id, carry_on
+
+
+def whole(project, run_id):
+    config = lanes.load(project / "lanes.yaml")
+    ledger = Ledger(project / ".airlock" / "ledger.db", readonly=True)
+    return json.loads(json.dumps(replay.build(config, ledger, ledger.run(run_id))["items"]))
+
+
+@pytest.fixture
+def fast(started, monkeypatch):
+    monkeypatch.setattr(serve, "POLL_S", 0.05)
+    monkeypatch.setattr(serve, "KEEP_S", 0.2)
+    return started
+
+
+def test_a_client_following_a_run_as_it_is_written_gets_every_item_once_in_order_then_closed(project, fast):
+    writer, run_id, carry_on = a_run_being_written(project)
+    port = fast(project / "lanes.yaml")
+    result = {}
+    reading = threading.Thread(target=lambda: result.update(zip(("got", "names"), follow(port, run_id))))
+    reading.start()
+    threading.Event().wait(0.3)
+    carry_on()
+    reading.join(30)
+    got, names = result["got"], result["names"]
+    assert [item for _, item in got] == whole(project, run_id)
+    assert got[0][1]["kind"] == "run_started" and got[-1][1]["kind"] == "run_closed"
+    assert [item["text"] for _, item in got if item["kind"] == "action"] == [f"step {n}" for n in range(1, 6)]
+    assert len({place for place, _ in got}) == len(got) and names[-1] == "closed"
+
+
+def test_a_client_that_reconnects_gets_only_what_it_missed(project, fast):
+    writer, run_id, carry_on = a_run_being_written(project)
+    carry_on(pause=0)
+    port = fast(project / "lanes.yaml")
+    everything, _ = follow(port, run_id)
+    for cut in (1, 3, len(everything) - 1):
+        place = everything[cut - 1][0]
+        assert follow(port, run_id, after=place)[0] == everything[cut:]
+        assert follow(port, run_id, last_id=place)[0] == everything[cut:]
+    assert follow(port, run_id, after=everything[-1][0])[0] == []
+    assert follow(port, run_id, after="2")[0] == [each for each in everything if int(each[0].split(".")[0]) > 2]
+    for odd in ("x", "-1", "1.2.3", "1e3", "%31"):
+        assert ask(port, f"/runs/{run_id}/items?after={odd}")[0] == 400, odd
+
+
+def test_a_quiet_stream_sends_a_comment_now_and_then_so_it_stays_open(project, fast):
+    writer, run_id, carry_on = a_run_being_written(project)
+    port = fast(project / "lanes.yaml")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", f"/runs/{run_id}/items", headers={"Host": f"127.0.0.1:{port}"})
+    answer = conn.getresponse()
+    lines = [answer.fp.readline() for _ in range(12)]
+    conn.close()
+    assert b": still here\n" in lines
+
+
+def open_stream(port, run_id):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("GET", f"/runs/{run_id}/items", headers={"Host": f"127.0.0.1:{port}"})
+    return conn, conn.getresponse()
+
+
+def test_sixteen_clients_on_one_run_never_hold_up_its_writer_and_a_seventeenth_is_refused(project, fast):
+    writer, run_id, carry_on = a_run_being_written(project)
+    port = fast(project / "lanes.yaml")
+    opened = [open_stream(port, run_id) for _ in range(16)]
+    assert all(answer.status == 200 for _, answer in opened)
+    stop = threading.Event()
+
+    def drain(answer):
+        while not stop.is_set() and answer.fp.readline():
+            pass
+    readers = [threading.Thread(target=drain, args=(answer,), daemon=True) for _, answer in opened]
+    for each in readers:
+        each.start()
+    conn, answer = open_stream(port, run_id)
+    status, data = answer.status, answer.read(200) if answer.status != 200 else b""
+    conn.close()
+    assert status == 503 and b"16 streams" in data
+    waits = []
+    for n in range(200):
+        began = time.monotonic()
+        writer.add(run_id, "sandbox_started", {"role": "worker", "n": n})
+        waits.append(time.monotonic() - began)
+        threading.Event().wait(0.002)
+    stop.set()
+    for conn, _ in opened:
+        conn.close()
+    assert max(waits) < 0.1

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,10 @@ MODE = '<script type="application/json" id="mode">"replay"</script>'
 LIVE = '<script type="application/json" id="mode">"live"</script>'
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 WITHHELD = "This answer holds a lane's credential, so it was withheld."
+PLACE = re.compile(r"(0|[1-9][0-9]{0,17})(?:\.(0|[1-9][0-9]{0,8}))?")
+POLL_S = 0.5          # how often a stream looks for what is new
+KEEP_S = 15.0         # how often a quiet stream sends a comment line, so the connection stays open
+STREAMS = 16          # the most streams open at once
 
 
 class ServeError(Exception):
@@ -218,8 +223,79 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             ledger.close()
 
+    def _after(self, query: str) -> int | view.Place | None:
+        """Where a stream starts: the browser's Last-Event-ID when it reconnects, else ?after=, else the start."""
+        given = self.headers.get("Last-Event-ID")
+        if given is None:
+            asked = [part[len("after="):] for part in query.split("&") if part.startswith("after=")]
+            if len(asked) > 1:
+                return None
+            given = asked[0] if asked else "0"
+        found = PLACE.fullmatch(given.strip())
+        if found is None:
+            return None
+        seq, nth = found.groups()
+        return int(seq) if nth is None else (int(seq), int(nth))
+
     def _items(self, run_id: str, query: str) -> None:
-        self._plain(404, "There is nothing at this address.")
+        after = self._after(query)
+        if after is None:
+            self._plain(400, "after must be an item's place, such as 12 or 12.3.")
+            return
+        if not self.server.streams.acquire(blocking=False):
+            self.close_connection = True
+            self._plain(503, f"{STREAMS} streams are open already; close one and try again.")
+            return
+        try:
+            opened = self._open(run_id)
+            if opened is None:
+                return
+            config, ledger, run, secret = opened
+            try:
+                self._stream(replay.Reader(config, ledger, run), after, secret)
+            finally:
+                ledger.close()
+        finally:
+            self.server.streams.release()
+
+    def _stream(self, reader: replay.Reader, after: int | view.Place, secret: str) -> None:
+        """Each new item as it is built, as server-sent events whose id is the item's place; then `closed`."""
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        quiet_since = time.monotonic()
+        try:
+            while not self.server.stopping.is_set():
+                made = reader.items_after(after)
+                sent = []
+                for place, item in made:
+                    data = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                    if holds(data.encode("utf-8"), item, secret):
+                        self.wfile.write(f"event: withheld\ndata: {json.dumps(WITHHELD)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        return
+                    sent.append(f"id: {place[0]}.{place[1]}\ndata: {data}\n\n")
+                    after = place
+                if sent:
+                    self.wfile.write("".join(sent).encode("utf-8"))
+                    self.wfile.flush()
+                    quiet_since = time.monotonic()
+                if reader.closed and not reader.behind:
+                    self.wfile.write(b"event: closed\ndata: {}\n\n")
+                    self.wfile.flush()
+                    return
+                if time.monotonic() - quiet_since >= self.server.keep_s:
+                    self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+                    quiet_since = time.monotonic()
+                if not reader.behind:
+                    self.server.stopping.wait(self.server.poll_s)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
 
 
 class Server(ThreadingHTTPServer):
@@ -228,7 +304,18 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, site: Site, port: int) -> None:
         self.site = site
+        self.streams = threading.BoundedSemaphore(STREAMS)
+        self.stopping = threading.Event()
+        self.poll_s, self.keep_s = POLL_S, KEEP_S
         super().__init__(("127.0.0.1", port), Handler)
+
+    def shutdown(self) -> None:
+        self.stopping.set()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.stopping.set()
+        super().server_close()
 
 
 def make(configs: list[lanes.Config], port: int = PORT) -> Server:
