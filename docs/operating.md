@@ -76,6 +76,7 @@ Each takes `--lanes FILE` (default `./lanes.yaml`). `RUN` is a run id such as `T
 | `resume RUN` | After a stop is dealt with, or a run was cut short (Ctrl-C, a closed terminal, a crash) |
 | `feedback RUN FILE` | To answer a run that ended with a pull request; it carries on in a new round |
 | `export [RUN] [--html]` | To keep or show a run later: its story as JSON, or as a page that opens from disk |
+| `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
 | `meter ...` | The optional spend meter (below) |
 
 `run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.
@@ -135,6 +136,19 @@ airlock export T-001-1 --html --out replay.html
 The page opens in a browser from disk and loads nothing from anywhere. It plays the run back step by step: the path through the graph, each attempt and the criteria it met, the pipeline, the owner's feedback, what the worker did, and the time and spend. Longer text (the ticket, the summary, the feedback) is folded away until asked for. Without `--html` the file is the JSON the page reads ([Replays](interfaces.md#replays)).
 
 An export holds more than a notification: the ticket's body, the owner's feedback and the worker's summary, all three already in the pull request. It never holds anything of the hidden tests but the counts a worker sees, nor a log or a fault's detail. It is not written over a file or among the run records, the hidden tests, the tickets, the spec or a credential's folder, and nothing is written if the lane's credential is in it. Check it before you send it on all the same: it is the ticket's words and the worker's.
+
+## Watching a run in the browser
+
+Start the dashboard beside the lane file, or name each lane file to show:
+
+```
+airlock serve
+airlock serve --lanes lanes.yaml --lanes agree.yaml --port 8470
+```
+
+Open the address it prints, `http://127.0.0.1:8470/`. The first screen lists every run, lane by lane, running ones first. Choose one to watch it: the same page as a replay, growing as the run goes, with a lamp that says whether it is live. Step back to look at an earlier step; step to the last one to follow again. A run already ended plays back as a replay does. Ctrl-C stops the server and leaves every run alone.
+
+It answers only on this machine and only reads. To show a run to people in a room, share your screen; nothing is served beyond this machine ([The live dashboard](interfaces.md#the-live-dashboard)).
 
 ## When a run stops
 
