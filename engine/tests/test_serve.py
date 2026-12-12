@@ -4,6 +4,8 @@ import http.client
 import json
 import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 
@@ -312,33 +314,55 @@ def open_stream(port, run_id):
     return conn, conn.getresponse()
 
 
+# The writer as airlock run is: a process of its own. It is told never to wait for a lock (busy_timeout 0), so a
+# reader that held it up even once would make an add fail outright. That is the promise, and it is checked without a
+# clock: how long an add takes on a busy machine is not the server's doing.
+WRITER = """
+import json, sqlite3, sys, time
+from pathlib import Path
+from airlock_engine.ledger import Ledger
+writer = Ledger(Path(sys.argv[1]))
+writer._db.execute("PRAGMA busy_timeout=0")
+locked = written = 0
+for n in range(200):
+    try:
+        writer.add(sys.argv[2], "sandbox_started", {"role": "worker", "n": n})
+        written += 1
+    except sqlite3.OperationalError:
+        locked += 1
+    time.sleep(0.002)
+print(json.dumps({"written": written, "locked": locked}))
+"""
+
+
 def test_sixteen_clients_on_one_run_never_hold_up_its_writer_and_a_seventeenth_is_refused(project, fast):
     writer, run_id, carry_on = a_run_being_written(project)
+    writer.close()
     port = fast(project / "lanes.yaml")
     opened = [open_stream(port, run_id) for _ in range(16)]
     assert all(answer.status == 200 for _, answer in opened)
     stop = threading.Event()
+    seen = [0] * len(opened)
 
-    def drain(answer):
-        while not stop.is_set() and answer.fp.readline():
-            pass
-    readers = [threading.Thread(target=drain, args=(answer,), daemon=True) for _, answer in opened]
+    def drain(index, answer):
+        while not stop.is_set() and (line := answer.fp.readline()):
+            seen[index] += line.startswith(b"data: ")
+    readers = [threading.Thread(target=drain, args=(index, answer), daemon=True)
+               for index, (_, answer) in enumerate(opened)]
     for each in readers:
         each.start()
     conn, answer = open_stream(port, run_id)
     status, data = answer.status, answer.read(200) if answer.status != 200 else b""
     conn.close()
     assert status == 503 and b"16 streams" in data
-    waits = []
-    for n in range(200):
-        began = time.monotonic()
-        writer.add(run_id, "sandbox_started", {"role": "worker", "n": n})
-        waits.append(time.monotonic() - began)
-        threading.Event().wait(0.002)
+    ran = subprocess.run([sys.executable, "-c", WRITER, str(project / ".airlock" / "ledger.db"), run_id],
+                         capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout) == {"written": 200, "locked": 0}
     stop.set()
     for conn, _ in opened:
         conn.close()
-    assert max(waits) < 0.1
+    assert min(seen) >= 1 and all(each.is_alive() or seen[i] for i, each in enumerate(readers))   # all were served
 
 
 def test_a_stream_whose_client_has_gone_gives_its_place_back_within_a_couple_of_polls(project, started, monkeypatch):

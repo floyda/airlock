@@ -143,16 +143,27 @@ def _pull_request(events: list[Event]) -> dict | None:
     return found
 
 
+def _vouched_pull(found: dict | None, pull_ok: Callable[[str], bool]) -> dict | None:
+    if found is None:
+        return None
+    url = found["url"]
+    return {**found, "url": url if _https(url) and pull_ok(url) else None}
+
+
 def ended(facts: RunFacts, event: Event, events: list[Event], *,
-          pipeline_ok: Callable[[str], bool] = lambda url: False) -> dict:
-    """After graph_result. pipeline_ok says whether an address is one the lane's forge makes: no other is sent."""
+          pipeline_ok: Callable[[str], bool] = lambda url: False,
+          pull_ok: Callable[[str], bool] = lambda url: False) -> dict:
+    """After graph_result. pipeline_ok says whether an address is one the lane's forge makes, and pull_ok whether one
+    is the forge's own address for a pull request of the lane's project: no other address is sent. A pull request
+    whose address is not vouched for is still sent, with its address null, as the export gives it."""
     pipelines = [each.body.get("url") for each in events if each.kind == "pipeline" and each.seq < event.seq]
     pipeline = pipelines[-1] if pipelines and isinstance(pipelines[-1], str) and pipeline_ok(pipelines[-1]) else None
     summary = summarise([each for each in events if each.seq <= event.seq])
     result = event.body.get("result")
     return {**_common("run_ended", facts, event, events),
             "result": result if result in ("passed", "failed", "stopped") else None, **_reason(event.body),
-            "pull_request": _pull_request([each for each in events if each.seq < event.seq]), "pipeline": pipeline,
+            "pull_request": _vouched_pull(_pull_request([each for each in events if each.seq < event.seq]), pull_ok),
+            "pipeline": pipeline,
             "iterations": summary.iterations, "rounds": summary.round, "wall_s": round(summary.duration_s, 1),
             "cost_usd": round(summary.cost_usd, 6)}
 
@@ -185,7 +196,7 @@ def sample(kind: str, lane: str) -> dict:
         opened = Event(2, at, "stage_finished", {"stage": "hand_back", "iteration": 0, "signal": "handed_back",
                                                  "output": {"url": "https://example.invalid/pull/1", "draft": True}})
         result = Event(3, at, "graph_result", {"result": "failed", "code": "graph", "fail": "attempts_exhausted"})
-        made = ended(facts, result, [first, opened, result])
+        made = ended(facts, result, [first, opened, result], pull_ok=lambda url: True)
     elif kind == "agreement_handed_back":
         facts = RunFacts(run_id="test", ticket="chunk-01", lane=lane, title=None)
         compared = Event(2, at, "stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed",
@@ -215,17 +226,20 @@ _ITEM = frozenset({"kind", "seq", "at"})
 EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
-                      "stage", "signal", "fail", "readers"}),
+                      "stage", "signal", "fail", "readers", "models"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
     "feedback": _ITEM | {"round", "text"},
     "stage_started": _ITEM | {"stage", "iteration", "mode"},
     "sandbox_started": _ITEM | {"role"},
+    # A reader's model call, on an agreement run only: that it happened, and in which stage. Never its tokens.
+    "model_call": _ITEM | {"stage", "iteration"},
     "action": _ITEM | {"stage", "iteration", "tool", "text"},
     "stage_finished": _ITEM | {"stage", "iteration", "signal", "ended_by", "duration_s", "cost_usd", "verdicts",
                                "failing_all", "pipeline", "state", "url", "jobs", "pull_request",
                                # an agreement run's: a reader's counts, and the comparison's. Never a case or answer.
-                               "reader", "cases", "taken", "missing", "disagreed", "undecided",
+                               "reader", "model", "turns", "tool_calls", "cases", "taken", "missing", "disagreed",
+                               "undecided",
                                # the scenarios stage's: how many scenarios it wrote and removed. Never one of them.
                                "written", "removed"},
     "summary": _ITEM | {"stage", "iteration", "text"},
@@ -239,7 +253,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "size": _ITEM | {"text"},
 }
 _BUDGETS = ("iterations", "ticket_usd", "hard_usd", "stage_minutes", "pipeline_minutes")
-_ROLES = ("worker", "build", "test")
+_ROLES = ("worker", "build", "test", "reader")
 
 
 @dataclass(frozen=True)
@@ -328,8 +342,10 @@ def _finished(event: Event, sources: Sources) -> dict:
                       url=url if isinstance(url, str) and _https(url) and sources.vouched(url) else None,
                       jobs=_jobs(output))
     elif stage is not None and re.fullmatch(r"read-[1-9][0-9]*", stage):
-        fields.update(reader=_int(output.get("reader")), cases=_int(output.get("cases")),
-                      taken=_int(output.get("taken")), missing=_int(output.get("missing")))
+        fields.update(reader=_int(output.get("reader")), model=_plain_name(output.get("model")),
+                      turns=_whole(output.get("turns")), tool_calls=_whole(output.get("tool_calls")),
+                      cases=_int(output.get("cases")), taken=_int(output.get("taken")),
+                      missing=_int(output.get("missing")))
     elif stage == "compare":
         fields.update(cases=_int(output.get("cases")), disagreed=_int(output.get("disagreed")),
                       undecided=_int(output.get("undecided")))
@@ -345,7 +361,8 @@ def _finished(event: Event, sources: Sources) -> dict:
 
 def _items(events: list[Event], sources: Sources, *, agreement: bool = False) -> list[dict]:
     """The run's items in ledger order. On an agreement run a reader's actions and summary are never read: a reader
-    is handed the cases and writes the answers, so what it did or said can hold either."""
+    is handed the cases and writes the answers, so what it did or said can hold either. That a reader called its
+    model is kept instead, as a sign that it is at work: the call's stage, and nothing of what was asked or said."""
     items: list[dict] = []
     worker: dict | None = None   # the worker stage now running: its stage_started seq, stage and iteration
     for event in events:
@@ -368,6 +385,10 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
                     items.append({"kind": "action", "seq": event.seq, "at": each.at, "stage": stage,
                                   "iteration": iteration, "tool": plain_title(each.tool)[:24],
                                   "text": plain_text(each.text, limit) or ""})
+        elif event.kind == "model_call" and agreement:
+            stage = _plain_name(body.get("stage"))
+            if stage is not None and re.fullmatch(r"read-[1-9][0-9]*", stage):
+                items.append(_item("model_call", event, stage=stage, iteration=_int(body.get("iteration"))))
         elif event.kind == "sandbox_started":
             role = body.get("role")
             items.append(_item("sandbox_started", event, role=role if role in _ROLES else None))
@@ -511,7 +532,8 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
                 "result": ended["result"] if ended else None, "reason": ended["reason"] if ended else None,
                 "stage": ended["stage"] if ended else None, "signal": ended["signal"] if ended else None,
                 "fail": ended["fail"] if ended else None,
-                "readers": _readers(named, events) if agreement else None}
+                "readers": _readers(named, events) if agreement else None,
+                "models": [_plain_name(each) for each in named] if agreement and named is not None else None}
     totals = {"wall_s": round(wall, 1) if wall is not None else None,
               "cost_usd": round(sum(each["cost_usd"] or 0 for each in finished), 6),
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),
