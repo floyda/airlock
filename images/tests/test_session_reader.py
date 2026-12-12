@@ -85,12 +85,24 @@ def test_the_explainers_sandbox_holds_the_spec_the_format_and_the_cases_that_did
     started: list[str] = []
     sb = session.open_explainer(spec=tmp_path / "spec", disagreements=tmp_path / "disagreements",
                                 answer_format=tmp_path / "answer.schema.json", on_start=started.append)
-    assert started == [sb.name] and sb.name.startswith("airlock-explainer")
+    assert started == [sb.name] and sb.name.startswith("airlock-why-")
     assert [e for e in fake.log if e[0] in ("create", "push", "file")] == [
-        ("create", "airlock-explainer", "worker.yaml", [], []), ("push", "/sandbox/spec"),
+        ("create", "airlock-why", "worker.yaml", [], []), ("push", "/sandbox/spec"),
         ("push", "/sandbox/disagreements"), ("file", "/sandbox/answer.schema.json")]
     ran = [text for kind, text in (e[:2] for e in fake.log if e[0] == "exec")]
     assert all("/sandbox/repo" not in text and "/sandbox/cases" not in text and "/sandbox/answers" not in text
                for text in ran)
     sb.close()
     assert fake.alive == set()
+
+
+def test_every_sandbox_name_airlock_makes_fits_openshells_limit():
+    import re
+    from pathlib import Path
+    root = Path(session.__file__).parent
+    prefixes = []
+    for name in ("session.py", "launcher.py"):
+        prefixes += re.findall(r'(?:_opened|openshell\.sandbox)\(\s*"([^"]+)"', (root / name).read_text())
+    assert {"airlock-worker", "airlock-reader", "airlock-why", "airlock-build"} <= set(prefixes)
+    for prefix in prefixes:
+        assert len(f"{prefix}-abcd") <= 19, prefix

@@ -334,7 +334,7 @@ class FakeSandboxes:
         agree and the format. A round's function is handed that folder, and writes explanation.md in it."""
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")
-        name = f"airlock-explainer-{len(self.opened)}"
+        name = f"airlock-why-{len(self.opened)}"
         on_start(name)
         root = self.tmp / name
         root.mkdir(parents=True)

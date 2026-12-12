@@ -386,5 +386,5 @@ def open_explainer(*, spec: Path, disagreements: Path, answer_format: Path, cred
         transfer.push_dir(name, disagreements, DISAGREEMENTS)
         transfer.push_file(name, answer_format, ANSWER_FORMAT)
 
-    return _opened("airlock-explainer", credential=credential, image=image, on_start=on_start,
+    return _opened("airlock-why", credential=credential, image=image, on_start=on_start,
                    stale_after=stale_after, policy=policy, fill=fill, folder=READER)
