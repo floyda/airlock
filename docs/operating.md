@@ -148,7 +148,7 @@ airlock serve --lanes lanes.yaml --lanes agree.yaml --port 8470
 
 Open the address it prints, `http://127.0.0.1:8470/`. The first screen lists every run, lane by lane, running ones first. Choose one to watch it: the same page as a replay, growing as the run goes, with a lamp that says whether it is live. Step back to look at an earlier step; step to the last one to follow again. A run already ended plays back as a replay does. Ctrl-C stops the server and leaves every run alone.
 
-It answers only on this machine and only reads. To show a run to people in a room, share your screen; nothing is served beyond this machine ([The live dashboard](interfaces.md#the-live-dashboard)).
+It answers only on this machine and only reads. A browser keeps at most six connections to one address, so follow up to about five runs at once from one browser. To show a run to people in a room, share your screen; nothing is served beyond this machine ([The live dashboard](interfaces.md#the-live-dashboard)).
 
 ## When a run stops
 

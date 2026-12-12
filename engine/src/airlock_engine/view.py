@@ -444,19 +444,29 @@ def _all_items(events: list[Event], sources: Sources, *, agreement: bool) -> lis
 Place = tuple[int, int]   # where an item stands: its event's seq, and its place among the items of that event
 
 
+def placed(items: list[dict]) -> list[tuple[Place, dict]]:
+    """Each item with its place. Items of one event stand together, so places only grow."""
+    made, count = [], (0, 0)
+    for item in items:
+        count = (item["seq"], count[1] + 1 if count[0] == item["seq"] else 0)
+        made.append((count, item))
+    return made
+
+
+def items_of(events: list[Event], sources: Sources, *, agreement: bool = False, from_run: list[Event] | None = None
+             ) -> list[dict]:
+    """The items of these events, as export() makes them, without the size line. from_run is the whole run's events
+    when these are a later part of it beginning at a worker stage's start, so that an agreement run is known."""
+    return _items(events, sources, agreement=_agreeing(from_run if from_run is not None else events, agreement))
+
+
 def items_after(events: list[Event], sources: Sources = Sources(), *, after: int | Place,
                 agreement: bool = False) -> list[tuple[Place, dict]]:
     """The items past `after`, each with its place, exactly as export() gives them. `after` is a place, or an event's
     seq for everything of that event and before. A worker stage's actions are its items as they are read: those
     given since the last time come next, in their places, so a stream of these is one export's items in order."""
     after = (after, 1 << 62) if isinstance(after, int) else after
-    made: list[tuple[Place, dict]] = []
-    count = (0, 0)
-    for item in _all_items(events, sources, agreement=agreement):
-        count = (item["seq"], count[1] + 1 if count[0] == item["seq"] else 0)
-        if count > after:
-            made.append((count, item))
-    return made
+    return [(place, item) for place, item in placed(_all_items(events, sources, agreement=agreement)) if place > after]
 
 
 def export(run, events: list[Event], *, title: str | None, body: str | None, forge: str | None,

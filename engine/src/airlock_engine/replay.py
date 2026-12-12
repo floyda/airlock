@@ -5,6 +5,7 @@ the one file it is told to. It opens the ledger for reading only and writes noth
 file is written it is scanned for the lane's credential, as a worker's output is, and withheld on a hit."""
 from __future__ import annotations
 
+import bisect
 import json
 import os
 from pathlib import Path
@@ -112,23 +113,26 @@ def _out_problem(out: Path, config: lanes.Config) -> str | None:
 class _Trail:
     """One worker stage's trajectory, read a piece at a time as it grows, as watch.Follower reads one."""
 
-    def __init__(self, folder: Path, name: object) -> None:
-        self._folder, self._name = folder, name
+    def __init__(self, folder: Path, name: object, stage: object) -> None:
+        self._folder, self._name, self.stage = folder, name, stage
         self.actions: list[watch.Action] = []
         self._offset, self._partial, self._skipping = 0, b"", False
         self.behind = False
+        self.ended = False      # the stage has finished, or the run has closed: nothing more will be written
+        self.complete = False   # ended, and read to its end
 
     def read(self, room: int | None, ended: bool) -> int:
         """Read what is new, at most room bytes (all of it when room is None). ended: nothing more will be written,
         so a last line without its newline is whole. Returns how many bytes were read."""
         path = _within(self._folder, self._name)
         if path is None:
+            self.complete = ended
             return 0
         try:
             with path.open("rb") as handle:
                 size = os.fstat(handle.fileno()).st_size
                 if size < self._offset:        # not the file it was: nothing more is taken from it
-                    self.behind = False
+                    self.behind, self.complete = False, ended
                     return 0
                 handle.seek(self._offset)
                 data = handle.read(-1 if room is None else max(room, 0))
@@ -139,6 +143,7 @@ class _Trail:
         *whole, partial = (self._partial + data).split(b"\n")
         if ended and not self.behind:
             whole, partial = [*whole, partial], b""
+            self.complete = True
         for raw in whole:
             skipped, self._skipping = self._skipping or len(raw) > watch.MAX_LINE, False
             if skipped or not raw:
@@ -161,7 +166,7 @@ class Reader:
     the run goes: export() gives the whole of it, and items_after() what is new since a place, reading no more of a
     trajectory each time than it is given room for. It opens nothing for writing."""
 
-    def __init__(self, config: lanes.Config, ledger: Ledger, run: Run) -> None:
+    def __init__(self, config: lanes.Config, ledger: Ledger, run: Run, *, titles: dict | None = None) -> None:
         self._config, self._ledger, self._run = config, ledger, run
         self._folder = control.home(config) / "runs" / run.run_id
         lane = config.lanes.get(run.lane) or config.joint.get(run.lane) or config.agree.get(run.lane)
@@ -169,14 +174,19 @@ class Reader:
         self._title = self._body = None
         self._ticket_lane = config.lanes.get(run.lane)
         if self._ticket_lane is not None:
-            try:
-                for path in tickets.load_all(self._ticket_lane.tickets):
-                    ticket = tickets.load(path)
-                    if ticket.id == run.ticket:
-                        self._title, self._body = ticket.title, ticket.body
-                        break
-            except (tickets.TicketError, OSError):
-                pass
+            # titles, when given, keeps each tickets folder's titles and bodies for the next Reader to ask.
+            known = titles.get(self._ticket_lane.tickets) if titles is not None else None
+            if known is None:
+                known = {}
+                try:
+                    for path in tickets.load_all(self._ticket_lane.tickets):
+                        ticket = tickets.load(path)
+                        known.setdefault(ticket.id, (ticket.title, ticket.body))
+                except (tickets.TicketError, OSError):
+                    pass
+                if titles is not None:
+                    titles[self._ticket_lane.tickets] = known
+            self._title, self._body = known.get(run.ticket, (None, None))
         self._nodes = None
         if self._ticket_lane is not None and config.graph_hash(run.lane) == run.graph_hash:
             try:
@@ -199,6 +209,8 @@ class Reader:
         self._feedback: dict[int, str] = {}
         self._size: str | None = None
         self.behind = False
+        self._kept: list = []            # the placed items of every event before _kept_to, which can change no more
+        self._kept_to = 0                # the seq of the latest worker stage's start, once its items are kept
 
     def _vouched(self, url: str) -> bool:
         try:
@@ -273,40 +285,65 @@ class Reader:
                 "cost_usd": made["totals"]["cost_usd"], "pull_request": run["pull_request"],
                 "started": self._run.created_at, "running": running}
 
-    def _read(self, room: int | None) -> None:
-        last = self._events[-1].seq if self._events else 0
-        self._events += self._ledger.events(self._run.run_id, after=last)
-        closed = bool(self._events) and self._events[-1].kind == "run_closed"
-        for each in self._events:
-            if each.kind == "stage_started" and each.body.get("trajectory") and each.seq not in self._trails:
-                self._trails[each.seq] = _Trail(self._folder, each.body.get("trajectory"))
-        self.behind = False
-        for seq, trail in self._trails.items():
-            stage = next(each.body.get("stage") for each in self._events if each.seq == seq)
-            ended = closed or any(each.kind == "stage_finished" and each.seq > seq and each.body.get("stage") == stage
-                                  for each in self._events)
-            room = None if room is None else room - trail.read(room, ended)
-            self.behind = self.behind or trail.behind
-
     @property
     def closed(self) -> bool:
         """The latest event read is the run's close."""
         return bool(self._events) and self._events[-1].kind == "run_closed"
 
+    def _read(self, room: int | None) -> int | None:
+        """Read the ledger's new events and what is new in each trajectory not yet read to its end, at most room
+        bytes. Returns the seq of the first worker stage not yet read to its end, or None."""
+        last = self._events[-1].seq if self._events else 0
+        new = self._ledger.events(self._run.run_id, after=last)
+        self._events += new
+        closed = self.closed
+        for each in new:
+            if self._agreeing is None and each.kind == "stage_started" and each.body.get("trajectory"):
+                self._trails[each.seq] = _Trail(self._folder, each.body.get("trajectory"), each.body.get("stage"))
+            elif each.kind == "stage_finished":
+                for seq, trail in self._trails.items():
+                    if seq < each.seq and trail.stage == each.body.get("stage"):
+                        trail.ended = True
+        self.behind, cut = False, None
+        for seq, trail in self._trails.items():
+            if trail.complete:
+                continue
+            trail.ended = trail.ended or closed
+            room = None if room is None else room - trail.read(room, trail.ended)
+            self.behind = self.behind or trail.behind
+            if not trail.complete and cut is None:
+                cut = seq
+        return cut
+
     def items_after(self, after: int | view.Place, *, room: int | None = watch.MAX_CHUNK) -> list:
         """What is new past `after`, each with its place, as view.items_after gives it. Reads the ledger's new events
-        and at most room bytes of trajectory; `behind` then says whether more is waiting."""
-        if self._agreeing is None:
-            self._read(room)
-        else:
-            last = self._events[-1].seq if self._events else 0
-            self._events += self._ledger.events(self._run.run_id, after=last)
-        closed = self.closed
-        if closed and self._size is None and not self.behind:
+        and at most room bytes of trajectory; `behind` then says whether more is waiting.
+
+        A worker stage's actions stand right after its start, before the stage's later events, as they do in an
+        export. So until a worker stage is read to its end, nothing after its start is given: its actions come as
+        they are read, and the events past it (a sandbox started, the stage's finish) come once they are all in."""
+        cut = self._read(room)
+        events = self._events if cut is None else [each for each in self._events if each.seq <= cut]
+        closed = self.closed and cut is None and not self.behind
+        if closed and self._size is None:
             self._size = self._sized(self._events) or ""
-        sources = self._sources(self._events, lambda seq: list(self._trails[seq].actions) if seq in self._trails
-                                else [], self._size if closed and not self.behind else None)
-        return view.items_after(self._events, sources, after=after, agreement=self._agreeing is not None)
+        sources = self._sources(events, lambda seq: list(self._trails[seq].actions) if seq in self._trails
+                                else [], None)
+        # Everything before the latest worker stage's start can change no more: it is built once and kept.
+        starts = [seq for seq, trail in self._trails.items() if any(each.seq == seq for each in events)]
+        latest = max(starts, default=0)
+        if latest > self._kept_to:
+            before = [each for each in events if each.seq < latest]
+            self._kept = view.placed(view.items_of(before, sources, agreement=self._agreeing is not None))
+            self._kept_to = latest
+        rest = [each for each in events if each.seq >= self._kept_to]
+        items = view.items_of(rest, sources, agreement=self._agreeing is not None, from_run=self._events)
+        if closed and self._size:
+            last = self._events[-1]
+            items.append({"kind": "size", "seq": last.seq, "at": last.at, "text": view.plain_text(self._size, 400)})
+        after = (after, 1 << 62) if isinstance(after, int) else after
+        kept = self._kept[bisect.bisect_right(self._kept, after, key=lambda pair: pair[0]):]
+        return kept + [(place, item) for place, item in view.placed(items) if place > after]
 
 
 def build(config: lanes.Config, ledger: Ledger, run: Run) -> dict:

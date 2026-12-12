@@ -60,3 +60,56 @@ def test_the_reader_reads_no_more_of_a_trajectory_in_one_go_than_it_is_given_roo
             break
     assert polls >= 6 and [item["text"] for item in got if item["kind"] == "action"] == \
         [f"step {n}" for n in range(1, 41)]
+
+
+def a_run(project):
+    config = lanes.load(project / "lanes.yaml")
+    writer = Ledger(project / ".airlock" / "ledger.db")
+    run_id = writer.new_run("T-001", "toy", "sha256:00")
+    folder = project / ".airlock" / "runs" / run_id
+    folder.mkdir(parents=True)
+    reader_ledger = Ledger(project / ".airlock" / "ledger.db", readonly=True)
+    return config, writer, run_id, folder, reader_ledger
+
+
+def read_all(reader, after=(0, -1), room=None, polls=200):
+    got = []
+    for _ in range(polls):
+        made = reader.items_after(after, **({"room": room} if room else {}))
+        for place, item in made:
+            got.append(item)
+            after = place
+        if not made and not reader.behind:
+            break
+    return got, after
+
+
+def test_actions_written_after_a_later_event_of_their_stage_are_still_given_in_their_place(project):
+    config, writer, run_id, folder, reader_ledger = a_run(project)
+    writer.add(run_id, "run_started", {"ticket": "T-001", "lane": "toy", "resumed": False})
+    writer.add(run_id, "stage_started", {"stage": "implement", "iteration": 1, "trajectory": "trajectory-2.jsonl"})
+    writer.add(run_id, "sandbox_started", {"role": "worker", "name": "x"})   # as implement writes it, before any line
+    (folder / "trajectory-2.jsonl").write_bytes(b"")
+    reader = replay.Reader(config, reader_ledger, reader_ledger.run(run_id))
+    first, after = read_all(reader)
+    (folder / "trajectory-2.jsonl").write_bytes(line(1) + line(2))
+    second, after = read_all(reader, after)
+    assert [item["text"] for item in second if item["kind"] == "action"] == ["step 1", "step 2"]
+    writer.add(run_id, "stage_finished", {"stage": "implement", "iteration": 1, "signal": "done"})
+    writer.add(run_id, "run_closed", {})
+    third, after = read_all(reader, after)
+    assert first + second + third == replay.build(config, reader_ledger, reader_ledger.run(run_id))["items"]
+
+
+def test_a_closed_run_whose_trajectory_is_longer_than_one_read_streams_all_of_its_export(project):
+    config, writer, run_id, folder, reader_ledger = a_run(project)
+    (folder / "trajectory-2.jsonl").write_bytes(b"".join(line(n % 60) for n in range(1, 81)))
+    writer.add(run_id, "run_started", {"ticket": "T-001", "lane": "toy", "resumed": False})
+    writer.add(run_id, "stage_started", {"stage": "implement", "iteration": 1, "trajectory": "trajectory-2.jsonl"})
+    writer.add(run_id, "sandbox_started", {"role": "worker"})
+    writer.add(run_id, "stage_finished", {"stage": "implement", "iteration": 1, "signal": "done"})
+    writer.add(run_id, "graph_result", {"result": "failed", "code": "graph"})
+    writer.add(run_id, "run_closed", {})
+    reader = replay.Reader(config, reader_ledger, reader_ledger.run(run_id))
+    got, _ = read_all(reader, room=len(line(1)) * 9)
+    assert got == replay.build(config, reader_ledger, reader_ledger.run(run_id))["items"]

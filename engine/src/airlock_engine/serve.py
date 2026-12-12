@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import re
+import select
+import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -80,12 +82,13 @@ class Site:
             if not path.is_file():
                 continue
             ledger = Ledger(path, readonly=True)
+            titles: dict = {}   # each tickets folder read once for the whole list
             try:
                 for run in ledger.runs():
                     config = self._owner(configs, run)
                     if config is not None:
                         running = control.is_locked(control.home(config) / "runs" / run.run_id)
-                        made.append((config, run, replay.Reader(config, ledger, run).row(running=running)))
+                        made.append((config, run, replay.Reader(config, ledger, run, titles=titles).row(running=running)))
             finally:
                 ledger.close()
         return made
@@ -119,30 +122,43 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "airlock"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    timeout = 30   # a connection that sends nothing for this long is closed; a stream only writes
 
     def log_message(self, format: str, *args) -> None:   # nothing is logged: an address can name a run
         pass
 
     def _host_ok(self) -> bool:
+        if self.request_version == "HTTP/0.9" or not hasattr(self.headers, "get_all"):
+            return False
         hosts = self.headers.get_all("Host") or []
         port = self.server.server_address[1]
         return len(hosts) == 1 and hosts[0] in (f"127.0.0.1:{port}", f"localhost:{port}")
 
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """The standard library's error page, for a request it cannot read, as one plain line that echoes nothing."""
+        self.close_connection = True
+        if getattr(self, "request_version", "HTTP/1.1") == "HTTP/0.9":
+            self.request_version = "HTTP/1.0"   # answer with a status line all the same
+        try:
+            self._plain(code, "This request could not be read.")
+        except OSError:
+            pass
+
     def _send(self, status: int, data: bytes, kind: str = "text/plain; charset=utf-8") -> None:
-        self.send_response(status)
+        self.send_response(status, "")
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
-        if self.command != "HEAD":
+        if getattr(self, "command", None) != "HEAD":
             self.wfile.write(data)
 
     def _plain(self, status: int, words: str) -> None:
         self._send(status, (words + "\n").encode("utf-8"))
 
-    def _json(self, made: object, secrets: list[str]) -> None:
+    def _json(self, made: object, secrets) -> None:
         data = (json.dumps(made, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         if any(holds(data, made, secret) for secret in secrets):
             self._plain(500, WITHHELD)
@@ -189,11 +205,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _runs(self) -> None:
         site = self.server.site
-        listed, secrets = [], []
+        listed, secrets = [], set()
         try:
             for config, run, row in site.rows():
                 listed.append(row)
-                secrets.append(site.secret(config, run.lane))
+                secrets.add(site.secret(config, run.lane))
         except Fault:
             self._plain(500, "A lane's credential could not be read to check this answer for it, so it was withheld.")
             return
@@ -258,6 +274,14 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.server.streams.release()
 
+    def _gone(self) -> bool:
+        """Whether the client has closed its end: the socket reads as ended, without waiting."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
     def _stream(self, reader: replay.Reader, after: int | view.Place, secret: str) -> None:
         """Each new item as it is built, as server-sent events whose id is the item's place; then `closed`."""
         self.close_connection = True
@@ -269,7 +293,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         quiet_since = time.monotonic()
         try:
-            while not self.server.stopping.is_set():
+            while not self.server.stopping.is_set() and not self._gone():
                 made = reader.items_after(after)
                 sent = []
                 for place, item in made:
@@ -308,6 +332,9 @@ class Server(ThreadingHTTPServer):
         self.stopping = threading.Event()
         self.poll_s, self.keep_s = POLL_S, KEEP_S
         super().__init__(("127.0.0.1", port), Handler)
+
+    def handle_error(self, request, client_address) -> None:
+        """A request that fails is dropped without a word: a traceback would name this machine's folders."""
 
     def shutdown(self) -> None:
         self.stopping.set()

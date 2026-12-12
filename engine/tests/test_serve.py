@@ -339,3 +339,41 @@ def test_sixteen_clients_on_one_run_never_hold_up_its_writer_and_a_seventeenth_i
     for conn, _ in opened:
         conn.close()
     assert max(waits) < 0.1
+
+
+def test_a_stream_whose_client_has_gone_gives_its_place_back_within_a_couple_of_polls(project, started, monkeypatch):
+    monkeypatch.setattr(serve, "POLL_S", 0.05)   # the comment line stays at its 15 seconds: it must not be the cue
+    writer, run_id, carry_on = a_run_being_written(project)
+    port = started(project / "lanes.yaml")
+    opened = [open_stream(port, run_id) for _ in range(16)]
+    for conn, answer in opened:
+        answer.close()
+        conn.close()
+    deadline = time.monotonic() + 3
+    while True:
+        conn, answer = open_stream(port, run_id)
+        status = answer.status
+        conn.close()
+        if status == 200 or time.monotonic() > deadline:
+            break
+        threading.Event().wait(0.1)
+    assert status == 200
+
+
+def raw(port, data):
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(data)
+        got = b""
+        while chunk := sock.recv(4096):
+            got += chunk
+    return got
+
+
+def test_a_request_it_cannot_read_gets_one_plain_line_that_echoes_nothing_of_it(project, started):
+    port = started(project / "lanes.yaml")
+    for data in (b"GET /runs\r\n\r\n", b"GET /runs HTTP/9.9<marker>\r\nHost: 127.0.0.1\r\n\r\n",
+                 b"BREW /<marker> HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                 b"GET /runs HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nX: " % port + b"a" * 70000 + b"\r\n\r\n"):
+        answer = raw(port, data)
+        assert b"<marker>" not in answer and b"<html" not in answer.lower() and b'"runs"' not in answer, data[:40]
+    assert ask(port, "/runs")[0] == 200

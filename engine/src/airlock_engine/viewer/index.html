@@ -12,6 +12,7 @@
 @media (prefers-color-scheme: dark){:root{--ground:#11151B;--panel:#1A2029;--line:#2C3440;--ink:#E6E9EE;--soft:#C2C9D3;--mute:#9AA3AF;--hull:#0B0E12;
 --tealbg:#123A34;--orangebg:#3A2A14;--orange:#FFC98A;--teal:#4FC7B2;--done:#262E39;--off:#1A2029;--offink:#8A93A2;--chamber:#141920;--pipered:#AEB6C2}}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--ground);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .sign{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--soft);margin:0}
@@ -234,17 +235,18 @@ a{color:var(--teal)}
   function last(list, test) { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return list[i]; return null; }
 
   function render() {
-    // Live, at the newest step, the page shows everything come so far: the worker's actions since that step too.
-    const index = live && state.step === steps.length - 1 ? items.length - 1 : steps[state.step];
+    const index = steps[state.step];
     const now = items[index];
-    const seen = upTo(index);
+    // Live, at the newest step, the page shows everything come so far: the worker's actions since that step too.
+    const newest = live && state.step === steps.length - 1;
+    const seen = newest ? items.slice() : upTo(index);
     const finished = seen.filter((each) => each.kind === "stage_finished");
     const cost = finished.reduce((sum, each) => sum + (Number(each.cost_usd) || 0), 0);
     const ended = last(seen, (each) => each.kind === "result");
     const reopened = ended && seen.some((each) => each.kind === "feedback" && each.seq > ended.seq);
     const done = ended && !reopened;
     const started = last(seen, (each) => each.kind === "stage_started");
-    const current = (now.stage) || (started && started.stage) || null;
+    const current = (newest && started && started.seq > now.seq ? started.stage : now.stage) || (started && started.stage) || null;
     const iteration = (last(seen, (each) => typeof each.iteration === "number" && each.iteration > 0) || {}).iteration || 1;
 
     document.getElementById("title").textContent = (run.id || "a run") + (run.title ? " · " + run.title : "");
