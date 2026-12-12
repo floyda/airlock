@@ -9,6 +9,7 @@ from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from engine_helpers import FakeSandboxes, answers
 from test_agreement_lanes import AGREE, with_agree
+from test_joint import pair  # noqa: F401  (a fixture)
 
 SCENARIOS = AGREE.replace("      readers:", "      scenarios: {template: scenarios.yaml, holdouts: holdouts}\n      readers:")
 TEMPLATE = """\
@@ -276,3 +277,33 @@ def test_a_ticket_lane_whose_scenarios_name_a_spec_that_has_since_changed_refuse
         control.start(path, "toy", services=Services(sandboxes=box, forge=forge.Local()))
     assert refused.value.code == "lane_file"
     assert "which is not the spec folder as it is now" in refused.value.problems[0]
+
+
+def two_specs(holdouts):
+    """Scenarios as the stage writes them, for two chunks agreed on two readings of the spec."""
+    from airlock_engine import scenarios
+    scenario = {"id": "x", "criteria": ["AC-01"], "steps": [{"run": "thing", "expect": {"exit": 0}}]}
+    scenarios.write_chunk(holdouts, "chunk-01", "chunk-01-1", "sha256:" + "a" * 64, {"a.json": scenario})
+    scenarios.write_chunk(holdouts, "chunk-02", "chunk-02-1", "sha256:" + "b" * 64,
+                          {"a.json": {**scenario, "id": "y"}})
+
+
+def test_resuming_a_ticket_run_whose_hidden_tests_now_name_two_specs_is_refused(project, box):
+    from engine_helpers import commits
+    box.rounds.append(commits("thing.py"))
+    box.cards += [RuntimeError("killed")]
+    with pytest.raises(RuntimeError):
+        control.start(project / "lanes.yaml", "toy", services=Services(sandboxes=box, forge=forge.Local()))
+    two_specs(project / "holdouts")
+    with pytest.raises(control.CannotStart) as refused:
+        control.resume(project / "lanes.yaml", "T-001-1", services=Services(sandboxes=box, forge=forge.Local()))
+    assert refused.value.code == "lane_file" and "2 specs" in refused.value.problems[0]
+
+
+def test_a_joint_lane_whose_hidden_tests_name_two_specs_refuses_to_start(pair, box):
+    two_specs(pair / "together")
+    found = checks.spec_problems(lanes.load(pair / "lanes.yaml"), "together")
+    assert len(found) == 1 and found[0].startswith("lane together: the hidden tests hold scenarios written from 2 specs")
+    with pytest.raises(control.CannotStart) as refused:
+        control.start(pair / "lanes.yaml", "together", services=Services(sandboxes=box, forge=forge.Local()))
+    assert refused.value.code == "lane_file" and refused.value.problems == found
