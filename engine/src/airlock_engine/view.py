@@ -241,7 +241,10 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                "reader", "model", "turns", "tool_calls", "cases", "taken", "missing", "disagreed",
                                "undecided",
                                # the scenarios stage's: how many scenarios it wrote and removed. Never one of them.
-                               "written", "removed"},
+                               "written", "removed",
+                               # the explainer's: how many cases it was given and left out, whether it wrote a report,
+                               # and if not, why, in one fixed word. Never a word of the report, which stays on the host.
+                               "explained", "left_out", "unexplained"},
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
@@ -253,7 +256,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "size": _ITEM | {"text"},
 }
 _BUDGETS = ("iterations", "ticket_usd", "hard_usd", "stage_minutes", "pipeline_minutes")
-_ROLES = ("worker", "build", "test", "reader")
+_ROLES = ("worker", "build", "test", "reader", "explainer")
 
 
 @dataclass(frozen=True)
@@ -351,6 +354,12 @@ def _finished(event: Event, sources: Sources) -> dict:
                       undecided=_int(output.get("undecided")))
     elif stage == "scenarios":
         fields.update(written=_int(output.get("written")), removed=_int(output.get("removed")))
+    elif stage == "explain":
+        from .stages.explain import REASONS   # here: the stage's module is heavy, and this one is read by the page
+        reason = output.get("reason")
+        fields.update(cases=_int(output.get("cases")), left_out=_int(output.get("left_out")),
+                      explained=output.get("explained") if isinstance(output.get("explained"), bool) else None,
+                      unexplained=reason if isinstance(reason, str) and reason in REASONS else None)
     elif stage in ("deliver", "hand_back") and isinstance(output.get("url"), str):
         draft = output.get("draft")
         url = output["url"]
@@ -387,7 +396,7 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
                                   "text": plain_text(each.text, limit) or ""})
         elif event.kind == "model_call" and agreement:
             stage = _plain_name(body.get("stage"))
-            if stage is not None and re.fullmatch(r"read-[1-9][0-9]*", stage):
+            if stage is not None and (stage == "explain" or re.fullmatch(r"read-[1-9][0-9]*", stage)):
                 items.append(_item("model_call", event, stage=stage, iteration=_int(body.get("iteration"))))
         elif event.kind == "sandbox_started":
             role = body.get("role")
@@ -540,3 +549,31 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
               "rounds": 1 + sum(1 for each in items if each["kind"] == "feedback")}
     return {"schema": EXPORT_SCHEMA, "source": "recorded", "run": run_part, "graph": _graph(graph),
             "budgets": {key: _number(budgets.get(key)) for key in _BUDGETS}, "items": items, "totals": totals}
+
+
+# For `airlock serve` alone, on this machine: what no export, notification or replay ever holds. The explainer's
+# report quotes the spec and case inputs, so it stays on the host that wrote it.
+HOST_ONLY = frozenset({"explanation"})
+EXPLANATION_FILE = re.compile(r"explanation-[1-9][0-9]{0,5}(?:-[1-9][0-9]{0,5})?\.md")
+NO_EXPLAINER = "This run has no explanation."
+EXPLAINING = "The explainer is still at work. Open this again in a minute."
+
+
+def explanation(events: list[Event]) -> tuple[str | None, str]:
+    """The latest explanation of an agreement run, for the live dashboard only: the report's file name, when there
+    is one to show, and otherwise one fixed sentence saying why there is none."""
+    from .stages.explain import REASONS   # here: the stage's module is heavy
+    summary = summarise(events)
+    if summary.result is None and summary.rows and summary.rows[-1].stage == "explain" \
+            and summary.rows[-1].signal is None:
+        return None, EXPLAINING
+    said = summary.explained
+    if said is None:
+        return None, NO_EXPLAINER
+    if said.get("explained") is True and isinstance(said.get("file"), str):
+        name = said["file"].replace("\\", "/").rsplit("/", 1)[-1]
+        if EXPLANATION_FILE.fullmatch(name):
+            return name, ""
+        return None, NO_EXPLAINER
+    reason = said.get("reason")
+    return None, f"There is no explanation: {REASONS.get(reason, 'the explainer did not finish') if isinstance(reason, str) else 'the explainer did not finish'}."

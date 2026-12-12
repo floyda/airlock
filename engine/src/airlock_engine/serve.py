@@ -193,6 +193,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._run(found.group(1))
             elif (found := re.fullmatch(r"/runs/([^/]+)/items", path)) is not None:
                 self._items(found.group(1), query)
+            elif (found := re.fullmatch(r"/runs/([^/]+)/explanation", path)) is not None:
+                self._explanation(found.group(1))
             else:
                 self._plain(404, "There is nothing at this address.")
         except (BrokenPipeError, ConnectionResetError):
@@ -238,6 +240,34 @@ class Handler(BaseHTTPRequestHandler):
             self._json(replay.Reader(config, ledger, run).export(), [secret])
         finally:
             ledger.close()
+
+    def _explanation(self, run_id: str) -> None:
+        """A handed-back agreement run's latest explanation, as plain text, for the page's folded panel: one of
+        view.HOST_ONLY. The file is looked for by its plain name in the run's own folder of the lane's answers, never
+        at a path the ledger gives; it is scanned for the credential as every answer is."""
+        opened = self._open(run_id)
+        if opened is None:
+            return
+        config, ledger, run, secret = opened
+        try:
+            name, words = view.explanation(ledger.events(run.run_id))
+        finally:
+            ledger.close()
+        lane = config.agree.get(run.lane)
+        if name is None or lane is None or not RUN_ID.fullmatch(run.ticket):
+            self._plain(200, words or view.NO_EXPLAINER)
+            return
+        from .stages.explain import MAX_BYTES
+        try:
+            with open(lane.agree.answers / run.ticket / run.run_id / name, "rb") as file:
+                data = file.read(MAX_BYTES + 1024)
+        except OSError:
+            self._plain(200, "The explanation is no longer where it was written.")
+            return
+        if secret and guard.redact(data, secret) != data:
+            self._plain(500, WITHHELD)
+            return
+        self._send(200, data)
 
     def _after(self, query: str) -> int | view.Place | None:
         """Where a stream starts: the browser's Last-Event-ID when it reconnects, else ?after=, else the start."""

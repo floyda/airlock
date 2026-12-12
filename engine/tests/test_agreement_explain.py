@@ -39,6 +39,7 @@ def disagree(box, cost=0.10):
 
 def handed_back(project, box, *, text=EXPLAIN, explainer=None, meter=None):
     path = project_with(project, text=text)
+    (project / "token").write_text("made-up-token-0123456789\n")   # read only to scan what is shown for it
     disagree(box)
     if explainer is not None:
         box.rounds.append(explainer)
@@ -375,3 +376,121 @@ def test_the_cli_runs_airlock_explain_and_says_where_the_report_is(project, box,
     monkeypatch.setattr(cli, "SERVICES", services(box))
     assert cli.main(["explain", run_id, "--lanes", str(path)]) == 0
     assert f"explanation: {chunk_folder(project, run_id) / 'explanation-1-2.md'}" in capsys.readouterr().out
+
+
+def test_the_explainer_reaches_the_dashboard_and_the_export_as_counts_only(project, box, tmp_path):
+    from airlock_engine import cli
+    path, run_id, _, _ = handed_back(project, box, explainer=explains())
+    for name, more in (("run.json", ()), ("run.html", ("--html",))):
+        assert cli.main(["export", "--lanes", str(path), run_id, "--out", str(tmp_path / name), *more]) == 0
+        text = (tmp_path / name).read_text()
+        for marker in ("EXPLANATION-MARKER", "explanation-1", "section 3", "input case-2", str(project)):
+            assert marker not in text, (name, marker)
+    made = json.loads((tmp_path / "run.json").read_text())
+    [done] = [each for each in made["items"] if each["kind"] == "stage_finished" and each["stage"] == "explain"]
+    assert (done["cases"], done["left_out"], done["explained"], done["unexplained"]) == (1, 0, True, None)
+    assert "explainer" in [each.get("role") for each in made["items"] if each["kind"] == "sandbox_started"]
+
+
+def test_an_unexplained_run_exports_its_reason_as_one_fixed_word(project, box, tmp_path):
+    from airlock_engine import cli
+    path, run_id, _, _ = handed_back(project, box, explainer=explains("x" * (32 * 1024 + 1)))
+    assert cli.main(["export", "--lanes", str(path), run_id, "--out", str(tmp_path / "run.json")]) == 0
+    made = json.loads((tmp_path / "run.json").read_text())
+    [done] = [each for each in made["items"] if each["kind"] == "stage_finished" and each["stage"] == "explain"]
+    assert (done["explained"], done["unexplained"]) == (False, "too_large")
+
+
+def test_notifications_carry_no_word_of_the_explanation(project, box):
+    from airlock_engine import view
+    _, run_id, _, _ = handed_back(project, box, explainer=explains())
+    said = events(project, run_id)
+    facts = view.RunFacts(run_id=run_id, ticket="chunk-01", lane="agree-tests", title=None)
+    sent = [view.started(facts, each, said) for each in said if each.kind == "run_started"]
+    sent += [made for each in said if each.kind == "stage_finished"
+             for made in (view.handed_back(facts, each, said), view.attempt(facts, each, said)) if made is not None]
+    sent += [view.ended(facts, each, said) for each in said if each.kind == "graph_result"]
+    assert any(each["kind"] == "agreement_handed_back" for each in sent)
+    text = json.dumps(sent)
+    assert "EXPLANATION-MARKER" not in text and "explanation" not in text
+
+
+@pytest.fixture
+def served():
+    from airlock_engine import serve
+    import threading
+    made = []
+
+    def start(path):
+        server = serve.make([lanes.load(path)], port=0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        made.append(server)
+        return server.server_address[1]
+    yield start
+    for server in made:
+        server.shutdown()
+        server.server_close()
+
+
+def asked(port, path, host=None):
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.putrequest("GET", path, skip_host=True, skip_accept_encoding=True)
+    conn.putheader("Host", host or f"127.0.0.1:{port}")
+    conn.endheaders()
+    answer = conn.getresponse()
+    data = answer.read()
+    conn.close()
+    return answer.status, dict(answer.getheaders()), data
+
+
+def test_the_dashboard_gives_the_explanation_only_at_its_own_address_and_only_at_127_0_0_1(project, box, served):
+    path, run_id, _, _ = handed_back(project, box, explainer=explains())
+    port = served(path)
+    status, headers, data = asked(port, f"/runs/{run_id}/explanation")
+    assert status == 200 and headers["Content-Type"] == "text/plain; charset=utf-8"
+    assert headers["X-Content-Type-Options"] == "nosniff" and data.decode() == REPORT
+    assert asked(port, f"/runs/{run_id}/explanation", host="evil.example")[0] == 403
+    assert b"EXPLANATION-MARKER" not in asked(port, f"/runs/{run_id}")[2]
+
+
+def test_the_dashboard_says_why_there_is_no_explanation_in_fixed_words(project, box, served):
+    path, run_id, _, _ = handed_back(project, box, explainer=explains("x" * (32 * 1024 + 1)))
+    status, _, data = asked(served(path), f"/runs/{run_id}/explanation")
+    assert status == 200 and data.decode() == "There is no explanation: the explainer's report was over 32 KB.\n"
+
+
+def test_the_dashboard_says_a_run_with_no_explainer_has_no_explanation(project, box, served):
+    path, run_id, _, _ = handed_back(project, box, text=AGREE)
+    status, _, data = asked(served(path), f"/runs/{run_id}/explanation")
+    assert status == 200 and data.decode() == "This run has no explanation.\n"
+
+
+def test_the_dashboard_gives_the_latest_explanation(project, box, served):
+    path, run_id, _, _ = handed_back(project, box, explainer=explains())
+    box.rounds.append(explains("again\n"))
+    control.explain(path, run_id, services=services(box))
+    assert asked(served(path), f"/runs/{run_id}/explanation")[2] == b"again\n"
+
+
+def test_the_dashboard_never_serves_a_file_the_ledger_names_outside_the_runs_answers(project, box, served):
+    from airlock_engine.ledger import Ledger
+    path, run_id, _, _ = handed_back(project, box, explainer=explains())
+    (project / "secret.md").write_text("NOT-FOR-THE-PAGE\n")
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    try:
+        ledger.add(run_id, "stage_finished", {"stage": "explain", "iteration": 9, "signal": "done", "cost_usd": 0.0,
+                                              "output": {"explained": True, "file": str(project / "secret.md")}})
+    finally:
+        ledger.close()
+    status, _, data = asked(served(path), f"/runs/{run_id}/explanation")
+    assert b"NOT-FOR-THE-PAGE" not in data and status == 200
+
+
+def test_an_explanation_holding_the_lanes_credential_is_withheld_by_the_dashboard(project, box, served):
+    path, run_id, _, _ = handed_back(project, box, explainer=explains())
+    (project / "token").write_text("made-up-token-0123456789\n")
+    file = chunk_folder(project, run_id) / "explanation-1.md"
+    file.write_text("it says made-up-token-0123456789\n")
+    status, _, data = asked(served(path), f"/runs/{run_id}/explanation")
+    assert status == 500 and b"made-up-token" not in data
