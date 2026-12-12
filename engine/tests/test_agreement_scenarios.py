@@ -307,3 +307,35 @@ def test_a_joint_lane_whose_hidden_tests_name_two_specs_refuses_to_start(pair, b
     with pytest.raises(control.CannotStart) as refused:
         control.start(pair / "lanes.yaml", "together", services=Services(sandboxes=box, forge=forge.Local()))
     assert refused.value.code == "lane_file" and refused.value.problems == found
+
+
+# The dashboard and the replay
+
+def test_the_scenarios_stages_counts_reach_the_dashboard_and_the_replay(project, box):
+    from airlock_engine import replay
+    path = project_with(project)
+    run_id, result, _ = agree(path, box)
+    config = lanes.load(path)
+    ledger = Ledger(project / ".airlock" / "ledger.db", readonly=True)
+    try:
+        reader = replay.Reader(config, ledger, ledger.run(run_id))
+        made = reader.export()
+        live = [item for _, item in reader.items_after(0, room=None)]
+    finally:
+        ledger.close()
+    for items in (made["items"], live):
+        (done,) = [each for each in items if each["kind"] == "stage_finished" and each["stage"] == "scenarios"]
+        assert (done["signal"], done["written"], done["removed"]) == ("written", 2, 0)
+    assert "scenarios" in json.dumps(made["graph"])
+
+
+def test_no_scenario_case_or_answer_reaches_an_export_of_a_run_with_scenarios(project, box, tmp_path):
+    from airlock_engine import cli
+    path = project_with(project)
+    (project / "token").write_text("made-up-token-0123456789\n")   # read only to scan the export for it
+    run_id, result, _ = agree(path, box)
+    for name, more in (("run.json", ()), ("run.html", ("--html",))):
+        assert cli.main(["export", "--lanes", str(path), run_id, "--out", str(tmp_path / name), *more]) == 0
+        text = (tmp_path / name).read_text()
+        for marker in (MARKER, "case-1", "answers--", "Written by airlock", "AC-01", str(project)):
+            assert marker not in text, (name, marker)

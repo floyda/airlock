@@ -221,6 +221,7 @@ a{color:var(--teal)}
       return item.verdicts.filter((v) => v.met).length + " of " + item.verdicts.length + " met";
     }
     if (item.stage === "compare" && known(item.cases) && known(item.disagreed)) return (item.cases - item.disagreed) + " of " + item.cases + " agree";
+    if (item.stage === "scenarios" && known(item.written)) return item.written + " scenarios written, " + (item.removed ?? 0) + " removed";
     if (item.stage === "pipeline") return item.signal === "passed" ? "Pipeline green" : "Pipeline red";
     return (item.stage || "stage") + (item.signal ? ": " + item.signal : "") + (item.ended_by === "killed" ? " (killed)" : "");
   }
@@ -364,6 +365,7 @@ a{color:var(--teal)}
       else if (each.stage === "validate" && each.signal === "build_failed") { value = "build failed"; height = 40; colour = "var(--orangebar)"; }
       else if (each.stage === "compare" && each.signal === "not_agreed") { value = (each.disagreed ?? "?") + " disagree"; height = Math.max(8, Math.min(110, (each.disagreed || 1) * 14)); colour = "var(--orangebar)"; }
       else if (each.stage === "compare" && each.signal === "agreed") { value = "all agree"; }
+      else if (each.stage === "scenarios" && each.signal === "written") { value = (each.written ?? "?") + " written"; }
       else if (each.stage === "collect" && each.signal === "no_commit") { value = "no commit"; height = 20; colour = "var(--offink)"; }
       else if ((each.stage === "pipeline" && each.signal === "passed") || (each.stage === "filter" && each.signal === "passed" && !path.loop.includes("pipeline"))) { value = "all green"; }
       if (value === null) return;
