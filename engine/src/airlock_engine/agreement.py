@@ -13,25 +13,26 @@ from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
 from .specs import SPECS
-from .stages import STAGES, Stage, compare_answers, read
+from .stages import STAGES, Stage, compare_answers, read, write_scenarios
 from .summary import summarise
 
 
-def graph(readers: int) -> tuple[Node, ...]:
-    """Each reader once, then the comparison. A round that does not agree fails the run as handed back."""
+def graph(readers: int, scenarios: bool = False) -> tuple[Node, ...]:
+    """Each reader once, then the comparison. A round that does not agree fails the run as handed back. With
+    `scenarios`, an agreed chunk's scenarios are then written into the hidden tests."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
     return (Loop("once", 1, (*reads, StageNode("compare")), ("compare", "agreed")),
-            Choice("once", (), (Fail("not_agreed"),)))
+            Choice("once", (StageNode("scenarios"),) if scenarios else (), (Fail("not_agreed"),)))
 
 
 def stages(readers: int) -> dict[str, Stage]:
     return {**STAGES, **{f"read-{number}": Stage(read.run) for number in range(1, readers + 1)},
-            "compare": Stage(compare_answers.run)}
+            "compare": Stage(compare_answers.run), "scenarios": Stage(write_scenarios.run)}
 
 
 def specs(readers: int) -> dict[str, StageSpec]:
     return {**SPECS, **{f"read-{number}": StageSpec(("done",), worker=True) for number in range(1, readers + 1)},
-            "compare": StageSpec(("agreed", "not_agreed"))}
+            "compare": StageSpec(("agreed", "not_agreed")), "scenarios": StageSpec(("written",))}
 
 
 def _passed(ledger: Ledger, name: str) -> set[str]:
@@ -84,7 +85,7 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
                               "agree": {"readers": [each.model for each in lane.agree.readers]}, **keyed, **rounded})
     control._sweep(ctx)
     count = len(lane.agree.readers)
-    return Runner(ctx, graph(count), stages=stages(count), specs=specs(count), spent=spent).run()
+    return Runner(ctx, graph(count, lane.agree.scenarios is not None), stages=stages(count), specs=specs(count), spent=spent).run()
 
 
 def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,

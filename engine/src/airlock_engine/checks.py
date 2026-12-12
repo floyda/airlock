@@ -9,7 +9,8 @@ from pathlib import Path
 
 from airlock_sandbox import image, paths
 
-from . import agreement_files, forge, gitio, graph, lane_images, lanes, prices, tickets
+from . import agreement_files, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets
+from .stages import implement
 from .meter import client as meter_client
 from .specs import JOINT_STAGES, SPECS, setting_problems
 
@@ -200,6 +201,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             found += [f"lane {name}: {each}" for each in lanes.branch_problems(template, lane.repo.base, ids)]
     found += _login_problems(config, forges or (lambda repo: forge.for_repo(repo, timeout=LOGIN_LIMIT)))
     found += _agreement_problems(config, meter if ask_meter else None, ask_meter)
+    if not starting:
+        found += spec_problems(config)   # a run asks about its own lane only (control.py)
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             continue   # reported by lanes.problems
@@ -247,14 +250,16 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
     """What stops an agreement lane beyond its shape: where its cases and answers are, its chunks, its format, its
     readers' prices and its meter. A folder that is not there is said by lanes.problems, and not again here."""
     found: list[str] = []
-    holdouts = [each.holdouts for each in (*config.lanes.values(), *config.joint.values())]
+    holdouts = lanes.hidden_tests(config)
     tickets_ = [each.tickets for each in config.lanes.values()]
     home = config.dir / ".airlock"
     for name, lane in config.agree.items():
         given = lane.agree
-        for key in ("cases", "answers", "format"):
-            folder = getattr(given, key)
-            if not (folder.is_file() if key == "format" else folder.is_dir()):
+        kept = {"cases": given.cases, "answers": given.answers, "format": given.format}
+        if given.scenarios is not None:
+            kept["scenarios.template"] = given.scenarios.template
+        for key, folder in kept.items():
+            if not (folder.is_dir() if key in ("cases", "answers") else folder.is_file()):
                 continue
             for places, says in ((holdouts, "hidden tests"), (tickets_, "a tickets folder"),
                                  ([home], "airlock's own run records")):
@@ -266,6 +271,7 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
                                             for repo in _repos(config)):
                 found.append(f"lane {name}: {key} is inside a checkout of a repository a lane runs; keep cases and "
                              "answers outside every lane's repository")
+        found += _scenarios_problems(name, lane)
         if given.format.is_file():
             try:
                 agreement_files.load_format(given.format)
@@ -290,6 +296,72 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
                 found.append(f"lane {name}: cap is meter and the meter is not answering; "
                              "start it with `airlock meter serve`, or see docs/meter.md")
     return list(dict.fromkeys(found))
+
+
+def _scenarios_problems(name: str, lane: lanes.Agreement) -> list[str]:
+    """Where an agreement lane writes its scenarios, and its template: a hidden-tests folder apart from the spec, the
+    cases and the answers, a template that can be used, and chunk names a scenario's file name can hold."""
+    given = lane.agree
+    if given.scenarios is None:
+        return []
+    found: list[str] = []
+    folder = given.scenarios.holdouts
+    if folder.is_dir():
+        for key in ("spec", "cases", "answers"):
+            other = getattr(given, key)
+            if lanes.inside(folder, other) or lanes.inside(other, folder):
+                found.append(f"lane {name}: scenarios.holdouts is inside, or holds, the lane's {key}; keep the hidden "
+                             "tests apart from them")
+    if given.scenarios.template.is_file():
+        try:
+            scenarios.load_template(given.scenarios.template)
+        except scenarios.TemplateError as exc:
+            found.append(f"lane {name}: scenarios.template: {exc}")
+    if given.cases.is_dir():
+        found += [f"lane {name}: chunk {chunk}: a chunk's name may not hold -- when its scenarios are written"
+                  for chunk in agreement_files.chunks(given.cases) if "--" in chunk]
+    return found
+
+
+def _spec_now(spec: Path, named: str) -> bool:
+    """Whether the spec folder, as it is now, is the spec a written scenario names: its commit, when the scenario
+    names a commit and the folder is clean at it; else the hash of its files."""
+    try:
+        if named.startswith("sha256:"):
+            return implement.spec_hash(spec) == named
+        return implement.spec_commit(spec) == named
+    except Exception:
+        return False   # a folder that cannot be read is no spec
+
+
+def spec_problems(config: lanes.Config, only: str | None = None) -> list[str]:
+    """Hidden tests whose scenarios, written from agreed answers, would judge a build on two readings of the spec:
+    they name more than one spec, or a spec other than the folder of the lane that uses them, as it is now. For the
+    lane named by `only`, or for every lane. An agreement lane is never refused its own runs by this: agreeing a
+    chunk again is how it is put right."""
+    found: list[str] = []
+    uses: list[tuple[str, Path, Path | None]] = []
+    for name, lane in config.lanes.items():
+        uses.append((name, lane.holdouts, lane.spec))
+    for name, joint in config.joint.items():
+        uses.append((name, joint.holdouts, None))
+    for name, agree in config.agree.items():
+        if agree.agree.scenarios is not None:
+            uses.append((name, agree.agree.scenarios.holdouts, agree.agree.spec))
+    for name, holdouts, spec in uses:
+        if only is not None and name != only:
+            continue
+        named = scenarios.specs_named(holdouts)
+        if len(named) > 1:
+            listed = "; ".join(f"{each}: {', '.join(sorted(chunks))}" for each, chunks in sorted(named.items()))
+            found.append(f"lane {name}: the hidden tests hold scenarios written from {len(named)} specs ({listed}); "
+                         "agree those chunks again on one spec")
+        elif named and spec is not None:
+            (each, chunks), = named.items()
+            if spec.is_dir() and not _spec_now(spec, each):
+                found.append(f"lane {name}: the hidden tests hold scenarios written from spec {each}, which is not the "
+                             f"spec folder as it is now; agree again: {', '.join(sorted(chunks))}")
+    return found
 
 
 def _login_problems(config: lanes.Config, forges: Callable[[lanes.Repo], forge.Forge]) -> list[str]:
