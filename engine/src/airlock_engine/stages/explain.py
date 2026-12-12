@@ -28,6 +28,8 @@ REASONS = {
     "cases_changed": "the chunk's cases have changed since the readers read them",
     "unreadable": "what the readers wrote could not be read from the run's folder",
     "sandbox_failed": "the explainer's sandbox could not be started",
+    "misconfigured": "the lane's credential could not be read for the explainer",
+    "error": "the explainer stopped on an error in airlock",
     "meter_unreachable": "the meter did not answer",
     "over_budget": "the explainer reached its cost cap",
     "worker_lost": "the explainer's sandbox stopped while it worked",
@@ -224,6 +226,13 @@ def explain(ctx: Context, report_path: Path, dest: Path) -> dict:
         return {**output, "explained": True, "file": str(dest), "bytes": len(data), "cost_usd": _cost(ctx)}
     except _No as no:
         return {**output, "explained": False, "reason": no.reason, "cost_usd": _cost(ctx)}
+    except Fault as fault:   # the credential, read as the sandbox opens: the run is handed back all the same
+        ctx.drop_session()
+        return {**output, "explained": False, "reason": fault.kind if fault.kind in REASONS else "error",
+                "cost_usd": _cost(ctx)}
+    except Exception:   # a bug here is not the run's result: the run is handed back all the same
+        ctx.drop_session()
+        return {**output, "explained": False, "reason": "error", "cost_usd": _cost(ctx)}
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:

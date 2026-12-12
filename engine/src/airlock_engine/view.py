@@ -552,7 +552,8 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
 
 
 # For `airlock serve` alone, on this machine: what no export, notification or replay ever holds. The explainer's
-# report quotes the spec and case inputs, so it stays on the host that wrote it.
+# report quotes the spec and case inputs, so it stays on the host that wrote it. A name, kept true by a test that
+# replay.py and notify.py never ask for it.
 HOST_ONLY = frozenset({"explanation"})
 EXPLANATION_FILE = re.compile(r"explanation-[1-9][0-9]{0,5}(?:-[1-9][0-9]{0,5})?\.md")
 NO_EXPLAINER = "This run has no explanation."

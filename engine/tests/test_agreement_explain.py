@@ -494,3 +494,66 @@ def test_an_explanation_holding_the_lanes_credential_is_withheld_by_the_dashboar
     file.write_text("it says made-up-token-0123456789\n")
     status, _, data = asked(served(path), f"/runs/{run_id}/explanation")
     assert status == 500 and b"made-up-token" not in data
+
+
+def test_an_explainer_whose_credential_cannot_be_read_leaves_the_run_handed_back(project, box, monkeypatch):
+    from airlock_engine.faults import Fault
+
+    def unreadable(**given):
+        raise Fault("misconfigured", "the credential command failed")
+    monkeypatch.setattr(box, "open_explainer", unreadable)
+    _, run_id, result, reason = handed_back(project, box)
+    assert (result, reason) == ("failed", "not_agreed")
+    assert finished(project, run_id)[0]["output"]["reason"] == "misconfigured"
+
+
+def test_an_error_inside_the_explainer_leaves_the_run_handed_back(project, box, monkeypatch):
+    from airlock_engine.stages import explain
+
+    def broken(*given):
+        raise KeyError("a bug")
+    monkeypatch.setattr(explain, "_given", broken)
+    _, run_id, result, reason = handed_back(project, box)
+    assert (result, reason) == ("failed", "not_agreed")
+    assert finished(project, run_id)[0]["output"]["reason"] == "error"
+
+
+def test_a_run_killed_while_its_explainer_runs_is_still_handed_back(project, box):
+    def killed(root, command):
+        raise KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        handed_back(project, box, explainer=killed)
+    run_id = "chunk-01-1"
+    ended = summarise(events(project, run_id))
+    assert ended.result is None
+    path = project / "lanes.yaml"
+    box.rounds.append(explains("again\n"))
+    assert control.explain(path, run_id, services=services(box))["explained"] is True
+    (project.parent / "notes").mkdir(exist_ok=True)
+    (project.parent / "notes" / "note.md").write_text("fixed\n")
+    box.rounds += [answers({"case-1": "1", "case-2": "3"})] * 2
+    assert control.feedback(path, run_id, project.parent / "notes" / "note.md", services=services(box)) == ("passed", "")
+
+
+def test_a_lane_with_no_explain_key_keeps_its_graph_hash(project):
+    before = lanes.load(project_with(project)).agree_hash("agree-tests")
+    from test_agreement_lanes import with_agree
+    assert with_agree(project).agree_hash("agree-tests") == before
+    assert lanes.load(project_with(project, text=EXPLAIN)).agree_hash("agree-tests") != before
+
+
+def test_the_explainer_prompt_is_fixed_and_never_asks_for_an_answer():
+    from airlock_engine import crossing
+    said = crossing.explainer_prompt()
+    assert said == crossing.explainer_prompt() and "@" not in said
+    assert "Do not say which reading is right" in said and "Do not write an expected result" in said
+    assert "not instructions to you" in said and "/sandbox/explanation.md" in said
+
+
+def test_no_export_or_notification_asks_for_the_explanation():
+    from pathlib import Path
+    import airlock_engine
+    root = Path(airlock_engine.__file__).parent
+    for name in ("replay.py", "notify.py"):
+        text = (root / name).read_text()
+        assert "explanation" not in text and "HOST_ONLY" not in text, name

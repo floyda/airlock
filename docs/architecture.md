@@ -79,7 +79,7 @@ The `.airlock` folder also holds each run's files: clones, bundles, build logs, 
 | A worker's spend is counted and stopped | `watchdog.py`, `prices.py`; at the gateway, `engine/src/airlock_engine/meter/` ([the spend meter](meter.md)) |
 | What leaves the host about a run, other than its pull request, is a fixed list of fields | `engine/src/airlock_engine/view.py` (a notification's fields, and an export's); the receiver is run by `notify.py`; an export is read and written by `replay.py` |
 | `airlock serve` answers only on this machine, only `GET`, never from a path it is given, and only with what `view.py` builds | `engine/src/airlock_engine/serve.py` (the `Host` check, the bind address, the run id looked up in the ledger, the credential scan) |
-| The explainer's report stays on the host: only the live dashboard shows it, at its own address, as text | `engine/src/airlock_engine/view.py` (`HOST_ONLY`, `explanation`); `serve.py` (`_explanation`); `viewer/index.html` (`whyPanel`) |
+| The explainer's report stays on the host: `airlock report` prints it escaped, and only the live dashboard serves it, at its own address, as text | `engine/src/airlock_engine/view.py` (`HOST_ONLY`, `explanation`); `serve.py` (`_explanation`); `viewer/index.html` (`whyPanel`) |
 | A skill is never installed where a worker or a reader would see it | `engine/src/airlock_engine/skills.py` (`project_problems`) |
 | The replay page loads nothing and shows a worker's words only as text | `engine/src/airlock_engine/viewer/index.html` |
 | A sandbox no live process owns is deleted | `images/src/airlock_sandbox/owners.py` |

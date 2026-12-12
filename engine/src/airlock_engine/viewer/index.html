@@ -675,7 +675,7 @@ a{color:var(--teal)}
       fetch("/runs/" + encodeURIComponent(id) + "/explanation", SAME)
         .then((answer) => answer.text().then((text) => answer.ok ? text : "The explanation could not be shown (" + answer.status + ")."))
         .then((text) => { if (why.id === id && why.seq === seq) { why.text = text; body.textContent = text; } },
-          () => { body.textContent = "The explanation could not be asked for."; });
+          () => { why.asking = false; body.textContent = "The explanation could not be asked for."; });
     };
     panel.open = why.open;
     panel.addEventListener("toggle", () => { why.open = panel.open; if (panel.open) ask(); });

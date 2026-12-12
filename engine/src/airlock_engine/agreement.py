@@ -114,6 +114,19 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
         ledger.close()
 
 
+def handed_back(events: list) -> bool:
+    """Whether the run's latest round was handed back: it failed as not_agreed, or its comparison did not agree and
+    it ended (killed, or stopped) while only the explainer was left to run. The explainer never decides the result,
+    so a run cut short in it is handed back all the same."""
+    ended = summarise(events)
+    if ended.result == "failed" and ended.reason == "not_agreed":
+        return True
+    if ended.result == "passed" or not ended.agreement or not ended.agreement.get("report"):
+        return False
+    compared = max(index for index, row in enumerate(ended.rows) if row.stage == "compare")
+    return all(row.stage == "explain" for row in ended.rows[compared + 1:])
+
+
 def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> list[str]:
     """Why the run cannot go on to a new round, or nothing when it can: only a handed-back run, with its cost limit
     not spent."""
@@ -121,7 +134,7 @@ def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> lis
     again = f"airlock run --lane {name} {run.ticket}"
     if ended.result == "passed":
         return [f"run {run.run_id} passed; name its chunk to agree it again: {again}"]
-    if ended.result != "failed" or ended.reason != "not_agreed":
+    if not handed_back(events):
         state = ended.result or "interrupted"
         return [f"run {run.run_id} was not handed back ({state}); run its chunk again: {again}"]
     spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
@@ -174,7 +187,7 @@ def explain_again(config: lanes.Config, run: Run, ledger: Ledger, services: Serv
     with control.locked(folder):
         events = ledger.events(run.run_id)
         ended = summarise(events)
-        if ended.result != "failed" or ended.reason != "not_agreed":
+        if not handed_back(events):
             state = ended.result or "interrupted"
             raise control.CannotStart("other", [f"run {run.run_id} was not handed back ({state}); there is nothing "
                                                 "to explain"])
@@ -195,6 +208,8 @@ def explain_again(config: lanes.Config, run: Run, ledger: Ledger, services: Serv
         ctx.iteration = max((event.body["iteration"] for event in events
                              if event.kind in ("stage_started", "stage_finished")), default=0) + 1
         ctx.seq = ledger.next_seq(run.run_id)
+        if not ended.closed:
+            ctx.event("run_closed", control._clean_up(ctx))   # cut short before its clean-up: done first
         ctx.event("stage_started", {"stage": "explain", "iteration": ctx.iteration, "by_hand": True})
         started = time.monotonic()
         try:

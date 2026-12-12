@@ -145,9 +145,12 @@ def project_problems(config: lanes.Config, folder: Path) -> list[str]:
     from . import checks   # here: checks reads this module for its note
     if not folder.is_dir():
         return [f"{folder} is not a folder"]
+    # Where the files would go, links followed: a .claude or skills folder that is a link is judged by where it leads.
+    target = project_folder(folder)
     found = [f"{folder} is inside {says}; a skill there could reach a worker or a reader"
-             for place, says in _kept_apart(config) if lanes.inside(folder, place)]
-    checkout = checks._remotes(folder)
+             for place, says in _kept_apart(config) if lanes.inside(folder, place) or lanes.inside(target, place)]
+    existing = next(each for each in (target, target.parent, folder) if each.exists())
+    checkout = checks._remotes(existing.resolve())
     if checkout is not None and any(checks._names(url, checkout[0], repo) for url in checkout[1]
                                     for repo in checks._repos(config)):
         found.append(f"{folder} is inside a checkout of a repository a lane runs; a skill there would reach its "

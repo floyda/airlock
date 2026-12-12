@@ -170,3 +170,13 @@ def test_installing_a_skill_runs_nothing(home, monkeypatch):
     assert installed(home).is_file()
     stamp = json.loads((installed(home).parent / ".airlock-skill.json").read_text())
     assert set(stamp) == {"sha256", "airlock"}
+
+
+def test_project_refuses_a_claude_folder_that_is_a_link_into_a_spec_folder(home, project, tmp_path, capsys):
+    path = project_with(project)
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    (folder / ".claude").symlink_to(project / "spec")
+    assert cli.main(["skills", "install", "--project", str(folder), "--lanes", str(path)]) == 2
+    assert "is inside" in capsys.readouterr().err
+    assert not list((project / "spec").rglob("SKILL.md"))

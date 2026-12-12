@@ -39,7 +39,7 @@ Once the owner has chosen:
 After the owner commits the fix:
 
 - Write a short feedback file saying what changed and why, in the owner's terms. It is kept for the record and never shown to a reader.
-- Give the owner the command, `airlock feedback RUN FILE`, and let them run it. Do not run `airlock run`, `airlock feedback` or `airlock explain` yourself unless asked.
+- Give the owner the command, `airlock feedback RUN FILE`, and let them run it. Never run `airlock run` or `airlock feedback` yourself. Run `airlock explain` only when the owner asks.
 
 ## Rules
 

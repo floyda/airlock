@@ -19,7 +19,7 @@ from pathlib import Path
 
 from airlock_sandbox import guard
 
-from . import control, lanes, replay, sandboxes, view
+from . import agreement_files, control, lanes, replay, sandboxes, view
 from .faults import Fault
 from .ledger import Ledger, Run
 
@@ -254,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             ledger.close()
         lane = config.agree.get(run.lane)
-        if name is None or lane is None or not RUN_ID.fullmatch(run.ticket):
+        if name is None or lane is None or not agreement_files.NAME.fullmatch(run.ticket) or run.ticket in (".", ".."):
             self._plain(200, words or view.NO_EXPLAINER)
             return
         from .stages.explain import MAX_BYTES
