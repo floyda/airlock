@@ -241,15 +241,18 @@ def explain(ctx: Context, report_path: Path, dest: Path) -> dict:
 def _error(ctx: Context, folder: Path, kind: str, detail: str) -> dict:
     """An error in airlock itself while explaining: its kind in the output, and the whole of it, with the credential
     taken out, in the stage's folder on the host for a person to read."""
-    kept = folder / "explain-error.txt"
+    kept: Path | None = folder / "explain-error.txt"
     try:
         redact = ctx.services.sandboxes.redactor(ctx.lane.credential)
         kept.write_bytes(redact(detail.encode("utf-8", errors="replace")))
     except Exception:
-        kept.write_text("The error could not be written here without risk of showing the credential.\n")
+        try:
+            kept.write_text("The error could not be written here without risk of showing the credential.\n")
+        except OSError:
+            kept = None   # the folder cannot be written: the kind alone is kept
     return {"explained": False, "reason": "error",
             "error_type": kind if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,63}", kind) else "other",
-            "error_file": str(kept)}
+            "error_file": str(kept) if kept is not None else None}
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:

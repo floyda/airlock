@@ -241,7 +241,7 @@ def test_an_answer_named_by_a_case_id_that_already_ends_in_json_is_taken(project
         (project / "cases" / "chunk-01" / name).write_text("{}")
     box.rounds.append(named_by_id({"c-1.json": "1", "c-2.json": "2"}))
     _, output = reads(ctx)
-    assert (output["taken"], output["missing"]) == (2, 0)
+    assert (output["taken"], output["missing"], output["bare_names"]) == (2, 0, 2)
     kept = ctx.folder / output["answers_dir"]
     assert (kept / "c-1.json.json").read_bytes() == b"1" and (kept / "c-2.json.json").read_bytes() == b"2"
 
