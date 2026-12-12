@@ -188,6 +188,21 @@ def test_a_job_log_that_cannot_be_read_is_said_so_and_the_job_still_named(projec
                                                    "step": None}]
 
 
+def test_a_refused_log_is_pipeline_unfinished_and_not_a_red_attempt(project, tmp_path):
+    refused = forge.Unreachable("gh api failed: gh: Forbidden (HTTP 403); the gh login needs Actions: read")
+    hub = Hub([[LINT]], {11: ["failed"]}, jobs={11: [Job(31, "ruff", "lint", None)]}, logs={31: refused})
+    ctx, _ = gated(project, tmp_path, hub)
+    fault = faulted(ctx)
+    assert (fault.kind, fault.detail) == ("pipeline_unfinished", "GitHub could not be asked about the log of job 31; "
+                                                                  "the gh login may lack Actions: read")
+
+
+def test_more_runs_than_airlock_reads_says_so_and_is_pipeline_unfinished(project, tmp_path):
+    ctx, _ = gated(project, tmp_path, Hub([forge.TooMany("the push started more than 100 workflow runs")]))
+    fault = faulted(ctx)
+    assert fault.kind == "pipeline_unfinished" and "more than 100 workflow runs" in fault.detail
+
+
 def test_a_log_holding_the_credential_is_withheld_whole(project, tmp_path):
     hub = Hub([[LINT]], {11: ["failed"]}, jobs={11: [Job(31, "deploy", "lint", "Push")]},
               logs={31: b"2026-12-12T00:00:01.0000000Z token glpat-SECRETSECRET\nmore\n"})

@@ -81,6 +81,11 @@ class Unreachable(Exception):
     """One call to the forge did not succeed."""
 
 
+class TooMany(Unreachable):
+    """GitHub answered, with more than airlock reads: neither a pass nor a fail, and not a forge that could not be
+    asked."""
+
+
 class ForgeError(RuntimeError):
     """The forge answered, but not with what was expected. Not retried."""
 
@@ -306,7 +311,7 @@ class GitHub(Forge):
         if not isinstance(listed, list) or not isinstance(got.get("total_count", 0), int):
             raise Unreachable("gh api answered with runs that cannot be read")
         if got.get("total_count", 0) > 100 or len(listed) > 100:
-            raise Unreachable("the push started more than 100 workflow runs")
+            raise TooMany("the push started more than 100 workflow runs")
         runs = []
         for each in listed:
             if not (isinstance(each, dict) and _whole(each.get("id"))):
@@ -346,7 +351,7 @@ class GitHub(Forge):
             if len(got["jobs"]) < 100:
                 break
         else:
-            raise Unreachable(f"the run has more than {JOB_PAGES * 100} jobs")
+            raise TooMany(f"the run has more than {JOB_PAGES * 100} jobs")
         jobs = []
         for each in listed:
             if not (isinstance(each, dict) and _whole(each.get("id")) and isinstance(each.get("name"), str)):
@@ -362,8 +367,10 @@ class GitHub(Forge):
         args = ["gh", "api", f"repos/{name}/actions/jobs/{int(job)}/logs"]
         deadline = time.monotonic() + self._timeout
         try:
-            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+            errors = tempfile.TemporaryFile()   # a file, never a pipe: what gh says can never fill and stall it
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL)
         except FileNotFoundError:
+            errors.close()
             raise Fault("misconfigured", "gh is not installed") from None
         tail, read = b"", 0
         try:
@@ -390,15 +397,16 @@ class GitHub(Forge):
             except subprocess.TimeoutExpired:
                 raise Unreachable(f"gh api timed out after {self._timeout:g} seconds") from None
             if code != 0:
-                stderr = (proc.stderr.read() if proc.stderr else b"").decode("utf-8", "replace").strip()[-300:]
+                errors.seek(0)
+                stderr = errors.read().decode("utf-8", "replace").strip()[-300:]
                 raise _refused(Unreachable(f"gh api failed: {stderr}"))
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-            for stream in (proc.stdout, proc.stderr):
-                if stream is not None:
-                    stream.close()
+            if proc.stdout is not None:
+                proc.stdout.close()
+            errors.close()
         return tail, read <= max_bytes
 
     def pipeline_address(self, name: str, url: object) -> bool:

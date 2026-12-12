@@ -120,7 +120,10 @@ def _seen(ctx: Context, commit: str) -> dict[int, forge.Run]:
 
 
 def _asked(what: str, exc: Exception) -> Fault:
-    """GitHub that could not be asked, in airlock's own words: the permission likely missing when it refused."""
+    """GitHub that could not be asked, in airlock's own words: the permission likely missing when it refused, or
+    that it answered with more than airlock reads."""
+    if isinstance(exc, forge.TooMany):
+        return _unfinished(f"GitHub answered about {what} with more than airlock reads: {exc}")
     hint = "; the gh login may lack Actions: read" if "Actions: read" in str(exc) else ""
     return _unfinished(f"GitHub could not be asked about {what}{hint}")
 
@@ -195,7 +198,12 @@ def _crossed_runs(ctx: Context, hub, name: str, red: list) -> crossing.PipelineF
     for job in failed:
         try:
             data, whole = hub.job_log(name, job.id, caps.job_kb * 1024 + SPARE)
-        except (forge.Unreachable, OSError):
+        except forge.Unreachable as exc:
+            if forge.REFUSED.search(str(exc)):
+                # A refused login, permission or rate limit is GitHub that could not be asked, never a red attempt.
+                raise _asked(f"the log of job {job.id}", exc) from None
+            data, whole = None, True   # too long, timed out, or otherwise not to be had: named, not shown
+        except OSError:
             data, whole = None, True
         jobs.append((job.name, job.stage, data, whole, job.step))
     return crossing.pipeline_failed(jobs, caps, redact, forge="github")

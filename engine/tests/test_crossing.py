@@ -544,10 +544,12 @@ def test_githubs_line_timestamps_and_markers_are_taken_out_of_a_log_tail():
            "2026-12-12T00:01:02.2000000Z [command]/usr/bin/ruff check --select D\n"
            "2026-12-12T00:01:03.0000000Z a.py:1:1: D100 Missing docstring in public module\n"
            "2026-12-12T00:01:03.1000000Z ##[endgroup]\n"
+           "2026-12-12T00:01:03.1500000Z ##[add-matcher]/home/runner/work/_temp/matcher.json\n"
            "2026-12-12T00:01:03.2000000Z ##[error]Process completed with exit code 1.\n").encode()
     (job,) = hub_failed(("ruff", "lint", raw, True, "Run ruff")).jobs
     assert job.log == ("Run ruff check --select D\n/usr/bin/ruff check --select D\n"
-                       "a.py:1:1: D100 Missing docstring in public module\n\nProcess completed with exit code 1.\n")
+                       "a.py:1:1: D100 Missing docstring in public module\n\n/home/runner/work/_temp/matcher.json\n"
+                       "Process completed with exit code 1.\n")
 
 
 def test_a_gitlab_log_keeps_text_that_only_looks_like_githubs_markers():

@@ -143,7 +143,7 @@ SECTION = re.compile(r"section_(?:start|end):[0-9]+:[A-Za-z0-9_.-]+(?:\[[^\]\n]*
 # GitHub's own marks on a job's log: the time at the start of each line, then its workflow commands' markers.
 GITHUB_STAMP = re.compile(r"^\ufeff?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z ?",
                           re.MULTILINE)
-GITHUB_MARK = re.compile(r"^(?:##\[[a-z]+\]|\[command\])", re.MULTILINE)
+GITHUB_MARK = re.compile(r"^(?:##\[[a-z-]+\]|\[command\])", re.MULTILINE)
 
 
 @dataclass(frozen=True)

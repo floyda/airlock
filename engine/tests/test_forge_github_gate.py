@@ -70,8 +70,9 @@ def test_a_runs_workflow_is_its_workflows_name_never_the_title_a_commit_message_
                                     {"total_count": 101, "workflow_runs": [run(n) for n in range(1, 101)]}])
 def test_push_runs_that_cannot_be_read_or_are_too_many_are_unreachable(monkeypatch, answer):
     made, _ = hub(monkeypatch, {RUNS: answer})
-    with pytest.raises(forge.Unreachable):
+    with pytest.raises(forge.Unreachable) as caught:
         made.push_runs("o/r", "ticket/T-001-1", COMMIT)
+    assert isinstance(caught.value, forge.TooMany) == (isinstance(answer, dict) and answer.get("total_count") == 101)
 
 
 @pytest.mark.parametrize("status, conclusion, state", [
@@ -192,14 +193,17 @@ def test_a_job_log_that_runs_past_its_limit_is_unreachable(fake_gh):
         forge.GitHub(sleep=lambda seconds: None, timeout=0.3).job_log("o/r", 31, 100)
 
 
-def test_no_run_log_archive_is_ever_asked_for():
+def test_no_run_log_archive_artifact_annotation_or_check_run_is_ever_asked_for():
     tree = ast.parse(Path(forge.__file__).read_text())
     # A run's logs come as one zip the host would have to unpack: only a job's own log, one text file, is read.
-    texts = [node for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)]
-    rendered = [ast.unparse(node) for node in texts]
+    # Artifacts are files a worker's code made; annotations and check runs are text the gate does not take.
+    rendered = [ast.unparse(node) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)]
+    rendered += [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                 and "/" in node.value]
     assert any("actions/jobs/" in each and "/logs" in each for each in rendered)
     assert not any("actions/runs/" in each and "/logs" in each for each in rendered)
-    assert not any("attempts/" in each for each in rendered)
+    for word in ("attempts/", "artifacts", "annotations", "check-runs", "check-suites"):
+        assert not any(word in each for each in rendered), word
 
 
 @pytest.mark.parametrize("url, ok", [
