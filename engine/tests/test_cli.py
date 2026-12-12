@@ -617,6 +617,29 @@ def test_notify_test_prints_the_receivers_exit_status_or_that_it_timed_out(airlo
     assert airlock("notify", "--test", "--lane", "toy")[:2] == (code, said)
 
 
+def test_notify_test_takes_an_agreement_lane(airlock, project):
+    import json
+    from test_agreement_lanes import AGREE, with_agree
+    file = _receiving(project)
+    (project / "secret").mkdir()
+    (project / "secret" / "token").write_text("")
+    (project / "secret" / "token").chmod(0o600)
+    # The credential sits in a folder of its own: a receiver beside a credential file is refused.
+    with_agree(project, AGREE.replace("file: token", "file: secret/token"), base=(project / "lanes.yaml").read_text())
+    code, out, err = airlock("notify", "--test", "--lane", "agree-tests", "--kind", "agreement_handed_back")
+    assert (code, out, err) == (0, "exit status 0\n", "")
+    (said,) = [json.loads(line) for line in file.read_text().splitlines()]
+    assert (said["kind"], said["lane"]) == ("agreement_handed_back", "agree-tests")
+
+
+def test_notify_test_s_made_up_run_ended_carries_a_pull_request_address(airlock, project):
+    import json
+    file = _receiving(project)
+    assert airlock("notify", "--test", "--lane", "toy")[0] == 0
+    (said,) = [json.loads(line) for line in file.read_text().splitlines()]
+    assert said["pull_request"] == {"url": "https://example.invalid/pull/1", "draft": True}
+
+
 def test_notify_test_refuses_a_lane_file_with_no_receiver_or_a_refused_one(airlock, project):
     code, out, err = airlock("notify", "--test", "--lane", "toy")
     assert code == 2 and "names no notify receiver" in err

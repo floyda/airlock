@@ -171,6 +171,31 @@ def test_a_run_sends_what_the_design_promises_about_it(project, box):
         ("passed", "", False, 1)
 
 
+def test_a_local_lane_s_pull_request_is_sent_without_an_address(project, box):
+    """A local forge's pull requests have no web address, so none is vouched for: the receiver is told one was
+    opened, and whether it is a draft, but given no link."""
+    file = notifying(project)
+    passing(box)
+    run(project, box)
+    ended = received(file)[-1]
+    assert ended["kind"] == "run_ended"
+    assert ended["pull_request"] == {"url": None, "draft": False}
+
+
+def test_a_pull_request_address_is_vouched_for_only_by_the_lane_s_forge_for_its_own_project():
+    from types import SimpleNamespace
+    from airlock_engine import forge
+
+    def ctx(made, name="owner/repo"):
+        return SimpleNamespace(lane=SimpleNamespace(repo=SimpleNamespace(name=name)),
+                               services=SimpleNamespace(forge=made))
+    assert notify._vouched_pull(ctx(forge.GitHub()), "https://github.com/owner/repo/pull/12")
+    assert not notify._vouched_pull(ctx(forge.GitHub()), "https://github.com/owner/other/pull/12")
+    assert not notify._vouched_pull(ctx(forge.GitHub()), "https://elsewhere.example/owner/repo/pull/12")
+    assert not notify._vouched_pull(ctx(forge.Local()), "owner/repo#1")
+    assert not notify._vouched_pull(SimpleNamespace(lane=SimpleNamespace()), "https://github.com/owner/repo/pull/12")
+
+
 @pytest.mark.parametrize("body, failed", [
     (PY + "import sys\nsys.stdin.read()\nsys.exit(3)\n", {"exit_status": 3}),
     (PY + "import time\ntime.sleep(60)\n", {"timed_out": True}),

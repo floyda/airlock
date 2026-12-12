@@ -126,7 +126,8 @@ class Notifier:
                 payload = (view.attempt(self.facts(), event, events)
                            or view.handed_back(self.facts(), event, events))
             else:
-                payload = view.ended(self.facts(), event, events, pipeline_ok=lambda url: _vouched(ctx, url))
+                payload = view.ended(self.facts(), event, events, pipeline_ok=lambda url: _vouched(ctx, url),
+                                     pull_ok=lambda url: _vouched_pull(ctx, url))
             if payload is None or payload["kind"] not in self.config.notify.events:
                 return
             sent = send(self.config, payload, program=self.program)
@@ -147,5 +148,16 @@ def _vouched(ctx: Context, url: str) -> bool:
         return False
     try:
         return bool(ctx.services.forge.pipeline_address(repo.name, url))
+    except Exception:
+        return False
+
+
+def _vouched_pull(ctx: Context, url: str) -> bool:
+    """Whether the address is the lane's forge's own for a pull request of the project. A local lane's is not."""
+    repo = getattr(ctx.lane, "repo", None)
+    if repo is None:
+        return False
+    try:
+        return bool(ctx.services.forge.pull_address(repo.name, url))
     except Exception:
         return False
