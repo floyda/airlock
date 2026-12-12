@@ -19,7 +19,7 @@ uv run python tools/check_docs.py
 pre-commit run --all-files             # gitleaks on what is staged, and the two checks
 ```
 
-The replay page's browser tests are marked `browser` and run only when asked: `uv run pytest -m browser` (they need Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming one).
+The replay page's browser tests are marked `browser` and run only when asked: `uv run pytest -m browser` (they need Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming one, and are skipped without either).
 
 In a git worktree the gitleaks hook cannot see the repository (its `.git` is outside the folder Docker is given): run it from a clone. CI runs the checks and the default suite on every push.
 
