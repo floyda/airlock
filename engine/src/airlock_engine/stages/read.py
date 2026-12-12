@@ -31,9 +31,9 @@ def _copy_cases(listed: list[tuple[str, Path]], dest: Path) -> str:
         try:
             data = path.read_bytes()
         except OSError:
-            raise Fault("misconfigured", f"case {ident} cannot be read") from None
+            raise Fault("misconfigured", "a case cannot be read") from None
         if len(data) > agreement_files.CASE_MAX_BYTES:
-            raise Fault("misconfigured", f"case {ident} is over {agreement_files.CASE_MAX_BYTES // 1024} KB")
+            raise Fault("misconfigured", f"a case is over {agreement_files.CASE_MAX_BYTES // 1024} KB")
         digest.update(ident.encode() + b"\0" + data + b"\0")
         (dest / ident).write_bytes(data)
     return "sha256:" + digest.hexdigest()
@@ -53,7 +53,7 @@ def _given(ctx: Context, folder: Path) -> dict:
     try:
         listed = agreement_files.case_files(given.cases, ctx.ticket_path.name)
     except agreement_files.CasesError as exc:
-        raise Fault("misconfigured", f"the cases cannot be handed to a reader: {exc}") from None
+        raise Fault("misconfigured", f"the cases cannot be handed to a reader: {exc.reason}") from None
     try:
         spec_hash = implement._copy_spec(given.spec, folder / "spec")
     except implement._TooLarge as exc:

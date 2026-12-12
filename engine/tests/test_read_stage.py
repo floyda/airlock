@@ -152,7 +152,21 @@ def test_a_chunk_that_cannot_be_handed_over_stops_the_stage_as_misconfigured(ctx
     os.symlink(project / "spec" / "SPEC.md", project / "cases" / "chunk-01" / "linked")
     with pytest.raises(Fault) as caught:
         reads(ctx)
-    assert caught.value.kind == "misconfigured" and "linked is a link" in caught.value.detail and box.opened == []
+    assert caught.value.kind == "misconfigured" and "a case is a link" in caught.value.detail and box.opened == []
+    assert "linked" not in caught.value.detail   # a fault's detail is kept in the ledger, which never holds a case id
+
+
+def test_a_case_that_changes_size_after_the_check_is_refused_without_its_name(ctx, box, project, monkeypatch):
+    from airlock_engine import agreement_files
+    real = agreement_files.case_files
+    monkeypatch.setattr(read.agreement_files, "case_files", lambda cases, chunk: real(cases, chunk))
+    (project / "cases" / "chunk-01" / "case-2").write_bytes(b"x")
+    listed = real(project / "cases", "chunk-01")
+    monkeypatch.setattr(read.agreement_files, "case_files", lambda cases, chunk: listed)
+    (project / "cases" / "chunk-01" / "case-2").write_bytes(b"x" * (64 * 1024 + 1))
+    with pytest.raises(Fault) as caught:
+        reads(ctx)
+    assert "case-2" not in caught.value.detail and "a case is over 64 KB" in caught.value.detail
 
 
 def test_a_reader_s_cost_is_what_claude_code_reports_and_its_calls_are_recorded(ctx, box):

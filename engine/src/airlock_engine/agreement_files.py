@@ -18,7 +18,12 @@ FORMAT_MAX_BYTES = 1024 * 1024    # the answer format
 
 
 class CasesError(ValueError):
-    """A chunk cannot be handed to a reader. The message is fixed words and names."""
+    """A chunk cannot be handed to a reader. The message is fixed words and names, for `check`; `reason` is the same
+    in fixed words with no case's name, for whatever the ledger keeps."""
+
+    def __init__(self, message: str, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason or message
 
 
 class FormatError(ValueError):
@@ -54,13 +59,15 @@ def case_files(cases: Path, chunk: str) -> list[tuple[str, Path]]:
         if len(found) >= MAX_CASES:
             raise CasesError(f"chunk {chunk}: more than {MAX_CASES} cases")
         if entry.is_symlink():
-            raise CasesError(f"chunk {chunk}: {entry.name} is a link")
+            raise CasesError(f"chunk {chunk}: {entry.name} is a link", f"chunk {chunk}: a case is a link")
         if not entry.is_file(follow_symlinks=False):
-            raise CasesError(f"chunk {chunk}: {entry.name} is not a file; a case is one file, directly in its chunk")
+            raise CasesError(f"chunk {chunk}: {entry.name} is not a file; a case is one file, directly in its chunk",
+                             f"chunk {chunk}: something in it is not a file; a case is one file, directly in its chunk")
         if not NAME.fullmatch(entry.name):
             raise CasesError(f"chunk {chunk}: a case's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
         if entry.stat(follow_symlinks=False).st_size > CASE_MAX_BYTES:
-            raise CasesError(f"chunk {chunk}: {entry.name} is over {CASE_MAX_BYTES // 1024} KB")
+            raise CasesError(f"chunk {chunk}: {entry.name} is over {CASE_MAX_BYTES // 1024} KB",
+                             f"chunk {chunk}: a case is over {CASE_MAX_BYTES // 1024} KB")
         found.append((entry.name, Path(entry.path)))
     if not found:
         raise CasesError(f"chunk {chunk}: it holds no case")

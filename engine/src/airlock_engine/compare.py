@@ -171,7 +171,11 @@ class FormatChecker:
         self._process.start()
         theirs.close()
         self._connection = ours
-        if not (ours.poll(START_SECONDS) and ours.recv() == "ready"):
+        try:
+            ready = ours.poll(START_SECONDS) and ours.recv() == "ready"
+        except (EOFError, OSError):
+            ready = False   # the child ended, or its pipe broke, before it was ready
+        if not ready:
             self._stop()
             raise RuntimeError("the format checker did not start")
 

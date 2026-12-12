@@ -199,3 +199,41 @@ def test_an_agreement_run_starts_no_forge_call(project, box):
     box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
     assert control.start(path, "agree-tests", services=Services(sandboxes=box, forge=NoForge()))[1] == "passed"
     assert says   # the helpers' worker output is what each reader printed
+
+
+def test_a_format_checker_that_cannot_run_stops_the_run_with_a_result_and_writes_nothing(project, box, monkeypatch):
+    from airlock_engine import compare
+    from airlock_engine.stages import compare_answers
+
+    class Broken(compare.FormatChecker):
+        def check(self, answer):
+            raise RuntimeError("the format checker did not start")
+
+    monkeypatch.setattr(compare_answers.compare, "FormatChecker", Broken)
+    path = project_with(project)
+    box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
+    run_id, result, reason = run(path, box)
+    assert result == "stopped" and "the format checker could not run" in reason
+    assert any(e.kind == "graph_result" for e in events(project, run_id))
+    assert not (project / "answers" / "chunk-01" / run_id / "agreed.json").exists()
+
+
+def test_a_format_checker_whose_child_ends_while_starting_says_it_did_not_start(monkeypatch):
+    from airlock_engine import compare
+
+    class Gone:
+        def poll(self, seconds):
+            return True
+
+        def recv(self):
+            raise EOFError
+
+        def close(self):
+            pass
+
+    checker = compare.FormatChecker({})
+    monkeypatch.setattr(checker._context, "Pipe", lambda: (Gone(), Gone()))
+    monkeypatch.setattr(checker._context, "Process", lambda **given: type("P", (), {
+        "start": lambda self: None, "is_alive": lambda self: False, "join": lambda self, t: None})())
+    with pytest.raises(RuntimeError, match="did not start"):
+        checker._start()

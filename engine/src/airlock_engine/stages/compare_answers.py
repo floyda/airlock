@@ -69,7 +69,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         raise Fault("misconfigured", "the specification changed while the readers read it; run the chunk again")
     if not _same(readers, "chunk_hash"):
         raise Fault("misconfigured", "the chunk's cases changed while the readers read them; run the chunk again")
-    ids, given = _answers(ctx, readers)
+    try:
+        ids, given = _answers(ctx, readers)
+    except (RuntimeError, EOFError, OSError) as exc:
+        # The checker is airlock's own child, not the readers': a fault for a person, never a crash with no result.
+        raise Fault("misconfigured", f"the format checker could not run on the host ({type(exc).__name__}); run the "
+                                     "chunk again") from None
     result = compare.compare(given)
     chunk, round_ = ctx.ticket_path.name, len(ctx.rounds)
     models = [each["model"] for each in readers]
