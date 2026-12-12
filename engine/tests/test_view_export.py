@@ -246,3 +246,56 @@ def test_an_agreement_run_never_reads_a_reader_s_actions_or_summary_whatever_it_
         assert marker not in json.dumps(made)
     compared = made["items"][-1]
     assert made["run"]["readers"] == 2 and (compared["disagreed"], compared["undecided"]) == (2, 1)
+
+
+def pieces(events, given, cuts):
+    """The items of a run read as it grows: each cut is how many events there are at that read."""
+    seen, after = [], (0, -1)
+    for cut in cuts:
+        for place, item in view.items_after(events[:cut], given, after=after):
+            seen.append(item)
+            after = place
+    return seen
+
+
+def test_items_built_in_three_pieces_equal_one_export_of_the_whole_run_in_order_and_none_twice():
+    events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
+    given = sources(workers)
+    whole = view.export(RUN, events, title="t", body="b", forge="gitlab", graph=GRAPH, sources=given)["items"]
+    assert pieces(events, given, [6, 15, len(events)]) == whole
+    assert pieces(events, given, [len(events)]) == whole
+
+
+def test_items_after_a_whole_event_number_leave_out_everything_of_that_event_and_before():
+    events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
+    given = sources(workers)
+    later = [item for _, item in view.items_after(events, given, after=workers[0])]
+    assert later and all(item["seq"] > workers[0] for item in later)
+
+
+def test_a_worker_stage_cut_in_the_middle_gives_its_actions_so_far_and_the_rest_next_time():
+    events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
+    said = []
+    given = sources(workers, actions=lambda seq: list(said) if seq == workers[0] else [])
+    cut = workers[0]   # the worker's stage has started and nothing after it is in the ledger yet
+    said += [Action("2026-12-11T10:00:30Z", "bash", "ls"), Action("2026-12-11T10:00:31Z", "edit", "a.py")]
+    first = view.items_after(events[:cut], given, after=(0, -1))
+    assert [item["text"] for _, item in first if item["kind"] == "action"] == ["ls", "a.py"]
+    said += [Action("2026-12-11T10:00:32Z", "edit", "b.py")]
+    second = view.items_after(events[:cut + 2], given, after=first[-1][0])
+    assert [item["text"] for _, item in second if item["kind"] == "action"] == ["b.py"]
+    assert [item["kind"] for _, item in second] == ["action", "sandbox_started", "stage_finished", "summary"]
+
+
+def test_what_the_worker_says_keeps_its_lines_in_an_export_and_every_action_s_text_is_capped():
+    events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
+    said = {workers[0]: [Action("2026-12-11T10:00:30Z", "says", "Found it.\n\nThe cap\x07 is 16." + " more" * 900),
+                         Action("2026-12-11T10:00:31Z", "thinks", ""),
+                         Action("2026-12-11T10:00:32Z", "bash", "cat <<'EOF'\n" + "z" * 900),
+                         Action("2026-12-11T10:00:33Z", "done", "ok, 3 lines")]}
+    made = exported(events, sources=sources(workers, actions=lambda seq: said.get(seq, [])))
+    acts = [each for each in made["items"] if each["kind"] == "action"]
+    assert acts[0]["tool"] == "says" and acts[0]["text"].startswith("Found it.\n\nThe cap is 16.")
+    assert len(acts[0]["text"]) <= 2000 and acts[1] == {**acts[1], "tool": "thinks", "text": ""}
+    assert acts[2]["text"].startswith("cat <<'EOF'\nzzz") and len(acts[2]["text"]) <= 400
+    assert acts[3]["text"] == "ok, 3 lines" and set(acts[0]) == {"kind", "seq", "at", "stage", "iteration", "tool", "text"}

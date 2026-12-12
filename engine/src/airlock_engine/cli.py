@@ -62,6 +62,10 @@ def _parser() -> argparse.ArgumentParser:
     export.add_argument("run", nargs="?")
     export.add_argument("--out", type=Path, help="the file to write (default: the run id, here); never over a file")
     export.add_argument("--html", action="store_true", help="write the replay page with the run inside it")
+    serve = commands.add_parser("serve", help="show every run in a browser on this machine, and follow a run live")
+    serve.add_argument("--lanes", type=Path, action="append",
+                       help="a lane file (default: ./lanes.yaml); give it more than once to show several")
+    serve.add_argument("--port", type=int, default=8470, help="the port on 127.0.0.1 (default: 8470)")
     told = commands.add_parser("notify", parents=[common], help="the lane file's receiver of run notifications")
     told.add_argument("--test", action="store_true", required=True,
                       help="send it one made-up event; nothing is written to the ledger")
@@ -439,6 +443,8 @@ def _main(args: argparse.Namespace) -> int:
         return 0
     if args.command == "init":
         return _init(args.dir, args.lanes, args.lane, contract_files=not args.no_contract)
+    if args.command == "serve":
+        return _serve(args.lanes or [Path("lanes.yaml")], args.port)
     config = lanes.load(args.lanes)
     if args.command == "notify":
         return _notify_test(config, args.lane, args.kind)
@@ -501,6 +507,24 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
     if args.command == "watch":
         # With no runner working on it, show what there is and leave.
         watch.follow(ledger, run.run_id, folder, _say, stop=lambda: not control.is_locked(folder))
+    return 0
+
+
+def _serve(files: list[Path], port: int) -> int:
+    """Serve until Ctrl-C, then end quietly."""
+    from . import serve
+    configs = [lanes.load(each) for each in files]
+    try:
+        server = serve.make(configs, port)
+    except serve.ServeError as exc:
+        return _fail(str(exc))
+    _say(f"serving on http://127.0.0.1:{server.server_address[1]}/")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
     return 0
 
 

@@ -95,6 +95,88 @@ def action(obj: dict) -> Action | None:
     return None
 
 
+SAID = 2000     # the most kept of what the worker says or thinks, for the replay page and the dashboard
+INPUT = 400     # the most kept of a tool call's main input, or of a failed call's words
+EDITS = ("read", "edit", "multiedit", "write", "notebookedit")
+
+
+def _cut(text: object, limit: int) -> str:
+    """The text whole when it fits, else cut at a word before the limit with an ellipsis. Lines are kept."""
+    text = text.strip() if isinstance(text, str) else ""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    space = max(cut.rfind(" "), cut.rfind("\n"))
+    if space > limit // 2:
+        cut = cut[:space]
+    return cut.rstrip() + "…"
+
+
+def _main_input(name: str, given: dict) -> str:
+    """A tool call's main input, as the page shows it: the command, the path, the pattern, or the plan's items."""
+    if name == "bash":
+        shown = given.get("command")
+    elif name in EDITS:
+        shown = given.get("file_path") or given.get("notebook_path")
+    elif name in ("grep", "glob"):
+        shown = given.get("pattern")
+    elif name == "todowrite":
+        todos = given.get("todos") if isinstance(given.get("todos"), list) else []
+        shown = "\n".join(f"{n}. {each['content']}" for n, each in
+                          enumerate((each for each in todos if isinstance(each, dict)
+                                     and isinstance(each.get("content"), str)), 1))
+    else:
+        shown = next((given[key] for key in SHOWN if isinstance(given.get(key), str)), "")
+    shown = shown if isinstance(shown, str) else ""
+    if shown.startswith(REPO):
+        shown = shown[len(REPO):]
+    return _cut(shown, INPUT)
+
+
+def _lines(content: object) -> int:
+    """How many lines a tool's result printed: its text blocks counted, never kept."""
+    if isinstance(content, list):
+        content = "".join(each.get("text") for each in content if isinstance(each, dict)
+                          and isinstance(each.get("text"), str))
+    if not isinstance(content, str) or not content:
+        return 0
+    return content.count("\n") + (0 if content.endswith("\n") else 1)
+
+
+def actions(obj: dict) -> list[Action]:
+    """Everything the worker did in one object of its trajectory, every block of it, as the replay page and the live
+    dashboard show it: a tool call with its main input; `says` and `thinks` (empty when its thinking was not
+    recorded) with their lines kept; `failed` with a failed call's words; and `done` for a call that worked, which
+    says only "ok" and how many lines it printed, never what. Text is cut here and made plain by view.py.
+    action() and action_line() are the terminal's reading, and stay as they are."""
+    message = obj.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return []
+    at = obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None
+    made: list[Action] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if obj.get("type") == "assistant":
+            if kind == "tool_use" and isinstance(block.get("name"), str):
+                name = _short(block["name"], NAME).lower()
+                given = block.get("input") if isinstance(block.get("input"), dict) else {}
+                made.append(Action(at, name, _main_input(name, given)))
+            elif kind == "text" and isinstance(block.get("text"), str) and block["text"].strip():
+                made.append(Action(at, "says", _cut(block["text"], SAID)))
+            elif kind == "thinking":
+                made.append(Action(at, "thinks", _cut(block.get("thinking"), SAID)))
+        elif obj.get("type") == "user" and kind == "tool_result":
+            if block.get("is_error") is True:
+                made.append(Action(at, "failed", _cut(_said(block.get("content")), INPUT)))
+            else:
+                count = _lines(block.get("content"))
+                made.append(Action(at, "done", f"ok, {count} line{'' if count == 1 else 's'}"))
+    return made
+
+
 def action_line(obj: dict, zone: tzinfo | None = None) -> str | None:
     """One thing the worker did, as a line of the live view. None for what is not shown."""
     made = action(obj)
