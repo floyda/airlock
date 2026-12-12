@@ -123,7 +123,8 @@ class Notifier:
             if kind == "run_started":
                 payload = view.started(self.facts(), event, events)
             elif kind == "stage_finished":
-                payload = view.attempt(self.facts(), event, events)
+                payload = (view.attempt(self.facts(), event, events)
+                           or view.handed_back(self.facts(), event, events))
             else:
                 payload = view.ended(self.facts(), event, events, pipeline_ok=lambda url: _vouched(ctx, url))
             if payload is None or payload["kind"] not in self.config.notify.events:

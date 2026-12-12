@@ -43,7 +43,7 @@ def _parser() -> argparse.ArgumentParser:
                            "and the tickets folder")
     run = commands.add_parser("run", parents=[common], help="run the named ticket, or the next one")
     run.add_argument("--lane", required=True)
-    run.add_argument("ticket", nargs="?")
+    run.add_argument("ticket", nargs="?", help="the ticket to run, or on an agreement lane the chunk to agree")
     run.add_argument("--quiet", action="store_true", help="print only the result")
     for name, text in (("status", "where a run is"), ("watch", "follow a run as it happens")):
         commands.add_parser(name, parents=[common], help=f"{text}; the latest run if none is named").add_argument("run", nargs="?")

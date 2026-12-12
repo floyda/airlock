@@ -591,6 +591,33 @@ def test_a_gitlab_pipeline_output_recorded_before_the_github_gate_reads_the_same
     assert found == failed(("lint", "check", b"says\n")) and found.jobs[0].step is None
 
 
+def test_a_reader_is_told_where_its_inputs_are_and_how_to_answer_in_fixed_words():
+    first = crossing.reader_prompt(1)
+    for said in ("/sandbox/spec", "/sandbox/cases", "/sandbox/answer.schema.json", "/sandbox/answers/",
+                 '{"undecided":', "from the specification alone"):
+        assert said in first, said
+    assert crossing.SPEC_CHANGED_FOR_READERS not in first and not crossing.MARKER.search(first)
+    assert "@CHANGED@" not in first and "@" not in first
+
+
+def test_a_reader_in_a_later_round_is_told_only_that_the_specification_may_have_changed():
+    first, later = crossing.reader_prompt(1), crossing.reader_prompt(3)
+    assert crossing.SPEC_CHANGED_FOR_READERS in later and "@" not in later
+    assert later.replace(crossing.SPEC_CHANGED_FOR_READERS + "\n\n", "") == first
+
+
+@pytest.mark.parametrize("round_", [0, -1, True, 1.0, "2"])
+def test_a_reader_prompt_is_only_for_a_round_counted_from_one(round_):
+    with pytest.raises(ValueError):
+        crossing.reader_prompt(round_)
+
+
+def test_the_reader_prompt_says_nothing_of_a_build_a_ticket_or_hidden_tests():
+    text = crossing.reader_prompt(1).lower()
+    for word in ("ticket", "build", "commit", "hidden", "scorecard", "pull request"):
+        assert word not in text, word
+
+
 @pytest.mark.parametrize("where, says", [
     ({"kind": "message"}, "a commit message"),
     ({"kind": "path", "path": "notes/x.txt"}, "the path `notes/x.txt`"),
@@ -620,3 +647,9 @@ def test_a_word_in_a_commit_message_tells_the_worker_to_rewrite_that_commit():
     outputs = {("collect", 1): {"refused": "words", "word": "airlock", "where": {"kind": "message"}}}
     said = crossing.repair_prompt("T", "make", crossing.from_run({("collect", 1): "no_commit"}, outputs, 1))
     assert "rewrite" in said.casefold()
+
+
+def test_a_reader_is_told_that_a_case_s_id_keeps_its_extension_and_the_answer_adds_json():
+    first = crossing.reader_prompt(1)
+    assert "/sandbox/answers/example-8.json.json" in first and "with any extension it has" in first
+    assert "An undecided answer need not fit the shape" in first

@@ -712,11 +712,11 @@ def notifying(project, command: str, extra: str = "") -> lanes.Config:
     return lanes.load(project / "lanes.yaml")
 
 
-def test_a_lane_file_may_name_a_receiver_and_its_events_default_to_all_four(project):
+def test_a_lane_file_may_name_a_receiver_and_its_events_default_to_every_kind(project):
     receiver(project / "notify" / "hook")
     config = notifying(project, "[notify/hook, --quiet]")
     assert config.notify.command == ("notify/hook", "--quiet")
-    assert config.notify.events == ("run_started", "attempt", "run_ended", "run_refused")
+    assert config.notify.events == ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back")
     assert lanes.load(project / "lanes.yaml").notify is not None and lanes.problems(config) == []
     (project / "lanes.yaml").write_text(LANES)
     assert lanes.load(project / "lanes.yaml").notify is None

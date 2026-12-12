@@ -1,13 +1,14 @@
 import itertools
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 import pytest
 
-from airlock_sandbox.openshell import SandboxError
+from airlock_sandbox.openshell import OverLimit, SandboxError
 from airlock_sandbox.session import Ran
 
 from airlock_engine import forge, lanes
@@ -121,6 +122,15 @@ def commits(name: str, content: str = "x", subject: str | None = None, **said):
     return act
 
 
+def answers(given: dict[str, bytes | str], **said):
+    """A reader's round: it writes each answer to /sandbox/answers/<case id>.json, then prints what a worker does."""
+    def act(root: Path, command: list[str]):
+        for case, data in given.items():
+            (root / "answers" / f"{case}.json").write_bytes(data.encode() if isinstance(data, str) else data)
+        return says(**said), Ran(0, b"", b"")
+    return act
+
+
 def links_out(*, commit: bool, **said):
     """A worker round that makes a virtualenv in the repo, whose python is a link to an absolute path. It commits
     that link, or else commits thing.py and leaves the virtualenv untracked."""
@@ -199,6 +209,19 @@ class FakeSession:
 
     def scan(self, clone: Path, before: str, after: str):
         return self.box.withheld
+
+    def pull_capped(self, remote: str, dest: Path, *, limit: int) -> None:
+        """As the real session's: one regular file from the sandbox, never a link, never more than limit bytes."""
+        if self.box.lost:
+            raise SandboxError("sandbox is not ready (phase: Error)")
+        path = self.repo / remote.removeprefix("/sandbox/")
+        if path.is_symlink() or not path.is_file():
+            raise SandboxError(f"{remote} could not be read as one file")
+        data = path.read_bytes()
+        if len(data) > limit:
+            raise OverLimit(f"more than {limit} bytes")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
 
     def beat(self) -> bool | None:
         self.box.beats += 1
@@ -285,6 +308,26 @@ class FakeSandboxes:
                             "meter": meter, "image": image, "packages": tuple(packages)})
         self.alive.add(name)
         return FakeSession(self, name, repo)
+
+    def open_reader(self, *, spec, cases, answer_format, credential, on_start, meter=None, image=None):
+        """What the real reader sandbox holds, as a folder standing for /sandbox: the spec, the cases, the format and
+        an empty answers folder. A round's function is handed that folder in place of a repository."""
+        if self.fail_open:
+            raise SandboxError("openshell sandbox create failed: no capacity")
+        name = f"airlock-reader-{len(self.opened)}"
+        on_start(name)
+        root = self.tmp / name
+        root.mkdir(parents=True)
+        shutil.copytree(spec, root / "spec")
+        shutil.copytree(cases, root / "cases")
+        shutil.copyfile(answer_format, root / "answer.schema.json")
+        (root / "answers").mkdir()
+        self.opened.append({"name": name, "role": "reader", "files": sorted(p.name for p in root.iterdir()),
+                            "spec": sorted(p.name for p in spec.iterdir()),
+                            "cases": sorted(p.name for p in cases.iterdir()), "credential": credential,
+                            "meter": meter, "image": image, "root": root})
+        self.alive.add(name)
+        return FakeSession(self, name, root)
 
     def validate(self, *, bundle, build_cmd, built_dir, holdouts, out, label, test_limit, max_mb, on_start,
                  build_image=None, test_image=None, packages=(), build_limit=1800):

@@ -1,0 +1,106 @@
+"""An agreement lane's last stage: the readers' answers compared on the host, and written there. Agreed answers go to
+answers/<chunk>/<run id>/agreed.json, and answers/<chunk>/latest names the run; a disagreement writes only its
+report, disagreements-<round>.json. Nothing is written over. The output holds counts and paths, never a case."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from .. import compare
+from ..context import Context
+from ..faults import Fault
+from ..graph import StageNode
+
+
+def _readers(ctx: Context) -> list[dict]:
+    """Each reader's output for this iteration, in order."""
+    count = len(ctx.lane.agree.readers)
+    try:
+        return [ctx.outputs[(f"read-{number}", ctx.iteration)] for number in range(1, count + 1)]
+    except KeyError:
+        raise Fault("misconfigured", "a reader of this round has no record; run the chunk again") from None
+
+
+def _same(readers: list[dict], key: str) -> bool:
+    return len({each.get(key) for each in readers}) == 1
+
+
+def _answers(ctx: Context, readers: list[dict]) -> tuple[list[str], dict[str, list[compare.Answer]]]:
+    """Each case's answers, one for each reader, parsed and held to the format the readers were given."""
+    first = ctx.folder / readers[0]["answers_dir"]
+    try:
+        ids = sorted(json.loads((ctx.folder / readers[0]["taken_file"]).read_text()))
+        schema = json.loads((first.parent / "answer.schema.json").read_text())
+        taken = [json.loads((ctx.folder / each["taken_file"]).read_text()) for each in readers]
+    except (OSError, ValueError, KeyError):
+        raise Fault("misconfigured", "what the readers wrote cannot be found in the run's folder") from None
+    found: dict[str, list[compare.Answer]] = {ident: [] for ident in ids}
+    with compare.FormatChecker(schema) as checker:
+        for each, said in zip(readers, taken):
+            folder = ctx.folder / each["answers_dir"]
+            for ident in ids:
+                status = said.get(ident)
+                if status == "too_large":
+                    answer: compare.Answer = compare.Refused("too_large")
+                elif status == "taken":
+                    try:
+                        answer = compare.parse((folder / f"{ident}.json").read_bytes())
+                    except OSError:
+                        answer = compare.Refused("missing")
+                else:
+                    answer = compare.Refused("missing")
+                found[ident].append(checker.check(answer))
+    return ids, found
+
+
+def _write(path: Path, value: object) -> None:
+    """A new file, never one that is there: a run's answers are not written over."""
+    try:
+        with open(path, "x", encoding="utf-8") as file:
+            file.write(compare.dumps(value) + "\n")
+    except FileExistsError:
+        raise Fault("misconfigured", f"{path} is already there; answers are never written over") from None
+
+
+def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    readers = _readers(ctx)
+    if not _same(readers, "spec_hash"):
+        raise Fault("misconfigured", "the specification changed while the readers read it; run the chunk again")
+    if not _same(readers, "format_hash"):
+        raise Fault("misconfigured", "the answer format changed while the readers read it; run the chunk again")
+    if not _same(readers, "chunk_hash"):
+        raise Fault("misconfigured", "the chunk's cases changed while the readers read them; run the chunk again")
+    try:
+        ids, given = _answers(ctx, readers)
+    except (RuntimeError, EOFError, OSError) as exc:
+        # The checker is airlock's own child, not the readers': a fault for a person, never a crash with no result.
+        raise Fault("misconfigured", f"the format checker could not run on the host ({type(exc).__name__}); run the "
+                                     "chunk again") from None
+    result = compare.compare(given)
+    chunk, round_ = ctx.ticket_path.name, len(ctx.rounds)
+    models = [each["model"] for each in readers]
+    record = {"chunk": chunk, "run": ctx.run_id, "round": round_, "spec_hash": readers[0]["spec_hash"],
+              "spec_commit": readers[0].get("spec_commit"), "chunk_hash": readers[0]["chunk_hash"],
+              "format_hash": readers[0].get("format_hash"), "models": models}
+    folder = ctx.lane.agree.answers / chunk / ctx.run_id
+    if (folder / "agreed.json").exists():
+        raise Fault("misconfigured", f"{folder / 'agreed.json'} is already there; answers are never written over")
+    folder.mkdir(parents=True, exist_ok=True)
+    output = {"round": round_, "cases": len(ids), "disagreed": len(result.disagreed), "undecided": result.undecided,
+              "report": None, "answers": None}
+    if result.agreed is not None:
+        _write(folder / "agreed.json", {**record, "answers": result.agreed})
+        latest = folder.parent / "latest"
+        staged = folder.parent / f".latest-{ctx.run_id}"
+        staged.write_text(ctx.run_id + "\n")
+        os.replace(staged, latest)
+        return "agreed", {**output, "answers": str(folder / "agreed.json")}
+    for each in result.disagreed:
+        for said in each["readers"]:
+            said["model"] = models[said["reader"] - 1]
+        each["readers"] = [{"reader": said.pop("reader"), "model": said.pop("model"), **said}
+                           for said in each["readers"]]
+    report = folder / f"disagreements-{round_}.json"
+    _write(report, {**record, "cases": len(ids), "undecided": result.undecided, "disagreed": result.disagreed})
+    return "not_agreed", {**output, "report": str(report)}
