@@ -147,13 +147,19 @@ def build(config: lanes.Config, ledger: Ledger, run: Run) -> dict:
         except Exception:
             return False
 
+    def vouched_pull(url: str) -> bool:
+        try:
+            return made_forge is not None and bool(made_forge.pull_address(repo.name, url))
+        except Exception:
+            return False
+
     try:
         size = _size(events, ticket_lane)
     except (OSError, ValueError):
         size = None
     sources = view.Sources(actions=lambda seq: _actions(_within(folder, starts.get(seq))), summary=summary,
                            feedback=lambda round_: _read_text(_within(folder, feedback_files.get(round_))),
-                           vouched=vouched, size=size)
+                           vouched=vouched, vouched_pull=vouched_pull, size=size)
     return view.export(run, events, title=title, body=body, forge=getattr(repo, "forge", None), graph=nodes,
                        sources=sources)
 

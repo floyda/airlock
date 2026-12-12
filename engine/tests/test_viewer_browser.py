@@ -32,7 +32,7 @@ def an_export(**change):
     ]
     from airlock_engine.watch import Action
     sources = view.Sources(actions=lambda seq: [Action("2026-12-11T10:01:00Z", "bash", ATTACK)],
-                           summary=lambda seq: ATTACK)
+                           summary=lambda seq: ATTACK, vouched_pull=lambda url: url == "https://example.invalid/pull/1")
     made = view.export(run, events, title=ATTACK, body=ATTACK, forge="local", graph=None, sources=sources)
     made.update(change)
     return made
@@ -139,3 +139,51 @@ def test_every_cycle_of_a_long_run_can_be_seen_in_the_chart(browser, tmp_path):
         shown, frame = labels.nth(index).bounding_box(), page.locator(".chart").bounding_box()
         assert frame["x"] <= shown["x"] and shown["x"] + shown["width"] <= frame["x"] + frame["width"] + 1
     assert chart["width"] <= page.viewport_size["width"]
+
+
+def test_the_page_s_policy_blocks_a_request_even_when_a_script_on_it_asks_for_one(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, an_export())
+    reached = []   # what got past the page's policy: the browser handed it on to be fetched, and it is answered here
+
+    def answer(route):
+        reached.append(route.request.url)
+        route.fulfill(status=200, body="")
+    page.route("https://example.invalid/**", answer)
+    page.evaluate("""() => {
+        fetch("https://example.invalid/fetched").catch(() => {});
+        const image = new Image();
+        image.src = "https://example.invalid/image.png";
+        document.body.append(image);
+    }""")
+    page.wait_for_timeout(500)
+    assert reached == []
+
+
+def an_old_run_cut_short():
+    """A resumed second round, verdicts with no counts, a worker killed, and no result at all."""
+    run = Run(run_id="T-001-1", ticket="T-001", lane="toy", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [
+        Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "budgets": {}}),
+        Event(2, "2026-12-11T10:01:00+00:00", "stage_finished", {"stage": "filter", "iteration": 1,
+                                                                 "signal": "not_passed",
+                                                                 "output": {"verdicts": [{"id": "AC-01",
+                                                                                          "verdict": "not_met"}]}}),
+        Event(3, "2026-12-11T10:02:00+00:00", "feedback", {"round": 2}),
+        Event(4, "2026-12-11T10:03:00+00:00", "run_started", {"resumed": False, "round": 2}),
+        Event(5, "2026-12-11T10:04:00+00:00", "run_started", {"resumed": True, "round": 2}),
+        Event(6, "2026-12-11T10:05:00+00:00", "stage_finished", {"stage": "implement", "iteration": 2,
+                                                                 "signal": "done", "ended_by": "killed"}),
+    ]
+    return view.export(run, events, title="cut short", body="", forge="local", graph=None, sources=view.Sources())
+
+
+def test_an_old_run_cut_short_reads_plainly(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, an_old_run_cut_short())
+    steps = page.locator(".steps button")
+    words = steps.all_inner_texts()
+    assert any("Round 2" in each for each in words) and any("Resumed · round 2" in each for each in words)
+    assert any("implement: done (killed)" in each for each in words)
+    steps.last.click()
+    assert page.inner_text("#statustext") == "No result recorded"
+    assert "null" not in page.inner_text("main")
+    assert asked == [own]

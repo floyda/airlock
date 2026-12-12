@@ -219,11 +219,13 @@ _ROLES = ("worker", "build", "test")
 class Sources:
     """What an export reads besides the events, each given by the caller so that this module reads no file.
     actions(seq) and summary(seq) are for the worker stage whose stage_started has that seq; feedback(round) is the
-    owner's text for that round; vouched(url) says whether the lane's forge makes a pipeline's address."""
+    owner's text for that round; vouched(url) says whether the lane's forge makes a pipeline's address, and
+    vouched_pull(url) whether it is the forge's own address for a pull request of the lane's project."""
     actions: Callable[[int], list] = lambda seq: []
     summary: Callable[[int], str | None] = lambda seq: None
     feedback: Callable[[int], str | None] = lambda round_: None
     vouched: Callable[[str], bool] = lambda url: False
+    vouched_pull: Callable[[str], bool] = lambda url: False
     size: str | None = None
 
 
@@ -300,7 +302,9 @@ def _finished(event: Event, sources: Sources) -> dict:
                       jobs=_jobs(output))
     elif stage in ("deliver", "hand_back") and isinstance(output.get("url"), str):
         draft = output.get("draft")
-        fields.update(pull_request={"url": _https(output["url"]), "draft": draft if isinstance(draft, bool) else None})
+        url = output["url"]
+        fields.update(pull_request={"url": url if _https(url) and sources.vouched_pull(url) else None,
+                                    "draft": draft if isinstance(draft, bool) else None})
     return _item("stage_finished", event, **fields)
 
 

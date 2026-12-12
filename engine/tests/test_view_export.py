@@ -90,7 +90,8 @@ def a_run_that_repairs_twice_and_meets_a_red_pipeline():
 def sources(workers, **more):
     said = {seq: [Action("2026-12-11T10:00:30Z", "edit", f"src/step{n}.py")] for n, seq in enumerate(workers)}
     given = {"actions": lambda seq: said.get(seq, []), "summary": lambda seq: f"Summary {seq}.\nSecond line.",
-             "vouched": lambda url: url.startswith("https://gitlab.example.com/"), **more}
+             "vouched": lambda url: url.startswith("https://gitlab.example.com/"),
+             "vouched_pull": lambda url: url.startswith("https://gitlab.example.com/g/p/-/merge_requests/"), **more}
     return view.Sources(**given)
 
 
@@ -220,3 +221,10 @@ def test_the_size_line_is_kept_as_one_short_plain_item():
     events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
     made = exported(events, workers, sources=sources(workers, size="This change adds 184 lines\x07 in 4 files."))
     assert [each["text"] for each in made["items"] if each["kind"] == "size"] == ["This change adds 184 lines in 4 files."]
+
+
+def test_a_pull_request_address_the_forge_does_not_vouch_for_is_left_out():
+    events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
+    made = exported(events, workers, sources=sources(workers, vouched_pull=lambda url: False))
+    assert made["run"]["pull_request"] == {"url": None, "draft": False}
+    assert "merge_requests" not in json.dumps(made)

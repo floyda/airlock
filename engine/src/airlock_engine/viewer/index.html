@@ -181,7 +181,10 @@ a{color:var(--teal)}
   const first = items[0] && items[0].at;
 
   function label(item) {
-    if (item.kind === "run_started") return item.round > 1 ? "Round " + item.round : (item.resumed ? "Resumed" : "Started");
+    if (item.kind === "run_started") {
+      if (item.resumed) return "Resumed" + (item.round > 1 ? " · round " + item.round : "");
+      return item.round > 1 ? "Round " + item.round : "Started";
+    }
     if (item.kind === "feedback") return "Feedback";
     if (item.kind === "pipeline_started") return "Pipeline #" + (item.pipeline || "?");
     if (item.kind === "fault") return "Fault: " + item.fault;
@@ -190,8 +193,9 @@ a{color:var(--teal)}
       return item.verdicts.filter((v) => v.met).length + " of " + item.verdicts.length + " met";
     }
     if (item.stage === "pipeline") return item.signal === "passed" ? "Pipeline green" : "Pipeline red";
-    return (item.stage || "stage") + (item.signal ? ": " + item.signal : "");
+    return (item.stage || "stage") + (item.signal ? ": " + item.signal : "") + (item.ended_by === "killed" ? " (killed)" : "");
   }
+  const known = (n) => typeof n === "number";
 
   const state = { step: 0, playing: false, speed: 1, fold: null, timer: null };
 
@@ -230,6 +234,7 @@ a{color:var(--teal)}
     let status;
     if (done && ended.result === "passed") { status = "Passed"; lamp.style.background = "#2BB39B"; }
     else if (done) { status = (ended.result === "stopped" ? "Stopped" : "Not passing") + (ended.reason ? " · " + ended.reason : ""); lamp.style.background = "#C86A00"; }
+    else if (state.step === steps.length - 1) { status = "No result recorded"; lamp.style.background = "#9AA3AF"; }
     else { status = "Cycling · " + (current || "starting"); lamp.style.background = "#F2A900"; }
     document.getElementById("statustext").textContent = status;
 
@@ -275,9 +280,9 @@ a{color:var(--teal)}
     (anyTested ? anyTested.verdicts : []).forEach((shape, i) => {
       const v = tested ? tested.verdicts[i] : null;
       const kind = !v ? "untested" : v.met ? "met" : "notmet";
-      const count = !v ? (shape.checks !== null ? shape.checks + " checks" : "") :
-        v.met ? (v.checks !== null ? v.checks + " of " + v.checks + " pass" : "") :
-        (v.failing !== null ? v.failing + " of " + v.checks + " checks fail" : "");
+      const count = !v ? (known(shape.checks) ? shape.checks + " checks" : "") :
+        v.met ? (known(v.checks) ? v.checks + " of " + v.checks + " pass" : "") :
+        (known(v.failing) && known(v.checks) ? v.failing + " of " + v.checks + " checks fail" : "");
       add(crit, add(el("div", "crit " + kind), el("span", "id mono", shape.criterion || "?"),
         el("span", "v", !v ? "not tested" : v.met ? "met" : "not met"), el("span", null, count)));
     });
@@ -395,7 +400,7 @@ a{color:var(--teal)}
     if (item.kind === "stage_finished" && item.stage === "filter" && Array.isArray(item.verdicts)) {
       const missed = item.verdicts.filter((v) => !v.met);
       if (!missed.length) return "Every criterion met.";
-      return "What crossed to the worker:\n" + missed.map((v) => (v.criterion || "?") + " not met, " + v.failing + " of " + v.checks + " checks fail.").join("\n") +
+      return "What crossed to the worker:\n" + missed.map((v) => (v.criterion || "?") + " not met" + (known(v.failing) && known(v.checks) ? ", " + v.failing + " of " + v.checks + " checks fail." : ".")).join("\n") +
         "\nNo scenario names, inputs or outputs.";
     }
     if (item.kind === "stage_finished" && item.stage === "pipeline" && item.signal === "failed") {
