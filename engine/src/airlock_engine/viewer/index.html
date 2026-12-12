@@ -70,7 +70,7 @@ main{padding:22px 28px 40px}
 .call div{display:flex;gap:10px;min-width:0;font-size:12.5px}
 .call .verb{color:#F2B36B;width:64px;flex:none}.call .verb.engine{color:#7FD8C8}
 .call .x{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
-.status{margin-left:146px;font-size:12px;color:#8F99A8}.status.failed{color:#FFB36B}
+.outcome{margin-left:146px;font-size:12px;color:#8F99A8}.outcome.failed{color:#FFB36B}
 .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 button{font:inherit;cursor:pointer;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
 button.primary{background:var(--hull);color:var(--amber);border-color:var(--hull);font-weight:600}
@@ -479,8 +479,8 @@ a{color:var(--teal)}
     const at = el("span", "t", each.at ? clock(each.at) : "");
     if (each.tool === "says") return add(el("div", "say"), at, el("p", null, each.text));
     if (each.tool === "thinks") return add(el("div", "think"), at, el("span", null, each.text || "thinking"));
-    if (each.tool === "done") return el("div", "status", each.text);
-    if (each.tool === "failed") return el("div", "status failed", "failed" + (each.text ? ": " + each.text : ""));
+    if (each.tool === "done") return el("div", "outcome", each.text);
+    if (each.tool === "failed") return el("div", "outcome failed", "failed" + (each.text ? ": " + each.text : ""));
     return add(el("div", "call"), at, add(el("div"), el("span", "verb", VERBS[each.tool] || each.tool), el("span", "x", each.text)));
   }
   // The feed follows the newest entry unless the person has scrolled up in it.

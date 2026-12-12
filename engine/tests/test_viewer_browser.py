@@ -374,6 +374,8 @@ def test_the_chamber_shows_words_as_text_thinking_apart_and_the_last_forty_follo
     log = page.locator(".feed .log")
     assert page.evaluate("document.querySelector('.feed .log').children.length") == 40
     assert "step 56" in log.inner_text() and page.evaluate("window.__ran") is None
+    done = page.locator(".feed .outcome").first   # a quiet grey line, not boxed like the header's status
+    assert done.inner_text() == "ok, 3 lines" and done.evaluate("e => getComputedStyle(e).borderTopStyle") == "none"
     at_bottom = page.evaluate("(() => { const l = document.querySelector('.feed .log'); "
                               "return l.scrollHeight > l.clientHeight && l.scrollTop + l.clientHeight >= l.scrollHeight - 8; })()")
     assert at_bottom
@@ -388,6 +390,7 @@ def test_what_the_worker_says_is_a_paragraph_of_text_and_thinking_is_set_apart(b
     paragraph = page.locator(".feed .say p")
     assert ATTACK in paragraph.inner_text() and "First I read the spec." in paragraph.inner_text()
     assert page.evaluate("window.__ran") is None and page.locator(".feed img").count() == 0
+    assert page.locator(".feed .outcome").count() == 0   # only words and thinking in this one
     thinking = page.locator(".feed .think span:not(.t)")
     assert thinking.inner_text() == "thinking" and thinking.evaluate("e => getComputedStyle(e).fontStyle") == "italic"
     assert paragraph.evaluate("e => getComputedStyle(e).fontStyle") == "normal"
