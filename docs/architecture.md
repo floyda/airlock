@@ -39,7 +39,7 @@ flowchart LR
 | collect | `stages/collect.py` | Takes the worker's commits out as one bundle, fetches it into the host's clone, scans it for the credential, refuses CI workflow changes, pushes the branch | `airlock_sandbox/session.py`, `gitio.py`, `airlock_sandbox/guard.py`, `forge.py` |
 | validate | `stages/validate.py` | Has the commit built in one sandbox and tested in another | `gitio.bundle`, `airlock_sandbox/launcher.py`, which runs `airlock-harness run --seal` |
 | filter | `stages/filter.py` | Reduces the scorecard to the gate's criteria, met or not, and counts | `crossing.py` |
-| pipeline | `stages/pipeline.py` | Under `pipelines: gate` only: runs the project's GitLab pipeline on the ticket's branch for an attempt that met every criterion, waits, and gives what crosses from a red one | `forge.py`, `crossing.py` |
+| pipeline | `stages/pipeline.py` | Under `pipelines: gate` only: for an attempt that met every criterion, runs the project's GitLab pipeline on the ticket's branch, or on GitHub waits for the runs the push started, and gives what crosses from a red one | `forge.py`, `crossing.py` |
 | deliver | `stages/deliver.py` | Opens the pull request, or marks a draft ready. Never merges | `forge.py` |
 | hand_back | `stages/hand_back.py` | Opens or updates a draft pull request marked `[not passing]`, saying why a person is needed | `forge.py` |
 

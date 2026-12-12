@@ -22,7 +22,7 @@ UNCLEAR = ("The count fell and then stopped. Where a worker makes progress and t
            "specification is often unclear at the criteria that still stand: read what the worker says below about "
            "what it found unclear.")
 ROSE = "The count fell and then rose: the last change undid some of what had been gained."
-RED = "The last pipeline failed: {}."   # pipelines: gate; the address is one airlock makes
+RED = "The last pipeline failed: {}."   # pipelines: gate; each address is one airlock makes
 LATER = ("The commit on the branch {}: the table and the counts above are for an earlier commit, the last that was "
          "tested.")
 # The same, in words that name neither the tool nor the worker, and give no count of the hidden checks.
@@ -135,8 +135,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
         return "handed_back", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
     paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)
-    if ctx.lane.repo.pipelines == "gate" and (red := gated(ctx, "failed", RED)) is not None:
-        paragraphs.insert(1, red)
+    if ctx.lane.repo.pipelines == "gate" and (red := gated(ctx, "failed")):
+        paragraphs.insert(1, RED.format(", ".join(red)))
     text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), paragraphs, ctx.feedback,
                 plain=bare)
     # GitLab reads a title that starts "Draft: " as a draft, and never gets the prefix twice.

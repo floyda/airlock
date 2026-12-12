@@ -38,7 +38,9 @@ Paths are relative to the lane file. A credential `command` is run with no shell
 | `run` | A pipeline at every push, as GitLab does by default |
 | `gate` | Pushes start none. At every attempt that meets every criterion airlock runs the project's pipeline on the ticket's branch and waits for it (`pipeline_minutes`, default 30); a red one sends the worker round again with the failed jobs' names, stages and log tails. The graph needs a `pipeline` stage: use the `gate` graph `airlock init` writes. A branch pipeline skips jobs kept for merge requests only, so run those on branch pipelines too. airlock never retries a job: retry a flaky one yourself, then resume |
 
-Whatever the rule, a pipeline runs the worker's build and test scripts with what the project gives it; [Pipelines on GitLab](interfaces.md#pipelines-on-gitlab) has the detail. Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
+Whatever the rule, a pipeline runs the worker's build and test scripts with what the project gives it; [Pipelines on GitLab](interfaces.md#pipelines-on-gitlab) has the detail.
+
+**A GitHub repository with `pipelines: gate`**: `repo: {forge: github, name: owner/project, base: main, pipelines: gate}`, with the `gate` graph. airlock starts nothing on GitHub: the repository's own workflows that run `on: push` already run at every push, and at every attempt that meets every criterion airlock waits for the runs that push started (at least two minutes, so that late runs are seen) and judges them. Green delivers, with one `Pipeline:` line per run; red sends the worker round again with each failed job's name, workflow, failed step and log tail. Actions must be on, and a workflow must run on a push to `ticket/**` branches. Jobs kept for `pull_request` do not run before delivery, so run them on push too. A commit message with `[skip ci]` makes no runs and stops the run. The `gh` login needs `repo`, or Actions: read on a fine-grained token. [The pipeline gate on GitHub](interfaces.md#the-pipeline-gate-on-github) has the detail. Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
 
 **A base image from a registry.** By default every sandbox starts from `airlock-base:dev`, built on this machine with `airlock-sandbox build-image`. A team that builds its own base, for example one that adds its own certificates or tools, names it at the top of the lane file:
 
@@ -134,8 +136,8 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `usage_limit` | Stop | Resume once the model's limit resets |
 | `holdouts_faulty` | Stop | Read `harness.log` in the run's folder; fix the tests or rebuild the image; resume |
 | `secret_in_repo` | Stop | The credential is in the worker's commits; replace it before going on |
-| `misconfigured` | Stop | Fix what the lane names; `airlock check`; resume. Under `pipelines: gate` it also stops a run whose project starts no pipeline for the ticket's branch |
-| `pipeline_unfinished` | Stop | Under `pipelines: gate`: look at the pipeline; once it has finished, or after retrying a flaky job yourself, resume. Resume asks about the same pipeline |
+| `misconfigured` | Stop | Fix what the lane names; `airlock check`; resume. Under `pipelines: gate` it also stops a run whose project starts no pipeline for the ticket's branch, or on GitHub a run whose push started no workflow runs (Actions off, no workflow on push for the branch, or a commit message that skips CI) |
+| `pipeline_unfinished` | Stop | Under `pipelines: gate`: look at the pipeline (on GitHub, the workflow runs); once it has finished, or after retrying a flaky job yourself, resume. Resume asks about the same pipeline, or the same runs. On GitHub a refused call may mean the `gh` login lacks Actions: read |
 | `budget_spent`, `over_budget` | Fail | Raise `ticket_usd` to give feedback, or rethink the ticket |
 | `meter_unreachable` | Stop | Start the meter; resume |
 | `daily_limit` | Stop | Resume tomorrow, or raise the limit |

@@ -156,7 +156,7 @@ def pipeline(ctx: Context, clone: Path, branch: str) -> str | None:
     may have started one): the line for the body, or None when the lane's forge starts none. The answer is kept in
     the ledger, so a resumed run does not ask again for the same commit."""
     if ctx.lane.repo.pipelines == "gate":
-        return gated(ctx, "passed", "Pipeline: {}")
+        return "\n\n".join(f"Pipeline: {url}" for url in gated(ctx, "passed")) or None
     commit = gitio.rev(clone, branch)
     found = next((event.body for event in ctx.ledger.events(ctx.run_id)
                   if event.kind == "pipeline" and event.body.get("commit") == commit), None)
@@ -175,14 +175,22 @@ def pipeline(ctx: Context, clone: Path, branch: str) -> str | None:
     return "Pipeline: not known (the reason is not known)"
 
 
-def gated(ctx: Context, signal: str, line: str) -> str | None:
-    """pipelines: gate. The line for the last tested attempt's pipeline when its stage gave that signal, else None.
-    Only an address airlock makes for the project is written; the gate started the pipeline, so none is started."""
+def gated(ctx: Context, signal: str) -> list[str]:
+    """pipelines: gate. The addresses of the last tested attempt's pipeline when its stage gave that signal, else
+    none: on GitLab its one pipeline; on GitHub every run the push started when green, and the red runs when red.
+    Only addresses airlock makes for the project are given, all or none; the gate starts no pipeline here."""
     tested = max((iteration for stage, iteration in ctx.signals if stage == "filter"), default=None)
     if tested is None or ctx.signals.get(("pipeline", tested)) != signal:
-        return None
-    url = ctx.outputs.get(("pipeline", tested), {}).get("url")
-    return line.format(url) if ctx.services.forge.pipeline_address(ctx.lane.repo.name, url) else None
+        return []
+    output = ctx.outputs.get(("pipeline", tested), {})
+    if ctx.lane.repo.forge == "github":
+        urls = output.get("urls" if signal == "passed" else "red")
+    else:
+        urls = [output.get("url")]
+    if not isinstance(urls, list) or not all(ctx.services.forge.pipeline_address(ctx.lane.repo.name, url)
+                                             for url in urls):
+        return []
+    return urls
 
 
 def ready(ctx: Context, clone: Path, branch: str, title: str, text: Callable[[str | None], str]) -> dict:
