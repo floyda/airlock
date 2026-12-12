@@ -1092,6 +1092,68 @@ def test_after_feedback_with_no_new_commit_a_gate_run_whose_last_pipeline_was_re
     assert made["draft"] is True and made["title"].startswith("[not passing]")
 
 
+# pipelines: gate on GitHub: one line for each run the push started, each address airlock's own.
+class HubPiped(Piped):
+    def pipeline_address(self, name, url):
+        return forge.GitHub().pipeline_address("o/r", url)
+
+
+RUN_URL = "https://github.com/o/r/actions/runs/%d"
+
+
+def as_github_gate(ctx):
+    as_gate(ctx)
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"forge": "github", "name": "o/r"})})
+    ctx.services = dataclasses.replace(ctx.services, forge=HubPiped(None))
+    return ctx
+
+
+def github_gate_output(ctx, state, runs=(11, 12), red=()):
+    return {"runs": list(runs), "urls": [RUN_URL % n for n in runs], "red": [RUN_URL % n for n in red],
+            "commit": gitio.rev(ctx.folder / "clone.git", "ticket/T-001-1"), "state": state}
+
+
+def deliver_github(project, tmp_path, output):
+    ctx = deliverable(project, tmp_path)
+    lane = ctx.lane
+    as_github_gate(ctx)
+    # The local forge still holds the branch: only the lane's word for the forge and the addresses are GitHub's.
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"name": lane.repo.name})})
+    ctx.signals[("pipeline", 2)], ctx.outputs[("pipeline", 2)] = "passed", output(ctx)
+    return ctx
+
+
+def test_a_github_gate_delivery_has_one_pipeline_line_per_run(project, tmp_path):
+    ctx = deliver_github(project, tmp_path, lambda ctx: github_gate_output(ctx, "success"))
+    assert run(ctx, "deliver")[0] == "delivered"
+    assert ctx.services.forge.asked == [] and pipeline_events(ctx) == []
+    body = pull_request_body(project)
+    assert f"| AC-02 | met |\n\nPipeline: {RUN_URL % 11}\n\nPipeline: {RUN_URL % 12}\n\nIterations:" in body
+
+
+def test_a_github_gate_delivery_writes_no_line_when_any_address_is_not_airlocks_own(project, tmp_path):
+    def output(ctx):
+        made = github_gate_output(ctx, "success")
+        made["urls"][1] = "https://evil.example.com/o/r/actions/runs/12"
+        return made
+    ctx = deliver_github(project, tmp_path, output)
+    run(ctx, "deliver")
+    body = pull_request_body(project)
+    assert "evil" not in body and "Pipeline:" not in body
+
+
+def test_a_handed_back_github_run_names_each_red_run(project, tmp_path):
+    ctx = red_hand_back(project, tmp_path)
+    name = ctx.lane.repo.name
+    as_github_gate(ctx)
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"name": name})})
+    ctx.outputs[("pipeline", 2)] = github_gate_output(ctx, "failed", (11, 12, 13), (11, 13)) | {"jobs": []}
+    run(ctx, "hand_back")
+    (made,) = opened(project)
+    assert f"The last pipeline failed: {RUN_URL % 11}, {RUN_URL % 13}." in why(made["body"])
+    assert RUN_URL % 12 not in made["body"]
+
+
 def test_with_host_images_prepare_names_the_images_from_the_host(project, tmp_path, monkeypatch):
     from engine_helpers import with_host_images
     with_host_images(project, monkeypatch, base_arg="BASE_IMAGE")
