@@ -427,6 +427,38 @@ def _readers(named: list | None, events: list[Event]) -> int:
                 and isinstance(each.body.get("stage"), str) and re.fullmatch(r"read-[1-9][0-9]*", each.body["stage"])})
 
 
+def _agreeing(events: list[Event], agreement: bool) -> bool:
+    started = next((each.body for each in events if each.kind == "run_started"), {})
+    return agreement or isinstance(started.get("agree"), dict)
+
+
+def _all_items(events: list[Event], sources: Sources, *, agreement: bool) -> list[dict]:
+    """Every item of the run, the size line last when there is one."""
+    items = _items(events, sources, agreement=_agreeing(events, agreement))
+    if sources.size:
+        last = events[-1] if events else Event(0, "", "", {})
+        items.append({"kind": "size", "seq": last.seq, "at": last.at, "text": plain_text(sources.size, 400)})
+    return items
+
+
+Place = tuple[int, int]   # where an item stands: its event's seq, and its place among the items of that event
+
+
+def items_after(events: list[Event], sources: Sources = Sources(), *, after: int | Place,
+                agreement: bool = False) -> list[tuple[Place, dict]]:
+    """The items past `after`, each with its place, exactly as export() gives them. `after` is a place, or an event's
+    seq for everything of that event and before. A worker stage's actions are its items as they are read: those
+    given since the last time come next, in their places, so a stream of these is one export's items in order."""
+    after = (after, 1 << 62) if isinstance(after, int) else after
+    made: list[tuple[Place, dict]] = []
+    count = (0, 0)
+    for item in _all_items(events, sources, agreement=agreement):
+        count = (item["seq"], count[1] + 1 if count[0] == item["seq"] else 0)
+        if count > after:
+            made.append((count, item))
+    return made
+
+
 def export(run, events: list[Event], *, title: str | None, body: str | None, forge: str | None,
            graph: tuple | None, sources: Sources = Sources(), agreement: bool = False) -> dict:
     """A run's whole story as the replay page reads it. graph is the lane's parsed graph when it is the one the run
@@ -441,10 +473,7 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
     prepared = next((each.body.get("output") for each in events if each.kind == "stage_finished"
                      and each.body.get("stage") == "prepare" and isinstance(each.body.get("output"), dict)), {})
     branch = prepared.get("branch")
-    items = _items(events, sources, agreement=agreement)
-    if sources.size:
-        last = events[-1] if events else Event(0, "", "", {})
-        items.append({"kind": "size", "seq": last.seq, "at": last.at, "text": plain_text(sources.size, 400)})
+    items = _all_items(events, sources, agreement=agreement)
     ended = next((each for each in reversed(items) if each["kind"] == "result"), None)
     later_feedback = ended is not None and any(each["kind"] == "feedback" and each["seq"] > ended["seq"]
                                                for each in items)

@@ -109,71 +109,192 @@ def _out_problem(out: Path, config: lanes.Config) -> str | None:
     return None
 
 
+class _Trail:
+    """One worker stage's trajectory, read a piece at a time as it grows, as watch.Follower reads one."""
+
+    def __init__(self, folder: Path, name: object) -> None:
+        self._folder, self._name = folder, name
+        self.actions: list[watch.Action] = []
+        self._offset, self._partial, self._skipping = 0, b"", False
+        self.behind = False
+
+    def read(self, room: int | None, ended: bool) -> int:
+        """Read what is new, at most room bytes (all of it when room is None). ended: nothing more will be written,
+        so a last line without its newline is whole. Returns how many bytes were read."""
+        path = _within(self._folder, self._name)
+        if path is None:
+            return 0
+        try:
+            with path.open("rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                if size < self._offset:        # not the file it was: nothing more is taken from it
+                    self.behind = False
+                    return 0
+                handle.seek(self._offset)
+                data = handle.read(-1 if room is None else max(room, 0))
+        except OSError:
+            return 0
+        self._offset += len(data)
+        self.behind = self._offset < size
+        *whole, partial = (self._partial + data).split(b"\n")
+        if ended and not self.behind:
+            whole, partial = [*whole, partial], b""
+        for raw in whole:
+            skipped, self._skipping = self._skipping or len(raw) > watch.MAX_LINE, False
+            if skipped or not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            made = watch.action(obj) if isinstance(obj, dict) else None
+            if made is not None:
+                self.actions.append(made)
+        if self._skipping or len(partial) > watch.MAX_LINE:
+            partial, self._skipping = b"", True
+        self._partial = partial
+        return len(data)
+
+
+class Reader:
+    """A run as its export tells it, worked out once (the ticket, the graph, the forge's vouching) and read again as
+    the run goes: export() gives the whole of it, and items_after() what is new since a place, reading no more of a
+    trajectory each time than it is given room for. It opens nothing for writing."""
+
+    def __init__(self, config: lanes.Config, ledger: Ledger, run: Run) -> None:
+        self._config, self._ledger, self._run = config, ledger, run
+        self._folder = control.home(config) / "runs" / run.run_id
+        lane = config.lanes.get(run.lane) or config.joint.get(run.lane) or config.agree.get(run.lane)
+        self._agreeing = config.agree.get(run.lane)
+        self._title = self._body = None
+        self._ticket_lane = config.lanes.get(run.lane)
+        if self._ticket_lane is not None:
+            try:
+                for path in tickets.load_all(self._ticket_lane.tickets):
+                    ticket = tickets.load(path)
+                    if ticket.id == run.ticket:
+                        self._title, self._body = ticket.title, ticket.body
+                        break
+            except (tickets.TicketError, OSError):
+                pass
+        self._nodes = None
+        if self._ticket_lane is not None and config.graph_hash(run.lane) == run.graph_hash:
+            try:
+                self._nodes = graph.parse(config.graphs[self._ticket_lane.graph])
+            except (graph.GraphError, KeyError):
+                self._nodes = None
+        if self._agreeing is not None and config.agree_hash(run.lane) == run.graph_hash:
+            from . import agreement   # the agreement lane's fixed graph, as its runner walks it
+            self._nodes = agreement.graph(len(self._agreeing.agree.readers))
+        self._repo = getattr(lane, "repo", None)
+        self._forge = None
+        if self._repo is not None:
+            try:
+                self._forge = forge.for_repo(self._repo)
+            except Fault:
+                self._forge = None
+        self._events: list = []
+        self._trails: dict[int, _Trail] = {}
+        self._summaries: dict[int, str] = {}
+        self._feedback: dict[int, str] = {}
+        self._size: str | None = None
+        self.behind = False
+
+    def _vouched(self, url: str) -> bool:
+        try:
+            return self._forge is not None and bool(self._forge.pipeline_address(self._repo.name, url))
+        except Exception:
+            return False
+
+    def _vouched_pull(self, url: str) -> bool:
+        try:
+            return self._forge is not None and bool(self._forge.pull_address(self._repo.name, url))
+        except Exception:
+            return False
+
+    def _sources(self, events: list, actions, size: str | None) -> view.Sources:
+        feedback_files = {each.body.get("round"): each.body.get("file") for each in events if each.kind == "feedback"}
+
+        def feedback(round_: int) -> str | None:
+            if round_ not in self._feedback:
+                text = _read_text(_within(self._folder, feedback_files.get(round_)))
+                if text is None:
+                    return None
+                self._feedback[round_] = text
+            return self._feedback[round_]
+
+        if self._agreeing is not None:   # a reader's trajectory and summary can hold cases and answers: not read
+            return view.Sources(feedback=feedback)
+        started = {each.seq for each in events if each.kind == "stage_started"}
+
+        def summary(seq: int) -> str | None:
+            if seq not in started:
+                return None
+            if seq not in self._summaries:
+                text = _read_text(_within(self._folder / f"stage-{seq}", "summary.md"))
+                if text is None:
+                    return None
+                self._summaries[seq] = text
+            return self._summaries[seq]
+
+        return view.Sources(actions=actions, summary=summary, feedback=feedback, vouched=self._vouched,
+                            vouched_pull=self._vouched_pull, size=size)
+
+    def _export(self, events: list, sources: view.Sources) -> dict:
+        if self._agreeing is not None:
+            return view.export(self._run, events, title=None, body=None, forge=None, graph=self._nodes,
+                               sources=sources, agreement=True)
+        return view.export(self._run, events, title=self._title, body=self._body,
+                           forge=getattr(self._repo, "forge", None), graph=self._nodes, sources=sources)
+
+    def _sized(self, events: list) -> str | None:
+        try:
+            return _size(events, self._ticket_lane)
+        except (OSError, ValueError):
+            return None
+
+    def export(self) -> dict:
+        """The run's whole export, from its events and its own files as they are now."""
+        events = self._ledger.events(self._run.run_id)
+        starts = {each.seq: each.body.get("trajectory") for each in events if each.kind == "stage_started"}
+        sources = self._sources(events, lambda seq: _actions(_within(self._folder, starts.get(seq))),
+                                self._sized(events))
+        return self._export(events, sources)
+
+    def _read(self, room: int | None) -> None:
+        last = self._events[-1].seq if self._events else 0
+        self._events += self._ledger.events(self._run.run_id, after=last)
+        closed = bool(self._events) and self._events[-1].kind == "run_closed"
+        for each in self._events:
+            if each.kind == "stage_started" and each.body.get("trajectory") and each.seq not in self._trails:
+                self._trails[each.seq] = _Trail(self._folder, each.body.get("trajectory"))
+        self.behind = False
+        for seq, trail in self._trails.items():
+            stage = next(each.body.get("stage") for each in self._events if each.seq == seq)
+            ended = closed or any(each.kind == "stage_finished" and each.seq > seq and each.body.get("stage") == stage
+                                  for each in self._events)
+            room = None if room is None else room - trail.read(room, ended)
+            self.behind = self.behind or trail.behind
+
+    def items_after(self, after: int | view.Place, *, room: int | None = watch.MAX_CHUNK) -> list:
+        """What is new past `after`, each with its place, as view.items_after gives it. Reads the ledger's new events
+        and at most room bytes of trajectory; `behind` then says whether more is waiting."""
+        if self._agreeing is None:
+            self._read(room)
+        else:
+            last = self._events[-1].seq if self._events else 0
+            self._events += self._ledger.events(self._run.run_id, after=last)
+        closed = bool(self._events) and self._events[-1].kind == "run_closed"
+        if closed and self._size is None and not self.behind:
+            self._size = self._sized(self._events) or ""
+        sources = self._sources(self._events, lambda seq: list(self._trails[seq].actions) if seq in self._trails
+                                else [], self._size if closed and not self.behind else None)
+        return view.items_after(self._events, sources, after=after, agreement=self._agreeing is not None)
+
+
 def build(config: lanes.Config, ledger: Ledger, run: Run) -> dict:
     """The run's export, from its events and its own files."""
-    events = ledger.events(run.run_id)
-    folder = control.home(config) / "runs" / run.run_id
-    lane = config.lanes.get(run.lane) or config.joint.get(run.lane) or config.agree.get(run.lane)
-    agreeing = config.agree.get(run.lane)
-    title = body = None
-    ticket_lane = config.lanes.get(run.lane)
-    if ticket_lane is not None:
-        try:
-            for path in tickets.load_all(ticket_lane.tickets):
-                ticket = tickets.load(path)
-                if ticket.id == run.ticket:
-                    title, body = ticket.title, ticket.body
-                    break
-        except (tickets.TicketError, OSError):
-            pass
-    nodes = None
-    if ticket_lane is not None and config.graph_hash(run.lane) == run.graph_hash:
-        try:
-            nodes = graph.parse(config.graphs[ticket_lane.graph])
-        except (graph.GraphError, KeyError):
-            nodes = None
-    if agreeing is not None and config.agree_hash(run.lane) == run.graph_hash:
-        from . import agreement   # the agreement lane's fixed graph, as its runner walks it
-        nodes = agreement.graph(len(agreeing.agree.readers))
-    repo = getattr(lane, "repo", None)
-    made_forge = None
-    if repo is not None:
-        try:
-            made_forge = forge.for_repo(repo)
-        except Fault:
-            made_forge = None
-    starts = {each.seq: each.body.get("trajectory") for each in events if each.kind == "stage_started"}
-    summaries = {each.seq: each.body for each in events if each.kind == "stage_started"}
-    feedback_files = {each.body.get("round"): each.body.get("file") for each in events if each.kind == "feedback"}
-
-    def summary(seq: int) -> str | None:
-        return _read_text(_within(folder / f"stage-{seq}", "summary.md")) if seq in summaries else None
-
-    def vouched(url: str) -> bool:
-        try:
-            return made_forge is not None and bool(made_forge.pipeline_address(repo.name, url))
-        except Exception:
-            return False
-
-    def vouched_pull(url: str) -> bool:
-        try:
-            return made_forge is not None and bool(made_forge.pull_address(repo.name, url))
-        except Exception:
-            return False
-
-    try:
-        size = _size(events, ticket_lane)
-    except (OSError, ValueError):
-        size = None
-    if agreeing is not None:   # a reader's trajectory and summary can hold cases and answers: they are not read
-        sources = view.Sources(feedback=lambda round_: _read_text(_within(folder, feedback_files.get(round_))))
-        return view.export(run, events, title=None, body=None, forge=None, graph=nodes, sources=sources,
-                           agreement=True)
-    sources = view.Sources(actions=lambda seq: _actions(_within(folder, starts.get(seq))), summary=summary,
-                           feedback=lambda round_: _read_text(_within(folder, feedback_files.get(round_))),
-                           vouched=vouched, vouched_pull=vouched_pull, size=size)
-    return view.export(run, events, title=title, body=body, forge=getattr(repo, "forge", None), graph=nodes,
-                       sources=sources)
+    return Reader(config, ledger, run).export()
 
 
 def page(made: dict) -> str:
