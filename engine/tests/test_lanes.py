@@ -505,6 +505,15 @@ def test_pipeline_minutes_and_pipeline_log_are_taken_on_a_github_gate_lane(proje
     assert (lane.pipeline_caps.lines, lane.pipeline_caps.job_kb, lane.pipeline_caps.total_kb) == (300, 8, 32)
 
 
+@pytest.mark.parametrize("repo", ["{forge: gitlab, name: g/p, base: main, pipelines: gate, allow_workflows: true}",
+                                  "{forge: github, name: o/r, base: main, pipelines: gate, allow_workflows: true}"])
+def test_a_gate_lane_may_not_allow_workflows_since_a_worker_could_then_make_any_run_green(project, repo):
+    with pytest.raises(lanes.LaneError) as caught:
+        with_gate(project, repo)
+    assert any("allow_workflows cannot go with pipelines: gate" in p for p in caught.value.problems), \
+        caught.value.problems
+
+
 def test_a_gate_lane_waits_30_minutes_for_its_pipeline_unless_it_says_otherwise_and_never_past_240(project):
     assert with_gate(project).pipeline_minutes == 30
     assert with_gate(project, budgets=", pipeline_minutes: 240").pipeline_minutes == 240

@@ -86,6 +86,9 @@ class Repo(_Strict):
 
     @model_validator(mode="after")
     def _name_fits_forge(self) -> Repo:
+        if self.pipelines == "gate" and self.allow_workflows:
+            # The gate judges what the project's own CI runs: a worker able to change that could make any run green.
+            raise ValueError("allow_workflows cannot go with pipelines: gate: a worker could change what the gate runs")
         if self.forge == "github" and not GITHUB_NAME.fullmatch(self.name):
             raise ValueError("a github repository is named owner/name")
         if self.forge == "local" and self.name.startswith("-"):
