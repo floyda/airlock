@@ -232,6 +232,49 @@ def test_an_agreement_run_shows_its_readers_and_how_many_cases_agree_in_place_of
     assert "Branch" not in page.inner_text(".facts") and "chunk-01" in page.inner_text(".facts")
 
 
+
+def an_agreement_run_with_its_second_reader_at_work():
+    """Reader 1 has read eight cases; reader 2 has begun and called its model three times. Nothing compared yet."""
+    run = Run(run_id="chunk-03-1", ticket="chunk-03", lane="agree", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "budgets": {"ticket_usd": 5},
+                                                                     "agree": {"readers": ["m-1", "m-2"]}}),
+              Event(2, "2026-12-11T10:00:01+00:00", "stage_started", {"stage": "read-1", "iteration": 1}),
+              Event(3, "2026-12-11T10:00:02+00:00", "sandbox_started", {"name": "s-1", "role": "reader"}),
+              Event(4, "2026-12-11T10:00:10+00:00", "model_call", {"stage": "read-1", "iteration": 1, "input": 9}),
+              Event(5, "2026-12-11T10:01:01+00:00", "stage_finished",
+                    {"stage": "read-1", "iteration": 1, "signal": "done", "cost_usd": 0.04, "duration_s": 60.0,
+                     "output": {"reader": 1, "model": "m-1", "cases": 8, "taken": 8, "missing": 0, "turns": 5,
+                                "tool_calls": 7}}),
+              Event(6, "2026-12-11T10:01:02+00:00", "stage_started", {"stage": "read-2", "iteration": 1}),
+              Event(7, "2026-12-11T10:01:03+00:00", "sandbox_started", {"name": "s-2", "role": "reader"})]
+    events += [Event(8 + n, f"2026-12-11T10:01:{20 + 10 * n}+00:00", "model_call",
+                     {"stage": "read-2", "iteration": 1, "input": 9}) for n in range(3)]
+    from airlock_engine.graph import Choice, Fail, Loop, StageNode
+    nodes = (Loop("once", 1, (StageNode("read-1"), StageNode("read-2"), StageNode("compare")), ("compare", "agreed")),
+             Choice("once", (), (Fail("not_agreed"),)))
+    return view.export(run, events, title=None, body=None, forge=None, graph=nodes, sources=view.Sources(),
+                       agreement=True)
+
+
+def test_a_reader_at_work_shows_its_time_and_model_calls_and_the_case_count_shows_before_any_comparison(browser,
+                                                                                                        tmp_path):
+    page, asked, own = opened(browser, tmp_path, an_agreement_run_with_its_second_reader_at_work())
+    page.locator(".steps button").last.click()
+    assert page.inner_text(".steps button >> nth=-1").endswith("read-2 begins")
+    panel = page.inner_text(".split .card")
+    assert "of 8 cases" in panel and "compared when every reader is done" in panel
+    assert "8 of 8 answered\nm-1 · 1 min 00 s · $0.04 · 5 turns · 7 tool calls" in panel
+    assert "reading" in panel and "38 s · 3 model calls\nm-2" in panel
+    strip = page.inner_text(".progress")
+    assert "reader 1 ✓" in strip and "reader 2 · reading" in strip and "compare · waiting" in strip
+    log = page.inner_text(".feed")
+    for line in ("started · 2 readers (m-1, m-2)", "reader 2 (m-2) begins", "a fresh sandbox is started for the reader",
+                 "reader 2: 1 model call so far",
+                 "reader 1 done: 8 of 8 answered · m-1 · 1 min 00 s · $0.04 · 5 turns · 7 tool calls"):
+        assert line in log, line
+    assert asked == [own]
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Live: the page as `airlock serve` gives it, against a real server on made-up runs.
 
