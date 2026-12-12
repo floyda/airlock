@@ -193,7 +193,8 @@ class Reader:
                 self._nodes = None
         if self._agreeing is not None and config.agree_hash(run.lane) == run.graph_hash:
             from . import agreement   # the agreement lane's fixed graph, as its runner walks it
-            self._nodes = agreement.graph(len(self._agreeing.agree.readers))
+            self._nodes = agreement.graph(len(self._agreeing.agree.readers),
+                                          self._agreeing.agree.scenarios is not None)
         self._repo = getattr(lane, "repo", None)
         self._forge = None
         if self._repo is not None:

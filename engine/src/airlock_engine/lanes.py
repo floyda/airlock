@@ -387,6 +387,12 @@ class Reader(_Strict):
     model: str = Field(min_length=1)
 
 
+class Scenarios(_Strict):
+    """Where an agreement lane writes the scenarios of each chunk it agrees, and the owner's template for them."""
+    template: Path   # the owner's scenario with holes; on the host only, never handed to a reader
+    holdouts: Path   # a hidden-tests folder: the scenarios go to its scenarios/, as answers--<chunk>--<case>.yaml
+
+
 class Agree(_Strict):
     """An agreement lane's folders and readers. Paths are host paths; nothing here is a repository's."""
     spec: Path      # handed to each reader, as a build worker is handed a ticket lane's spec
@@ -394,6 +400,7 @@ class Agree(_Strict):
     answers: Path   # where agreed answers and reports are written, one folder for each chunk; on the host only
     format: Path    # the shape of one answer, as JSON Schema
     readers: tuple[Reader, ...] = Field(min_length=2)
+    scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
 
 
 class AgreeBudgets(_Strict):
@@ -569,7 +576,12 @@ def load(path: Path) -> Config:
     agree: dict[str, Agreement] = {}
     for name, lane in agreed.items():
         where = f"lanes.{name}.agree"
-        paths_ = {key: beside(getattr(lane.agree, key), f"{where}.{key}") for key in ("spec", "cases", "answers", "format")}
+        paths_: dict[str, object] = {key: beside(getattr(lane.agree, key), f"{where}.{key}")
+                                     for key in ("spec", "cases", "answers", "format")}
+        if lane.agree.scenarios is not None:
+            paths_["scenarios"] = lane.agree.scenarios.model_copy(update={
+                key: beside(getattr(lane.agree.scenarios, key), f"{where}.scenarios.{key}")
+                for key in ("template", "holdouts")})
         credential = lane.credential
         if credential.file is not None:
             credential = credential.model_copy(update={"file": beside(credential.file, f"lanes.{name}.credential.file")})
@@ -619,6 +631,13 @@ def inside(child: Path, parent: Path) -> bool:
     return False
 
 
+def hidden_tests(config: Config) -> list[Path]:
+    """Every hidden-tests folder the lane file names: a ticket or joint lane's, and where an agreement lane writes
+    its scenarios."""
+    return [*(each.holdouts for each in (*config.lanes.values(), *config.joint.values())),
+            *(each.agree.scenarios.holdouts for each in config.agree.values() if each.agree.scenarios is not None)]
+
+
 def credential_files(config: Config) -> list[Path]:
     """The credential files the lanes name. A credential that comes from a command has none."""
     return [each.credential.file for each in (*config.lanes.values(), *config.agree.values())
@@ -642,7 +661,7 @@ def _spec_problems(config: Config, name: str, spec: Path) -> list[str]:
     not the lane file's folder (the run records are there), nor any lane's hidden tests, credential or tickets, nor
     an agreement lane's cases or answers. Each question is asked of the file system (`inside`), so no link, `..` or
     letter case can hide one in another."""
-    holdouts = [each.holdouts for each in (*config.lanes.values(), *config.joint.values())]
+    holdouts = hidden_tests(config)
     found: list[str] = []
     if inside(config.dir, spec):
         found.append(f"lane {name}: spec holds the lane file's folder; the run records and the lane file would be "
@@ -657,6 +676,10 @@ def _spec_problems(config: Config, name: str, spec: Path) -> list[str]:
     if any(inside(each, spec) or inside(spec, each) for each in held):
         found.append(f"lane {name}: spec is inside, or holds, an agreement lane's cases or answers; a worker or a "
                      "reader would be handed them")
+    if any(inside(each.agree.scenarios.template, spec) for each in config.agree.values()
+           if each.agree.scenarios is not None):
+        found.append(f"lane {name}: spec holds an agreement lane's scenarios template; a worker or a reader would be "
+                     "handed it")
     return found
 
 
@@ -707,7 +730,7 @@ def notify_problems(config: Config, *, missing: bool = True) -> list[str]:
         return [f"notify: the receiver's program is not found: {program}"] if missing else []
     places = [([config.dir / ".airlock"], "inside .airlock, where the run records and the worker's branch are"),
               ([each.spec for each in config.lanes.values()], "inside a lane's spec folder"),
-              ([each.holdouts for each in (*config.lanes.values(), *config.joint.values())], "inside hidden tests"),
+              (hidden_tests(config), "inside hidden tests"),
               ([each.tickets for each in config.lanes.values()], "inside a tickets folder"),
               ([each.parent for each in credential_files(config)], "inside a credential file's folder")]
     for folders, says in places:
@@ -747,5 +770,10 @@ def problems(config: Config, *, starting: bool = False) -> list[str]:
                 found.append(f"lane {name}: {key} is not a folder: {getattr(given, key)}")
         if not given.format.is_file():
             found.append(f"lane {name}: format is not a file: {given.format}")
+        if given.scenarios is not None:
+            if not given.scenarios.template.is_file():
+                found.append(f"lane {name}: scenarios.template is not a file: {given.scenarios.template}")
+            if not (given.scenarios.holdouts / "airlock.yaml").is_file():
+                found.append(f"lane {name}: scenarios.holdouts has no airlock.yaml at {given.scenarios.holdouts}")
         found += _credential_problems(name, lane.credential)
     return found

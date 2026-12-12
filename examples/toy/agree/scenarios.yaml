@@ -1,0 +1,53 @@
+# How the agree-tests lane writes a hidden-test scenario from each agreed case (docs/interfaces.md, "The scenarios
+# template"). A hole, {from: case | answer, member: NAME}, is replaced by that member's value, whole; with as: text,
+# by its JSON text. The first rule whose `when` the agreed answer holds is used.
+id: "agreed-{chunk}-{stem}"
+rules:
+  - when: {exit: 0, rates_command_run: true}
+    criteria: [AC-01, AC-02, AC-04]
+    twin_env:
+      rates: {TWIN_REPLY: {from: case, member: rates_command, as: text}}
+    steps:
+      - run: convert
+        args: {from: case, member: args}
+        env: {RATES_CMD: "{twin:rates}"}
+        expect:
+          exit: 0
+          stdout: {json: {from: answer, member: stdout}}
+          stderr: {exact: ""}
+  - when: {exit: 0, rates_command_run: false}
+    criteria: [AC-03]
+    twin_env:
+      rates: {TWIN_REPLY: {from: case, member: rates_command, as: text}}
+    steps:
+      - run: convert
+        args: {from: case, member: args}
+        env: {RATES_CMD: "{twin:rates}"}
+        expect:
+          exit: 0
+          stdout: {json: {from: answer, member: stdout}}
+          twin_calls: {rates: []}
+  - when: {exit: 1}
+    criteria: [AC-06]
+    twin_env:
+      rates: {TWIN_REPLY: {from: case, member: rates_command, as: text}}
+    steps:
+      - run: convert
+        args: {from: case, member: args}
+        env: {RATES_CMD: "{twin:rates}"}
+        expect:
+          exit: 1
+          stdout: {json: {from: answer, member: stdout}}
+  - when: {exit: 2}
+    criteria: [AC-05]
+    twin_env:
+      rates: {TWIN_REPLY: {from: case, member: rates_command, as: text}}
+    steps:
+      - run: convert
+        args: {from: case, member: args}
+        env: {RATES_CMD: "{twin:rates}"}
+        expect:
+          exit: 2
+          stdout: {exact: ""}
+          stderr: {not_empty: true}
+          twin_calls: {rates: []}

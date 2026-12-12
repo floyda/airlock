@@ -1,0 +1,100 @@
+"""An agreement lane's last stage, when its `scenarios` is set: each case of the agreed chunk and its agreed answer
+become one hidden-test scenario, by the owner's template, on the host and with no model. The chunk's scenarios are
+written afresh, the hidden-tests folder is then checked as the harness checks it, and on any problem the folder is
+put back as it was. The output holds counts only; a case is named only in the run's folder."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+from airlock_harness.loader import HoldoutsError, load
+
+from .. import agreement_files, scenarios
+from ..context import Context
+from ..faults import Fault
+from ..graph import StageNode
+
+PROBLEMS = "scenarios-problems.txt"
+
+
+def _failed(ctx: Context, lines: list[str], says: str) -> Fault:
+    """Keep the problems in the run's folder, where only the owner reads them, and give the fault in fixed words."""
+    (ctx.folder / PROBLEMS).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    return Fault("scenarios_invalid", f"{says}; see {PROBLEMS} in the run's folder")
+
+
+def _agreed(ctx: Context) -> dict:
+    """The agreed answers compare wrote in this run, as it wrote them."""
+    found = [key for key in ctx.outputs if key[0] == "compare"]
+    if not found:
+        raise Fault("misconfigured", "the comparison has no record; run the chunk again")
+    path = ctx.outputs[max(found, key=lambda key: key[1])].get("answers")
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+        assert isinstance(record["answers"], dict) and record["run"] == ctx.run_id
+    except (OSError, TypeError, ValueError, KeyError, AssertionError):
+        raise Fault("misconfigured", "the agreed answers cannot be read from the answers folder") from None
+    return record
+
+
+def _cases(ctx: Context, chunk: str, record: dict) -> dict[str, object]:
+    """Each case of the chunk, read from the host now and held to the bytes the readers were handed."""
+    try:
+        listed = agreement_files.case_files(ctx.lane.agree.cases, chunk)
+        digest = hashlib.sha256()
+        found: dict[str, object] = {}
+        for ident, path in listed:
+            data = path.read_bytes()
+            digest.update(ident.encode() + b"\0" + data + b"\0")
+            found[ident] = data
+    except (agreement_files.CasesError, OSError):
+        raise Fault("misconfigured", "the chunk's cases cannot be read") from None
+    if "sha256:" + digest.hexdigest() != record.get("chunk_hash") or set(found) != set(record["answers"]):
+        raise Fault("misconfigured", "the chunk's cases changed after the readers read them; run the chunk again")
+    parsed: dict[str, object] = {}
+    for ident, data in found.items():
+        try:
+            parsed[ident] = json.loads(data.decode("utf-8"))  # type: ignore[union-attr]
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            parsed[ident] = None   # not JSON: a hole from the case says so, by the case
+    return parsed
+
+
+def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    given = ctx.lane.agree.scenarios
+    chunk = ctx.ticket_path.name
+    record = _agreed(ctx)
+    cases = _cases(ctx, chunk, record)
+    # By the hash of the spec's files, never its commit: a commit elsewhere in the checkout changes no spec.
+    spec = record.get("spec_hash")
+    if not (isinstance(spec, str) and spec.startswith("sha256:")):
+        raise Fault("misconfigured", "the agreed answers name no spec")
+    try:
+        template = scenarios.load_template(given.template)
+    except scenarios.TemplateError as exc:
+        raise _failed(ctx, [str(exc)], "the scenarios template cannot be used") from None
+    made: dict[str, dict] = {}
+    problems: list[str] = []
+    for ident in sorted(cases):
+        try:
+            made[ident] = scenarios.render(template, chunk, ident, cases[ident], record["answers"][ident])
+        except scenarios.TemplateError as exc:
+            problems.append(f"{exc.case}: {exc}")
+    if problems:
+        raise _failed(ctx, problems, f"the template did not apply to {len(problems)} case(s)")
+    try:
+        done = scenarios.write_chunk(given.holdouts, chunk, ctx.run_id, spec, made)
+    except (scenarios.StrayFile, scenarios.TemplateError) as exc:
+        raise _failed(ctx, [str(exc)], "nothing was written") from None
+    except OSError as exc:
+        raise _failed(ctx, [f"writing the scenarios failed ({type(exc).__name__})"], "nothing was written") from None
+    try:
+        load(given.holdouts)
+    except HoldoutsError as exc:
+        done.undo()
+        raise _failed(ctx, str(exc).splitlines(), "the hidden tests did not validate; they were put back") from None
+    except BaseException:
+        done.undo()
+        raise
+    return "written", {"written": len(done.written), "removed": len(done.removed)}

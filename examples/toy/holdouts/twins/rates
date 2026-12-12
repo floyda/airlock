@@ -13,6 +13,11 @@ scenario can give different pairs different behaviour from step to step:
   TWIN_EXIT    pair -> exit status after printing (default 0). Never 70.
   TWIN_SLEEP   pair -> seconds to sleep before printing (default 0). Keep it
                well under 30.
+  TWIN_REPLY   {"stdout": text, "exit": status} for any pair the two above
+               do not name: print that text exactly and exit with that
+               status. For scenarios written from an agreement lane's
+               cases, which say what the rates command does, not for which
+               pair.
 
 A pair found in neither TWIN_RATES nor TWIN_STDOUT, or a call without exactly
 two arguments, prints nothing on standard output, a note on standard error,
@@ -48,6 +53,7 @@ def main():
     stdouts = setting("TWIN_STDOUT")
     exits = setting("TWIN_EXIT")
     sleeps = setting("TWIN_SLEEP")
+    reply = setting("TWIN_REPLY")
 
     args = sys.argv[1:]
     key = " ".join(args) if len(args) == 2 else None
@@ -67,6 +73,13 @@ def main():
         out = str(stdouts[key])
     elif key in rates:
         out = str(rates[key]) + "\n"
+    elif key and reply:
+        try:
+            out, status = str(reply["stdout"]), int(reply.get("exit", 0))
+        except (KeyError, TypeError, ValueError) as exc:
+            misconfigured("TWIN_REPLY: %s" % exc)
+        if status == 70:
+            misconfigured("TWIN_REPLY's exit must not be 70")
     else:
         sys.stderr.write("rates twin: no rate for %r\n" % (args,))
         sys.exit(status if key in exits else 1)

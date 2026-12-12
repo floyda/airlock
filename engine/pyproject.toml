@@ -10,6 +10,7 @@ dependencies = [
     "grpcio>=1.86",
     "protobuf>=7.36",
     "jsonschema==4.26.0",
+    "airlock-harness",
 ]
 
 [project.scripts]
@@ -24,3 +25,4 @@ packages = ["src/airlock_engine"]
 
 [tool.uv.sources]
 airlock-sandbox = { workspace = true }
+airlock-harness = { workspace = true }

@@ -39,6 +39,8 @@ RESPONSES: dict[str, Response] = {
     # pipelines: gate: the pipeline did not finish in time, was cancelled or skipped, or GitLab could not be asked.
     # A resume asks about the same pipeline again; it never passes or fails the attempt.
     "pipeline_unfinished": Response("stop"),
+    # An agreement lane's scenarios could not be written from its agreed answers; the hidden tests are as they were.
+    "scenarios_invalid": Response("fail"),
     "budget_spent": Response("fail"),
     "over_budget": Response("fail"),                 # the watchdog or the meter stopped a worker for spend
     "meter_unreachable": Response("stop"),           # the meter is registered at the gateway but not answering

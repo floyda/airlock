@@ -239,7 +239,9 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                "failing_all", "pipeline", "state", "url", "jobs", "pull_request",
                                # an agreement run's: a reader's counts, and the comparison's. Never a case or answer.
                                "reader", "model", "turns", "tool_calls", "cases", "taken", "missing", "disagreed",
-                               "undecided"},
+                               "undecided",
+                               # the scenarios stage's: how many scenarios it wrote and removed. Never one of them.
+                               "written", "removed"},
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
@@ -347,6 +349,8 @@ def _finished(event: Event, sources: Sources) -> dict:
     elif stage == "compare":
         fields.update(cases=_int(output.get("cases")), disagreed=_int(output.get("disagreed")),
                       undecided=_int(output.get("undecided")))
+    elif stage == "scenarios":
+        fields.update(written=_int(output.get("written")), removed=_int(output.get("removed")))
     elif stage in ("deliver", "hand_back") and isinstance(output.get("url"), str):
         draft = output.get("draft")
         url = output["url"]

@@ -14,7 +14,7 @@ The repository is one `uv` workspace with three Python packages. Each has its ow
 | `airlock-sandbox` | `images/src/airlock_sandbox/` | `airlock-sandbox` | Everything that touches OpenShell: starting and deleting sandboxes, the policies, the worker session, copying files in and out, building the images, the credential's provider, and the scan for the credential |
 | `airlock-harness` | `harness/src/airlock_harness/` | `airlock-harness` | Running a project's hidden tests against a built folder and writing a scorecard; sealing the program under test; the fake dependencies (twins) and their broker; running hidden checkers (`checkers.py`); checking that broken builds are caught |
 
-The engine imports the sandbox package and nothing else of airlock. Neither imports the harness: it is installed into the sandbox image (`images/Dockerfile`) and runs only inside a test sandbox. The sandbox package reads the harness's source only to hash it, so that an image can be told apart from the checkout it was built from (`images/src/airlock_sandbox/image.py`).
+The engine imports the sandbox package, and of the harness only its loader (`airlock_harness.loader`), which reads a hidden-tests folder and runs nothing: an agreement lane's `scenarios` stage checks the folder with it on the host, without running generators. The sandbox package does not import the harness. The harness runs hidden tests only inside a test sandbox, where it is installed with the image (`images/Dockerfile`). The sandbox package reads the harness's source only to hash it, so that an image can be told apart from the checkout it was built from (`images/src/airlock_sandbox/image.py`).
 
 ```mermaid
 flowchart LR

@@ -184,6 +184,12 @@ def _checked(config_path: Path) -> lanes.Config:
     return lanes.load(config_path)
 
 
+def _one_spec(config: lanes.Config, lane: str) -> None:
+    """A ticket or joint lane is never judged on hidden tests written from two readings of the spec."""
+    if lane not in config.agree and (problems := checks.spec_problems(config, lane)):
+        raise CannotStart("lane_file", problems)
+
+
 def _meter_key(events: list[Event]) -> str | None:
     """The random part of a run's key to the meter, as the run's first start on a metered lane recorded it."""
     for event in events:
@@ -472,6 +478,7 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
 def _start(config_path: Path, lane: str, ticket: str | None, services: Services | None,
            on_run: Callable[[str], None] | None, known: dict) -> tuple[str, str, str]:
     config = _checked(config_path)
+    _one_spec(config, lane)
     if lane in config.joint:
         if ticket is not None:
             raise CannotStart("joint_lane", [f"lane {lane} is a joint lane and has no tickets; run it without naming one"])
@@ -563,6 +570,7 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
                     ctx.event("run_closed", _clean_up(ctx))
                 raise CannotStart("run_ended", [f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
             config = _checked(config_path)
+            _one_spec(config, run.lane)
             key = _meter_key(events)
             _meter_ready(_lane(config, run.lane), services, f"{key}:{run_id}" if key is not None else None)
             file = _ticket_file(_lane(config, run.lane), run.lane, run.ticket, None)
@@ -686,6 +694,7 @@ def _feedback(config_path: Path, run_id: str, path: Path, services: Services | N
                 raise CannotStart("run_still_going",
                                   [f"run {run_id} is still going; give it feedback once it has ended"]) from None
         lane = _lane(config, run.lane)
+        _one_spec(config, run.lane)
         folder = home(config) / "runs" / run_id
         try:
             with locked(folder):

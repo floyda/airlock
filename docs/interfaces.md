@@ -445,6 +445,7 @@ lanes:
       answers: agree/answers               # where agreed answers and reports are written; on the host only
       format:  agree/answer.schema.json    # the shape of one answer, as JSON Schema (2020-12)
       readers: [{model: claude-sonnet-5-5}, {model: claude-opus-5-5}]   # two or more
+      scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}  # optional: write each agreed chunk's tests
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}
     budgets:    {ticket_usd: 2.00, stage_minutes: 30}   # cap: meter and hard_usd work as on a ticket lane
 ```
@@ -469,7 +470,30 @@ A lane with `agree` works out the expected results that hidden tests will check.
 
 **Seen on the host.** `status` and `report` show `agreement: chunk C, round N: X cases, D disagreed, U undecided`, with the path of the answers or the report, and `list` each chunk and its latest run. While a run goes, `status` names its stage as `read-2 (reader 2 of 2), round 1`. A fault's detail names no case. The ledger holds counts, hashes and paths only: never a case's id, input or answer.
 
-**`airlock check`** refuses `cases`, `answers` or `format` inside, or holding, hidden tests, a tickets folder or the lane file's `.airlock` folder, or inside a git checkout whose remote is a repository a lane names; a spec folder (any lane's) inside, or holding, them; a chunk that breaks the rules above; a format that is not JSON, not a valid JSON Schema, over 1 MB, or has a `$ref` that does not start with `#`; a reader's model with no price; and, with `cap: meter`, a meter that does not answer. It notes the readers and their models, and two readers on one model: they can share a misreading, so give each a different model where the account has them.
+**Scenarios from agreed answers.** With `scenarios` set, a run whose chunk is agreed goes on to one more stage, `scenarios`, on the host, with no model and no sandbox. It applies the owner's template (below) to each case of the chunk and its agreed answer, in case order, and writes one scenario for each case to `<holdouts>/scenarios/answers--<chunk>--<case id without its extension>.yaml`. Before writing, it removes the chunk's files of that name that it wrote earlier, so agreeing a chunk again (`airlock run --lane NAME CHUNK`) replaces its scenarios; every other file is left as it is. A file of that name that the stage did not write stops it before anything changes. Each file starts with one fixed line, `# Written by airlock from <chunk>/<run id>, spec sha256:<hash>. Do not edit: change the template and agree the chunk again.`, the spec named by the hash of its files as the readers were handed them, then the scenario as YAML with sorted keys and no anchors: the same cases, answers and template give the same bytes, apart from the run id on the first line. The folder is then checked by the harness's own loader, as `airlock-harness validate` checks it, but without running its generators. On any problem (a case no rule fits, a missing member, a stray file, a folder that does not validate) the folder is put back as it was, the problems go to `scenarios-problems.txt` in the run's folder (the only place a case is named), the agreed answers stay, and the run fails as `scenarios_invalid`. The stage's output is two counts, `written` and `removed`, which is all the dashboard and a replay show of it. A handed-back chunk writes nothing. A lane with no `scenarios` ends at `compare`.
+
+**The scenarios template** is a YAML file of the owner's, on the host only. It is a scenario with holes:
+
+```yaml
+id: "agreed-{chunk}-{stem}"                 # {chunk} and {stem} are the only placeholders, and only here
+criteria: [AC-01]                           # a list, or {from: case, member: NAME, map: {VALUE: [AC-01], ...}}
+rules:                                      # the first whose `when` the agreed answer holds is used
+  - when: {exit: 0}                         # held as json_has holds: every member it names, equal
+    criteria: [AC-01, AC-02]                # optional: this rule's own list, in place of the template's
+    twin_env:
+      rates: {TWIN_REPLY: {from: case, member: rates_command, as: text}}
+    steps:
+      - run: convert
+        args: {from: case, member: args}
+        env: {RATES_CMD: "{twin:rates}"}
+        expect: {exit: 0, stdout: {json: {from: answer, member: stdout}}}
+```
+
+A hole is a mapping of `from` (`case` or `answer`) and `member` (a top-level member's name): it is replaced by that member's value, whole, and with `as: text` by its JSON text (sorted keys, no spaces), for an environment variable. A filled-in value is never looked into again, so no case's text can change a scenario's shape; a value holding `{twin:` or `{work}` is refused, since the harness would replace it with a path. A rule takes only `when`, `steps`, `twin_env` and `criteria`. The case is read as JSON and must be an object for `from: case`. The toy's template is `examples/toy/agree/scenarios.yaml`.
+
+**One spec at a time.** Chunks are agreed one at a time and the spec can change between them. `airlock check` refuses hidden tests whose written scenarios name more than one spec, and an agreement lane's or a ticket lane's whose scenarios name a spec other than its spec folder as it is now, compared by the hash of the folder's files (so a copy or another checkout of the same spec is the same spec), naming the chunks to agree again; for a chunk no longer among the cases, delete its `answers--<chunk>--*.yaml` files. `run`, `resume` and `feedback` of a ticket lane, and `run` of a joint lane, refuse the same at their start, as `lane_file`; a run already going is not asked again, so do not agree chunks on a new spec while a ticket run that uses those hidden tests is going. An agreement lane's own runs are never refused for it: agreeing the chunks again is how it is put right.
+
+**`airlock check`** refuses `cases`, `answers` or `format` inside, or holding, hidden tests, a tickets folder or the lane file's `.airlock` folder, or inside a git checkout whose remote is a repository a lane names; a spec folder (any lane's) inside, or holding, them; a chunk that breaks the rules above; a format that is not JSON, not a valid JSON Schema, over 1 MB, or has a `$ref` that does not start with `#`; a reader's model with no price; with `scenarios`, a template that is not a file or cannot be used, or that sits where `cases` may not, or inside a spec folder, a `scenarios.holdouts` with no `airlock.yaml` or inside, or holding, the lane's spec, cases or answers, and a chunk whose name holds `--`; and, with `cap: meter`, a meter that does not answer. It notes the readers and their models, and two readers on one model: they can share a misreading, so give each a different model where the account has them.
 
 ### A ticket
 
@@ -647,6 +671,7 @@ A fault is something other than the work failing. Each kind has one fixed respon
 | `holdouts_faulty` | A fault in the hidden tests, or in the harness that runs them, such as no readable scorecard. The detail is fixed and tells apart a harness that refused to run because it could not seal the program (`seal_unavailable`), an image whose harness does not know `--seal` (rebuild the image), and no results for another reason; the harness's own words are in `harness.log` | `stop` |
 | `secret_in_repo` | The credential was found in a worker's commits, once fetched into the host's clone | `stop` |
 | `misconfigured` | The lane names something that is not there | `stop` |
+| `scenarios_invalid` | An agreement lane's `scenarios` stage could not write the chunk's scenarios; the hidden tests are as they were and the problems are in `scenarios-problems.txt` | `fail` |
 | `pipeline_unfinished` | Under `pipelines: gate`: the pipeline did not finish within `pipeline_minutes`, was cancelled or skipped, is gone, or GitLab could not be asked; on GitHub, a run did not finish in time, ended `cancelled`, `skipped`, `action_required`, `startup_failure` or `stale`, is gone, or GitHub could not be asked. Never a pass or a fail | `stop`; resume asks about the same pipeline, or the same runs |
 | `budget_spent` | `ticket_usd` was reached, checked before each worker stage | `fail` |
 | `over_budget` | The watchdog, or the meter, stopped a running worker because the ticket's budget was reached | `fail` |
