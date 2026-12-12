@@ -84,6 +84,7 @@ def test_a_text_hole_puts_the_value_in_as_its_json_text(tmp_path):
     (case(clause="three"), {"exit": 0, "stdout": {"p": 1}}, "not in the template's map"),
     ([1, 2], {"exit": 0, "stdout": {"p": 1}}, "has no member named by criteria"),
     (case(args=["{twin:rates}"]), {"exit": 0, "stdout": {"p": 1}}, "{twin:"),
+    (case(args=["{work}/x"]), {"exit": 0, "stdout": {"p": 1}}, "{work}"),
 ])
 def test_a_case_with_no_rule_that_holds_a_member_missing_or_a_clause_not_in_the_map_is_refused(tmp_path, given,
                                                                                                  answer, says):
@@ -191,3 +192,10 @@ def test_a_rule_may_give_its_own_fixed_criteria(tmp_path):
     usage = scenarios.render(made, "c", "x.json", case(), {"exit": 2, "stdout": None})
     quote = scenarios.render(made, "c", "x.json", case(), {"exit": 0, "stdout": {"p": 1}})
     assert (usage["criteria"], quote["criteria"]) == (["AC-05"], ["AC-01"])
+
+
+def test_undoing_a_first_write_takes_away_the_scenarios_folder_it_made(tmp_path):
+    holdouts = tmp_path / "holdouts"
+    holdouts.mkdir()
+    scenarios.write_chunk(holdouts, "c1", "c1-1", SPEC, two_cases(tmp_path, "c1")).undo()
+    assert list(holdouts.iterdir()) == []

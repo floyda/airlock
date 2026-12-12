@@ -83,7 +83,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 
 ## 12. Agreed answers become hidden tests in the lane, by a template, with no model
 
-- **Chosen:** an agreement lane may end with a `scenarios` stage that writes each agreed chunk's scenarios into a hidden-tests folder, from a template the owner writes once, on the host. Each scenario names the spec it came from, and no build is judged on scenarios from two specs.
+- **Chosen:** an agreement lane may end with a `scenarios` stage that writes each agreed chunk's scenarios into a hidden-tests folder, from a template the owner writes once, on the host. Each scenario names the spec it came from, and no ticket or joint run starts on scenarios from two specs.
 - **Turned down:** a separate command for it; a model writing the scenarios; leaving the step to the project.
 - **Why:** turning answers into scenarios is mechanical, and done by hand it was the slow, unwatched step the lane was meant to remove. A template applied the same way every time needs no model, so nothing new crosses. It is the one place airlock writes into hidden tests, and only files it can recognise as its own.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-scenarios-from-answers-design.md)

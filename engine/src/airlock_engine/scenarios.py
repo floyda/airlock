@@ -23,6 +23,7 @@ PREFIX = "answers--"
 FIRST = re.compile(r"# Written by airlock from (?P<chunk>[A-Za-z0-9._-]+)/(?P<run>[A-Za-z0-9._-]+), spec "
                    r"(?P<spec>[A-Za-z0-9:]+)\. Do not edit: change the template and agree the chunk again\.")
 PLACEHOLDERS = re.compile(r"\{([^{}]*)\}")
+HARNESS_MARKS = ("{twin:", "{work}")   # what the harness replaces in a step's args and env (runner.py)
 HOLE_KEYS = ({"from", "member"}, {"from", "member", "as"})
 
 
@@ -215,9 +216,9 @@ def render(template: Template, chunk: str, case_id: str, case: object, answer: o
             if value["member"] not in given:  # type: ignore[index]
                 raise TemplateError(f"the {value['from']} has no member named by a hole", case_id)  # type: ignore[index]
             found = copy.deepcopy(given[value["member"]])  # type: ignore[index]
-            if "{twin:" in json.dumps(found, ensure_ascii=False):
-                raise TemplateError(f"the {value['from']}'s value holds {{twin:, which the harness would read as a "  # type: ignore[index]
-                                    "twin's path", case_id)
+            if any(mark in json.dumps(found, ensure_ascii=False) for mark in HARNESS_MARKS):
+                raise TemplateError(f"the {value['from']}'s value holds {{twin: or {{work}}, which the harness would "  # type: ignore[index]
+                                    "replace with a path", case_id)
             if value.get("as") == "text":  # type: ignore[union-attr]
                 return json.dumps(found, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             return found
@@ -303,6 +304,7 @@ class Written:
     folder: Path
     written: list[Path] = field(default_factory=list)
     removed: dict[Path, bytes] = field(default_factory=dict)
+    made_folder: bool = False
 
     def undo(self) -> None:
         """Put the folder back as it was before write_chunk."""
@@ -313,6 +315,11 @@ class Written:
                 pass
         for path, data in self.removed.items():
             path.write_bytes(data)
+        if self.made_folder:
+            try:
+                self.folder.rmdir()
+            except OSError:
+                pass   # something else is in it now
 
 
 def write_chunk(holdouts: Path, chunk: str, run_id: str, spec: str, scenarios: dict[str, dict]) -> Written:
@@ -326,7 +333,7 @@ def write_chunk(holdouts: Path, chunk: str, run_id: str, spec: str, scenarios: d
     names = [file_name(chunk, case_id) for case_id in scenarios]
     if len(set(names)) != len(names):
         raise TemplateError("two of the chunk's cases give one scenario file name (the same id but its extension)")
-    done = Written(folder)
+    done = Written(folder, made_folder=not folder.exists())
     folder.mkdir(parents=True, exist_ok=True)
     try:
         for path in mine:

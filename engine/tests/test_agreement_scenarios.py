@@ -247,7 +247,7 @@ def test_check_refuses_an_agreement_lane_whose_scenarios_name_a_spec_that_has_si
     spec_changed(project)
     found = checks.problems(path)
     assert any(each.startswith("lane agree-tests: the hidden tests hold scenarios written from spec sha256:")
-               and each.endswith("agree again: chunk-01") for each in found), found
+               and "agree again: chunk-01 (" in each for each in found), found
 
 
 def test_agreeing_a_chunk_again_is_never_refused_for_a_changed_spec(project, box):
@@ -339,3 +339,33 @@ def test_no_scenario_case_or_answer_reaches_an_export_of_a_run_with_scenarios(pr
         text = (tmp_path / name).read_text()
         for marker in (MARKER, "case-1", "answers--", "Written by airlock", "AC-01", str(project)):
             assert marker not in text, (name, marker)
+
+
+def test_feedback_to_a_ticket_run_whose_hidden_tests_name_two_specs_is_refused(project, box):
+    from test_feedback import HANDING, give, handed_back
+    (project / "lanes.yaml").write_text(HANDING)
+    handed_back(project, box)
+    two_specs(project / "holdouts")
+    with pytest.raises(control.CannotStart) as refused:
+        give(project, box)
+    assert refused.value.code == "lane_file" and "2 specs" in refused.value.problems[0]
+
+
+def test_a_spec_in_a_checkout_is_named_by_its_files_so_a_commit_elsewhere_changes_nothing(project, box):
+    from engine_helpers import git
+    path = project_with(project, chunks=("chunk-01", "chunk-02"))
+    git(project, "init", "-q", "-b", "main")
+    git(project, "config", "user.email", "x@example.invalid")
+    git(project, "config", "user.name", "x")
+    git(project, "add", "spec")
+    git(project, "commit", "-q", "-m", "spec")
+    agree(path, box, "chunk-01")
+    (project / "other.txt").write_text("not the spec\n")
+    git(project, "add", "other.txt")
+    git(project, "commit", "-q", "-m", "elsewhere")
+    (project / "spec" / "NOTES.md").write_text("an edit\n")      # agreed while the spec has an uncommitted edit...
+    (project / "spec" / "NOTES.md").unlink()                     # ...taken back: the same files as before
+    agree(path, box, "chunk-02")
+    assert checks.spec_problems(lanes.load(path)) == []
+    line = written(project)["answers--chunk-01--case-1.yaml"].splitlines()[0]
+    assert ", spec sha256:" in line

@@ -66,8 +66,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     chunk = ctx.ticket_path.name
     record = _agreed(ctx)
     cases = _cases(ctx, chunk, record)
-    spec = record.get("spec_commit") or record.get("spec_hash")
-    if not isinstance(spec, str):
+    # By the hash of the spec's files, never its commit: a commit elsewhere in the checkout changes no spec.
+    spec = record.get("spec_hash")
+    if not (isinstance(spec, str) and spec.startswith("sha256:")):
         raise Fault("misconfigured", "the agreed answers name no spec")
     try:
         template = scenarios.load_template(given.template)

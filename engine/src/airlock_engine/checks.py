@@ -324,12 +324,10 @@ def _scenarios_problems(name: str, lane: lanes.Agreement) -> list[str]:
 
 
 def _spec_now(spec: Path, named: str) -> bool:
-    """Whether the spec folder, as it is now, is the spec a written scenario names: its commit, when the scenario
-    names a commit and the folder is clean at it; else the hash of its files."""
+    """Whether the spec folder, as it is now, is the spec a written scenario names: by the hash of its files, so a
+    copy or another checkout of the same spec is the same spec."""
     try:
-        if named.startswith("sha256:"):
-            return implement.spec_hash(spec) == named
-        return implement.spec_commit(spec) == named
+        return implement.spec_hash(spec) == named
     except Exception:
         return False   # a folder that cannot be read is no spec
 
@@ -355,12 +353,14 @@ def spec_problems(config: lanes.Config, only: str | None = None) -> list[str]:
         if len(named) > 1:
             listed = "; ".join(f"{each}: {', '.join(sorted(chunks))}" for each, chunks in sorted(named.items()))
             found.append(f"lane {name}: the hidden tests hold scenarios written from {len(named)} specs ({listed}); "
-                         "agree those chunks again on one spec")
+                         "agree those chunks again on one spec (for a chunk no longer among the cases, delete its "
+                         "answers--<chunk>--*.yaml files)")
         elif named and spec is not None:
             (each, chunks), = named.items()
             if spec.is_dir() and not _spec_now(spec, each):
                 found.append(f"lane {name}: the hidden tests hold scenarios written from spec {each}, which is not the "
-                             f"spec folder as it is now; agree again: {', '.join(sorted(chunks))}")
+                             f"spec folder as it is now; agree again: {', '.join(sorted(chunks))} (for a chunk no "
+                             "longer among the cases, delete its answers--<chunk>--*.yaml files)")
     return found
 
 
