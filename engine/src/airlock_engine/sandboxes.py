@@ -64,6 +64,16 @@ class Real:
                                    on_start=on_start, policy=self.policy(meter, packages),
                                    image=image or self.base)
 
+    def open_reader(self, *, spec: Path, cases: Path, answer_format: Path, credential: lanes.Credential | None,
+                    on_start: Callable[[str], None], meter: dict | None = None,
+                    image: str | None = None) -> session.WorkerSession:
+        """A reader's sandbox: the worker's policy (with the meter attached when there is one), no package host."""
+        held = None
+        if credential is not None:
+            held = session.Credential(credential.kind, secret(credential))
+        return session.open_reader(spec=spec, cases=cases, answer_format=answer_format, credential=held,
+                                   on_start=on_start, policy=self.policy(meter), image=image or self.base)
+
     def redactor(self, credential: lanes.Credential | None) -> Callable[[bytes], bytes]:
         """What takes the credential out of data, as a worker session's redact does, for a stage with no session."""
         found = secret(credential) if credential is not None else ""

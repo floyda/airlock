@@ -24,6 +24,12 @@ FILTERED = ev(9, "stage_finished", {"stage": "filter", "iteration": 1, "signal":
                                         "failing_all": 2, "holdouts_hash": "sha256:ab", "untestable": []}})
 
 
+COMPARED = ev(10, "stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed", "duration_s": 1.0,
+                                     "cost_usd": 0.0, "output": {"round": 1, "cases": 8, "disagreed": 2, "undecided": 1,
+                                                                 "report": "/host/answers/c/r/disagreements-1.json",
+                                                                 "answers": None}})
+
+
 def ended(body):
     return ev(20, "graph_result", {"result": "failed", "reason": "", "stopped_at": None, **body})
 
@@ -35,6 +41,7 @@ def test_each_kind_of_notification_holds_exactly_its_named_fields():
         "attempt": view.attempt(FACTS, FILTERED, events),
         "run_ended": view.ended(FACTS, ended({"code": ""}), [*events, ended({"code": ""})]),
         "run_refused": view.refused("run", "no_ticket_waiting", lane="toy"),
+        "agreement_handed_back": view.handed_back(FACTS, COMPARED, [*events, COMPARED]),
     }
     assert set(made) == set(view.KINDS)
     for kind, payload in made.items():

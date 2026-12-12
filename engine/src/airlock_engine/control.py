@@ -477,6 +477,9 @@ def _start(config_path: Path, lane: str, ticket: str | None, services: Services 
             raise CannotStart("joint_lane", [f"lane {lane} is a joint lane and has no tickets; run it without naming one"])
         from . import joint      # here, not at the top: joint needs this module
         return joint.start(config, lane, services=services, on_run=on_run)
+    if lane in config.agree:
+        from . import agreement  # here, not at the top: agreement needs this module
+        return agreement.start(config, lane, ticket, services=services, on_run=on_run)
     _lane(config, lane)
     _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"
@@ -544,6 +547,9 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
         _named_run(known, run, config)
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
+        if run.lane in config.agree:
+            raise CannotStart("other", [f"run {run_id} is an agreement lane's and is not resumed; run its chunk again: "
+                                        f"airlock run --lane {run.lane} {run.ticket}"])
         with _resumable(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)
@@ -576,6 +582,11 @@ def _misplaced(path: Path, config: lanes.Config) -> str | None:
         return f"{path} is inside the hidden tests; a worker must never be handed them"
     if any(lanes.inside(path, each.tickets) for each in config.lanes.values()):
         return f"{path} is inside a tickets folder; give the feedback in a file of its own"
+    agreed = [folder for each in config.agree.values()
+              for folder in (each.agree.cases, each.agree.answers, each.agree.format)]
+    if any(lanes.inside(path, each) for each in agreed):
+        return (f"{path} is inside an agreement lane's cases or answers; it is hidden-test material and must never "
+                "cross to a worker")
     if any(lanes.inside(path, each.parent) for each in lanes.credential_files(config)):
         return f"{path} is in a credential file's folder; a worker must never be handed a credential"
     return None
@@ -667,6 +678,13 @@ def _feedback(config_path: Path, run_id: str, path: Path, services: Services | N
         _named_run(known, run, config)
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's; feedback is for a ticket lane's run"])
+        if run.lane in config.agree:
+            from . import agreement  # here, not at the top: agreement needs this module
+            try:
+                return agreement.feedback(config, run, text, ledger, services)
+            except Busy:
+                raise CannotStart("run_still_going",
+                                  [f"run {run_id} is still going; give it feedback once it has ended"]) from None
         lane = _lane(config, run.lane)
         folder = home(config) / "runs" / run_id
         try:

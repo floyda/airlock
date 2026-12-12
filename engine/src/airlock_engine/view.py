@@ -18,7 +18,7 @@ from .ledger import Event
 from .summary import summarise
 
 SCHEMA = 1   # added fields keep it; a changed meaning raises it
-KINDS = ("run_started", "attempt", "run_ended", "run_refused")
+KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back")
 TITLE = 120  # the most of a ticket's title that is sent
 
 _COMMON = frozenset({"schema", "kind", "run_id", "seq", "at", "ticket", "lane", "round", "title"})
@@ -29,6 +29,8 @@ FIELDS: dict[str, frozenset[str]] = {
                             "rounds", "wall_s", "cost_usd"},
     # Before anything starts: no ledger event, so no seq and no round.
     "run_refused": (_COMMON - {"seq", "round"}) | {"command", "reason", "held_by", "problems"},
+    # An agreement run's comparison did not agree: its counts only, never a case, an answer or the report's path.
+    "agreement_handed_back": _COMMON | {"cases", "disagreed", "undecided"},
 }
 
 # A stage's finish that is an attempt, and what it is called.
@@ -94,6 +96,20 @@ def attempt(facts: RunFacts, event: Event, events: list[Event]) -> dict | None:
     iteration = body.get("iteration")
     return {**_common("attempt", facts, event, events), "iteration": iteration if isinstance(iteration, int) else None,
             "outcome": outcome, "criteria_met": met, "criteria_total": total, "failing_all": failing}
+
+
+def _whole(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def handed_back(facts: RunFacts, event: Event, events: list[Event]) -> dict | None:
+    """After an agreement run's compare stage, when its readers did not agree. None for any other stage_finished."""
+    body = event.body
+    if (body.get("stage"), body.get("signal")) != ("compare", "not_agreed"):
+        return None
+    output = body.get("output") if isinstance(body.get("output"), dict) else {}
+    return {**_common("agreement_handed_back", facts, event, events), "cases": _whole(output.get("cases")),
+            "disagreed": _whole(output.get("disagreed")), "undecided": _whole(output.get("undecided"))}
 
 
 def _reason(body: dict) -> dict:
@@ -166,6 +182,11 @@ def sample(kind: str, lane: str) -> dict:
                                                  "output": {"url": "https://example.invalid/pull/1", "draft": True}})
         result = Event(3, at, "graph_result", {"result": "failed", "code": "graph", "fail": "attempts_exhausted"})
         made = ended(facts, result, [first, opened, result])
+    elif kind == "agreement_handed_back":
+        facts = RunFacts(run_id="test", ticket="chunk-01", lane=lane, title=None)
+        compared = Event(2, at, "stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed",
+                                                   "output": {"cases": 8, "disagreed": 2, "undecided": 1}})
+        made = handed_back(facts, compared, [first, compared])
     elif kind == "run_refused":
         made = refused("run", "lane_held", lane=lane, ticket=facts.ticket, title=facts.title, held_by="TEST-0-1",
                        run_id=facts.run_id)
