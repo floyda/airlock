@@ -9,7 +9,7 @@ from pathlib import Path
 
 from airlock_sandbox import image, paths
 
-from . import forge, gitio, graph, lane_images, lanes, prices, tickets
+from . import agreement_files, forge, gitio, graph, lane_images, lanes, prices, tickets
 from .meter import client as meter_client
 from .specs import JOINT_STAGES, SPECS, setting_problems
 
@@ -192,6 +192,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
         if template is not None:
             found += [f"lane {name}: {each}" for each in lanes.branch_problems(template, lane.repo.base, ids)]
     found += _login_problems(config, forges or (lambda repo: forge.for_repo(repo, timeout=LOGIN_LIMIT)))
+    found += _agreement_problems(config, meter if ask_meter else None, ask_meter)
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             continue   # reported by lanes.problems
@@ -227,6 +228,61 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
     if stale:
         found.append(stale)
     return found
+
+
+def _repos(config: lanes.Config) -> list[lanes.Repo]:
+    """Every repository a lane names: each ticket lane's, and each joint lane's inputs'."""
+    return [lane.repo for lane in config.lanes.values()] + [
+        each.repo for lane in config.joint.values() for each in lane.inputs.values()]
+
+
+def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: bool) -> list[str]:
+    """What stops an agreement lane beyond its shape: where its cases and answers are, its chunks, its format, its
+    readers' prices and its meter. A folder that is not there is said by lanes.problems, and not again here."""
+    found: list[str] = []
+    holdouts = [each.holdouts for each in (*config.lanes.values(), *config.joint.values())]
+    tickets_ = [each.tickets for each in config.lanes.values()]
+    home = config.dir / ".airlock"
+    for name, lane in config.agree.items():
+        given = lane.agree
+        for key in ("cases", "answers", "format"):
+            folder = getattr(given, key)
+            if not (folder.is_file() if key == "format" else folder.is_dir()):
+                continue
+            for places, says in ((holdouts, "hidden tests"), (tickets_, "a tickets folder"),
+                                 ([home], "airlock's own run records")):
+                if any(lanes.inside(folder, each) or lanes.inside(each, folder) for each in places):
+                    found.append(f"lane {name}: {key} is inside, or holds, {says}; nothing of it may reach a forge "
+                                 "or a build worker")
+            checkout = _remotes(folder)
+            if checkout is not None and any(_names(url, checkout[0], repo) for url in checkout[1]
+                                            for repo in _repos(config)):
+                found.append(f"lane {name}: {key} is inside a checkout of a repository a lane runs; keep cases and "
+                             "answers outside every lane's repository")
+        if given.format.is_file():
+            try:
+                agreement_files.load_format(given.format)
+            except agreement_files.FormatError as exc:
+                found.append(f"lane {name}: {exc}")
+        if given.cases.is_dir():
+            listed = agreement_files.chunks(given.cases)
+            if not listed:
+                found.append(f"lane {name}: cases holds no chunk: a chunk is a folder of case files")
+            for chunk in listed:
+                try:
+                    agreement_files.case_files(given.cases, chunk)
+                except agreement_files.CasesError as exc:
+                    found.append(f"lane {name}: {exc}")
+        for reader in given.readers:
+            if prices.find(reader.model) is None:
+                found.append(f"lane {name}: model {reader.model} has no price; add it to airlock_engine/prices.json")
+        if ask_meter and lane.budgets.cap == "meter":
+            try:
+                (meter or meter_client).status()
+            except meter_client.MeterDown:
+                found.append(f"lane {name}: cap is meter and the meter is not answering; "
+                             "start it with `airlock meter serve`, or see docs/meter.md")
+    return list(dict.fromkeys(found))
 
 
 def _login_problems(config: lanes.Config, forges: Callable[[lanes.Repo], forge.Forge]) -> list[str]:
@@ -395,4 +451,18 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                          "never the hidden tests or the credential) into search queries; set web_search: false to stop it")
     for name, lane in config.joint.items():
         found.append(f"lane {name}: a joint lane; it builds {', '.join(lane.inputs)} from their base branches and has no worker")
+    for name, lane in config.agree.items():
+        readers = [each.model for each in lane.agree.readers]
+        found.append(f"lane {name}: an agreement lane; {len(readers)} readers ({', '.join(readers)}) read the spec and "
+                     "each chunk's cases, with web search off; case inputs cross to them, and nothing else of the "
+                     "hidden tests")
+        if lane.budgets.cap == "meter":
+            found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a run")
+        else:
+            found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
+                         "and request bodies are not checked")
+        for model in dict.fromkeys(model for model in readers if readers.count(model) > 1):
+            found.append(f"lane {name}: two readers run {model}; readers on one model can share a misreading, so "
+                         "give each a different model where the account has them")
+        found += _open_credential(name, lane.credential)
     return found + _kept_inside(config)

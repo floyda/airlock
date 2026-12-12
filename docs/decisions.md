@@ -74,6 +74,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** a tool shaped around its first project is tuned to it, and what it needs from any project stays unstated. Here that is one generated page, [What a project provides](project-contract.md).
 - [The harness and sandboxes design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-03-piece2-harness-sandboxes-design.md#decisions-made-while-designing)
 
+## 11. Expected results are agreed by readers in a lane, compared by one fixed rule on the host
+
+- **Chosen:** an agreement lane gives each chunk of case inputs, with the spec and an answer format, to two or more readers in turn, each in a sandbox of its own with web search off. The host parses every answer strictly and compares the values by one rule for every project: equal as JSON. Case inputs cross to readers, never expected results, and a reader is never a build worker.
+- **Turned down:** a comparer supplied by the project; readers that run at the same time; giving readers the owner's feedback or which cases disagreed.
+- **Why:** a project's comparer would run the project's code over what readers wrote, on the host. Readers in turn are seen by the cost limit as worker stages are. A reader told which cases disagreed, or what the owner said about them, is led to an answer, and agreement then proves less.
+- [The agreement lane design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-agreement-lane-design.md#comparing)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

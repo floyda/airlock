@@ -1,0 +1,154 @@
+"""An agreement lane's run: its readers in turn, each a worker stage in a fresh sandbox, then a comparison on the
+host. A fixed graph, walked by the same runner as any other. The run is named after the chunk it reads."""
+from __future__ import annotations
+
+import hashlib
+import secrets
+from collections.abc import Callable
+
+from . import agreement_files, control, forge, lanes, notify
+from .context import Context, Services
+from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
+from .ledger import Ledger, Run
+from .runner import Runner
+from .sandboxes import Real
+from .specs import SPECS
+from .stages import STAGES, Stage, compare_answers, read
+from .summary import summarise
+
+
+def graph(readers: int) -> tuple[Node, ...]:
+    """Each reader once, then the comparison. A round that does not agree fails the run as handed back."""
+    reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
+    return (Loop("once", 1, (*reads, StageNode("compare")), ("compare", "agreed")),
+            Choice("once", (), (Fail("not_agreed"),)))
+
+
+def stages(readers: int) -> dict[str, Stage]:
+    return {**STAGES, **{f"read-{number}": Stage(read.run) for number in range(1, readers + 1)},
+            "compare": Stage(compare_answers.run)}
+
+
+def specs(readers: int) -> dict[str, StageSpec]:
+    return {**SPECS, **{f"read-{number}": StageSpec(("done",), worker=True) for number in range(1, readers + 1)},
+            "compare": StageSpec(("agreed", "not_agreed"))}
+
+
+def _passed(ledger: Ledger, name: str) -> set[str]:
+    """The chunks of the lane that have a passed run."""
+    return {run.ticket for run in ledger.runs()
+            if run.lane == name and summarise(ledger.events(run.run_id)).result == "passed"}
+
+
+def _chunk(lane: lanes.Agreement, name: str, wanted: str | None, ledger: Ledger) -> str:
+    listed = agreement_files.chunks(lane.agree.cases)
+    if wanted is not None:
+        if wanted not in listed:
+            raise control.CannotStart("no_such_ticket", [f"there is no chunk {wanted} in {lane.agree.cases}"])
+        return wanted
+    done = _passed(ledger, name)
+    for chunk in listed:
+        if chunk not in done:
+            return chunk
+    raise control.CannotStart("no_ticket_waiting",
+                              [f"every chunk of lane {name} has passed; name a chunk to agree it again"])
+
+
+def _budgets(lane: lanes.Agreement) -> dict:
+    return lane.budgets.model_dump()
+
+
+def context(config: lanes.Config, name: str, run_id: str, chunk: str, ledger: Ledger,
+            services: Services | None) -> Context:
+    lane = config.agree[name]
+    folder = control.home(config) / "runs" / run_id
+    return Context(run_id=run_id, lane=lane, ticket_path=lane.agree.cases / chunk, folder=folder, ledger=ledger,
+                   services=services or Services(sandboxes=Real(config.base), forge=forge.Local()),
+                   base_image=config.base)
+
+
+def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, spent: float = 0.0,
+       rounds: list[int] | None = None, meter_key: str | None = None) -> tuple[str, str]:
+    """Walk the lane's graph for the run in ctx, from the round's first iteration. The caller holds the run's lock."""
+    lane = config.agree[name]
+    ctx.rounds = rounds or [1]
+    if lane.budgets.cap == "meter":
+        ctx.meter_key = meter_key or secrets.token_hex(8)
+        ctx.meter_last = spent
+    if config.notify is not None:
+        ctx.notifier = notify.Notifier(config, run_id=ctx.run_id, ticket=ctx.ticket_path.name, lane=name)
+    keyed = {"meter_key": ctx.meter_key} if ctx.meter_key is not None else {}
+    rounded = {"round": len(ctx.rounds)} if len(ctx.rounds) > 1 else {}
+    ctx.event("run_started", {"ticket": ctx.ticket_path.name, "lane": name, "graph_hash": config.agree_hash(name),
+                              "budgets": _budgets(lane), "resumed": resumed,
+                              "agree": {"readers": [each.model for each in lane.agree.readers]}, **keyed, **rounded})
+    control._sweep(ctx)
+    count = len(lane.agree.readers)
+    return Runner(ctx, graph(count), stages=stages(count), specs=specs(count), spent=spent).run()
+
+
+def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,
+          on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
+    """Agree the named chunk, or the first with no passed run. Returns the run id, the result and its reason."""
+    lane = config.agree[name]
+    control._meter_ready(lane, services)
+    home = control.made_home(config)
+    ledger = Ledger(home / "ledger.db")
+    try:
+        chosen = _chunk(lane, name, chunk, ledger)
+        run_id = ledger.new_run(chosen, name, config.agree_hash(name))
+        if on_run is not None:
+            on_run(run_id)
+        with control.locked(home / "runs" / run_id):
+            ctx = context(config, name, run_id, chosen, ledger, services)
+            return run_id, *go(config, name, ctx)
+    finally:
+        ledger.close()
+
+
+def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> list[str]:
+    """Why the run cannot go on to a new round, or nothing when it can: only a handed-back run, with its cost limit
+    not spent."""
+    ended = summarise(events)
+    again = f"airlock run --lane {name} {run.ticket}"
+    if ended.result == "passed":
+        return [f"run {run.run_id} passed; name its chunk to agree it again: {again}"]
+    if ended.result != "failed" or ended.reason != "not_agreed":
+        state = ended.result or "interrupted"
+        return [f"run {run.run_id} was not handed back ({state}); run its chunk again: {again}"]
+    spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+    if spent >= lane.budgets.ticket_usd:
+        return [f"the run's cost limit is spent: ${spent:.2f} of ${lane.budgets.ticket_usd:.2f}; nothing was "
+                "changed; raise ticket_usd in the lane file to allow the feedback"]
+    return []
+
+
+def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
+             services: Services | None) -> tuple[str, str]:
+    """A new round for a handed-back run: the owner's words are kept in the run's folder and the ledger, and are
+    never given to a reader; fresh readers read the spec as it now is, for every case."""
+    name = run.lane
+    lane = config.agree[name]
+    folder = control.home(config) / "runs" / run.run_id
+    with control.locked(folder):
+        events = ledger.events(run.run_id)
+        if problems := _carried_on(name, run, events, lane):
+            raise control.CannotStart("other", problems)
+        key = control._meter_key(events)
+        control._meter_ready(lane, services, f"{key}:{run.run_id}" if key is not None else None)
+        ctx = context(config, name, run.run_id, run.ticket, ledger, services)
+        ended = summarise(events)
+        if not ended.closed:
+            ctx.event("run_closed", control._clean_up(ctx))
+        number = ended.round + 1
+        kept = folder / f"feedback-{number}.md"
+        kept.write_bytes(text)   # the very bytes that are hashed
+        last = max((event.body["iteration"] for event in events
+                    if event.kind in ("stage_started", "stage_finished")), default=0)
+        ledger.add(run.run_id, "feedback", {"round": number, "file": kept.name,
+                                            "hash": "sha256:" + hashlib.sha256(text).hexdigest(),
+                                            "from_iteration": last + 1})
+        events = ledger.events(run.run_id)
+        rounds, ctx.feedback = control._rounds(events, folder)   # checked as kept; never handed to a reader
+        spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+        return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key)

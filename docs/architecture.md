@@ -45,6 +45,8 @@ flowchart LR
 
 A joint lane, which builds several repositories and tests them together with no worker, runs `gather`, `assemble` and `verdict` instead (`joint.py`).
 
+An agreement lane, which works out expected results with no repository, runs a fixed graph of its own (`agreement.py`): `read-1`, `read-2` and on (`stages/read.py`), each a reader in a fresh sandbox (`airlock_sandbox/session.open_reader`) holding the spec, one chunk's cases (`agreement_files.py`) and the answer format, then `compare` (`stages/compare_answers.py`), which parses each answer, holds it to the format in a child process and compares the values (`compare.py`), and writes the agreed answers or a report on the host.
+
 `airlock resume` and `airlock feedback` are `control.resume` and `control.feedback`: both read the ledger to find where the run got to and carry it on through the same runner. `status`, `report`, `list` and `watch` (`report.py`, `summary.py`, `watch.py`) only read. `export` (`replay.py`) only reads too, and writes one file outside `.airlock`: the run's story, as `view.py` names it, alone or inside the replay page (`viewer/index.html`).
 
 ## The ledger

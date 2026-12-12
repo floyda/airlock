@@ -1,0 +1,1 @@
+Each folder here is a chunk, and each file in a chunk is one case: `convert`'s arguments and what its rates command does, bundled as JSON. The answer format is `../answer.schema.json`. Run `uv run airlock run --lanes examples/toy/lanes.yaml --lane agree-tests` from the repo root.

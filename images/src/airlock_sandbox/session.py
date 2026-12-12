@@ -24,8 +24,17 @@ STALE_AFTER_S = 120
 # Claude Code needs a home folder it can write; the image's own is read-only. A command starts with a fresh beat
 # (the supervisor cannot end it for a beat that is old) and with the stale marker cleared (stale() speaks of this
 # command only).
-RUN = (f'mkdir -p /tmp/home && export HOME=/tmp/home && cd /sandbox/repo && touch {BEAT} && rm -f {STALE} '
-       f'&& echo $$ > {PID_FILE} && exec "$@"')
+READER = "/sandbox"                # a reader has no repository: it works in the sandbox's own folder
+ANSWERS = "/sandbox/answers"        # where a reader writes its answers, one file a case
+ANSWER_FORMAT = "/sandbox/answer.schema.json"
+
+
+def _run(folder: str) -> str:
+    return (f'mkdir -p /tmp/home && export HOME=/tmp/home && cd {folder} && touch {BEAT} && rm -f {STALE} '
+            f'&& echo $$ > {PID_FILE} && exec "$@"')
+
+
+RUN = _run(REPO)
 # A sandbox refuses a signal to a process group, so a command's tree is ended one process at a time.
 TREE = ('tree() { case $1 in ""|0|*[!0-9]*) return;; esac; kill -STOP "$1" 2>/dev/null; for c in $(pgrep -P "$1"); do tree "$c"; done; '
         'kill -KILL "$1" 2>/dev/null; }')
@@ -80,8 +89,9 @@ class Ran:
 class WorkerSession:
     """One worker sandbox. The secret never enters it; output and the repo are checked for it all the same."""
 
-    def __init__(self, name: str, stack: ExitStack, secret: str) -> None:
+    def __init__(self, name: str, stack: ExitStack, secret: str, folder: str = REPO) -> None:
         self.name = name
+        self._folder = folder   # where its commands run: the repository, or a reader's /sandbox
         self._stack = stack
         self._secret = secret
         self._lock = threading.Lock()
@@ -106,8 +116,9 @@ class WorkerSession:
 
     def run(self, command: list[str], *, timeout: int = 3600,
             on_line: Callable[[bytes], None] | None = None) -> Ran:
-        """Run a command in the repo. With on_line, each line of its output is handed over as it arrives."""
-        argv = ["sh", "-c", RUN, "sh", *command]
+        """Run a command in the repo (a reader's: in /sandbox). With on_line, each line of its output is handed over
+        as it arrives."""
+        argv = ["sh", "-c", _run(self._folder), "sh", *command]
         seen = False
 
         def redacted(line: bytes) -> None:
@@ -226,6 +237,14 @@ class WorkerSession:
             raise guard.without(exc, self._secret) from None
         return None
 
+    def pull_capped(self, remote: str, dest: Path, *, limit: int) -> None:
+        """One regular file from the sandbox, through the byte limit (transfer.pull_capped): openshell.OverLimit
+        when it is larger, a SandboxError when it is not one regular file. Nothing is unpacked or opened here."""
+        try:
+            transfer.pull_capped(self.name, remote, dest, limit=limit)
+        except SandboxError as exc:
+            raise guard.without(exc, self._secret) from None
+
     def scan(self, clone: Path, before: str, after: str) -> str | None:
         """Why the commits after brings beyond before, once fetched into the host's own clone, must not leave the
         host: the credential is in one of their objects. None when it is not, or when there is no credential."""
@@ -267,19 +286,10 @@ class WorkerSession:
             raise guard.without(exc, self._secret) from None
 
 
-def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = None, branch: str | None = None,
-                identity: tuple[str, str] | None = None, credential: Credential | None = None,
-                image: str | None = None, on_start: Callable[[str], None] | None = None,
-                stale_after: int = STALE_AFTER_S, policy: str | None = None) -> WorkerSession:
-    """Start a worker sandbox holding one repo and its spec. The caller must close it, and must call beat()
-    at least every stale_after seconds while a command runs, or the supervisor in the sandbox ends the command.
-
-    The repo is either a folder on the host, uploaded as it is, or a git bundle, cloned inside the sandbox on
-    `branch` with `identity` (a name and an email) to commit as. A bundle is how the engine hands over a branch:
-    nothing a worker committed is then ever written out on the host. `policy` is a policy's text to create the
-    sandbox with, in place of the worker policy file. `image` is the configured base image when none is given."""
-    if (repo is None) == (bundle is None) or (bundle is not None and (branch is None or identity is None)):
-        raise ValueError("give a repo folder, or a bundle with its branch and identity")
+def _opened(prefix: str, *, credential: Credential | None, image: str | None, on_start: Callable[[str], None] | None,
+            stale_after: int, policy: str | None, fill: Callable[[str], None], folder: str) -> WorkerSession:
+    """Start a sandbox with the worker policy (or `policy`'s text) and its supervisor, then `fill` it. Whatever goes
+    wrong deletes it again, and no error carries the secret."""
     secret = credential.secret if credential is not None else ""
     providers: list[str] = []
     if credential is not None:
@@ -295,12 +305,39 @@ def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = N
             file = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "worker.yaml"
             file.write_text(policy)
         # on_start hears the name before the sandbox exists: a kill during the boot leaves a name on record.
-        name = stack.enter_context(openshell.sandbox("airlock-worker", image=image or paths.base(), policy=file, providers=providers,
+        name = stack.enter_context(openshell.sandbox(prefix, image=image or paths.base(), policy=file, providers=providers,
                                                      on_name=on_start))
         started = openshell.exec(name, ["sh", "-c", SUPERVISE, "sh", BEAT, str(stale_after), WATCH, SUPERVISOR],
                                  timeout=60)
         if started.returncode != 0:
             raise SandboxError(f"the supervisor could not be started in sandbox {name}")
+        fill(name)
+    except BaseException as exc:
+        try:
+            stack.__exit__(*sys.exc_info())
+        except SandboxError as closing:
+            raise guard.without(closing, secret) from None
+        if isinstance(exc, SandboxError):
+            raise guard.without(exc, secret) from None
+        raise
+    return WorkerSession(name, stack, secret, folder)
+
+
+def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = None, branch: str | None = None,
+                identity: tuple[str, str] | None = None, credential: Credential | None = None,
+                image: str | None = None, on_start: Callable[[str], None] | None = None,
+                stale_after: int = STALE_AFTER_S, policy: str | None = None) -> WorkerSession:
+    """Start a worker sandbox holding one repo and its spec. The caller must close it, and must call beat()
+    at least every stale_after seconds while a command runs, or the supervisor in the sandbox ends the command.
+
+    The repo is either a folder on the host, uploaded as it is, or a git bundle, cloned inside the sandbox on
+    `branch` with `identity` (a name and an email) to commit as. A bundle is how the engine hands over a branch:
+    nothing a worker committed is then ever written out on the host. `policy` is a policy's text to create the
+    sandbox with, in place of the worker policy file. `image` is the configured base image when none is given."""
+    if (repo is None) == (bundle is None) or (bundle is not None and (branch is None or identity is None)):
+        raise ValueError("give a repo folder, or a bundle with its branch and identity")
+
+    def fill(name: str) -> None:
         if bundle is not None:
             transfer.push_file(name, bundle, BUNDLE)
             cloned = openshell.exec(name, ["sh", "-c", CLONE, "sh", BUNDLE, branch, *identity], timeout=300)
@@ -310,12 +347,25 @@ def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = N
         else:
             transfer.push_dir(name, repo, "/sandbox/repo")
         transfer.push_dir(name, spec, "/sandbox/spec")
-    except BaseException as exc:
-        try:
-            stack.__exit__(*sys.exc_info())
-        except SandboxError as closing:
-            raise guard.without(closing, secret) from None
-        if isinstance(exc, SandboxError):
-            raise guard.without(exc, secret) from None
-        raise
-    return WorkerSession(name, stack, secret)
+
+    return _opened("airlock-worker", credential=credential, image=image, on_start=on_start, stale_after=stale_after,
+                   policy=policy, fill=fill, folder=REPO)
+
+
+def open_reader(*, spec: Path, cases: Path, answer_format: Path, credential: Credential | None = None,
+                image: str | None = None, on_start: Callable[[str], None] | None = None,
+                stale_after: int = STALE_AFTER_S, policy: str | None = None) -> WorkerSession:
+    """Start a reader's sandbox: the spec at /sandbox/spec, one chunk's case inputs at /sandbox/cases, the answer
+    format at /sandbox/answer.schema.json, and an empty /sandbox/answers for the reader to write to. There is no
+    repository, and nothing else: no hidden tests, no other reader's work. The worker's policy and supervisor."""
+
+    def fill(name: str) -> None:
+        transfer.push_dir(name, spec, "/sandbox/spec")
+        transfer.push_dir(name, cases, "/sandbox/cases")
+        transfer.push_file(name, answer_format, ANSWER_FORMAT)
+        made = openshell.exec(name, ["mkdir", "-p", ANSWERS], timeout=60)
+        if made.returncode != 0:
+            raise SandboxError(f"the answers folder could not be made in sandbox {name}")
+
+    return _opened("airlock-reader", credential=credential, image=image, on_start=on_start, stale_after=stale_after,
+                   policy=policy, fill=fill, folder=READER)
