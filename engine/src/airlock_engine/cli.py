@@ -274,7 +274,7 @@ def _notify_test(config: lanes.Config, lane: str, kind: str) -> int:
     from . import notify
     if config.notify is None:
         return _fail(f"{config.path} names no notify receiver")
-    if lane not in config.lanes and lane not in config.joint:
+    if lane not in config.lanes and lane not in config.joint and lane not in config.agree:
         return _fail(f"there is no lane {lane}")
     if found := lanes.notify_problems(config):
         return _fail(*found)

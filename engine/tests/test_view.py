@@ -122,18 +122,30 @@ def test_a_run_ended_carries_the_pull_request_whether_it_is_a_draft_and_the_tota
     result = ended({"code": "graph", "fail": "attempts_exhausted"})
     events = [started(), ev(3, "stage_started", {"stage": "implement", "iteration": 1}), paid,
               ev(14, "stage_started", {"stage": "hand_back", "iteration": 0}), opened, piped, result]
-    payload = view.ended(FACTS, result, events, pipeline_ok=lambda url: url == "https://forge/pipe/9")
+    payload = view.ended(FACTS, result, events, pipeline_ok=lambda url: url == "https://forge/pipe/9",
+                         pull_ok=lambda url: url == "https://forge/pr/1")
     assert payload["pull_request"] == {"url": "https://forge/pr/1", "draft": True}
     assert payload["pipeline"] == "https://forge/pipe/9"
     assert (payload["iterations"], payload["rounds"], payload["cost_usd"]) == (1, 1, 0.25)
     assert view.ended(FACTS, result, events)["pipeline"] is None   # an address the forge did not vouch for
 
 
+def test_a_pull_request_address_the_forge_does_not_vouch_for_is_sent_as_null():
+    result = ended({"result": "passed", "code": ""})
+    for url in ("https://elsewhere.example/pr/1", "http://forge/pr/1"):
+        opened = ev(15, "stage_finished", {"stage": "deliver", "iteration": 0, "signal": "delivered",
+                                           "cost_usd": 0.0, "output": {"url": url, "draft": False}})
+        events = [started(), ev(14, "stage_started", {"stage": "deliver", "iteration": 0}), opened, result]
+        assert view.ended(FACTS, result, events)["pull_request"] == {"url": None, "draft": False}
+        assert view.ended(FACTS, result, events, pull_ok=lambda each: each == "https://forge/pr/1")["pull_request"] \
+            == {"url": None, "draft": False}
+
+
 def test_a_pull_request_recorded_before_draft_was_kept_has_an_unknown_draft():
     opened = ev(15, "stage_finished", {"stage": "deliver", "iteration": 0, "signal": "delivered", "cost_usd": 0.0,
                                        "output": {"url": "https://forge/pr/1"}})
     result = ended({"result": "passed", "code": ""})
-    payload = view.ended(FACTS, result, [started(), opened, result])
+    payload = view.ended(FACTS, result, [started(), opened, result], pull_ok=lambda url: True)
     assert payload["pull_request"] == {"url": "https://forge/pr/1", "draft": None} and payload["reason"] == ""
 
 
