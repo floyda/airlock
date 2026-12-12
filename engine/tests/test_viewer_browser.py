@@ -230,3 +230,167 @@ def test_an_agreement_run_shows_its_readers_and_how_many_cases_agree_in_place_of
     assert page.inner_text("#statustext") == "Not passing · not agreed"
     assert "Criteria met" not in page.inner_text("main") and asked == [own]
     assert "Branch" not in page.inner_text(".facts") and "chunk-01" in page.inner_text(".facts")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Live: the page as `airlock serve` gives it, against a real server on made-up runs.
+
+import json as _json
+import threading
+
+from airlock_engine import lanes, serve
+from airlock_engine.ledger import Ledger
+
+
+def a_line(text, n=1):
+    return _json.dumps({"type": "assistant", "timestamp": f"2026-12-11T10:00:{n:02d}Z", "message": {
+        "content": [{"type": "tool_use", "name": "Bash", "input": {"command": text}}]}}) + "\n"
+
+
+class Writing:
+    """A made-up run written a piece at a time, as a runner writes one."""
+
+    def __init__(self, project):
+        self.ledger = Ledger(project / ".airlock" / "ledger.db")
+        self.run_id = self.ledger.new_run("T-001", "toy", "sha256:00")
+        self.folder = project / ".airlock" / "runs" / self.run_id
+        self.folder.mkdir(parents=True)
+        self.trajectory = self.folder / "trajectory-2.jsonl"
+        self.trajectory.write_text("")
+        self.add("run_started", {"ticket": "T-001", "lane": "toy", "resumed": False, "budgets": {"ticket_usd": 2}})
+        self.add("stage_started", {"stage": "intake", "iteration": 0})
+        self.add("stage_finished", {"stage": "intake", "iteration": 0, "signal": "accepted"})
+
+    def add(self, kind, body):
+        self.ledger.add(self.run_id, kind, body)
+
+    def act(self, text, n=1):
+        with self.trajectory.open("a") as handle:
+            handle.write(a_line(text, n))
+
+    def implement(self, iteration):
+        self.add("stage_started", {"stage": "implement", "iteration": iteration, "trajectory": self.trajectory.name})
+
+    def finish(self):
+        self.add("stage_finished", {"stage": "implement", "iteration": 1, "signal": "done", "cost_usd": 0.3})
+        self.add("graph_result", {"result": "failed", "code": "graph", "fail": "attempts_exhausted"})
+        self.add("run_closed", {})
+
+
+@pytest.fixture
+def served(project):
+    server = serve.make([lanes.load(project / "lanes.yaml")], port=0)
+    server.poll_s = 0.1
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def live_page(browser, server, where=""):
+    page = browser.new_page()
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    base = f"http://127.0.0.1:{server.server_address[1]}/"
+    page.goto(base + where)
+    return page, asked, base
+
+
+def test_the_first_screen_lists_the_runs_on_this_machine(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    one, two = Writing(project), Writing(project)
+    one.finish()
+    page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".runrow")).to_have_count(2, timeout=10_000)
+    listed = page.inner_text("main")
+    assert one.run_id in listed and two.run_id in listed and "lane toy" in listed.lower() and "failed" in listed
+    assert page.inner_text("#title") == "Runs on this machine"
+    assert all(url.startswith(base) for url in asked)
+
+
+def test_a_run_being_written_appears_and_moves_on_screen_and_a_worker_s_script_is_text(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    run = Writing(project)
+    page, asked, base = live_page(browser, served)
+    page.locator(".runrow").first.click()
+    sync.expect(page.locator("#live")).to_have_text("Live", timeout=10_000)
+    sync.expect(page.locator(".steps button")).to_have_count(2, timeout=10_000)
+    assert page.locator("#source").is_hidden()   # one lamp says live, not two badges
+    run.implement(1)
+    run.act(ATTACK)
+    sync.expect(page.locator(".feed")).to_contain_text(ATTACK, timeout=10_000)
+    assert page.evaluate("window.__ran") is None and page.locator("img").count() == 0
+    sync.expect(page.locator("#statustext")).to_have_text("Cycling · implement", timeout=10_000)
+    run.finish()
+    sync.expect(page.locator("#statustext")).to_contain_text("Not passing", timeout=10_000)
+    sync.expect(page.locator("#live")).to_have_text("Run closed", timeout=10_000)
+    assert page.locator(".steps button").count() == 4 and page.evaluate("window.__ran") is None
+    assert all(url.startswith(base) for url in asked)
+
+
+def test_the_live_page_may_not_ask_any_other_address(browser, project, served):
+    page, asked, base = live_page(browser, served)
+    for address in ("https://example.invalid/x", "http://localhost:1/runs", f"http://localhost:{served.server_address[1]}/runs"):
+        said = page.evaluate("(address) => fetch(address).then(() => 'answered', () => 'blocked')", address)
+        assert said == "blocked", address
+    assert page.evaluate("fetch('/runs').then((answer) => answer.status)") == 200
+    assert all(url.startswith(base) for url in asked)
+
+
+def test_stopping_the_server_shows_the_lost_connection_note(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    run = Writing(project)
+    run.implement(1)
+    page, asked, base = live_page(browser, served, "#" + run.run_id)
+    sync.expect(page.locator("#live")).to_have_text("Live", timeout=10_000)
+    served.shutdown()
+    served.server_close()
+    sync.expect(page.locator("#live")).to_contain_text("Connection lost", timeout=10_000)
+
+
+def a_talkative_export():
+    """A worker stage of 60 entries: words, thinking, calls and their results, one of them an attack."""
+    from airlock_engine.watch import Action
+    run = Run(run_id="T-001-1", ticket="T-001", lane="toy", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False}),
+              Event(2, "2026-12-11T10:00:05+00:00", "stage_started", {"stage": "implement", "iteration": 1,
+                                                                      "trajectory": "trajectory-2.jsonl"}),
+              Event(3, "2026-12-11T10:05:00+00:00", "stage_finished", {"stage": "implement", "iteration": 1,
+                                                                       "signal": "done"})]
+    said = [Action("2026-12-11T10:01:00Z", "says", "First I read the spec.\n\nThen " + ATTACK),
+            Action("2026-12-11T10:01:01Z", "thinks", "")]
+    for n in range(58):
+        said.append(Action(f"2026-12-11T10:02:{n:02d}Z", "bash", f"step {n}") if n % 2 == 0
+                    else Action(f"2026-12-11T10:02:{n:02d}Z", "done", "ok, 3 lines"))
+    sources = view.Sources(actions=lambda seq: said if seq == 2 else [])
+    return view.export(run, events, title="talk", body="", forge="local", graph=None, sources=sources)
+
+
+def test_the_chamber_shows_words_as_text_thinking_apart_and_the_last_forty_following_the_newest(browser, tmp_path):
+    made = a_talkative_export()
+    made["items"] = [each for each in made["items"] if not (each["kind"] == "action" and each["text"] == "step 57")]
+    page, asked, own = opened(browser, tmp_path, made)
+    page.locator(".steps button").last.click()
+    log = page.locator(".feed .log")
+    assert page.evaluate("document.querySelector('.feed .log').children.length") == 40
+    assert "step 56" in log.inner_text() and page.evaluate("window.__ran") is None
+    done = page.locator(".feed .outcome").first   # a quiet grey line, not boxed like the header's status
+    assert done.inner_text() == "ok, 3 lines" and done.evaluate("e => getComputedStyle(e).borderTopStyle") == "none"
+    at_bottom = page.evaluate("(() => { const l = document.querySelector('.feed .log'); "
+                              "return l.scrollHeight > l.clientHeight && l.scrollTop + l.clientHeight >= l.scrollHeight - 8; })()")
+    assert at_bottom
+    assert asked == [own]
+
+
+def test_what_the_worker_says_is_a_paragraph_of_text_and_thinking_is_set_apart(browser, tmp_path):
+    made = a_talkative_export()
+    made["items"] = [each for each in made["items"] if each["kind"] != "action" or each["tool"] in ("says", "thinks")]
+    page, asked, own = opened(browser, tmp_path, made)
+    page.locator(".steps button").last.click()
+    paragraph = page.locator(".feed .say p")
+    assert ATTACK in paragraph.inner_text() and "First I read the spec." in paragraph.inner_text()
+    assert page.evaluate("window.__ran") is None and page.locator(".feed img").count() == 0
+    assert page.locator(".feed .outcome").count() == 0   # only words and thinking in this one
+    thinking = page.locator(".feed .think span:not(.t)")
+    assert thinking.inner_text() == "thinking" and thinking.evaluate("e => getComputedStyle(e).fontStyle") == "italic"
+    assert paragraph.evaluate("e => getComputedStyle(e).fontStyle") == "normal"

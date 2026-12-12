@@ -8,10 +8,15 @@ TEXT = replay.PAGE.read_text(encoding="utf-8")
 SCRIPT = TEXT[TEXT.index('<script>\n"use strict";'):TEXT.rindex("</script>")]
 
 
-def test_the_page_says_by_policy_that_it_loads_nothing_from_anywhere():
+STAGE_A_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
+                  "base-uri 'none'; form-action 'none'")
+
+
+def test_the_page_says_by_policy_that_it_loads_nothing_from_anywhere_and_asks_only_its_own_server():
     policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', TEXT).group(1)
     assert "default-src 'none'" in policy and "base-uri 'none'" in policy and "form-action 'none'" in policy
-    assert "connect-src" not in policy and "http" not in policy
+    assert "http" not in policy and "*" not in policy
+    assert policy.replace(" connect-src 'self';", "") == STAGE_A_POLICY   # stage A's, and connect-src 'self' only
 
 
 def test_the_page_s_script_never_turns_text_into_html_or_code():
@@ -20,10 +25,20 @@ def test_the_page_s_script_never_turns_text_into_html_or_code():
         assert banned not in SCRIPT, banned
 
 
-def test_the_page_names_no_address_and_asks_for_nothing_over_the_network():
-    for banned in ("fetch(", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon", "import(", "http://",
-                   "https://", "<link", "@import", "url("):
+def test_the_page_names_no_address_and_asks_its_own_server_only_for_runs():
+    for banned in ("XMLHttpRequest", "WebSocket", "sendBeacon", "import(", "http://", "https://", "<link",
+                   "@import", "url(", "navigator.", "window.open", "postMessage", "localStorage", "document.cookie"):
         assert banned not in TEXT, banned
+    asks = re.findall(r"(?:fetch|EventSource)\((.{0,8})", SCRIPT)
+    assert asks and all(each.startswith('"/runs') for each in asks), asks
+    assert SCRIPT.count("fetch(") == len(re.findall(r'fetch\("/runs', SCRIPT))
+    assert SCRIPT.count("EventSource(") == len(re.findall(r'EventSource\("/runs', SCRIPT)) == 1
+
+
+def test_the_page_is_live_only_when_served_empty_at_its_own_address_on_this_machine():
+    assert 'mode === "live" && data === null && location.protocol === "http:"' in SCRIPT
+    assert '(location.hostname === "127.0.0.1" || location.hostname === "localhost")' in SCRIPT
+    assert TEXT.count('<script type="application/json" id="mode">"replay"</script>') == 1
 
 
 def test_a_link_is_made_in_one_place_and_only_for_a_plain_https_address():

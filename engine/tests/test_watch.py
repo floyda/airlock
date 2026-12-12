@@ -349,3 +349,74 @@ def test_an_action_s_time_is_kept_only_when_it_is_a_string():
     odd = tool("Read", file_path="x")
     odd["timestamp"] = {"not": "a time"}
     assert watch.action(odd).at is None
+
+
+# watch.actions: every block of a message, as the replay page and the live dashboard show it.
+
+def message(role, *blocks, at="2026-12-11T10:00:00Z"):
+    return {"type": role, "timestamp": at, "message": {"content": list(blocks)}}
+
+
+def test_every_block_of_a_message_with_several_is_read_in_order():
+    made = watch.actions(message("assistant", {"type": "thinking", "thinking": ""},
+                                 {"type": "text", "text": "I will read the spec."},
+                                 {"type": "tool_use", "name": "Read", "input": {"file_path": "/sandbox/repo/SPEC.md"}}))
+    assert [(each.tool, each.text) for each in made] == [("thinks", ""), ("says", "I will read the spec."),
+                                                         ("read", "SPEC.md")]
+
+
+def test_empty_thinking_is_a_marker_thinking_with_words_keeps_them_and_redacted_thinking_gives_nothing():
+    assert [(each.tool, each.text) for each in watch.actions(message("assistant", {"type": "thinking", "thinking": ""}))] \
+        == [("thinks", "")]
+    assert watch.actions(message("assistant", {"type": "thinking", "thinking": "Maybe the cap is 16."}))[0].text \
+        == "Maybe the cap is 16."
+    assert watch.actions(message("assistant", {"type": "redacted_thinking", "data": "xyz"})) == []
+
+
+def test_what_the_worker_says_keeps_its_lines_and_is_cut_at_a_word_past_two_thousand_characters():
+    said = "First line.\n\nSecond paragraph " + "word " * 600
+    text = watch.actions(message("assistant", {"type": "text", "text": said}))[0].text
+    assert text.startswith("First line.\n\nSecond paragraph") and len(text) <= 2000 and text.endswith("…")
+    assert text[:-1].endswith("word")
+
+
+def test_a_tool_call_keeps_its_main_input_whole_up_to_four_hundred_characters():
+    script = "cat > a.py <<'EOF'\n" + "x = 1\n" * 30 + "EOF"
+    made = watch.actions(message("assistant", {"type": "tool_use", "name": "Bash", "input": {"command": script}}))[0]
+    assert (made.tool, made.text) == ("bash", script)
+    long = watch.actions(message("assistant", {"type": "tool_use", "name": "Bash",
+                                               "input": {"command": "echo " + "y" * 900}}))[0].text
+    assert len(long) <= 400 and long.endswith("…")
+    for name, given, shown in (("Edit", {"file_path": "/sandbox/repo/src/a.py", "old_string": "S"}, "src/a.py"),
+                               ("Write", {"file_path": "/sandbox/repo/b.py", "content": "C"}, "b.py"),
+                               ("Grep", {"pattern": "MAX_DEPTH", "path": "src"}, "MAX_DEPTH"),
+                               ("Glob", {"pattern": "**/*.py"}, "**/*.py"),
+                               ("TodoWrite", {"todos": [{"content": "Read the spec"}, {"content": "Write convert"}]},
+                                "1. Read the spec\n2. Write convert")):
+        assert watch.actions(message("assistant", {"type": "tool_use", "name": name, "input": given}))[0].text \
+            == shown, name
+
+
+def test_a_result_that_worked_says_ok_and_how_many_lines_and_never_a_word_of_the_output():
+    output = "SECRET-OUTPUT-MARKER line\n" * 40
+    made = watch.actions(message("user", {"type": "tool_result", "content": output}))
+    assert [(each.tool, each.text) for each in made] == [("done", "ok, 40 lines")]
+    listed = watch.actions(message("user", {"type": "tool_result", "content": [{"type": "text", "text": "one"}]}))
+    assert listed[0].text == "ok, 1 line"
+    assert watch.actions(message("user", {"type": "tool_result", "content": ""}))[0].text == "ok, 0 lines"
+
+
+def test_a_result_that_failed_keeps_up_to_four_hundred_characters_of_its_words():
+    made = watch.actions(message("user", {"type": "tool_result", "is_error": True, "content": "no such file\n" * 80}))
+    assert made[0].tool == "failed" and made[0].text.startswith("no such file\nno such file") and len(made[0].text) <= 400
+
+
+def test_the_terminal_view_s_reading_of_a_line_is_unchanged_by_the_page_s():
+    line = message("assistant", {"type": "tool_use", "name": "Bash",
+                                 "input": {"command": "cd /sandbox/repo; ls\nsecond line"}})
+    assert watch.action(line) == watch.Action("2026-12-11T10:00:00Z", "bash", "cd /sandbox/repo; ls")
+    assert watch.action_line(line, timezone.utc) == "10:00:00 > bash   cd /sandbox/repo; ls"
+    worked = message("user", {"type": "tool_result", "content": "fine"})
+    assert watch.action(worked) is None and watch.action_line(worked) is None
+    said = message("assistant", {"type": "text", "text": "Line one.\nLine two."})
+    assert watch.action_line(said, timezone.utc) == "10:00:00 > says   Line one."
