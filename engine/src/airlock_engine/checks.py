@@ -245,9 +245,9 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
     home = config.dir / ".airlock"
     for name, lane in config.agree.items():
         given = lane.agree
-        for key in ("cases", "answers"):
+        for key in ("cases", "answers", "format"):
             folder = getattr(given, key)
-            if not folder.is_dir():
+            if not (folder.is_file() if key == "format" else folder.is_dir()):
                 continue
             for places, says in ((holdouts, "hidden tests"), (tickets_, "a tickets folder"),
                                  ([home], "airlock's own run records")):

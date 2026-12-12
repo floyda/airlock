@@ -237,3 +237,18 @@ def test_a_format_checker_whose_child_ends_while_starting_says_it_did_not_start(
         "start": lambda self: None, "is_alive": lambda self: False, "join": lambda self, t: None})())
     with pytest.raises(RuntimeError, match="did not start"):
         checker._start()
+
+
+def test_readers_given_different_formats_in_one_round_stop_the_run_and_the_format_is_recorded(project, box):
+    path = project_with(project)
+
+    def edits_format(root, command):
+        (project / "cases" / "answer.schema.json").write_text('{"type": "integer"}')
+        return answers({"case-1": "1", "case-2": "2"})(root, command)
+
+    box.rounds += [edits_format, answers({"case-1": "1", "case-2": "2"})]
+    _, result, reason = run(path, box)
+    assert result == "stopped" and "the answer format changed while the readers read it" in reason
+    box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
+    run_id, result, _ = run(path, box)
+    assert result == "passed" and answered(project, "chunk-01", run_id)["format_hash"].startswith("sha256:")

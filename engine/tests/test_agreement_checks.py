@@ -132,3 +132,12 @@ def test_an_agreement_lane_beside_a_ticket_lane_changes_none_of_the_ticket_lane_
     found = problems(project / "lanes.yaml")
     assert len(found) == 1 and found[0].startswith("lanes.toy.budgets.iterations")
     assert LANES   # the ticket lane is the helpers' own
+
+
+@pytest.mark.parametrize("where, says", [("holdouts/answer.schema.json", "hidden tests"),
+                                         ("tickets/answer.schema.json", "a tickets folder")])
+def test_a_format_among_hidden_tests_or_tickets_is_refused(project, where, says):
+    ready(project, AGREE.replace("format:  cases/answer.schema.json", f"format:  {where}"))
+    (project / where).write_text("{}")
+    found = problems(project / "lanes.yaml")
+    assert any(problem.startswith(f"lane agree-tests: format is inside, or holds, {says}") for problem in found), found

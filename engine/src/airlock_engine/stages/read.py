@@ -49,7 +49,9 @@ def _given(ctx: Context, folder: Path) -> dict:
         schema = agreement_files.load_format(given.format)
     except agreement_files.FormatError as exc:
         raise Fault("misconfigured", f"the answer format {given.format} cannot be used: {exc}") from None
-    (folder / "answer.schema.json").write_text(json.dumps(schema))
+    written = json.dumps(schema, sort_keys=True)
+    (folder / "answer.schema.json").write_text(written)
+    format_hash = "sha256:" + hashlib.sha256(written.encode()).hexdigest()
     try:
         listed = agreement_files.case_files(given.cases, ctx.ticket_path.name)
     except agreement_files.CasesError as exc:
@@ -61,7 +63,7 @@ def _given(ctx: Context, folder: Path) -> dict:
     except implement._Unfit as exc:
         raise Fault("misconfigured", f"the spec folder {given.spec} cannot be handed to a reader: {exc}") from None
     chunk_hash = _copy_cases(listed, folder / "cases")
-    return {"ids": [ident for ident, _ in listed], "spec_hash": spec_hash,
+    return {"ids": [ident for ident, _ in listed], "spec_hash": spec_hash, "format_hash": format_hash,
             "spec_commit": implement.spec_commit(given.spec), "chunk_hash": chunk_hash}
 
 
@@ -151,7 +153,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     counts = {word: sum(1 for each in taken.values() if each == word) for word in ("taken", "missing", "too_large")}
     output = {"reader": number, "model": model, "cases": len(given["ids"]), **counts,
               "spec_hash": given["spec_hash"], "spec_commit": given["spec_commit"], "chunk_hash": given["chunk_hash"],
-              "answers_dir": str((folder / "answers").relative_to(ctx.folder)),
+              "format_hash": given["format_hash"], "answers_dir": str((folder / "answers").relative_to(ctx.folder)),
               "taken_file": str((folder / "taken.json").relative_to(ctx.folder)),
               "trajectory": str(trajectory), "summary": str(folder / "summary.md"), "exit": ran.exit_code,
               "turns": implement._whole(result.get("num_turns")), "tool_calls": reader.tool_calls,

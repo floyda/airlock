@@ -67,6 +67,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     readers = _readers(ctx)
     if not _same(readers, "spec_hash"):
         raise Fault("misconfigured", "the specification changed while the readers read it; run the chunk again")
+    if not _same(readers, "format_hash"):
+        raise Fault("misconfigured", "the answer format changed while the readers read it; run the chunk again")
     if not _same(readers, "chunk_hash"):
         raise Fault("misconfigured", "the chunk's cases changed while the readers read them; run the chunk again")
     try:
@@ -79,7 +81,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     chunk, round_ = ctx.ticket_path.name, len(ctx.rounds)
     models = [each["model"] for each in readers]
     record = {"chunk": chunk, "run": ctx.run_id, "round": round_, "spec_hash": readers[0]["spec_hash"],
-              "spec_commit": readers[0].get("spec_commit"), "chunk_hash": readers[0]["chunk_hash"], "models": models}
+              "spec_commit": readers[0].get("spec_commit"), "chunk_hash": readers[0]["chunk_hash"],
+              "format_hash": readers[0].get("format_hash"), "models": models}
     folder = ctx.lane.agree.answers / chunk / ctx.run_id
     if (folder / "agreed.json").exists():
         raise Fault("misconfigured", f"{folder / 'agreed.json'} is already there; answers are never written over")
