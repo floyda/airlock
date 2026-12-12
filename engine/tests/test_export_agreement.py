@@ -55,3 +55,18 @@ def test_an_export_is_never_written_among_an_agreement_lane_s_cases_or_answers(p
     for folder in (project / "cases", project / "answers"):
         assert cli.main(["export", "--lanes", str(path), run_id, "--out", str(folder / "x.json")]) == 2
         assert not (folder / "x.json").exists()
+
+
+
+def test_an_agreement_run_shows_each_reader_s_model_calls_by_stage_and_its_model_turns_and_tool_calls(project, box,
+                                                                                                    tmp_path):
+    path, run_id = an_agreement_run_that_disagrees(project, box)
+    made = json.loads(exported(path, run_id, tmp_path / "run.json"))
+    assert made["run"]["models"] == ["claude-sonnet-5-5", "claude-opus-5-5"]
+    calls = [each for each in made["items"] if each["kind"] == "model_call"]
+    assert [each["stage"] for each in calls] == ["read-1", "read-2"]
+    assert all(set(each) == {"kind", "seq", "at", "stage", "iteration"} for each in calls)
+    read = [each for each in made["items"] if each["kind"] == "stage_finished" and each["stage"] == "read-2"][0]
+    assert (read["model"], read["turns"], read["tool_calls"]) == ("claude-opus-5-5", 3, 1)
+    roles = [each["role"] for each in made["items"] if each["kind"] == "sandbox_started"]
+    assert roles == ["reader", "reader"]

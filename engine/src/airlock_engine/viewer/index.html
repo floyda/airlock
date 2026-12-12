@@ -46,6 +46,12 @@ main{padding:22px 28px 40px}
 .met{background:var(--tealbg)}.met .v{color:var(--teal)}
 .notmet{background:var(--orangebg)}.notmet .v{color:var(--orange)}
 .untested{background:var(--done)}.untested .v{color:var(--offink)}
+.active{background:var(--orangebg);outline:2px solid var(--amber);outline-offset:-2px}.active .v{color:var(--orange)}
+.crit.reader .id{width:72px}.crit.reader .v{width:64px}
+.crit .lines{display:flex;flex-direction:column;gap:2px;min-width:0}
+.progress{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
+.progress span.p{padding:6px 10px;border-radius:999px;background:var(--done);color:var(--offink);font-weight:600}
+.progress span.p.done{background:var(--tealbg);color:var(--teal)}.progress span.p.on{background:var(--amber);color:#1A2029}
 .big{font-size:22px;font-weight:700}
 .note{font-size:12px;color:var(--mute);margin:0}
 .chart{overflow-x:auto;max-width:100%}
@@ -77,9 +83,10 @@ button.primary{background:var(--hull);color:var(--amber);border-color:var(--hull
 button.chip{min-height:38px;border-radius:999px;font-size:13px;font-weight:600}
 button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);border-color:var(--hull)}
 .steps{display:flex;flex-wrap:wrap;gap:6px}
-.steps button{flex:1 1 84px;min-height:48px;padding:6px 8px;font-size:12px;text-align:left;line-height:1.3;border-radius:6px}
-.steps button.now{background:var(--amber);color:#1A2029;border-color:var(--hull)}
-.steps button.past{background:var(--done);color:var(--soft)}
+.steps .step{flex:1 1 84px;min-height:48px;padding:6px 8px;font-size:12px;text-align:left;line-height:1.3;border-radius:6px;box-sizing:border-box}
+.steps div.step{border:1px solid var(--line)}
+.steps .step.now{background:var(--amber);color:#1A2029;border-color:var(--hull)}
+.steps .step.past{background:var(--done);color:var(--soft)}
 .live.on{background:#123A34;color:#7FD8C8}.live.off{background:#3A2A14;color:#FFC98A}
 .runs{display:flex;flex-direction:column;gap:8px}
 .runrow{display:grid;grid-template-columns:14px minmax(90px,140px) minmax(0,1fr) 110px 80px 90px;gap:12px;align-items:center;text-align:left;width:100%;min-height:48px}
@@ -100,7 +107,7 @@ a{color:var(--teal)}
 <body>
 <header><div class="wrap top">
   <div>
-    <div><span class="sign" style="color:#F2A900">airlock · replay</span><span class="badge" id="source"></span><span class="badge live" id="live" hidden></span></div>
+    <div><span class="sign" style="color:#F2A900" id="kind">airlock · replay</span><span class="badge" id="source"></span><span class="badge live" id="live" hidden></span></div>
     <h1 id="title"></h1>
     <div class="sub" id="sub"></div>
   </div>
@@ -159,7 +166,7 @@ a{color:var(--teal)}
     app.replaceChildren(add(el("div", "card"), el("p", null, words)));
   }
   // The run being shown. In a replay it is set once; in live mode it grows as the run's items come.
-  let run = {}, items = [], budgets = {}, agreeing = false;
+  let run = {}, items = [], budgets = {}, agreeing = false, runClosed = false;
   function adopt(made) {
     data = made;
     run = made.run || {};
@@ -202,7 +209,8 @@ a{color:var(--teal)}
   // Worked out again whenever items come: the steps, the path when there is no graph, and where rounds start.
   function recount() {
     steps = [];
-    items.forEach((each, index) => { if (STEP.has(each.kind)) steps.push(index); });
+    // On an agreement run a reader beginning is a step too: there is little else to step between.
+    items.forEach((each, index) => { if (STEP.has(each.kind) || (agreeing && each.kind === "stage_started")) steps.push(index); });
     path = Array.isArray(data.graph) ? pathFromGraph(data.graph) : pathFromItems();
     first = items[0] && items[0].at;
     roundStarts = items.filter((each) => each.kind === "feedback").map((each) => each.seq);
@@ -214,6 +222,7 @@ a{color:var(--teal)}
       return item.round > 1 ? "Round " + item.round : "Started";
     }
     if (item.kind === "feedback") return "Feedback";
+    if (item.kind === "stage_started") return (item.stage || "stage") + " begins";
     if (item.kind === "pipeline_started") return "Pipeline #" + (item.pipeline || "?");
     if (item.kind === "fault") return "Fault: " + item.fault;
     if (item.kind === "result") return item.result || "ended";
@@ -244,11 +253,15 @@ a{color:var(--teal)}
   function last(list, test) { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return list[i]; return null; }
 
   function render() {
+    const following = live && !runClosed;
+    if (following) { stop(); state.step = steps.length - 1; state.follow = true; }
     const index = steps[state.step];
     const now = items[index];
     // Live, at the newest step, the page shows everything come so far: the worker's actions since that step too.
     const newest = live && state.step === steps.length - 1;
-    const seen = newest ? items.slice() : upTo(index);
+    // On an agreement run a step also holds what came after it and before the next: a reader's model calls.
+    const nextStep = steps[state.step + 1];
+    const seen = newest ? items.slice() : !agreeing ? upTo(index) : nextStep === undefined ? items.slice() : items.slice(0, nextStep);
     const finished = seen.filter((each) => each.kind === "stage_finished");
     const cost = finished.reduce((sum, each) => sum + (Number(each.cost_usd) || 0), 0);
     const ended = last(seen, (each) => each.kind === "result");
@@ -257,6 +270,9 @@ a{color:var(--teal)}
     const started = last(seen, (each) => each.kind === "stage_started");
     const current = (newest && started && started.seq > now.seq ? started.stage : now.stage) || (started && started.stage) || null;
     const iteration = (last(seen, (each) => typeof each.iteration === "number" && each.iteration > 0) || {}).iteration || 1;
+    // The newest time seen; live, a worker's actions or a reader's model calls keep it moving. Never before the step.
+    const tail = (newest || agreeing) && seen.length ? seen[seen.length - 1].at : null;
+    const latest = tail && new Date(tail) > new Date(now.at) ? tail : now.at;
 
     document.getElementById("title").textContent = (run.id || "a run") + (run.title ? " · " + run.title : "");
     document.getElementById("sub").textContent = "Lane " + (run.lane || "?") + (run.forge ? " · " + run.forge : "") +
@@ -317,18 +333,23 @@ a{color:var(--teal)}
     const anyTested = items.find((each) => each.kind === "stage_finished" && each.stage === "filter" && Array.isArray(each.verdicts));
     const crit = add(el("section", "card grow1"));
     if (agreeing) {
-      const compared = last(seen, (each) => each.kind === "stage_finished" && each.stage === "compare");
-      const cases = compared && known(compared.cases) ? compared.cases : null;
+      // This round's items: every round reads every case afresh, so a reader's state is its state since the
+      // latest feedback.
+      const since = (last(seen, (each) => each.kind === "feedback") || { seq: 0 }).seq;
+      const round = seen.filter((each) => each.seq > since);
+      const compared = last(round, (each) => each.kind === "stage_finished" && each.stage === "compare");
+      const counted = compared || last(round, (each) => each.kind === "stage_finished" && isRead(each.stage) && known(each.cases));
+      const cases = counted && known(counted.cases) ? counted.cases : null;
       const split = compared && known(compared.disagreed) ? compared.disagreed : null;
       add(crit, add(el("div", "head"), el("h2", "sign", "Readers agree"),
         add(el("span", "big", cases !== null && split !== null ? String(cases - split) : "–"),
-          el("span", "note", " of " + (cases !== null ? cases : "?") + " cases"))));
+          el("span", "note", cases !== null ? " of " + cases + " cases" + (compared ? "" : " · compared when every reader is done") :
+            " of ? cases · counted when the first reader is done"))));
       for (let number = 1; number <= run.readers; number++) {
-        const readHere = last(seen, (each) => each.kind === "stage_finished" && each.stage === "read-" + number);
-        const said = !readHere ? "not yet read" : known(readHere.taken) && known(readHere.cases) ?
-          readHere.taken + " of " + readHere.cases + " answered" + (readHere.missing ? ", " + readHere.missing + " missing" : "") : "read";
-        add(crit, add(el("div", "crit " + (readHere ? "met" : "untested")), el("span", "id mono", "reader " + number),
-          el("span", "v", readHere ? "done" : "waiting"), el("span", null, said)));
+        const reading = readerState(round, number, done, latest);
+        add(crit, add(el("div", "crit reader " + reading.kind), el("span", "id mono", "reader " + number),
+          el("span", "v", reading.word), add(el("span", "lines"), el("span", null, reading.main),
+            reading.more ? el("span", "note", reading.more) : null)));
       }
       if (compared) {
         add(crit, add(el("div", "crit " + (split ? "notmet" : "met")), el("span", "id mono", "compare"),
@@ -376,7 +397,8 @@ a{color:var(--teal)}
       add(labels, el("span", null, agreeing ? "round " + roundOf(each) : roundStarts.length ? "R" + roundOf(each) + " · " + cycle : "cycle " + cycle));
     });
     const chart = add(el("div", "chart"), bars, labels);
-    add(plot, chart);
+    if (bars.childElementCount || !agreeing) add(plot, chart);
+    if (agreeing && !done) add(plot, progress(seen, done, latest));
     requestAnimationFrame(() => {
       chart.scrollLeft = chart.scrollWidth;
       if (chart.scrollWidth > chart.clientWidth + 1) chart.after(el("p", "note", "The latest cycles are shown: scroll sideways for earlier ones."));
@@ -396,7 +418,7 @@ a{color:var(--teal)}
     const meter = el("div", "meter"), fill = el("i");
     fill.style.width = Math.max(1, share).toFixed(1) + "%";
     add(facts, add(el("div", "spend"), add(el("div", "kv"), el("b", null, "Spend"), el("span", null, money(cost) + (typeof budgets.ticket_usd === "number" ? " of " + money(budgets.ticket_usd) : ""))),
-      add(meter, fill)), add(el("div", "kv"), el("span", null, "Elapsed"), el("span", null, minutes(first, now.at) + (roundOf(now) > 1 ? ", with waits for feedback" : ""))),
+      add(meter, fill)), add(el("div", "kv"), el("span", null, "Elapsed"), el("span", null, minutes(first, latest) + (roundOf(now) > 1 ? ", with waits for feedback" : ""))),
       add(el("div", "kv"), el("span", null, "Time in stages"), el("span", null, minutes(0, finished.reduce((sum, each) => sum + (Number(each.duration_s) || 0), 0) * 1000))));
     if (agreeing) add(facts, add(el("div", "kv"), el("span", null, "Chunk"), el("span", "mono", run.ticket || "unknown")));
     else add(facts, add(el("div", "kv"), el("span", null, "Branch"), el("span", "mono", run.branch || "unknown")));
@@ -411,14 +433,26 @@ a{color:var(--teal)}
     // and its input, with ok or failed after it. Only the last 40 are shown, newest at the bottom.
     const log = el("div", "log");
     add(feed, log);
-    const shown = seen.filter((each) => each.kind === "action").slice(-40);
-    if (agreeing) add(log, engineLine("", "A reader's actions stay on the host: they hold the cases and the answers."));
-    if (!shown.length) add(log, engineLine(clock(now.at), label(now)));
-    shown.forEach((each) => add(log, entry(each)));
+    if (agreeing) {
+      add(log, engineLine("", "What a reader does stays on the host: it holds the cases and the answers. This is the engine's log: counts and times only."));
+      engineLog(seen).slice(-40).forEach((line) => add(log, engineLine(clock(line[0]), line[1])));
+    } else {
+      const shown = seen.filter((each) => each.kind === "action").slice(-40);
+      if (!shown.length) add(log, engineLine(clock(now.at), label(now)));
+      shown.forEach((each) => add(log, entry(each)));
+    }
     feedLog = log;
     parts.push(add(el("div", "split"), crit, add(el("div", "stack"), middle, feed)));
 
-    // Controls and the timeline
+    // Controls and the timeline. While a run is being followed live there is nothing to play: the page keeps to the
+    // newest step and the timeline is only a record of the steps so far. Once it has ended it can be replayed.
+    if (following) {
+      const timeline = el("div", "steps");
+      steps.forEach((at, i) => add(timeline, add(el("div", "step " + (i === steps.length - 1 ? "now" : "past")),
+        el("b", null, clock(items[at].at)), el("br"), document.createTextNode(label(items[at])))));
+      parts.push(add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "So far"),
+        el("span", "note", "Following the run as it happens. It can be replayed step by step once it has ended.")), timeline));
+    } else {
     const controls = add(el("div", "controls"));
     const back = el("button", null, "◀ Back"), play = el("button", "primary", state.playing ? "Pause" : "Play"), next = el("button", null, "Next ▶");
     back.type = play.type = next.type = "button";
@@ -436,13 +470,14 @@ a{color:var(--teal)}
     add(controls, el("span", "note", "Step " + (state.step + 1) + " of " + steps.length));
     const timeline = el("div", "steps");
     steps.forEach((at, i) => {
-      const step = el("button", i === state.step ? "now" : i < state.step ? "past" : null);
+      const step = el("button", "step" + (i === state.step ? " now" : i < state.step ? " past" : ""));
       step.type = "button";
       add(step, el("b", null, clock(items[at].at)), el("br"), document.createTextNode(label(items[at])));
       step.addEventListener("click", () => goTo(i));
       add(timeline, step);
     });
     parts.push(add(el("section", "card"), controls, timeline));
+    }
 
     // Folded text: open one at a time
     const summary = last(seen, (each) => each.kind === "summary");
@@ -470,6 +505,80 @@ a{color:var(--teal)}
     placeFeed();
   }
 
+  // A reader's model, as the lane names it: from its finish, else from the run's start.
+  function modelOf(number, finished) {
+    const named = Array.isArray(run.models) ? run.models[number - 1] : null;
+    return (finished && finished.model) || named || null;
+  }
+  // One reader in this round: waiting, reading (since when, and how many model calls) or done, with its counts.
+  function readerState(round, number, ended, latest) {
+    const stage = "read-" + number;
+    const began = last(round, (each) => each.kind === "stage_started" && each.stage === stage);
+    const finished = last(round, (each) => each.kind === "stage_finished" && each.stage === stage);
+    const model = modelOf(number, finished);
+    if (finished) {
+      const answered = known(finished.taken) && known(finished.cases) ? finished.taken + " of " + finished.cases + " answered" +
+        (finished.missing ? ", " + finished.missing + " missing" : "") : "read";
+      const more = [model, known(finished.duration_s) ? minutes(0, finished.duration_s * 1000) : null,
+        known(finished.cost_usd) ? money(finished.cost_usd) : null,
+        known(finished.turns) ? finished.turns + " turns" : null, known(finished.tool_calls) ? finished.tool_calls + " tool calls" : null];
+      const fine = finished.signal === "done";
+      return said({ kind: fine ? "met" : "notmet", word: fine ? "done" : "stopped", main: answered, more: more.filter(Boolean).join(" · ") });
+    }
+    if (began && !ended) {
+      const calls = round.filter((each) => each.kind === "model_call" && each.stage === stage && each.seq > began.seq).length;
+      return said({ kind: "active", word: "reading", main: minutes(began.at, latest) + " · " + calls + (calls === 1 ? " model call" : " model calls"),
+        more: model || "" });
+    }
+    return said({ kind: "untested", word: began ? "stopped" : "waiting", main: began ? "did not finish" : "not yet read", more: model || "" });
+  }
+  // A reader's state as one line, for the engine's log.
+  function said(state) { state.said = state.main + (state.more ? " · " + state.more : ""); return state; }
+  // The round under way: each reader, then the host's comparison.
+  function progress(seen, ended, latest) {
+    const since = (last(seen, (each) => each.kind === "feedback") || { seq: 0 }).seq;
+    const round = seen.filter((each) => each.seq > since);
+    const strip = add(el("div", "progress"), el("span", "note", "This round:"));
+    for (let number = 1; number <= run.readers; number++) {
+      const reading = readerState(round, number, ended, latest);
+      add(strip, el("span", "p " + (reading.kind === "met" ? "done" : reading.kind === "active" ? "on" : ""),
+        "reader " + number + (reading.kind === "met" ? " ✓" : reading.kind === "active" ? " · reading" : " · " + reading.word)));
+    }
+    const comparing = last(round, (each) => each.kind === "stage_started" && each.stage === "compare");
+    add(strip, el("span", "p " + (comparing ? "on" : ""), "compare · " + (comparing ? "comparing" : "waiting")));
+    return strip;
+  }
+  // What the engine did on an agreement run, as lines: each a time and plain words. A reader's model calls are
+  // counted, and a line is given for its first call and every tenth.
+  function engineLog(seen) {
+    const lines = [], calls = {};
+    seen.forEach((each) => {
+      const number = isRead(each.stage) ? Number(each.stage.slice(5)) : null;
+      const who = number ? "reader " + number : null;
+      if (each.kind === "run_started") lines.push([each.at, each.round > 1 ? "round " + each.round + " starts: fresh readers read every case again" :
+        "started · " + run.readers + " readers" + (Array.isArray(run.models) ? " (" + run.models.map((m) => m || "?").join(", ") + ")" : "")]);
+      else if (each.kind === "feedback") lines.push([each.at, "the owner's feedback for round " + (each.round || "?") + " is kept on the host"]);
+      else if (each.kind === "stage_started" && who) { calls[each.stage] = 0; lines.push([each.at, who + (modelOf(number) ? " (" + modelOf(number) + ")" : "") + " begins"]); }
+      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" ? " for the reader" : "")]);
+      else if (each.kind === "model_call" && who) {
+        calls[each.stage] = (calls[each.stage] || 0) + 1;
+        const count = calls[each.stage];
+        if (count === 1 || count % 10 === 0) lines.push([each.at, who + ": " + count + (count === 1 ? " model call" : " model calls") + " so far"]);
+      }
+      else if (each.kind === "stage_finished" && who) {
+        const state = readerState([each], number, false, each.at);
+        lines.push([each.at, who + " " + state.word + ": " + state.said]);
+      }
+      else if (each.kind === "stage_started" && each.stage === "compare") lines.push([each.at, "the host compares the readers' answers"]);
+      else if (each.kind === "stage_finished" && each.stage === "compare") {
+        lines.push([each.at, known(each.cases) && known(each.disagreed) ? (each.disagreed ? "compare: " + each.disagreed + " of " + each.cases + " disagree" +
+          (known(each.undecided) && each.undecided ? ", " + each.undecided + " undecided" : "") : "compare: all " + each.cases + " agree") : label(each)]);
+      }
+      else if (each.kind === "fault") lines.push([each.at, label(each) + (each.response ? " · " + each.response : "")]);
+      else if (each.kind === "result") lines.push([each.at, "result: " + label(each) + (each.fail ? " (" + each.fail.replace(/_/g, " ") + ")" : "")]);
+    });
+    return lines;
+  }
   const VERBS = { bash: "runs", read: "reads", edit: "edits", multiedit: "edits", notebookedit: "edits",
     write: "writes", grep: "searches", glob: "searches", todowrite: "plans" };
   function engineLine(at, words) {
@@ -561,6 +670,7 @@ a{color:var(--teal)}
 
   function showList() {
     quiet();
+    document.getElementById("kind").textContent = "airlock · live";
     openId = null;
     document.getElementById("title").textContent = "Runs on this machine";
     document.getElementById("sub").textContent = "Read only · times in " + zone;
@@ -631,6 +741,8 @@ a{color:var(--teal)}
       stream.close();
       source = null;
       setLive("Run closed", false);
+      runClosed = true;   // from here it can be replayed
+      schedule();
       // The run's own facts (its result, its pull request) as they stand now that it has closed.
       fetch("/runs/" + encodeURIComponent(id), SAME).then((answer) => answer.ok ? answer.json() : null)
         .then((made) => { if (made && made.schema === SCHEMA && openId === id) { adopt(made); schedule(); } }, () => {});
@@ -650,9 +762,11 @@ a{color:var(--teal)}
   }
   function openRun(id) {
     quiet();
+    document.getElementById("kind").textContent = "airlock · live";
     openId = id;
     items = [];
     lastId = null;
+    runClosed = false;
     state.step = 0;
     state.follow = true;
     state.fold = null;

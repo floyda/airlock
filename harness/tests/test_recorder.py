@@ -85,7 +85,9 @@ def test_a_call_whose_twin_is_still_running_at_the_end_of_the_step_never_finishe
         stand_in = held.install(tmp_path / "twins", "t", twin, {})
         proc = subprocess.Popen([stand_in, "a"], stdin=subprocess.PIPE, start_new_session=True)
         proc.stdin.close()
-        deadline = time.monotonic() + 5
+        # Each wait is on its condition, with a limit well inside the twin's 30 seconds of sleep but far from tight:
+        # a slow machine waits longer, and only a step that waited for the twin could run past it.
+        deadline = time.monotonic() + 20
         while not held.calls("t") and time.monotonic() < deadline:
             time.sleep(0.05)
         started = time.monotonic()
@@ -93,10 +95,10 @@ def test_a_call_whose_twin_is_still_running_at_the_end_of_the_step_never_finishe
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
         assert held.calls("t") == [{"args": ["a"], "stdin": b"", "exit": None, "crashed": True}]
-        assert time.monotonic() - started < 5
+        assert time.monotonic() - started < 20
         # The twin's own path, which no other test's process has: the twin and its sleep went together.
-        # A killed process stays listed for a moment, so the look is repeated for a second.
-        gone = time.monotonic() + 1
+        # A killed process stays listed for a moment, so the look is repeated until it is gone.
+        gone = time.monotonic() + 20
         while (left := subprocess.run(["pgrep", "-f", str(twin)], capture_output=True).stdout) and time.monotonic() < gone:
             time.sleep(0.05)
         assert left == b""

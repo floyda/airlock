@@ -248,6 +248,25 @@ def test_an_agreement_run_never_reads_a_reader_s_actions_or_summary_whatever_it_
     assert made["run"]["readers"] == 2 and (compared["disagreed"], compared["undecided"]) == (2, 1)
 
 
+
+def test_a_model_call_is_kept_as_its_stage_only_and_only_for_a_reader_of_an_agreement_run():
+    call = {"stage": "read-1", "iteration": 1, "session": "SESSION-MARKER", "message": "MESSAGE-MARKER",
+            "model": "m-1", "input": 12345, "cache_read": 67890}
+    led = Ledger()
+    led.add("run_started", {"ticket": "chunk-01", "lane": "agree", "agree": {"readers": ["m-1"]}})
+    led.add("stage_started", {"stage": "read-1", "iteration": 1})
+    led.add("model_call", call)
+    led.add("model_call", {**call, "stage": "compare"})
+    made = exported(led.events)
+    calls = [each for each in made["items"] if each["kind"] == "model_call"]
+    assert calls == [{"kind": "model_call", "seq": 3, "at": led.events[2].at, "stage": "read-1", "iteration": 1}]
+    for marker in ("SESSION-MARKER", "MESSAGE-MARKER", "12345", "67890"):
+        assert marker not in json.dumps(made)
+    events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
+    events = events + [Event(len(events) + 1, events[-1].at, "model_call", {**call, "stage": "implement"})]
+    assert not [each for each in exported(events, workers)["items"] if each["kind"] == "model_call"]
+
+
 def pieces(events, given, cuts):
     """The items of a run read as it grows: each cut is how many events there are at that read."""
     seen, after = [], (0, -1)
