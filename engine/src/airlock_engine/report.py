@@ -67,6 +67,13 @@ def _agreed_run(events: list[Event]) -> bool:
     return any(event.kind == "run_started" and "agree" in event.body for event in events)
 
 
+def _readers(events: list[Event]) -> int | None:
+    """How many readers an agreement run has, as its latest start recorded; None for any other run."""
+    starts = [event.body.get("agree") for event in events if event.kind == "run_started"]
+    said = starts[-1] if starts and isinstance(starts[-1], dict) else None
+    return len(said["readers"]) if said is not None and isinstance(said.get("readers"), list) else None
+
+
 def _count(value: object) -> str:
     return str(value) if isinstance(value, int) and not isinstance(value, bool) else "?"
 
@@ -103,7 +110,14 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     if summary.rows:
         row = summary.rows[-1]
         where = f"stage: {_label(row)}"
-        if row.iteration:
+        readers = _readers(events)
+        if readers is not None:
+            # An agreement run: its stages are each reader in turn, then compare, once in each round.
+            number = row.stage.removeprefix("read-")
+            if row.stage.startswith("read-") and number.isdigit():
+                where += f" (reader {number} of {readers})"
+            where += f", round {summary.round}"
+        elif row.iteration:
             # A later round allows the lane's iterations again, so its iteration is counted from the round's first.
             within = row.iteration - summary.round_from + 1 if summary.round > 1 else row.iteration
             where += f", iteration {within} of {one_line(_budgets(events).get('iterations', '?'), 12)}"

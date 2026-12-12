@@ -221,3 +221,15 @@ def test_feedback_from_inside_an_agreement_lane_s_answers_or_cases_is_refused(pr
     with pytest.raises(control.CannotStart) as caught:
         control.feedback(path, "T-001-1", project / where / "kept.md", services=services(box))
     assert "an agreement lane's cases or answers" in caught.value.problems[0]
+
+
+def test_status_of_a_running_agreement_run_names_the_reader_and_the_round_not_an_iteration_count(project, box):
+    from airlock_engine.ledger import Event
+    from airlock_engine.ledger import Run
+    run = Run("chunk-01-1", "chunk-01", "agree-tests", "sha256:00", "2026-12-12T00:00:00+00:00")
+    at = "2026-12-12T00:00:00+00:00"
+    events = [Event(1, at, "run_started", {"ticket": "chunk-01", "lane": "agree-tests", "budgets": {"ticket_usd": 2.0},
+                                           "agree": {"readers": ["a", "b"]}}),
+              Event(2, at, "stage_started", {"stage": "read-2", "iteration": 1})]
+    text = report.status_text(run, events, running=True)
+    assert "stage: read-2 (reader 2 of 2), round 1" in text and "of ?" not in text and "iteration" not in text
