@@ -143,16 +143,27 @@ def _pull_request(events: list[Event]) -> dict | None:
     return found
 
 
+def _vouched_pull(found: dict | None, pull_ok: Callable[[str], bool]) -> dict | None:
+    if found is None:
+        return None
+    url = found["url"]
+    return {**found, "url": url if _https(url) and pull_ok(url) else None}
+
+
 def ended(facts: RunFacts, event: Event, events: list[Event], *,
-          pipeline_ok: Callable[[str], bool] = lambda url: False) -> dict:
-    """After graph_result. pipeline_ok says whether an address is one the lane's forge makes: no other is sent."""
+          pipeline_ok: Callable[[str], bool] = lambda url: False,
+          pull_ok: Callable[[str], bool] = lambda url: False) -> dict:
+    """After graph_result. pipeline_ok says whether an address is one the lane's forge makes, and pull_ok whether one
+    is the forge's own address for a pull request of the lane's project: no other address is sent. A pull request
+    whose address is not vouched for is still sent, with its address null, as the export gives it."""
     pipelines = [each.body.get("url") for each in events if each.kind == "pipeline" and each.seq < event.seq]
     pipeline = pipelines[-1] if pipelines and isinstance(pipelines[-1], str) and pipeline_ok(pipelines[-1]) else None
     summary = summarise([each for each in events if each.seq <= event.seq])
     result = event.body.get("result")
     return {**_common("run_ended", facts, event, events),
             "result": result if result in ("passed", "failed", "stopped") else None, **_reason(event.body),
-            "pull_request": _pull_request([each for each in events if each.seq < event.seq]), "pipeline": pipeline,
+            "pull_request": _vouched_pull(_pull_request([each for each in events if each.seq < event.seq]), pull_ok),
+            "pipeline": pipeline,
             "iterations": summary.iterations, "rounds": summary.round, "wall_s": round(summary.duration_s, 1),
             "cost_usd": round(summary.cost_usd, 6)}
 
