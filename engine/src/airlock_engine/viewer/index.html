@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>airlock replay</title>
@@ -70,6 +70,10 @@ button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);borde
 .steps button{flex:1 1 84px;min-height:48px;padding:6px 8px;font-size:12px;text-align:left;line-height:1.3;border-radius:6px}
 .steps button.now{background:var(--amber);color:#1A2029;border-color:var(--hull)}
 .steps button.past{background:var(--done);color:var(--soft)}
+.live.on{background:#123A34;color:#7FD8C8}.live.off{background:#3A2A14;color:#FFC98A}
+.runs{display:flex;flex-direction:column;gap:8px}
+.runrow{display:grid;grid-template-columns:14px minmax(90px,140px) minmax(0,1fr) 110px 80px 90px;gap:12px;align-items:center;text-align:left;width:100%;min-height:48px}
+.runrow .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fold{border-top:1px solid var(--line);padding-top:12px;white-space:pre-line;max-width:860px;font-size:14px}
 .banner{background:var(--orangebg);color:var(--orange);font-weight:600;padding:10px 14px;border-radius:8px}
 a{color:var(--teal)}
@@ -86,7 +90,7 @@ a{color:var(--teal)}
 <body>
 <header><div class="wrap top">
   <div>
-    <div><span class="sign" style="color:#F2A900">airlock · replay</span><span class="badge" id="source"></span></div>
+    <div><span class="sign" style="color:#F2A900">airlock · replay</span><span class="badge" id="source"></span><span class="badge live" id="live" hidden></span></div>
     <h1 id="title"></h1>
     <div class="sub" id="sub"></div>
   </div>
@@ -132,22 +136,27 @@ a{color:var(--teal)}
 
   let data;
   try { data = JSON.parse(document.getElementById("run").textContent); } catch (error) { data = undefined; }
+  let mode;
+  try { mode = JSON.parse(document.getElementById("mode").textContent); } catch (error) { mode = "replay"; }
+  // Live only when airlock serve gave the page, empty, at its own address on this machine. A file opened from
+  // disk is a replay, whatever it holds.
+  const live = mode === "live" && data === null && location.protocol === "http:" &&
+    (location.hostname === "127.0.0.1" || location.hostname === "localhost");
   function refuse(words) {
     document.getElementById("title").textContent = "Nothing to replay";
     document.getElementById("sub").textContent = "";
     document.getElementById("status").hidden = true;
     app.replaceChildren(add(el("div", "card"), el("p", null, words)));
   }
-  if (data === null) return refuse("This page holds no run. Make one with `airlock export RUN --html`.");
-  if (!data || typeof data !== "object" || data.schema !== SCHEMA) {
-    return refuse("This page was made by another version of airlock, and this replay cannot read it.");
+  // The run being shown. In a replay it is set once; in live mode it grows as the run's items come.
+  let run = {}, items = [], budgets = {}, agreeing = false;
+  function adopt(made) {
+    data = made;
+    run = made.run || {};
+    budgets = made.budgets || {};
+    // An agreement run: readers work out each case's expected result, and the host compares them. Counts only.
+    agreeing = typeof run.readers === "number";
   }
-
-  const run = data.run || {};
-  const items = Array.isArray(data.items) ? data.items : [];
-  const budgets = data.budgets || {};
-  // An agreement run: readers work out each case's expected result, and the host compares them. Counts only.
-  const agreeing = typeof run.readers === "number";
   const isRead = (stage) => typeof stage === "string" && /^read-[0-9]+$/.test(stage);
 
   // The path: from the lane's graph when the export has it, else from the stages the run went through.
@@ -175,14 +184,19 @@ a{color:var(--teal)}
     });
     return { before, loop, after };
   }
-  const path = Array.isArray(data.graph) ? pathFromGraph(data.graph) : pathFromItems();
+  let path = { before: [], loop: [], after: [] };
 
   // Steps: the moments a person steps between. Worker actions are not steps; they fill the feed.
   const STEP = new Set(["run_started", "feedback", "stage_finished", "pipeline_started", "fault", "result"]);
-  const steps = [];
-  items.forEach((each, index) => { if (STEP.has(each.kind)) steps.push(index); });
-  if (!steps.length) return refuse("This run has nothing recorded yet.");
-  const first = items[0] && items[0].at;
+  let steps = [], first = null, roundStarts = [];
+  // Worked out again whenever items come: the steps, the path when there is no graph, and where rounds start.
+  function recount() {
+    steps = [];
+    items.forEach((each, index) => { if (STEP.has(each.kind)) steps.push(index); });
+    path = Array.isArray(data.graph) ? pathFromGraph(data.graph) : pathFromItems();
+    first = items[0] && items[0].at;
+    roundStarts = items.filter((each) => each.kind === "feedback").map((each) => each.seq);
+  }
 
   function label(item) {
     if (item.kind === "run_started") {
@@ -202,12 +216,13 @@ a{color:var(--teal)}
   }
   const known = (n) => typeof n === "number";
 
-  const state = { step: 0, playing: false, speed: 1, fold: null, timer: null };
+  const state = { step: 0, playing: false, speed: 1, fold: null, timer: null, follow: true };
+  // A person who steps back stops following the newest step; stepping to the last one follows again.
+  function goTo(step) { stop(); state.step = Math.max(0, Math.min(steps.length - 1, step)); state.follow = state.step === steps.length - 1; render(); }
 
   function upTo(index) { return items.slice(0, index + 1); }
   // A round starts at each feedback item. Iterations count on across rounds, but the cycle limit is for one round,
   // so a cycle is numbered within its round: its iteration less the highest iteration before the round began.
-  const roundStarts = items.filter((each) => each.kind === "feedback").map((each) => each.seq);
   function roundOf(item) { return 1 + roundStarts.filter((seq) => seq <= item.seq).length; }
   function cycleIn(item, iteration) {
     const start = roundStarts.filter((seq) => seq <= item.seq).pop();
@@ -219,7 +234,8 @@ a{color:var(--teal)}
   function last(list, test) { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return list[i]; return null; }
 
   function render() {
-    const index = steps[state.step];
+    // Live, at the newest step, the page shows everything come so far: the worker's actions since that step too.
+    const index = live && state.step === steps.length - 1 ? items.length - 1 : steps[state.step];
     const now = items[index];
     const seen = upTo(index);
     const finished = seen.filter((each) => each.kind === "stage_finished");
@@ -234,7 +250,7 @@ a{color:var(--teal)}
     document.getElementById("title").textContent = (run.id || "a run") + (run.title ? " · " + run.title : "");
     document.getElementById("sub").textContent = "Lane " + (run.lane || "?") + (run.forge ? " · " + run.forge : "") +
       " · times in " + zone;
-    document.getElementById("source").textContent = data.source === "simulated" ? "Simulated run" : "Recorded run";
+    document.getElementById("source").textContent = live ? "Live" : data.source === "simulated" ? "Simulated run" : "Recorded run";
     const lamp = document.getElementById("lamp");
     let status;
     if (done && ended.result === "passed") { status = "Passed"; lamp.style.background = "#2BB39B"; }
@@ -243,11 +259,17 @@ a{color:var(--teal)}
       status = (ended.result === "stopped" ? "Stopped" : "Not passing") + (why ? " · " + why : "");
       lamp.style.background = "#C86A00";
     }
-    else if (state.step === steps.length - 1) { status = "No result recorded"; lamp.style.background = "#9AA3AF"; }
+    else if (state.step === steps.length - 1 && !live) { status = "No result recorded"; lamp.style.background = "#9AA3AF"; }
     else { status = "Cycling · " + (current || "starting"); lamp.style.background = "#F2A900"; }
     document.getElementById("statustext").textContent = status;
 
     const parts = [];
+    if (live) {
+      const all = el("button", null, "◀ All runs");
+      all.type = "button";
+      all.addEventListener("click", () => { location.hash = ""; });
+      parts.push(add(el("div", "controls"), all));
+    }
     if (data.source === "simulated") parts.push(el("div", "banner", "A simulated run: a fake worker, made for showing. Nothing here was built by a model."));
 
     // The path
@@ -385,8 +407,8 @@ a{color:var(--teal)}
     const controls = add(el("div", "controls"));
     const back = el("button", null, "◀ Back"), play = el("button", "primary", state.playing ? "Pause" : "Play"), next = el("button", null, "Next ▶");
     back.type = play.type = next.type = "button";
-    back.addEventListener("click", () => { stop(); state.step = Math.max(0, state.step - 1); render(); });
-    next.addEventListener("click", () => { stop(); state.step = Math.min(steps.length - 1, state.step + 1); render(); });
+    back.addEventListener("click", () => goTo(state.step - 1));
+    next.addEventListener("click", () => goTo(state.step + 1));
     play.addEventListener("click", () => { state.playing ? stop() : start(); render(); });
     add(controls, back, play, next);
     [1, 4, 16].forEach((speed) => {
@@ -402,7 +424,7 @@ a{color:var(--teal)}
       const step = el("button", i === state.step ? "now" : i < state.step ? "past" : null);
       step.type = "button";
       add(step, el("b", null, clock(items[at].at)), el("br"), document.createTextNode(label(items[at])));
-      step.addEventListener("click", () => { stop(); state.step = i; render(); });
+      step.addEventListener("click", () => goTo(i));
       add(timeline, step);
     });
     parts.push(add(el("section", "card"), controls, timeline));
@@ -457,7 +479,163 @@ a{color:var(--teal)}
       render();
     }, 1600 / state.speed);
   }
-  render();
+  if (!live) {
+    if (data === null) return refuse("This page holds no run. Make one with `airlock export RUN --html`.");
+    if (!data || typeof data !== "object" || data.schema !== SCHEMA) {
+      return refuse("This page was made by another version of airlock, and this replay cannot read it.");
+    }
+    adopt(data);
+    items = Array.isArray(data.items) ? data.items : [];
+    recount();
+    if (!steps.length) return refuse("This run has nothing recorded yet.");
+    render();
+    return;
+  }
+
+  // Live: the runs on this machine, and one run followed as it goes, from airlock serve at this page's own address.
+  const SAME = { cache: "no-store", credentials: "omit", redirect: "error" };
+  let source = null, lastId = null, retry = null, listTimer = null, openId = null, pending = false;
+  function note(words) { return add(el("section", "card"), el("p", null, words)); }
+  function setLive(words, on) {
+    const badge = document.getElementById("live");
+    badge.hidden = false;
+    badge.textContent = words;
+    badge.className = "badge live " + (on ? "on" : "off");
+  }
+  function quiet() {
+    stop();
+    if (source) { source.close(); source = null; }
+    if (retry) { clearTimeout(retry); retry = null; }
+    if (listTimer) { clearTimeout(listTimer); listTimer = null; }
+  }
+  function age(stamp) {
+    const span = (Date.now() - new Date(stamp)) / 1000;
+    if (!isFinite(span)) return "";
+    if (span < 90) return "just now";
+    if (span < 5400) return Math.round(span / 60) + " min ago";
+    if (span < 172800) return Math.round(span / 3600) + " h ago";
+    return Math.round(span / 86400) + " days ago";
+  }
+  const LAMPS = { passed: "#2BB39B", failed: "#C86A00", stopped: "#9AA3AF", running: "#F2A900" };
+
+  function showList() {
+    quiet();
+    openId = null;
+    document.getElementById("title").textContent = "Runs on this machine";
+    document.getElementById("sub").textContent = "Read only · times in " + zone;
+    document.getElementById("source").textContent = "Live";
+    document.getElementById("status").hidden = true;
+    document.getElementById("live").hidden = true;
+    fetch("/runs", SAME).then((answer) => answer.ok ? answer.json() : Promise.reject(new Error(String(answer.status))))
+      .then(drawList, () => app.replaceChildren(note("The list of runs could not be read. Is airlock serve still running?")))
+      .finally(() => { if (openId === null && location.hash.length <= 1) listTimer = setTimeout(showList, 5000); });
+  }
+  function drawList(made) {
+    if (openId !== null) return;
+    const runs = made && Array.isArray(made.runs) ? made.runs : [];
+    if (!runs.length) { app.replaceChildren(note("No run has been recorded yet.")); return; }
+    const lanes = new Map();
+    runs.forEach((each) => { const key = String(each.lane); if (!lanes.has(key)) lanes.set(key, []); lanes.get(key).push(each); });
+    const parts = [];
+    lanes.forEach((list, lane) => {
+      list.sort((a, b) => (b.running === true) - (a.running === true) || String(b.started).localeCompare(String(a.started)));
+      const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Lane " + lane),
+        el("span", "note", list.length + (list.length === 1 ? " run" : " runs"))));
+      const rows = add(card, el("div", "runs"));
+      list.forEach((each) => {
+        const row = el("button", "runrow");
+        row.type = "button";
+        const lamp = el("span", "lamp");
+        lamp.style.background = LAMPS[each.running ? "running" : each.state] || "#9AA3AF";
+        add(row, lamp, el("span", "mono x", each.id), el("span", "x", each.title || each.ticket || ""),
+          el("span", "x", each.running ? "running · " + (each.stage || "starting") : (each.state || "")),
+          el("span", null, money(each.cost_usd)), el("span", "note", age(each.started)));
+        row.addEventListener("click", () => { location.hash = "#" + encodeURIComponent(String(each.id)); });
+        add(rows, row);
+      });
+      parts.push(card);
+    });
+    app.replaceChildren(...parts);
+  }
+
+  function schedule() {
+    if (pending) return;
+    pending = true;
+    setTimeout(() => {
+      pending = false;
+      recount();
+      if (!steps.length) { app.replaceChildren(note("Waiting for the run's first step.")); return; }
+      if (state.follow && !state.playing) state.step = steps.length - 1;
+      state.step = Math.min(state.step, steps.length - 1);
+      render();
+    }, 100);
+  }
+  function connect(id) {
+    const stream = new EventSource("/runs/" + encodeURIComponent(id) + "/items" + (lastId ? "?after=" + encodeURIComponent(lastId) : ""));
+    source = stream;
+    setLive("Connecting", false);
+    stream.onopen = () => { if (source === stream) setLive("Live", true); };
+    stream.onmessage = (event) => {
+      if (source !== stream) return;
+      let item;
+      try { item = JSON.parse(event.data); } catch (error) { return; }
+      if (!item || typeof item !== "object" || typeof item.kind !== "string") return;
+      items.push(item);
+      if (event.lastEventId) lastId = event.lastEventId;
+      schedule();
+    };
+    stream.addEventListener("closed", () => {
+      if (source !== stream) return;
+      stream.close();
+      source = null;
+      setLive("Run closed", false);
+      // The run's own facts (its result, its pull request) as they stand now that it has closed.
+      fetch("/runs/" + encodeURIComponent(id), SAME).then((answer) => answer.ok ? answer.json() : null)
+        .then((made) => { if (made && made.schema === SCHEMA && openId === id) { adopt(made); schedule(); } }, () => {});
+    });
+    stream.addEventListener("withheld", () => {
+      if (source !== stream) return;
+      quiet();
+      refuse("This run holds the lane's credential, so the rest of it was withheld.");
+    });
+    stream.onerror = () => {
+      if (source !== stream) return;
+      stream.close();
+      source = null;
+      setLive("Connection lost · reconnecting", false);
+      retry = setTimeout(() => { if (openId === id) connect(id); }, 2000);
+    };
+  }
+  function openRun(id) {
+    quiet();
+    openId = id;
+    items = [];
+    lastId = null;
+    state.step = 0;
+    state.follow = true;
+    state.fold = null;
+    document.getElementById("status").hidden = false;
+    document.getElementById("title").textContent = id;
+    document.getElementById("sub").textContent = "";
+    app.replaceChildren(note("Opening the run."));
+    fetch("/runs/" + encodeURIComponent(id), SAME).then((answer) => answer.ok ? answer.json() : Promise.reject(new Error(String(answer.status))))
+      .then((made) => {
+        if (openId !== id) return;
+        if (!made || typeof made !== "object" || made.schema !== SCHEMA) {
+          refuse("This run was written by another version of airlock, and this page cannot read it.");
+          return;
+        }
+        adopt(made);
+        connect(id);
+      }, () => { if (openId === id) app.replaceChildren(note("There is no run " + id + " here, or it could not be read.")); });
+  }
+  function route() {
+    let id = null;
+    try { id = location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : null; } catch (error) { id = null; }
+    if (id) openRun(id); else showList();
+  }
+  window.addEventListener("hashchange", route);
+  route();
 })();
 </script>
 </body>
