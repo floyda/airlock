@@ -351,14 +351,17 @@ def test_the_first_screen_lists_the_runs_on_this_machine(browser, project, serve
     assert all(url.startswith(base) for url in asked)
 
 
-def test_a_run_being_written_appears_and_moves_on_screen_and_a_worker_s_script_is_text(browser, project, served):
+def test_a_run_being_written_appears_and_moves_on_screen_with_no_replay_controls_until_it_ends(browser, project, served):
     sync = pytest.importorskip("playwright.sync_api")
     run = Writing(project)
     page, asked, base = live_page(browser, served)
     page.locator(".runrow").first.click()
     sync.expect(page.locator("#live")).to_have_text("Live", timeout=10_000)
-    sync.expect(page.locator(".steps button")).to_have_count(2, timeout=10_000)
+    sync.expect(page.locator(".steps .step")).to_have_count(2, timeout=10_000)
     assert page.locator("#source").is_hidden()   # one lamp says live, not two badges
+    # A run being followed has nothing to play: no replay controls, only the steps so far.
+    assert page.locator(".steps button").count() == 0 and page.get_by_role("button", name="Play").count() == 0
+    assert page.text_content("#kind") == "airlock · live"
     run.implement(1)
     run.act(ATTACK)
     sync.expect(page.locator(".feed")).to_contain_text(ATTACK, timeout=10_000)
@@ -368,6 +371,7 @@ def test_a_run_being_written_appears_and_moves_on_screen_and_a_worker_s_script_i
     sync.expect(page.locator("#statustext")).to_contain_text("Not passing", timeout=10_000)
     sync.expect(page.locator("#live")).to_have_text("Run closed", timeout=10_000)
     assert page.locator(".steps button").count() == 4 and page.evaluate("window.__ran") is None
+    assert page.get_by_role("button", name="Play").count() == 1   # once it has ended, it can be replayed
     assert all(url.startswith(base) for url in asked)
 
 
