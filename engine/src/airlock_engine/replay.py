@@ -261,6 +261,18 @@ class Reader:
                                 self._sized(events))
         return self._export(events, sources)
 
+    def row(self, *, running: bool) -> dict:
+        """The run as the first screen lists it: read from its events alone, with no worker's file read."""
+        events = self._ledger.events(self._run.run_id)
+        made = self._export(events, view.Sources(vouched=self._vouched, vouched_pull=self._vouched_pull))
+        run = made["run"]
+        stage = next((each["stage"] for each in reversed(made["items"]) if each["kind"] in ("stage_started",
+                                                                                           "stage_finished")), None)
+        return {"id": run["id"], "ticket": run["ticket"], "title": run["title"], "lane": run["lane"],
+                "state": run["result"] or ("running" if running else "stopped"), "stage": stage,
+                "cost_usd": made["totals"]["cost_usd"], "pull_request": run["pull_request"],
+                "started": self._run.created_at, "running": running}
+
     def _read(self, room: int | None) -> None:
         last = self._events[-1].seq if self._events else 0
         self._events += self._ledger.events(self._run.run_id, after=last)
@@ -309,14 +321,14 @@ def page(made: dict) -> str:
     return text.replace(SLOT, f'<script type="application/json" id="run">{data}</script>')
 
 
-def _strings(value: object) -> list[str]:
+def strings(value: object) -> list[str]:
     """Every string in the export, as it is before JSON or the page escapes it."""
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict):
-        return [text for key, each in value.items() for text in (*_strings(key), *_strings(each))]
+        return [text for key, each in value.items() for text in (*strings(key), *strings(each))]
     if isinstance(value, list):
-        return [text for each in value for text in _strings(each)]
+        return [text for each in value for text in strings(each)]
     return []
 
 
@@ -340,7 +352,7 @@ def write(config: lanes.Config, ledger: Ledger, run: Run, out: Path | None, *, h
     text = page(made) if html else json.dumps(made, ensure_ascii=False, indent=1) + "\n"
     data = text.encode("utf-8")
     secret = _secret(config, run)
-    if secret and (guard.redact(data, secret) != data or secret in "\n".join(_strings(made))):
+    if secret and (guard.redact(data, secret) != data or secret in "\n".join(strings(made))):
         raise ExportError("the export holds the lane's credential, so it was withheld; nothing was written")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     handle = os.open(out, flags, 0o644)
