@@ -556,4 +556,5 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
             found.append(f"lane {name}: two readers run {model}; readers on one model can share a misreading, so "
                          "give each a different model where the account has them")
         found += _open_credential(name, lane.credential)
-    return found + _kept_inside(config)
+    from . import skills   # here: skills reads this module for its folder checks
+    return found + _kept_inside(config) + skills.notes(config)
