@@ -49,12 +49,32 @@ JOB_PAGES = 10   # pages of 100 failed jobs read at most; past that the pipeline
 PIPELINE_ON_THE_WAY = ("created", "waiting_for_resource", "preparing", "pending", "running", "manual", "scheduled")
 
 
+# pipelines: gate on GitHub. A run's status on the way, and its conclusions: those that pass, those that fail, and
+# those that neither pass nor fail an attempt. Anything else is an answer that cannot be read.
+RUN_ON_THE_WAY = ("queued", "in_progress", "waiting", "requested", "pending")
+RUN_ENDS = {"success": "success", "neutral": "success", "failure": "failed", "timed_out": "failed",
+            "cancelled": "cancelled", "skipped": "skipped", "action_required": "action_required",
+            "startup_failure": "startup_failure", "stale": "stale"}
+JOB_FAILED = ("failure", "timed_out")
+LOG_MAX = 64 * 1024 * 1024   # the most read of any one job's log; a longer log is not kept
+REFUSED = re.compile(r"\(HTTP (401|403|429)\)")
+
+
 @dataclass(frozen=True)
 class Job:
-    """A failed job of a pipeline: its number, and its name and stage as the project's configuration gives them."""
+    """A failed job of a pipeline: its number, and its name and stage as the project's configuration gives them. On
+    GitHub the stage is the job's workflow, and step the name of its first failed step, if GitHub names one."""
     id: int
     name: str
     stage: str
+    step: str | None = None
+
+
+@dataclass(frozen=True)
+class Run:
+    """A workflow run a push to the ticket's branch started on GitHub: its id and its workflow's name."""
+    id: int
+    workflow: str
 
 
 class Unreachable(Exception):
@@ -258,6 +278,166 @@ class GitHub(Forge):
         if not (url.startswith("https://") and "/pull/" in url and number.isdigit()):
             raise ForgeError(f"gh pr create did not print a pull request URL: {url[:200]}")
         return {"number": int(number), "url": url}
+
+
+    # pipelines: gate. airlock starts nothing on GitHub: it reads the runs the repository's own push workflows
+    # started. Each call is asked once and raises Unreachable when GitHub cannot be asked or its answer read; the
+    # pipeline stage turns that into a stop for a person, never a pass or a fail.
+
+    def _api_json(self, path: str, kind: type) -> Any:
+        try:
+            raw = self._gh_bytes("api", path)
+        except Unreachable as exc:
+            raise _refused(exc) from None
+        try:
+            found = json.loads(raw)
+        except (ValueError, RecursionError):
+            found = None
+        if not isinstance(found, kind):
+            raise Unreachable("gh api answered with something that cannot be read")
+        return found
+
+    def push_runs(self, name: str, branch: str, commit: str) -> list[Run]:
+        """The workflow runs a push of the commit to the branch started, oldest first: each one's id and workflow
+        name. A run for another commit, branch or event is left out, whatever GitHub's filter gave."""
+        query = urllib.parse.urlencode({"head_sha": commit, "branch": branch, "event": "push", "per_page": 100})
+        got = self._api_json(f"repos/{name}/actions/runs?{query}", dict)
+        listed = got.get("workflow_runs")
+        if not isinstance(listed, list) or not isinstance(got.get("total_count", 0), int):
+            raise Unreachable("gh api answered with runs that cannot be read")
+        if got.get("total_count", 0) > 100 or len(listed) > 100:
+            raise Unreachable("the push started more than 100 workflow runs")
+        runs = []
+        for each in listed:
+            if not (isinstance(each, dict) and _whole(each.get("id"))):
+                raise Unreachable("gh api answered with a run that cannot be read")
+            if (each.get("head_sha"), each.get("head_branch"), each.get("event")) != (commit, branch, "push"):
+                continue
+            runs.append(Run(each["id"], _workflow(each)))
+        return sorted(runs, key=lambda each: each.id)
+
+    def run_state(self, name: str, run: int, commit: str) -> str:
+        """running (any status on the way), success (or neutral), failed (failure or timed_out), gone (GitHub has
+        no run by that id), or GitHub's other conclusion word from a fixed list. Only those words are kept."""
+        try:
+            got = self._api_json(f"repos/{name}/actions/runs/{int(run)}", dict)
+        except Unreachable as exc:
+            if re.search(r"\(HTTP 404\)", str(exc)):
+                return "gone"
+            raise
+        if got.get("head_sha") != commit:
+            raise Unreachable("gh api answered with a run that is not the commit's")
+        if got.get("status") in RUN_ON_THE_WAY:
+            return "running"
+        if got.get("status") == "completed" and got.get("conclusion") in RUN_ENDS:
+            return RUN_ENDS[got["conclusion"]]
+        raise Unreachable("gh api answered with a run state that cannot be read")
+
+    def run_jobs_failed(self, name: str, run: Run) -> list[Job]:
+        """The run's failed jobs (failure or timed_out) in its latest attempt, oldest first: each one's id and name,
+        the run's workflow, and its first failed step's name. Nothing else GitHub says about a job is kept."""
+        listed: list = []
+        for page in range(1, JOB_PAGES + 1):
+            got = self._api_json(f"repos/{name}/actions/runs/{int(run.id)}/jobs?filter=latest&per_page=100"
+                                 f"&page={page}", dict)
+            if not isinstance(got.get("jobs"), list):
+                raise Unreachable("gh api answered with jobs that cannot be read")
+            listed += got["jobs"]
+            if len(got["jobs"]) < 100:
+                break
+        else:
+            raise Unreachable(f"the run has more than {JOB_PAGES * 100} jobs")
+        jobs = []
+        for each in listed:
+            if not (isinstance(each, dict) and _whole(each.get("id")) and isinstance(each.get("name"), str)):
+                raise Unreachable("gh api answered with a job that cannot be read")
+            if each.get("conclusion") in JOB_FAILED:
+                jobs.append(Job(each["id"], each["name"], run.workflow, _failed_step(each.get("steps"))))
+        return sorted(jobs, key=lambda job: job.id)
+
+    def job_log(self, name: str, job: int, max_bytes: int) -> tuple[bytes, bool]:
+        """The last max_bytes of a job's log, as bytes, and whether that is the whole log. GitHub answers with a
+        short-lived address of one plain text file, which gh follows. A log longer than LOG_MAX is not kept. Nothing
+        in it is decoded, unpacked or run here."""
+        args = ["gh", "api", f"repos/{name}/actions/jobs/{int(job)}/logs"]
+        deadline = time.monotonic() + self._timeout
+        try:
+            proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        except FileNotFoundError:
+            raise Fault("misconfigured", "gh is not installed") from None
+        tail, read = b"", 0
+        try:
+            assert proc.stdout is not None
+            os.set_blocking(proc.stdout.fileno(), False)
+            while True:
+                if time.monotonic() > deadline:
+                    raise Unreachable(f"gh api timed out after {self._timeout:g} seconds")
+                try:
+                    chunk = proc.stdout.read(1 << 16)
+                except BlockingIOError:
+                    chunk = None
+                if chunk is None:
+                    time.sleep(0.01)
+                    continue
+                if not chunk:
+                    break
+                read += len(chunk)
+                if read > LOG_MAX:
+                    raise Unreachable(f"the job's log is longer than {LOG_MAX // (1024 * 1024)} MB")
+                tail = (tail + chunk)[-max_bytes:]
+            try:
+                code = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise Unreachable(f"gh api timed out after {self._timeout:g} seconds") from None
+            if code != 0:
+                stderr = (proc.stderr.read() if proc.stderr else b"").decode("utf-8", "replace").strip()[-300:]
+                raise _refused(Unreachable(f"gh api failed: {stderr}"))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+        return tail, read <= max_bytes
+
+    def pipeline_address(self, name: str, url: object) -> bool:
+        return isinstance(url, str) and re.fullmatch(
+            rf"https://github\.com/{re.escape(name)}/actions/runs/[1-9][0-9]*", url) is not None
+
+    def pipeline_url(self, name: str, run: int) -> str:
+        """The address of the repository's workflow run by that id, made by airlock: nothing of GitHub's text."""
+        return f"https://github.com/{name}/actions/runs/{int(run)}"
+
+
+def _whole(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def _workflow(run: dict) -> str:
+    """A run's workflow name, as the repository's workflow file gives it. Never the run's title, which a commit
+    message can set; the file's own name when the workflow has none."""
+    named = run.get("name")
+    if isinstance(named, str) and named.strip():
+        return named
+    path = run.get("path")
+    return path.rsplit("/", 1)[-1] if isinstance(path, str) and path.strip() else "(unnamed)"
+
+
+def _failed_step(steps: object) -> str | None:
+    """The name of a job's first failed step, by number, or None when GitHub names none."""
+    if not isinstance(steps, list):
+        return None
+    failed = [each for each in steps if isinstance(each, dict) and each.get("conclusion") == "failure"
+              and type(each.get("number")) is int and isinstance(each.get("name"), str)]
+    return min(failed, key=lambda each: each["number"])["name"] if failed else None
+
+
+def _refused(exc: Unreachable) -> Unreachable:
+    """A login or permission GitHub refused, said with the permission likely missing."""
+    if REFUSED.search(str(exc)):
+        return Unreachable(f"{exc}; the gh login needs the repo scope, or Actions: read on a fine-grained token")
+    return exc
 
 
 class Local(Forge):
