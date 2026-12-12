@@ -74,6 +74,12 @@ button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);borde
 .banner{background:var(--orangebg);color:var(--orange);font-weight:600;padding:10px 14px;border-radius:8px}
 a{color:var(--teal)}
 .grow1{flex:1 1 360px}.grow2{flex:1 1 260px}
+.split{display:grid;grid-template-columns:minmax(280px,1fr) minmax(0,2.4fr);gap:18px;align-items:stretch}
+.stack{display:flex;flex-direction:column;gap:18px;min-width:0}
+.cyclerow{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:flex-start}
+.cyclerow>.plot{flex:3 1 420px;min-width:0;display:flex;flex-direction:column;gap:10px}
+.cyclerow>.facts{flex:1 1 240px;max-width:340px;min-width:0;display:flex;flex-direction:column;gap:10px}
+@media (max-width:900px){.split{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -276,7 +282,9 @@ a{color:var(--teal)}
     });
     add(crit, el("p", "note", "Through the airlock: ids, verdicts and counts only. No scenario names, inputs or outputs cross."));
 
-    const middle = add(el("section", "card grow2"), el("h2", "sign", "Each cycle: what stopped it"));
+    const middle = add(el("section", "card"), el("h2", "sign", "Each cycle: what stopped it"));
+    const plot = el("div", "plot"), facts = el("div", "facts");
+    add(middle, add(el("div", "cyclerow"), plot, facts));
     const bars = el("div", "bars"), labels = el("div", "labels");
     finished.forEach((each) => {
       let value = null, height = 6, colour = "var(--teal)";
@@ -295,7 +303,7 @@ a{color:var(--teal)}
       add(labels, el("span", null, roundStarts.length ? "R" + roundOf(each) + " · " + cycle : "cycle " + cycle));
     });
     const chart = add(el("div", "chart"), bars, labels);
-    add(middle, chart);
+    add(plot, chart);
     requestAnimationFrame(() => {
       chart.scrollLeft = chart.scrollWidth;
       if (chart.scrollWidth > chart.clientWidth + 1) chart.after(el("p", "note", "The latest cycles are shown: scroll sideways for earlier ones."));
@@ -309,27 +317,27 @@ a{color:var(--teal)}
         "red" + (Array.isArray(pipe.jobs) && pipe.jobs.length ? ": " + pipe.jobs.map((j) => (j.name || "?") + " (" + (j.stage || "?") + ")").join(", ") : "");
       add(box2, dot, add(el("span", null), el("b", null, "Pipeline #" + (pipe.pipeline || "?") + " "),
         pipe.url ? safeLink(words, pipe.url) : el("span", null, words)));
-      add(middle, box2);
+      add(plot, box2);
     }
     const share = typeof budgets.ticket_usd === "number" && budgets.ticket_usd > 0 ? Math.min(100, cost / budgets.ticket_usd * 100) : 0;
     const meter = el("div", "meter"), fill = el("i");
     fill.style.width = Math.max(1, share).toFixed(1) + "%";
-    add(middle, add(el("div", "kv"), el("b", null, "Spend"), el("span", null, money(cost) + (typeof budgets.ticket_usd === "number" ? " of " + money(budgets.ticket_usd) : ""))),
+    add(facts, add(el("div", "kv"), el("b", null, "Spend"), el("span", null, money(cost) + (typeof budgets.ticket_usd === "number" ? " of " + money(budgets.ticket_usd) : ""))),
       add(meter, fill), add(el("div", "kv"), el("span", null, "Elapsed"), el("span", null, minutes(first, now.at) + (roundOf(now) > 1 ? ", with the waits for your feedback" : ""))),
       add(el("div", "kv"), el("span", null, "Time in stages"), el("span", null, minutes(0, finished.reduce((sum, each) => sum + (Number(each.duration_s) || 0), 0) * 1000))),
       add(el("div", "kv"), el("span", null, "Branch"), el("span", "mono", run.branch || "unknown")));
     if (done && run.pull_request && run.pull_request.url) {
-      add(middle, add(el("div", "kv"), el("span", null, run.pull_request.draft ? "Draft pull request" : "Pull request"),
+      add(facts, add(el("div", "kv"), el("span", null, run.pull_request.draft ? "Draft pull request" : "Pull request"),
         safeLink("open it", run.pull_request.url)));
     }
 
-    const feed = add(el("section", "feed grow1"), add(el("div", "head"), el("h2", "sign", "Inside the chamber"),
+    const feed = add(el("section", "feed"), add(el("div", "head"), el("h2", "sign", "Inside the chamber"),
       el("span", "note", current === "implement" && !done ? "sealed · worker active" : "sealed · worker idle")));
-    const shown = seen.filter((each) => each.kind === "action").slice(-9);
+    const shown = seen.filter((each) => each.kind === "action").slice(-12);
     if (!shown.length) add(feed, add(el("div", "line mono"), el("span", "t", clock(now.at)), el("span", "tool engine", "engine"), el("span", "x", label(now))));
     shown.forEach((each) => add(feed, add(el("div", "line mono"), el("span", "t", each.at ? clock(each.at) : ""),
       el("span", "tool", each.tool), el("span", "x", each.text))));
-    parts.push(add(el("div", "row"), crit, middle, feed));
+    parts.push(add(el("div", "split"), crit, add(el("div", "stack"), middle, feed)));
 
     // Controls and the timeline
     const controls = add(el("div", "controls"));
