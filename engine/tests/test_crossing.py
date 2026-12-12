@@ -146,13 +146,15 @@ def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_worker
 def test_the_list_of_what_may_cross_to_a_worker_is_exactly_six_things():
     # A seventh thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
     # forge, which chooses between fixed words. The fifth, a red pipeline's jobs, came with pipelines: gate (issue
-    # #13), agreed by the owner. The sixth, a refused word, was agreed in the footprint design note (issue #14).
+    # #13), agreed by the owner; on GitHub each job's failed step came with it, agreed in the GitHub gate note
+    # (12 December 2026). The sixth, a refused word, was agreed in the footprint design note (issue #14).
     import dataclasses
     import typing
     assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed",
                                                                             "Refused", "PipelineFailed", "WordRefused"]
-    assert [field.name for field in dataclasses.fields(crossing.PipelineFailed)] == ["jobs"]
-    assert [field.name for field in dataclasses.fields(crossing.JobLog)] == ["name", "stage", "log", "said"]
+    assert [field.name for field in dataclasses.fields(crossing.PipelineFailed)] == ["jobs", "forge"]
+    assert typing.get_args(typing.get_type_hints(crossing.PipelineFailed)["forge"]) == ("gitlab", "github")
+    assert [field.name for field in dataclasses.fields(crossing.JobLog)] == ["name", "stage", "log", "said", "step"]
     assert dataclasses.fields(crossing.NoCommit) == ()
     assert [field.name for field in dataclasses.fields(crossing.Refused)] == ["forge"]
     assert typing.get_args(typing.get_type_hints(crossing.Refused)["forge"]) == ("github", "gitlab")
@@ -509,6 +511,82 @@ def test_what_crosses_after_a_red_pipeline_is_read_from_the_pipeline_stages_outp
     found = crossing.from_run(signals, outputs, 1, forge="gitlab")
     assert found == crossed
     assert "GITLAB SAID THIS" not in crossing.repair_prompt(TICKET, "sh build.sh", found)
+
+
+# pipelines: gate on GitHub (the GitHub gate note, agreed 12 December 2026): the same rules, each job's line naming
+# its workflow and first failed step, and GitHub's own line timestamps and markers taken out of a log.
+def hub_failed(*jobs, caps=PipelineLog()) -> PipelineFailed:
+    return crossing.pipeline_failed(list(jobs), caps, redact, forge="github")
+
+
+def test_a_github_jobs_line_names_its_workflow_and_failed_step():
+    crossed = hub_failed(("ruff", "lint", b"a.py:1:1: D100 Missing docstring\n", True, "Run ruff"))
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", crossed)
+    assert crossing.PIPELINE_FAILED in prompt
+    assert "- `ruff` (workflow `lint`, failed step `Run ruff`)" in prompt and "stage `" not in prompt
+    assert "D100 Missing docstring" in prompt
+
+
+def test_a_github_jobs_line_leaves_out_a_step_github_did_not_name():
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", hub_failed(("ruff", "lint", b"x\n", True, None)))
+    assert "- `ruff` (workflow `lint`)\n" in prompt and "failed step" not in prompt
+
+
+def test_a_failed_steps_name_is_one_plain_line_of_at_most_100_characters():
+    (job,) = hub_failed(("ruff", "lint", b"", True, "Run\n\x1b[31m`ruff`" + "x" * 300)).jobs
+    assert job.step == ("Run 'ruff'" + "x" * 300)[:100]
+    with pytest.raises(ValueError):
+        PipelineFailed((JobLog("a", "s", None, "unread", "two\nlines"),), "github")
+
+
+def test_githubs_line_timestamps_and_markers_are_taken_out_of_a_log_tail():
+    raw = ("\ufeff2026-12-12T00:01:02.1234567Z ##[group]Run ruff check --select D\n"
+           "2026-12-12T00:01:02.2000000Z [command]/usr/bin/ruff check --select D\n"
+           "2026-12-12T00:01:03.0000000Z a.py:1:1: D100 Missing docstring in public module\n"
+           "2026-12-12T00:01:03.1000000Z ##[endgroup]\n"
+           "2026-12-12T00:01:03.2000000Z ##[error]Process completed with exit code 1.\n").encode()
+    (job,) = hub_failed(("ruff", "lint", raw, True, "Run ruff")).jobs
+    assert job.log == ("Run ruff check --select D\n/usr/bin/ruff check --select D\n"
+                       "a.py:1:1: D100 Missing docstring in public module\n\nProcess completed with exit code 1.\n")
+
+
+def test_a_gitlab_log_keeps_text_that_only_looks_like_githubs_markers():
+    raw = b"2026-12-12T00:01:02.1234567Z ##[error]said by the project\n"
+    (job,) = failed(("lint", "check", raw)).jobs
+    assert job.log == raw.decode()
+
+
+def test_a_github_log_holding_the_credential_is_withheld_whole():
+    raw = b"2026-12-12T00:01:02.1234567Z token " + SECRET + b"\nmore\n"
+    crossed = hub_failed(("deploy", "release", raw, True, "Push"), ("ruff", "lint", b"ok\n", True, None))
+    deploy, ruff = crossed.jobs
+    assert (deploy.log, deploy.said) == (None, "withheld") and ruff.log == "ok\n"
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", crossed)
+    assert "SECRET" not in prompt and "more" not in prompt
+    assert "- `deploy` (workflow `release`, failed step `Push`)\n\nIts log is not shown.\n" in prompt
+
+
+def test_a_red_github_gate_with_no_failed_job_listed_says_github_listed_none():
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", hub_failed())
+    assert crossing.PIPELINE_FAILED in prompt and "GitHub listed no failed job." in prompt and "GitLab" not in prompt
+
+
+def test_what_crosses_after_a_red_github_gate_is_read_from_the_pipeline_stages_output_for_the_lanes_forge():
+    crossed = hub_failed(("ruff", "lint", b"says\n", True, "Run ruff"))
+    signals = {("filter", 1): "passed", ("pipeline", 1): "failed"}
+    outputs = {("filter", 1): {"verdicts": [{"id": "AC-01", "verdict": "met", "failing": 0, "checks": 1}],
+                               "failing_all": 0},
+               ("pipeline", 1): {"runs": [11], "urls": ["https://github.com/o/r/actions/runs/11"],
+                                 "state": "failed", "jobs": crossed.listed(), "other": "GITHUB SAID THIS"}}
+    found = crossing.from_run(signals, outputs, 1, forge="github")
+    assert found == crossed
+    assert "GITHUB SAID THIS" not in crossing.repair_prompt(TICKET, "sh build.sh", found)
+
+
+def test_a_gitlab_pipeline_output_recorded_before_the_github_gate_reads_the_same():
+    listed = [{"name": "lint", "stage": "check", "log": "says\n", "said": "whole"}]
+    found = crossing.from_pipeline({"jobs": listed}, "gitlab")
+    assert found == failed(("lint", "check", b"says\n")) and found.jobs[0].step is None
 
 
 @pytest.mark.parametrize("where, says", [

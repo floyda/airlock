@@ -140,18 +140,24 @@ SAID = {"whole": "", "cut": "Its log was cut: these are its last lines.",
         "unread": "Its log could not be read."}
 ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
 SECTION = re.compile(r"section_(?:start|end):[0-9]+:[A-Za-z0-9_.-]+(?:\[[^\]\n]*\])?\r?")
+# GitHub's own marks on a job's log: the time at the start of each line, then its workflow commands' markers.
+GITHUB_STAMP = re.compile(r"^\ufeff?[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z ?",
+                          re.MULTILINE)
+GITHUB_MARK = re.compile(r"^(?:##\[[a-z]+\]|\[command\])", re.MULTILINE)
 
 
 @dataclass(frozen=True)
 class JobLog:
-    """One failed job as it crosses: its name and stage, its log's tail or None, and which fixed words go with it."""
+    """One failed job as it crosses: its name and stage (on GitHub, its workflow), its log's tail or None, which
+    fixed words go with it, and on GitHub the name of its first failed step, when GitHub names one."""
     name: str
     stage: str
     log: str | None
     said: Literal["whole", "cut", "withheld", "over", "unread"]
+    step: str | None = None
 
     def __post_init__(self) -> None:
-        for text in (self.name, self.stage):
+        for text in (self.name, self.stage) + (() if self.step is None else (self.step,)):
             if not (isinstance(text, str) and 0 < len(text) <= JOB_LINE and "`" not in text
                     and all(unicodedata.category(char) != "Cc" for char in text)):
                 raise ValueError("a job's name and stage are one plain line")
@@ -163,18 +169,23 @@ class JobLog:
 
 @dataclass(frozen=True)
 class PipelineFailed:
-    """Every criterion was met and the project's pipeline failed: its failed jobs, in the pipeline's order."""
+    """Every criterion was met and the project's pipeline failed: its failed jobs, in the pipeline's order. On GitHub
+    the pipeline is every workflow run the push started, and the jobs are in run order, then job order."""
     jobs: tuple[JobLog, ...]
+    forge: Literal["gitlab", "github"] = "gitlab"
 
     def __post_init__(self) -> None:
         if not all(isinstance(job, JobLog) for job in self.jobs):
             raise ValueError("a failed pipeline is a list of jobs")
+        if self.forge not in ("gitlab", "github") or (self.forge == "gitlab" and any(job.step for job in self.jobs)):
+            raise ValueError("a failed pipeline is GitLab's or GitHub's; only GitHub names a failed step")
         if sum(len(job.log.encode()) for job in self.jobs if job.log) > MAX_PIPELINE_BYTES:
             raise ValueError("more log text than can cross")
 
     def listed(self) -> list[dict]:
         """As the pipeline stage records it."""
-        return [{"name": job.name, "stage": job.stage, "log": job.log, "said": job.said} for job in self.jobs]
+        return [{"name": job.name, "stage": job.stage, "log": job.log, "said": job.said,
+                 **({"step": job.step} if self.forge == "github" else {})} for job in self.jobs]
 
 
 Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed | WordRefused
@@ -187,8 +198,10 @@ def _job_line(text: str) -> str:
     return " ".join(text.replace("`", "'").split())[:JOB_LINE] or "(unnamed)"
 
 
-def _clean_log(data: bytes) -> str:
+def _clean_log(data: bytes, forge: str = "gitlab") -> str:
     text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    if forge == "github":
+        text = GITHUB_MARK.sub("", GITHUB_STAMP.sub("", text))
     return _plain(ESCAPE.sub("", SECTION.sub("", text)))
 
 
@@ -215,39 +228,44 @@ def _cut(text: str, caps: PipelineLog, whole: bool) -> tuple[str, bool]:
     return "".join(lines), cut
 
 
-def pipeline_failed(jobs: Sequence[tuple], caps: PipelineLog, redact: Callable[[bytes], bytes]) -> PipelineFailed:
+def pipeline_failed(jobs: Sequence[tuple], caps: PipelineLog, redact: Callable[[bytes], bytes], *,
+                    forge: Literal["gitlab", "github"] = "gitlab") -> PipelineFailed:
     """What crosses from a red pipeline. Each job is (name, stage, the tail of its log as bytes or None when it could
-    not be read[, whether that tail is the whole log]). redact is the session's: a log it would change holds the
-    credential and is withheld whole."""
+    not be read[, whether that tail is the whole log[, its failed step's name or None, GitHub only]]). On GitHub the
+    stage is the job's workflow. redact is the session's: a log it would change holds the credential and is withheld
+    whole."""
     room = min(caps.total_kb * 1024, MAX_PIPELINE_BYTES)
     crossed = []
     for name, stage, data, *rest in jobs:
         whole = rest[0] if rest else True
+        step = _job_line(rest[1]) if len(rest) > 1 and rest[1] is not None and forge == "github" else None
         name, stage = _job_line(name), _job_line(stage)
         if data is None:
-            crossed.append(JobLog(name, stage, None, "unread"))
+            crossed.append(JobLog(name, stage, None, "unread", step))
             continue
-        text = _clean_log(data)
+        text = _clean_log(data, forge)
         if redact(data) != data or redact(text.encode()) != text.encode():
-            crossed.append(JobLog(name, stage, None, "withheld"))
+            crossed.append(JobLog(name, stage, None, "withheld", step))
             continue
         text, cut = _cut(text, caps, whole)
         size = len(text.encode())
         if size > room:
-            crossed.append(JobLog(name, stage, None, "over"))
+            crossed.append(JobLog(name, stage, None, "over", step))
             continue
         room -= size
-        crossed.append(JobLog(name, stage, text, "cut" if cut else "whole"))
-    return PipelineFailed(tuple(crossed))
+        crossed.append(JobLog(name, stage, text, "cut" if cut else "whole", step))
+    return PipelineFailed(tuple(crossed), forge)
 
 
-def from_pipeline(output: Mapping[str, object]) -> PipelineFailed:
-    """A pipeline stage's output as what crosses. Only each job's name, stage, log and word are taken."""
+def from_pipeline(output: Mapping[str, object], forge: str = "gitlab") -> PipelineFailed:
+    """A pipeline stage's output as what crosses, for the lane's kind of forge. Only each job's name, stage, log, word
+    and failed step are taken; an output recorded before failed steps were has none."""
     listed = output.get("jobs")
     if not isinstance(listed, list) or not all(isinstance(each, dict) for each in listed):
         raise ValueError("the pipeline output has no jobs")
-    return PipelineFailed(tuple(JobLog(each.get("name"), each.get("stage"), each.get("log"), each.get("said"))
-                                for each in listed))  # type: ignore[arg-type]
+    return PipelineFailed(tuple(JobLog(each.get("name"), each.get("stage"), each.get("log"), each.get("said"),
+                                       each.get("step")) for each in listed),  # type: ignore[arg-type]
+                          "github" if forge == "github" else "gitlab")
 
 
 def _fence(text: str) -> str:
@@ -259,9 +277,14 @@ def _fence(text: str) -> str:
 def _pipeline_said(crossed: PipelineFailed) -> str:
     text = PIPELINE_FAILED + "\n"
     if not crossed.jobs:
-        return text + "\nGitLab listed no failed job.\n"
+        return text + ("\nGitHub listed no failed job.\n" if crossed.forge == "github" else
+                       "\nGitLab listed no failed job.\n")
     for job in crossed.jobs:
-        text += f"\n- `{job.name}` (stage `{job.stage}`)\n\n"
+        if crossed.forge == "github":
+            step = f", failed step `{job.step}`" if job.step is not None else ""
+            text += f"\n- `{job.name}` (workflow `{job.stage}`{step})\n\n"
+        else:
+            text += f"\n- `{job.name}` (stage `{job.stage}`)\n\n"
         if job.log is None:
             text += SAID[job.said] + "\n"
             continue
@@ -452,7 +475,7 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
     forge, for a refusal when the run recorded no CI rule."""
     if signals.get(("pipeline", iteration)) == "failed":
         # Every criterion was met; what crosses is the pipeline's, and nothing more of the filter's.
-        return from_pipeline(outputs.get(("pipeline", iteration), {}))
+        return from_pipeline(outputs.get(("pipeline", iteration), {}), forge)
     if ("filter", iteration) in signals:
         output = outputs.get(("filter", iteration), {})
         if output.get("verdicts") is None:
