@@ -133,7 +133,7 @@ To show someone how a run went, write it to one file:
 airlock export T-001-1 --html --out replay.html
 ```
 
-The page opens in a browser from disk and loads nothing from anywhere. It plays the run back step by step: the path through the graph, each attempt and the criteria it met, the pipeline, the owner's feedback, what the worker did, and the time and spend. Longer text (the ticket, the summary, the feedback) is folded away until asked for. Without `--html` the file is the JSON the page reads ([Replays](interfaces.md#replays)).
+The page opens in a browser from disk and loads nothing from anywhere. It plays the run back step by step: the path through the graph, each attempt and the criteria it met, the pipeline, the owner's feedback, what the worker did, and the time and spend. Inside the chamber shows the worker's own words as paragraphs, a dimmed mark where it thought, and each command in plain words (runs, reads, edits) with ok and a line count after it, or the start of the error when it failed; never a working command's output. Longer text (the ticket, the summary, the feedback) is folded away until asked for. Without `--html` the file is the JSON the page reads ([Replays](interfaces.md#replays)).
 
 An export holds more than a notification: the ticket's body, the owner's feedback and the worker's summary, all three already in the pull request. It never holds anything of the hidden tests but the counts a worker sees, nor a log or a fault's detail. It is not written over a file or among the run records, the hidden tests, the tickets, the spec or a credential's folder, and nothing is written if the lane's credential is in it. Check it before you send it on all the same: it is the ticket's words and the worker's.
 

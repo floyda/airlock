@@ -59,9 +59,8 @@ def _actions(path: Path | None) -> list[watch.Action]:
                     obj = json.loads(raw)
                 except (ValueError, RecursionError):
                     continue
-                made = watch.action(obj) if isinstance(obj, dict) else None
-                if made is not None:
-                    found.append(made)
+                if isinstance(obj, dict):
+                    found.extend(watch.actions(obj))
     except OSError:
         return found
     if len(found) > MAX_ACTIONS:
@@ -152,9 +151,8 @@ class _Trail:
                 obj = json.loads(raw)
             except (ValueError, RecursionError):
                 continue
-            made = watch.action(obj) if isinstance(obj, dict) else None
-            if made is not None:
-                self.actions.append(made)
+            if isinstance(obj, dict):
+                self.actions.extend(watch.actions(obj))
         if self._skipping or len(partial) > watch.MAX_LINE:
             partial, self._skipping = b"", True
         self._partial = partial

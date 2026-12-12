@@ -346,3 +346,48 @@ def test_stopping_the_server_shows_the_lost_connection_note(browser, project, se
     served.shutdown()
     served.server_close()
     sync.expect(page.locator("#live")).to_contain_text("Connection lost", timeout=10_000)
+
+
+def a_talkative_export():
+    """A worker stage of 60 entries: words, thinking, calls and their results, one of them an attack."""
+    from airlock_engine.watch import Action
+    run = Run(run_id="T-001-1", ticket="T-001", lane="toy", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False}),
+              Event(2, "2026-12-11T10:00:05+00:00", "stage_started", {"stage": "implement", "iteration": 1,
+                                                                      "trajectory": "trajectory-2.jsonl"}),
+              Event(3, "2026-12-11T10:05:00+00:00", "stage_finished", {"stage": "implement", "iteration": 1,
+                                                                       "signal": "done"})]
+    said = [Action("2026-12-11T10:01:00Z", "says", "First I read the spec.\n\nThen " + ATTACK),
+            Action("2026-12-11T10:01:01Z", "thinks", "")]
+    for n in range(58):
+        said.append(Action(f"2026-12-11T10:02:{n:02d}Z", "bash", f"step {n}") if n % 2 == 0
+                    else Action(f"2026-12-11T10:02:{n:02d}Z", "done", "ok, 3 lines"))
+    sources = view.Sources(actions=lambda seq: said if seq == 2 else [])
+    return view.export(run, events, title="talk", body="", forge="local", graph=None, sources=sources)
+
+
+def test_the_chamber_shows_words_as_text_thinking_apart_and_the_last_forty_following_the_newest(browser, tmp_path):
+    made = a_talkative_export()
+    made["items"] = [each for each in made["items"] if not (each["kind"] == "action" and each["text"] == "step 57")]
+    page, asked, own = opened(browser, tmp_path, made)
+    page.locator(".steps button").last.click()
+    log = page.locator(".feed .log")
+    assert page.evaluate("document.querySelector('.feed .log').children.length") == 40
+    assert "step 56" in log.inner_text() and page.evaluate("window.__ran") is None
+    at_bottom = page.evaluate("(() => { const l = document.querySelector('.feed .log'); "
+                              "return l.scrollHeight > l.clientHeight && l.scrollTop + l.clientHeight >= l.scrollHeight - 8; })()")
+    assert at_bottom
+    assert asked == [own]
+
+
+def test_what_the_worker_says_is_a_paragraph_of_text_and_thinking_is_set_apart(browser, tmp_path):
+    made = a_talkative_export()
+    made["items"] = [each for each in made["items"] if each["kind"] != "action" or each["tool"] in ("says", "thinks")]
+    page, asked, own = opened(browser, tmp_path, made)
+    page.locator(".steps button").last.click()
+    paragraph = page.locator(".feed .say p")
+    assert ATTACK in paragraph.inner_text() and "First I read the spec." in paragraph.inner_text()
+    assert page.evaluate("window.__ran") is None and page.locator(".feed img").count() == 0
+    thinking = page.locator(".feed .think span:not(.t)")
+    assert thinking.inner_text() == "thinking" and thinking.evaluate("e => getComputedStyle(e).fontStyle") == "italic"
+    assert paragraph.evaluate("e => getComputedStyle(e).fontStyle") == "normal"

@@ -285,3 +285,17 @@ def test_a_worker_stage_cut_in_the_middle_gives_its_actions_so_far_and_the_rest_
     second = view.items_after(events[:cut + 2], given, after=first[-1][0])
     assert [item["text"] for _, item in second if item["kind"] == "action"] == ["b.py"]
     assert [item["kind"] for _, item in second] == ["action", "sandbox_started", "stage_finished", "summary"]
+
+
+def test_what_the_worker_says_keeps_its_lines_in_an_export_and_every_action_s_text_is_capped():
+    events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
+    said = {workers[0]: [Action("2026-12-11T10:00:30Z", "says", "Found it.\n\nThe cap\x07 is 16." + " more" * 900),
+                         Action("2026-12-11T10:00:31Z", "thinks", ""),
+                         Action("2026-12-11T10:00:32Z", "bash", "cat <<'EOF'\n" + "z" * 900),
+                         Action("2026-12-11T10:00:33Z", "done", "ok, 3 lines")]}
+    made = exported(events, sources=sources(workers, actions=lambda seq: said.get(seq, [])))
+    acts = [each for each in made["items"] if each["kind"] == "action"]
+    assert acts[0]["tool"] == "says" and acts[0]["text"].startswith("Found it.\n\nThe cap is 16.")
+    assert len(acts[0]["text"]) <= 2000 and acts[1] == {**acts[1], "tool": "thinks", "text": ""}
+    assert acts[2]["text"].startswith("cat <<'EOF'\nzzz") and len(acts[2]["text"]) <= 400
+    assert acts[3]["text"] == "ok, 3 lines" and set(acts[0]) == {"kind", "seq", "at", "stage", "iteration", "tool", "text"}

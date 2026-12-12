@@ -113,3 +113,45 @@ def test_a_closed_run_whose_trajectory_is_longer_than_one_read_streams_all_of_it
     reader = replay.Reader(config, reader_ledger, reader_ledger.run(run_id))
     got, _ = read_all(reader, room=len(line(1)) * 9)
     assert got == replay.build(config, reader_ledger, reader_ledger.run(run_id))["items"]
+
+
+def a_message(role, *blocks):
+    return json.dumps({"type": role, "timestamp": "2026-12-11T10:00:01Z", "message": {"content": list(blocks)}}).encode() + b"\n"
+
+
+def a_run_with_a_trajectory(project, trajectory: bytes):
+    config, writer, run_id, folder, reader_ledger = a_run(project)
+    (folder / "trajectory-2.jsonl").write_bytes(trajectory)
+    writer.add(run_id, "run_started", {"ticket": "T-001", "lane": "toy", "resumed": False})
+    writer.add(run_id, "stage_started", {"stage": "implement", "iteration": 1, "trajectory": "trajectory-2.jsonl"})
+    writer.add(run_id, "stage_finished", {"stage": "implement", "iteration": 1, "signal": "done"})
+    writer.add(run_id, "run_closed", {})
+    return config, reader_ledger, reader_ledger.run(run_id)
+
+
+def test_an_export_gives_every_block_the_worker_wrote_and_never_a_word_of_a_command_s_output(project):
+    trajectory = (a_message("assistant", {"type": "thinking", "thinking": ""}, {"type": "text", "text": "Reading."},
+                            {"type": "tool_use", "name": "Bash", "input": {"command": "cat holdouts.txt"}})
+                  + a_message("user", {"type": "tool_result", "content": "OUTPUT-MARKER\nSCN-secret expected 11.70\n"})
+                  + a_message("user", {"type": "tool_result", "is_error": True, "content": "no such file"}))
+    config, ledger, run = a_run_with_a_trajectory(project, trajectory)
+    made = replay.build(config, ledger, run)
+    assert [(each["tool"], each["text"]) for each in made["items"] if each["kind"] == "action"] == [
+        ("thinks", ""), ("says", "Reading."), ("bash", "cat holdouts.txt"), ("done", "ok, 2 lines"),
+        ("failed", "no such file")]
+    assert "OUTPUT-MARKER" not in json.dumps(made) and "SCN-secret" not in json.dumps(made)
+
+
+def test_an_export_with_the_credential_in_what_the_worker_said_is_withheld(project, tmp_path):
+    from engine_helpers import LANES
+    secret = "sk-made-up-0123456789"
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "key").write_text(secret + "\n")
+    text = LANES.replace("    budgets:", f"    credential: {{kind: api_key, file: {tmp_path / 'keys' / 'key'}}}\n    budgets:")
+    (project / "lanes.yaml").write_text(text.replace("model: test-model", "model: claude-haiku-5-5"))
+    config, ledger, run = a_run_with_a_trajectory(project, a_message("assistant", {"type": "text", "text": f"The key is {secret}."}))
+    out = tmp_path / "run.json"
+    import pytest
+    with pytest.raises(replay.ExportError) as caught:
+        replay.write(lanes.load(project / "lanes.yaml"), ledger, run, out, html=False)
+    assert "withheld" in str(caught.value) and secret not in str(caught.value) and not out.exists()

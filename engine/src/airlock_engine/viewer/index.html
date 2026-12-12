@@ -62,6 +62,15 @@ main{padding:22px 28px 40px}
 .line{display:flex;gap:10px;font-size:12.5px;min-width:0}
 .line .t{color:#8F99A8;flex:none}.line .tool{color:#F2B36B;width:64px;flex:none}.line .tool.engine{color:#7FD8C8}
 .line .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.log{max-height:560px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;padding-right:6px}
+.log .t{color:#8F99A8;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;padding-top:2px}
+.say,.think,.call{display:grid;grid-template-columns:62px 1fr;gap:10px;min-width:0}
+.say p{margin:0;font-size:14.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--hullink)}
+.think span{font-style:italic;font-size:13px;color:#7E8796;white-space:pre-wrap;overflow-wrap:anywhere}
+.call div{display:flex;gap:10px;min-width:0;font-size:12.5px}
+.call .verb{color:#F2B36B;width:64px;flex:none}.call .verb.engine{color:#7FD8C8}
+.call .x{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.status{margin-left:146px;font-size:12px;color:#8F99A8}.status.failed{color:#FFB36B}
 .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 button{font:inherit;cursor:pointer;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
 button.primary{background:var(--hull);color:var(--amber);border-color:var(--hull);font-weight:600}
@@ -217,7 +226,7 @@ a{color:var(--teal)}
   }
   const known = (n) => typeof n === "number";
 
-  const state = { step: 0, playing: false, speed: 1, fold: null, timer: null, follow: true };
+  const state = { step: 0, playing: false, speed: 1, fold: null, timer: null, follow: true, feedFollow: true, feedTop: 0 };
   // A person who steps back stops following the newest step; stepping to the last one follows again.
   function goTo(step) { stop(); state.step = Math.max(0, Math.min(steps.length - 1, step)); state.follow = state.step === steps.length - 1; render(); }
 
@@ -398,12 +407,15 @@ a{color:var(--teal)}
 
     const feed = add(el("section", "feed"), add(el("div", "head"), el("h2", "sign", "Inside the chamber"),
       el("span", "note", (current === "implement" || isRead(current)) && !done ? (agreeing ? "sealed · reader active" : "sealed · worker active") : (agreeing ? "sealed · reader idle" : "sealed · worker idle"))));
-    const shown = seen.filter((each) => each.kind === "action").slice(-12);
-    if (agreeing) add(feed, add(el("div", "line mono"), el("span", "t", ""), el("span", "tool engine", "engine"),
-      el("span", "x", "A reader's actions stay on the host: they hold the cases and the answers.")));
-    if (!shown.length) add(feed, add(el("div", "line mono"), el("span", "t", clock(now.at)), el("span", "tool engine", "engine"), el("span", "x", label(now))));
-    shown.forEach((each) => add(feed, add(el("div", "line mono"), el("span", "t", each.at ? clock(each.at) : ""),
-      el("span", "tool", each.tool), el("span", "x", each.text))));
+    // The worker's own words are the main content; its thinking is marked apart; each tool call is a plain verb
+    // and its input, with ok or failed after it. Only the last 40 are shown, newest at the bottom.
+    const log = el("div", "log");
+    add(feed, log);
+    const shown = seen.filter((each) => each.kind === "action").slice(-40);
+    if (agreeing) add(log, engineLine("", "A reader's actions stay on the host: they hold the cases and the answers."));
+    if (!shown.length) add(log, engineLine(clock(now.at), label(now)));
+    shown.forEach((each) => add(log, entry(each)));
+    feedLog = log;
     parts.push(add(el("div", "split"), crit, add(el("div", "stack"), middle, feed)));
 
     // Controls and the timeline
@@ -455,6 +467,32 @@ a{color:var(--teal)}
       parts.push(card);
     }
     app.replaceChildren(...parts);
+    placeFeed();
+  }
+
+  const VERBS = { bash: "runs", read: "reads", edit: "edits", multiedit: "edits", notebookedit: "edits",
+    write: "writes", grep: "searches", glob: "searches", todowrite: "plans" };
+  function engineLine(at, words) {
+    return add(el("div", "call"), el("span", "t", at), add(el("div"), el("span", "verb engine", "engine"), el("span", "x", words)));
+  }
+  function entry(each) {
+    const at = el("span", "t", each.at ? clock(each.at) : "");
+    if (each.tool === "says") return add(el("div", "say"), at, el("p", null, each.text));
+    if (each.tool === "thinks") return add(el("div", "think"), at, el("span", null, each.text || "thinking"));
+    if (each.tool === "done") return el("div", "status", each.text);
+    if (each.tool === "failed") return el("div", "status failed", "failed" + (each.text ? ": " + each.text : ""));
+    return add(el("div", "call"), at, add(el("div"), el("span", "verb", VERBS[each.tool] || each.tool), el("span", "x", each.text)));
+  }
+  // The feed follows the newest entry unless the person has scrolled up in it.
+  let feedLog = null;
+  function placeFeed() {
+    if (!feedLog) return;
+    const log = feedLog;
+    log.scrollTop = state.feedFollow ? log.scrollHeight : state.feedTop;
+    log.addEventListener("scroll", () => {
+      state.feedFollow = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+      state.feedTop = log.scrollTop;
+    });
   }
 
   function describe(item) {
@@ -618,6 +656,7 @@ a{color:var(--teal)}
     state.step = 0;
     state.follow = true;
     state.fold = null;
+    state.feedFollow = true;
     document.getElementById("status").hidden = false;
     document.getElementById("title").textContent = id;
     document.getElementById("sub").textContent = "";

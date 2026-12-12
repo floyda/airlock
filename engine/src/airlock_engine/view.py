@@ -207,6 +207,8 @@ def sample(kind: str, lane: str) -> dict:
 
 EXPORT_SCHEMA = 1   # added fields keep it; a changed meaning raises it
 BODY = 16_000       # the most of the ticket's body, a feedback text or a summary that is kept
+SAID = 2_000        # the most of what the worker says or thinks in one go
+INPUT = 400         # the most of a tool call's main input, or of a failed call's words
 JOB = 120           # the most of a pipeline job's name or stage
 
 _ITEM = frozenset({"kind", "seq", "at"})
@@ -357,8 +359,11 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
             if body.get("trajectory") and not agreement:
                 worker = {"seq": event.seq, "stage": stage, "iteration": iteration}
                 for each in sources.actions(event.seq):
+                    # What the worker said or thought keeps its lines; a tool's input or a failure is shorter.
+                    limit = SAID if each.tool in ("says", "thinks") else INPUT
                     items.append({"kind": "action", "seq": event.seq, "at": each.at, "stage": stage,
-                                  "iteration": iteration, "tool": each.tool, "text": each.text})
+                                  "iteration": iteration, "tool": plain_title(each.tool)[:24],
+                                  "text": plain_text(each.text, limit) or ""})
         elif event.kind == "sandbox_started":
             role = body.get("role")
             items.append(_item("sandbox_started", event, role=role if role in _ROLES else None))
