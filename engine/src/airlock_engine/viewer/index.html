@@ -252,7 +252,8 @@ a{color:var(--teal)}
     document.getElementById("title").textContent = (run.id || "a run") + (run.title ? " · " + run.title : "");
     document.getElementById("sub").textContent = "Lane " + (run.lane || "?") + (run.forge ? " · " + run.forge : "") +
       " · times in " + zone;
-    document.getElementById("source").textContent = live ? "Live" : data.source === "simulated" ? "Simulated run" : "Recorded run";
+    document.getElementById("source").textContent = data.source === "simulated" ? "Simulated run" : "Recorded run";
+    document.getElementById("source").hidden = live;   // live, the connection's lamp says so
     const lamp = document.getElementById("lamp");
     let status;
     if (done && ended.result === "passed") { status = "Passed"; lamp.style.background = "#2BB39B"; }
@@ -526,6 +527,7 @@ a{color:var(--teal)}
     document.getElementById("title").textContent = "Runs on this machine";
     document.getElementById("sub").textContent = "Read only · times in " + zone;
     document.getElementById("source").textContent = "Live";
+    document.getElementById("source").hidden = false;
     document.getElementById("status").hidden = true;
     document.getElementById("live").hidden = true;
     fetch("/runs", SAME).then((answer) => answer.ok ? answer.json() : Promise.reject(new Error(String(answer.status))))

@@ -315,6 +315,7 @@ def test_a_run_being_written_appears_and_moves_on_screen_and_a_worker_s_script_i
     page.locator(".runrow").first.click()
     sync.expect(page.locator("#live")).to_have_text("Live", timeout=10_000)
     sync.expect(page.locator(".steps button")).to_have_count(2, timeout=10_000)
+    assert page.locator("#source").is_hidden()   # one lamp says live, not two badges
     run.implement(1)
     run.act(ATTACK)
     sync.expect(page.locator(".feed")).to_contain_text(ATTACK, timeout=10_000)
