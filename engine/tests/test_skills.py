@@ -1,0 +1,182 @@
+"""airlock's skills for the owner: shipped inside airlock, copied by `airlock skills install` into the owner's own
+Claude Code skills, never into a folder a worker or reader is handed. Installing copies text and runs nothing."""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from airlock_engine import checks, cli, skills
+from engine_helpers import git
+from test_agreement import project_with
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    folder = tmp_path / "home"
+    folder.mkdir()
+    monkeypatch.setenv("HOME", str(folder))
+    return folder
+
+
+def installed(home, name="fix-agreement-spec") -> Path:
+    return home / ".claude" / "skills" / f"airlock-{name}" / "SKILL.md"
+
+
+def test_airlock_ships_the_fix_agreement_spec_skill():
+    shipped = skills.shipped()
+    assert "fix-agreement-spec" in shipped
+    text = shipped["fix-agreement-spec"]["SKILL.md"].decode()
+    assert text.startswith("---\nname: airlock-fix-agreement-spec\ndescription: ")
+    assert "airlock feedback RUN FILE" in text and "Never choose the meaning" in text
+
+
+def test_skills_list_names_each_shipped_skill_and_whether_it_is_installed_and_current(home, capsys):
+    assert cli.main(["skills", "list"]) == 0
+    assert "fix-agreement-spec: not installed" in capsys.readouterr().out
+    assert cli.main(["skills", "install"]) == 0
+    capsys.readouterr()
+    assert cli.main(["skills", "list"]) == 0
+    assert f"fix-agreement-spec: installed and current in {home / '.claude' / 'skills'}" in capsys.readouterr().out
+
+
+def test_skills_install_writes_every_skill_into_the_users_claude_skills_folder_when_none_is_named(home, capsys):
+    assert cli.main(["skills", "install"]) == 0
+    for name, files in skills.shipped().items():
+        for file, data in files.items():
+            assert (installed(home, name).parent / file).read_bytes() == data
+    out = capsys.readouterr().out
+    assert f"installed fix-agreement-spec in {installed(home).parent}" in out
+
+
+def test_skills_install_writes_only_the_skill_named(home):
+    assert cli.main(["skills", "install", "fix-agreement-spec"]) == 0
+    assert installed(home).is_file()
+
+
+def test_skills_install_refuses_a_name_airlock_does_not_ship(home, capsys):
+    assert cli.main(["skills", "install", "no-such-skill"]) == 2
+    assert "airlock ships no skill no-such-skill" in capsys.readouterr().err
+    assert not (home / ".claude").exists()
+
+
+def test_installing_again_leaves_a_current_skill_as_it_is(home, capsys):
+    cli.main(["skills", "install"])
+    capsys.readouterr()
+    assert cli.main(["skills", "install"]) == 0
+    assert "fix-agreement-spec is installed and current" in capsys.readouterr().out
+
+
+def test_an_older_skill_airlock_installed_is_brought_up_to_date(home, monkeypatch, capsys):
+    shipped = skills.shipped()
+    older = {"fix-agreement-spec": {"SKILL.md": b"---\nname: airlock-fix-agreement-spec\n---\nolder\n"}}
+    monkeypatch.setattr(skills, "shipped", lambda: older)
+    cli.main(["skills", "install"])
+    monkeypatch.setattr(skills, "shipped", lambda: shipped)
+    assert skills.state(home / ".claude" / "skills", "fix-agreement-spec") == "older"
+    assert cli.main(["skills", "install"]) == 0
+    assert installed(home).read_bytes() == shipped["fix-agreement-spec"]["SKILL.md"]
+    assert "updated fix-agreement-spec" in capsys.readouterr().out
+
+
+def test_a_skill_changed_by_hand_is_left_as_it_is_and_named_and_force_writes_over_it(home, capsys):
+    cli.main(["skills", "install"])
+    installed(home).write_text("my own words\n")
+    capsys.readouterr()
+    assert cli.main(["skills", "install"]) == 1
+    said = capsys.readouterr()
+    assert "fix-agreement-spec was changed by hand and was left as it is; --force writes over it" in said.err
+    assert installed(home).read_text() == "my own words\n"
+    assert cli.main(["skills", "list"]) == 0
+    assert "fix-agreement-spec: changed by hand" in capsys.readouterr().out
+    assert cli.main(["skills", "install", "--force"]) == 0
+    assert installed(home).read_bytes() == skills.shipped()["fix-agreement-spec"]["SKILL.md"]
+
+
+def test_a_folder_of_that_name_not_written_by_airlock_is_left_as_it_is(home, capsys):
+    installed(home).parent.mkdir(parents=True)
+    installed(home).write_text("someone else's\n")
+    assert cli.main(["skills", "install"]) == 1
+    assert installed(home).read_text() == "someone else's\n"
+
+
+def test_project_installs_into_the_folders_own_claude_skills(home, project, capsys):
+    path = project_with(project)
+    assert cli.main(["skills", "install", "--project", str(project), "--lanes", str(path)]) == 0
+    assert (project / ".claude" / "skills" / "airlock-fix-agreement-spec" / "SKILL.md").is_file()
+    assert not (home / ".claude").exists()
+
+
+@pytest.mark.parametrize("where", ["spec", "cases/chunk-01", "answers", "holdouts", "tickets", ".airlock"])
+def test_project_refuses_a_folder_a_lane_hands_on_or_keeps_apart(home, project, where, capsys):
+    path = project_with(project)
+    (project / where).mkdir(parents=True, exist_ok=True)
+    assert cli.main(["skills", "install", "--project", str(project / where), "--lanes", str(path)]) == 2
+    assert "is inside" in capsys.readouterr().err
+    assert not list((project / where).rglob("SKILL.md"))
+
+
+def test_project_refuses_a_checkout_of_a_lanes_repository(home, project, tmp_path, capsys):
+    path = project_with(project)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git(checkout, "init", "-q")
+    lane = next(iter(__import__("airlock_engine.lanes", fromlist=["load"]).load(path).lanes.values()))
+    git(checkout, "remote", "add", "origin", lane.repo.name)
+    assert cli.main(["skills", "install", "--project", str(checkout), "--lanes", str(path)]) == 2
+    assert "inside a checkout of a repository a lane runs" in capsys.readouterr().err
+    assert not (checkout / ".claude").exists()
+
+
+def test_project_needs_a_lane_file_to_check_against(home, tmp_path, capsys):
+    assert cli.main(["skills", "install", "--project", str(tmp_path), "--lanes", str(tmp_path / "none.yaml")]) == 2
+    assert not (tmp_path / ".claude").exists()
+
+
+def test_every_shipped_skill_passes_check_generic():
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_generic
+    hits = [hit for hit in check_generic.find(ROOT) if "airlock_engine/skills/" in hit]
+    assert hits == []
+    assert list((ROOT / "engine" / "src" / "airlock_engine" / "skills").rglob("SKILL.md"))
+
+
+def test_airlock_check_notes_an_installed_skill_older_than_the_one_shipped(home, project, monkeypatch):
+    path = project_with(project)
+    shipped = skills.shipped()
+    monkeypatch.setattr(skills, "shipped", lambda: {"fix-agreement-spec": {"SKILL.md": b"older\n"}})
+    skills.install(skills.user_folder(), None)
+    monkeypatch.setattr(skills, "shipped", lambda: shipped)
+    assert ("skill fix-agreement-spec in ~/.claude/skills is older than the one airlock ships; "
+            "airlock skills install brings it up to date") in checks.notes(path)
+
+
+def test_airlock_check_says_nothing_of_skills_that_are_current_or_not_installed(home, project):
+    path = project_with(project)
+    assert not [note for note in checks.notes(path) if "skill" in note]
+    skills.install(skills.user_folder(), None)
+    assert not [note for note in checks.notes(path) if "skill" in note]
+
+
+def test_installing_a_skill_runs_nothing(home, monkeypatch):
+    def refuse(*given, **said):
+        raise AssertionError("a program was started")
+    monkeypatch.setattr(subprocess, "run", refuse)
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    skills.install(skills.user_folder(), None)
+    assert installed(home).is_file()
+    stamp = json.loads((installed(home).parent / ".airlock-skill.json").read_text())
+    assert set(stamp) == {"sha256", "airlock"}
+
+
+def test_project_refuses_a_claude_folder_that_is_a_link_into_a_spec_folder(home, project, tmp_path, capsys):
+    path = project_with(project)
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    (folder / ".claude").symlink_to(project / "spec")
+    assert cli.main(["skills", "install", "--project", str(folder), "--lanes", str(path)]) == 2
+    assert "is inside" in capsys.readouterr().err
+    assert not list((project / "spec").rglob("SKILL.md"))

@@ -393,6 +393,12 @@ class Scenarios(_Strict):
     holdouts: Path   # a hidden-tests folder: the scenarios go to its scenarios/, as answers--<chunk>--<case>.yaml
 
 
+class Explain(_Strict):
+    """The explainer of a handed-back agreement run: the model it runs, passed as written, and what it may spend."""
+    model: str = Field(min_length=1)
+    usd: float = Field(gt=0, allow_inf_nan=False)   # its own cap; it also counts towards the run's ticket_usd
+
+
 class Agree(_Strict):
     """An agreement lane's folders and readers. Paths are host paths; nothing here is a repository's."""
     spec: Path      # handed to each reader, as a build worker is handed a ticket lane's spec
@@ -401,6 +407,7 @@ class Agree(_Strict):
     format: Path    # the shape of one answer, as JSON Schema
     readers: tuple[Reader, ...] = Field(min_length=2)
     scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
+    explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
 
 
 class AgreeBudgets(_Strict):

@@ -441,3 +441,30 @@ def test_what_the_worker_says_is_a_paragraph_of_text_and_thinking_is_set_apart(b
     thinking = page.locator(".feed .think span:not(.t)")
     assert thinking.inner_text() == "thinking" and thinking.evaluate("e => getComputedStyle(e).fontStyle") == "italic"
     assert paragraph.evaluate("e => getComputedStyle(e).fontStyle") == "normal"
+
+
+def test_the_why_panel_shows_the_explanation_as_plain_text_only_once_it_is_opened(browser, project, tmp_path):
+    sync = pytest.importorskip("playwright.sync_api")
+    from engine_helpers import FakeSandboxes
+    from test_agreement_explain import explains, handed_back
+    box = FakeSandboxes(tmp_path / "sandboxes")
+    path, run_id, _, _ = handed_back(project, box, explainer=explains(
+        "# Group 1\n" + ATTACK + "\n[a link](https://example.invalid/x)\n"))
+    server = serve.make([lanes.load(path)], port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        page, asked, base = live_page(browser, server, "#" + run_id)
+        sync.expect(page.locator("details.why")).to_have_count(1, timeout=10_000)
+        assert not [url for url in asked if url.endswith("/explanation")]
+        assert not page.locator("details.why").evaluate("node => node.open")
+        page.locator("details.why summary").click()
+        sync.expect(page.locator(".whytext")).to_contain_text("Group 1", timeout=10_000)
+        shown = page.inner_text(".whytext")
+        assert ATTACK in shown and "[a link](https://example.invalid/x)" in shown
+        assert page.evaluate("window.__ran") is None
+        assert page.locator(".whytext img, .whytext a, .whytext script").count() == 0
+        assert [url for url in asked if url.endswith("/explanation")] == [f"{base}runs/{run_id}/explanation"]
+        assert all(url.startswith(base) for url in asked)
+    finally:
+        server.shutdown()
+        server.server_close()

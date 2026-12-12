@@ -289,6 +289,13 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
         for reader in given.readers:
             if prices.find(reader.model) is None:
                 found.append(f"lane {name}: model {reader.model} has no price; add it to airlock_engine/prices.json")
+        if (explain := given.explain) is not None:
+            if prices.find(explain.model) is None:
+                found.append(f"lane {name}: explainer model {explain.model} has no price; add it to "
+                             "airlock_engine/prices.json")
+            if explain.usd > lane.budgets.ticket_usd:
+                found.append(f"lane {name}: explain.usd (${explain.usd:.2f}) is above ticket_usd "
+                             f"(${lane.budgets.ticket_usd:.2f}); the explainer could never start")
         if ask_meter and lane.budgets.cap == "meter":
             try:
                 (meter or meter_client).status()
@@ -549,4 +556,5 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
             found.append(f"lane {name}: two readers run {model}; readers on one model can share a misreading, so "
                          "give each a different model where the account has them")
         found += _open_credential(name, lane.credential)
-    return found + _kept_inside(config)
+    from . import skills   # here: skills reads this module for its folder checks
+    return found + _kept_inside(config) + skills.notes(config)

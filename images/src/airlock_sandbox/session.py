@@ -27,6 +27,8 @@ STALE_AFTER_S = 120
 READER = "/sandbox"                # a reader has no repository: it works in the sandbox's own folder
 ANSWERS = "/sandbox/answers"        # where a reader writes its answers, one file a case
 ANSWER_FORMAT = "/sandbox/answer.schema.json"
+DISAGREEMENTS = "/sandbox/disagreements"   # the explainer's: one file for each case that did not agree
+EXPLANATION = "/sandbox/explanation.md"     # where the explainer writes its report
 
 
 def _run(folder: str) -> str:
@@ -369,3 +371,20 @@ def open_reader(*, spec: Path, cases: Path, answer_format: Path, credential: Cre
 
     return _opened("airlock-reader", credential=credential, image=image, on_start=on_start, stale_after=stale_after,
                    policy=policy, fill=fill, folder=READER)
+
+
+def open_explainer(*, spec: Path, disagreements: Path, answer_format: Path, credential: Credential | None = None,
+                   image: str | None = None, on_start: Callable[[str], None] | None = None,
+                   stale_after: int = STALE_AFTER_S, policy: str | None = None) -> WorkerSession:
+    """Start the explainer's sandbox for a handed-back agreement run: the spec at /sandbox/spec, one file for each
+    case that did not agree at /sandbox/disagreements, and the answer format at /sandbox/answer.schema.json. It writes
+    /sandbox/explanation.md. There is no repository, no agreed case, no hidden test and no reader's sandbox. The
+    worker's policy and supervisor."""
+
+    def fill(name: str) -> None:
+        transfer.push_dir(name, spec, "/sandbox/spec")
+        transfer.push_dir(name, disagreements, DISAGREEMENTS)
+        transfer.push_file(name, answer_format, ANSWER_FORMAT)
+
+    return _opened("airlock-explainer", credential=credential, image=image, on_start=on_start,
+                   stale_after=stale_after, policy=policy, fill=fill, folder=READER)

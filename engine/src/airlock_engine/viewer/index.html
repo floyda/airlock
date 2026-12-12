@@ -48,6 +48,8 @@ main{padding:22px 28px 40px}
 .untested{background:var(--done)}.untested .v{color:var(--offink)}
 .active{background:var(--orangebg);outline:2px solid var(--amber);outline-offset:-2px}.active .v{color:var(--orange)}
 .crit.reader .id{width:72px}.crit.reader .v{width:64px}
+.why{margin-top:8px;font-size:13px}.why summary{cursor:pointer;font-weight:600}
+.whytext{white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;max-height:480px;overflow:auto;margin:8px 0 0}
 .crit .lines{display:flex;flex-direction:column;gap:2px;min-width:0}
 .progress{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
 .progress span.p{padding:6px 10px;border-radius:999px;background:var(--done);color:var(--offink);font-weight:600}
@@ -357,6 +359,15 @@ a{color:var(--teal)}
           el("span", "v", split ? "not agreed" : "agreed"),
           el("span", null, (split !== null ? split + " disagree" : "") + (known(compared.undecided) && compared.undecided ? ", " + compared.undecided + " undecided" : ""))));
       }
+      const explained = last(round, (each) => each.kind === "stage_finished" && each.stage === "explain");
+      const explaining = !explained && last(round, (each) => each.kind === "stage_started" && each.stage === "explain");
+      if (explained || explaining) {
+        add(crit, add(el("div", "crit " + (explained && explained.explained ? "met" : "untested")), el("span", "id mono", "explain"),
+          el("span", "v", explaining ? "at work" : explained.explained ? "written" : "none"),
+          el("span", null, explaining ? "the explainer reads the cases that did not agree" :
+            (known(explained.cases) ? explained.cases + " cases explained" : "") + (explained.left_out ? ", " + explained.left_out + " left out" : ""))));
+        if (live && openId) add(crit, whyPanel(openId, explained ? explained.seq : 0));
+      }
       add(crit, el("p", "note", "Through the airlock: counts only. No case, input or answer leaves the host, and a reader's actions are not shown."));
     } else {
     const metCount = tested ? tested.verdicts.filter((v) => v.met).length : 0;
@@ -561,7 +572,7 @@ a{color:var(--teal)}
         "started · " + run.readers + " readers" + (Array.isArray(run.models) ? " (" + run.models.map((m) => m || "?").join(", ") + ")" : "")]);
       else if (each.kind === "feedback") lines.push([each.at, "the owner's feedback for round " + (each.round || "?") + " is kept on the host"]);
       else if (each.kind === "stage_started" && who) { calls[each.stage] = 0; lines.push([each.at, who + (modelOf(number) ? " (" + modelOf(number) + ")" : "") + " begins"]); }
-      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" ? " for the reader" : "")]);
+      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" ? " for the reader" : each.role === "explainer" ? " for the explainer" : "")]);
       else if (each.kind === "model_call" && who) {
         calls[each.stage] = (calls[each.stage] || 0) + 1;
         const count = calls[each.stage];
@@ -576,6 +587,9 @@ a{color:var(--teal)}
         lines.push([each.at, known(each.cases) && known(each.disagreed) ? (each.disagreed ? "compare: " + each.disagreed + " of " + each.cases + " disagree" +
           (known(each.undecided) && each.undecided ? ", " + each.undecided + " undecided" : "") : "compare: all " + each.cases + " agree") : label(each)]);
       }
+      else if (each.kind === "stage_started" && each.stage === "explain") lines.push([each.at, "the explainer reads the cases that did not agree"]);
+      else if (each.kind === "stage_finished" && each.stage === "explain") lines.push([each.at, each.explained ?
+        "the explainer's report is written, on this machine only" : "no explanation" + (each.unexplained ? " (" + each.unexplained.replace(/_/g, " ") + ")" : "")]);
       else if (each.kind === "fault") lines.push([each.at, label(each) + (each.response ? " · " + each.response : "")]);
       else if (each.kind === "result") lines.push([each.at, "result: " + label(each) + (each.fail ? " (" + each.fail.replace(/_/g, " ") + ")" : "")]);
     });
@@ -646,6 +660,28 @@ a{color:var(--teal)}
 
   // Live: the runs on this machine, and one run followed as it goes, from airlock serve at this page's own address.
   const SAME = { cache: "no-store", credentials: "omit", redirect: "error" };
+  // "Why they disagreed": the explainer's report, on this machine only. Folded until it is opened, then asked of the
+  // server at its own address and shown as plain text: never as Markdown, never with a link. It is not in the run's
+  // items, so a replay or an export never has it. The panel keeps its state across the page's redraws.
+  const why = { id: null, seq: -1, open: false, text: null, asking: false };
+  function whyPanel(id, seq) {
+    if (why.id !== id || why.seq !== seq) Object.assign(why, { id, seq, text: null, asking: false, open: why.id === id && why.open });
+    const panel = el("details", "why");
+    const body = el("pre", "whytext", why.text === null ? "Asking for the explanation." : why.text);
+    add(panel, el("summary", null, "Why they disagreed"), body);
+    const ask = () => {
+      if (why.text !== null || why.asking) return;
+      why.asking = true;
+      fetch("/runs/" + encodeURIComponent(id) + "/explanation", SAME)
+        .then((answer) => answer.text().then((text) => answer.ok ? text : "The explanation could not be shown (" + answer.status + ")."))
+        .then((text) => { if (why.id === id && why.seq === seq) { why.text = text; body.textContent = text; } },
+          () => { why.asking = false; body.textContent = "The explanation could not be asked for."; });
+    };
+    panel.open = why.open;
+    panel.addEventListener("toggle", () => { why.open = panel.open; if (panel.open) ask(); });
+    if (why.open) ask();
+    return panel;
+  }
   let source = null, lastId = null, retry = null, listTimer = null, openId = null, pending = false;
   function note(words) { return add(el("section", "card"), el("p", null, words)); }
   function setLive(words, on) {

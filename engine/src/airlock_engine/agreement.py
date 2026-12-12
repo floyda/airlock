@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import time
 from collections.abc import Callable
+from pathlib import Path
 
 from . import agreement_files, control, forge, lanes, notify
 from .context import Context, Services
@@ -13,26 +15,31 @@ from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
 from .specs import SPECS
-from .stages import STAGES, Stage, compare_answers, read, write_scenarios
+from .stages import STAGES, Stage, compare_answers, explain, read, write_scenarios
 from .summary import summarise
 
 
-def graph(readers: int, scenarios: bool = False) -> tuple[Node, ...]:
+def graph(readers: int, scenarios: bool = False, explain: bool = False) -> tuple[Node, ...]:
     """Each reader once, then the comparison. A round that does not agree fails the run as handed back. With
-    `scenarios`, an agreed chunk's scenarios are then written into the hidden tests."""
+    `scenarios`, an agreed chunk's scenarios are then written into the hidden tests. With `explain`, a round that does
+    not agree is explained first; the explainer has one signal, so the run is handed back whatever it did."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
     return (Loop("once", 1, (*reads, StageNode("compare")), ("compare", "agreed")),
-            Choice("once", (StageNode("scenarios"),) if scenarios else (), (Fail("not_agreed"),)))
+            Choice("once", (StageNode("scenarios"),) if scenarios else (),
+                   (*((StageNode("explain"),) if explain else ()), Fail("not_agreed"))))
 
 
 def stages(readers: int) -> dict[str, Stage]:
     return {**STAGES, **{f"read-{number}": Stage(read.run) for number in range(1, readers + 1)},
-            "compare": Stage(compare_answers.run), "scenarios": Stage(write_scenarios.run)}
+            "compare": Stage(compare_answers.run), "scenarios": Stage(write_scenarios.run), "explain": Stage(explain.run)}
 
 
 def specs(readers: int) -> dict[str, StageSpec]:
     return {**SPECS, **{f"read-{number}": StageSpec(("done",), worker=True) for number in range(1, readers + 1)},
-            "compare": StageSpec(("agreed", "not_agreed")), "scenarios": StageSpec(("written",))}
+            "compare": StageSpec(("agreed", "not_agreed")), "scenarios": StageSpec(("written",)),
+            # Not a worker stage to the runner: its own cap is checked inside it, so a spent limit cannot turn a
+            # handed-back run into a failed one.
+            "explain": StageSpec(("done",))}
 
 
 def _passed(ledger: Ledger, name: str) -> set[str]:
@@ -85,7 +92,7 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
                               "agree": {"readers": [each.model for each in lane.agree.readers]}, **keyed, **rounded})
     control._sweep(ctx)
     count = len(lane.agree.readers)
-    return Runner(ctx, graph(count, lane.agree.scenarios is not None), stages=stages(count), specs=specs(count), spent=spent).run()
+    return Runner(ctx, graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None), stages=stages(count), specs=specs(count), spent=spent).run()
 
 
 def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,
@@ -107,6 +114,19 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
         ledger.close()
 
 
+def handed_back(events: list) -> bool:
+    """Whether the run's latest round was handed back: it failed as not_agreed, or its comparison did not agree and
+    it ended (killed, or stopped) while only the explainer was left to run. The explainer never decides the result,
+    so a run cut short in it is handed back all the same."""
+    ended = summarise(events)
+    if ended.result == "failed" and ended.reason == "not_agreed":
+        return True
+    if ended.result == "passed" or not ended.agreement or not ended.agreement.get("report"):
+        return False
+    compared = max(index for index, row in enumerate(ended.rows) if row.stage == "compare")
+    return all(row.stage == "explain" for row in ended.rows[compared + 1:])
+
+
 def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> list[str]:
     """Why the run cannot go on to a new round, or nothing when it can: only a handed-back run, with its cost limit
     not spent."""
@@ -114,7 +134,7 @@ def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> lis
     again = f"airlock run --lane {name} {run.ticket}"
     if ended.result == "passed":
         return [f"run {run.run_id} passed; name its chunk to agree it again: {again}"]
-    if ended.result != "failed" or ended.reason != "not_agreed":
+    if not handed_back(events):
         state = ended.result or "interrupted"
         return [f"run {run.run_id} was not handed back ({state}); run its chunk again: {again}"]
     spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
@@ -153,3 +173,51 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
         rounds, ctx.feedback = control._rounds(events, folder)   # checked as kept; never handed to a reader
         spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
         return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key)
+
+
+def explain_again(config: lanes.Config, run: Run, ledger: Ledger, services: Services | None) -> dict:
+    """The explainer once more, by hand, on a handed-back run's latest round: recorded in the run as one more stage,
+    written to a new file, explanation-<round>-<n>.md. The run stays handed back. Returns the stage's output."""
+    name = run.lane
+    lane = config.agree[name]
+    if lane.agree.explain is None:
+        raise control.CannotStart("other", [f"lane {name} has no explain setting; add explain: {{model, usd}} under "
+                                            "agree"])
+    folder = control.home(config) / "runs" / run.run_id
+    with control.locked(folder):
+        events = ledger.events(run.run_id)
+        ended = summarise(events)
+        if not handed_back(events):
+            state = ended.result or "interrupted"
+            raise control.CannotStart("other", [f"run {run.run_id} was not handed back ({state}); there is nothing "
+                                                "to explain"])
+        report = (ended.agreement or {}).get("report")
+        if not isinstance(report, str):
+            raise control.CannotStart("other", [f"run {run.run_id} has no disagreements report to explain"])
+        key = control._meter_key(events)
+        control._meter_ready(lane, services, f"{key}:{run.run_id}" if key is not None else None)
+        ctx = context(config, name, run.run_id, run.ticket, ledger, services)
+        ctx.rounds = [1] * ended.round
+        ctx.spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+        if lane.budgets.cap == "meter":
+            ctx.meter_key, ctx.meter_last = key or secrets.token_hex(8), ctx.spent
+        path = Path(report)
+        number = 2
+        while (path.parent / f"explanation-{ended.round}-{number}.md").exists():
+            number += 1
+        ctx.iteration = max((event.body["iteration"] for event in events
+                             if event.kind in ("stage_started", "stage_finished")), default=0) + 1
+        ctx.seq = ledger.next_seq(run.run_id)
+        if not ended.closed:
+            ctx.event("run_closed", control._clean_up(ctx))   # cut short before its clean-up: done first
+        ctx.event("stage_started", {"stage": "explain", "iteration": ctx.iteration, "by_hand": True})
+        started = time.monotonic()
+        try:
+            output = explain.explain(ctx, path, path.parent / f"explanation-{ended.round}-{number}.md")
+        finally:
+            ctx.drop_session()
+        ctx.event("stage_finished", {"stage": "explain", "iteration": ctx.iteration, "signal": "done",
+                                     "output": output, "duration_s": round(time.monotonic() - started, 1),
+                                     "cost_usd": output.get("cost_usd") or 0.0})
+        ctx.event("run_closed", control._clean_up(ctx))
+        return output

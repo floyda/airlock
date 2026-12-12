@@ -51,6 +51,7 @@ class Summary:
     handed_back: bool = False      # the latest round's hand_back stage opened or found a pull request
     round_from: int = 1            # the latest round's first iteration
     agreement: dict | None = None  # an agreement run's latest comparison: its counts and the paths it wrote
+    explained: dict | None = None  # a handed-back agreement run's latest explainer: its output, never its report
 
 
 def _seconds(start: str, end: str) -> float:
@@ -75,7 +76,7 @@ def summarise(events: list[Event]) -> Summary:
             found.round, found.handed_back = found.round + 1, False
             found.round_from = body.get("from_iteration", found.round_from)
             found.result, found.reason, found.closed = None, "", False
-            found.agreement = None
+            found.agreement, found.explained = None, None
         if event.kind == "stage_started":
             row = StageRow(seq=event.seq, stage=body["stage"], iteration=body["iteration"], at=event.at,
                            mode=body.get("mode"), trajectory=body.get("trajectory"))
@@ -102,7 +103,9 @@ def summarise(events: list[Event]) -> Summary:
             if output.get("url") is not None:
                 found.pull_request = output["url"]
             if body.get("stage") == "compare" and isinstance(output.get("disagreed"), int):
-                found.agreement = output
+                found.agreement, found.explained = output, None
+            if body.get("stage") == "explain" and isinstance(output.get("explained"), bool):
+                found.explained = output
         elif event.kind == "fault":
             detail = (str(body["detail"]).strip().splitlines() or [""])[0]
             detail = detail if len(detail) <= DETAIL else detail[:DETAIL - 3] + "..."   # cut before the response is joined on

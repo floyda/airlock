@@ -141,3 +141,15 @@ def test_a_format_among_hidden_tests_or_tickets_is_refused(project, where, says)
     (project / where).write_text("{}")
     found = problems(project / "lanes.yaml")
     assert any(problem.startswith(f"lane agree-tests: format is inside, or holds, {says}") for problem in found), found
+
+
+def test_an_explainer_model_with_no_price_is_refused(project):
+    text = AGREE.replace("readers: [", "explain: {model: no-such-model, usd: 0.50}\n      readers: [")
+    assert problems(ready(project, text)) == [
+        "lane agree-tests: explainer model no-such-model has no price; add it to airlock_engine/prices.json"]
+
+
+def test_an_explainer_cap_above_the_runs_cost_limit_is_refused(project):
+    text = AGREE.replace("readers: [", "explain: {model: claude-sonnet-5-5, usd: 5.00}\n      readers: [")
+    assert problems(ready(project, text)) == [
+        "lane agree-tests: explain.usd ($5.00) is above ticket_usd ($2.00); the explainer could never start"]

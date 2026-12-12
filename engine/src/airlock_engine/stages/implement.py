@@ -223,7 +223,8 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
         raise Fault("sandbox_failed", _line(exc)) from None
 
 
-def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend) -> tuple[Ran, bool]:
+def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend,
+          limit_usd: float | None = None) -> tuple[Ran, bool]:
     """Run the worker to its end or its time limit, watched: its spend, its sandbox, its heartbeat. Returns how
     it ran, and whether the meter answered when it ended (always True on a lane without one): a worker that
     finished is kept when only that last ask goes unanswered, and the next ask, as the next worker starts, stops
@@ -231,7 +232,10 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
 
     On a metered lane the heartbeat also goes to the meter, and each tick asks the meter what the run has cost
     since the last worker stage's count ended: that figure sees a caller the stream does not report. A worker the meter can no longer
-    watch is not left to run on the stream's count alone: two ticks in a row without an answer stop it."""
+    watch is not left to run on the stream's count alone: two ticks in a row without an answer stop it.
+
+    limit_usd caps this stage alone, in place of what is left of the run's ticket_usd; the caller sees that it is
+    not above what is left."""
     session, budget, meter = ctx.session, ctx.lane.budgets.ticket_usd, _meter(ctx)
     counted = {"base": 0.0, "now": 0.0, "unanswered": 0}
     ctx.metered = None
@@ -265,7 +269,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
             dog.trip("supervisor")
 
     ctx.stage_cost = running
-    dog = watchdog.Watchdog(limit_usd=budget - ctx.spent, spent=running, healthy=lambda: not session.state(),
+    dog = watchdog.Watchdog(limit_usd=limit_usd if limit_usd is not None else budget - ctx.spent, spent=running, healthy=lambda: not session.state(),
                             beat=beat, stop=_stopper(ctx, session), tick_s=watchdog.TICK_S)
 
     def on_line(line: bytes) -> None:
