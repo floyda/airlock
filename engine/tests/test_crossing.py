@@ -612,6 +612,14 @@ def test_a_reader_prompt_is_only_for_a_round_counted_from_one(round_):
         crossing.reader_prompt(round_)
 
 
+def test_a_reader_is_told_to_list_the_specification_alone_and_read_every_file_of_it():
+    first = " ".join(crossing.reader_prompt(1).split())
+    for said in ("every file in /sandbox/spec", "it may be more than one file", "list /sandbox/spec on its own",
+                 "read every file in it in full"):
+        assert said in first, said
+    assert first.index("read every file in it in full") < first.index("For each case")
+
+
 def test_the_reader_prompt_says_nothing_of_a_build_a_ticket_or_hidden_tests():
     text = crossing.reader_prompt(1).lower()
     for word in ("ticket", "build", "commit", "hidden", "scorecard", "pull request"):
