@@ -1,5 +1,5 @@
 """airlock spend: what a lane file's runs spent, from its own ledger, by lane, today, over the last 7 days and in all."""
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from airlock_engine import cli, lanes, report
 from airlock_engine.ledger import Ledger
@@ -12,7 +12,7 @@ def ledger_with(project, spends):
     current = {"at": None}
     ledger = Ledger(project / ".airlock" / "ledger.db", now=lambda: current["at"])
     for lane, day, cost in days:
-        current["at"] = datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)
+        current["at"] = datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
         run_id = ledger.new_run("T-001", lane, "sha256:00")
         ledger.add(run_id, "stage_finished", {"stage": "implement", "iteration": 1, "signal": "done",
                                               "cost_usd": cost})

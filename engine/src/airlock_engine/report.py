@@ -6,10 +6,9 @@ printed as plain lines cut to a length, as `watch` does it.
 from __future__ import annotations
 
 import threading
-from datetime import date
 import unicodedata
 from collections.abc import Callable
-from pathlib import Path
+from datetime import date
 
 from . import agreement_files, control, lanes, tickets
 from .ledger import Event, Ledger, Run

@@ -16,7 +16,15 @@ from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
 from .specs import SPECS
-from .stages import STAGES, Stage, compare_answers, explain, implement, read, write_scenarios
+from .stages import (
+    STAGES,
+    Stage,
+    compare_answers,
+    explain,
+    implement,
+    read,
+    write_scenarios,
+)
 from .summary import summarise
 
 

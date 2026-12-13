@@ -3,7 +3,6 @@ CLARIFICATIONS.md are committed together in the spec's checkout, never pushed, a
 import json
 
 import pytest
-
 from airlock_engine import agreement, clarify, control, forge
 from airlock_engine.context import Services
 from engine_helpers import FakeSandboxes, answers, edit_spec, git, spec_checkout
