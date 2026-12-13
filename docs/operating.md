@@ -63,6 +63,8 @@ airlock never pulls it. Pull it yourself (`docker pull registry.example.com/owne
 
 Each takes `--lanes FILE` (default `./lanes.yaml`). `RUN` is a run id such as `T-001-1`.
 
+The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so that a repository's promisor settings can never make git run a command, and older git does not know that flag. `check` says so when git is older, and a run checks the same list before it starts (shown by `test_checks.py`). The test suite skips the tests that need git on such a machine, with the same reason.
+
 | Command | When to use it |
 |---|---|
 | `check` | After any change to a lane file, ticket or image, and before a run. Starts nothing |

@@ -112,3 +112,35 @@ def test_a_launcher_that_fails_before_the_program_starts_reports_it_as_not_start
     """A launcher that cannot set its limits must not exit 1, which a checker's caller would read as a verdict."""
     proc, status = launch(tmp_path, ["/bin/sh", "-c", "echo ran"], fsize=-5)
     assert (proc.returncode, proc.stdout, status) == (127, b"", b"x")
+
+
+def test_the_python_install_the_harness_runs_on_is_readable_unless_it_holds_the_harness(monkeypatch, tmp_path):
+    base = os.path.realpath(sys.base_prefix)
+    assert sealed.interpreter() in ((), (Path(base),))
+    monkeypatch.setattr(sys, "base_prefix", str(tmp_path))
+    assert sealed.interpreter() == (tmp_path,)
+    assert sealed.interpreter([tmp_path / "hidden"]) == ()
+    monkeypatch.setattr(sys, "base_prefix", "/")
+    assert sealed.interpreter() == ()
+    monkeypatch.setattr(sys, "base_prefix", str(Path(sealed.__file__).parent))
+    assert sealed.interpreter() == ()
+
+
+@pytest.mark.skipif(not sealed.available(), reason="this machine has no Landlock to seal with")
+def test_a_sealed_program_can_run_the_harness_python_but_cannot_read_the_harness(tmp_path):
+    python = os.path.realpath(sys.executable)
+    proc, status = launch(tmp_path, [python, "-I", "-c", "print('ran')"], seal=True)
+    assert (proc.returncode, proc.stdout, status) == (0, b"ran\n", b"")
+    proc, status = launch(tmp_path, ["/bin/cat", sealed.__file__], seal=True)
+    assert proc.returncode != 0 and proc.stdout == b"" and status == b""
+
+
+def test_a_program_is_not_given_the_harness_virtualenv_on_its_path(monkeypatch, tmp_path):
+    venv, base = tmp_path / "venv", tmp_path / "base"
+    (venv / "bin").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    monkeypatch.setattr(sys, "base_prefix", str(base))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(venv / "bin"), "/usr/local/bin", "/usr/bin"]))
+    assert sealed.search_path() == os.pathsep.join(["/usr/local/bin", "/usr/bin"])
+    monkeypatch.setattr(sys, "prefix", str(base))   # not in a virtualenv: the PATH is left as it is
+    assert sealed.search_path().split(os.pathsep)[0] == str(venv / "bin")

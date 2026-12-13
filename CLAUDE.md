@@ -21,6 +21,8 @@ pre-commit run --all-files             # gitleaks on what is staged, and the two
 
 The replay page's browser tests are marked `browser` and run only when asked: `uv run pytest -m browser` (they need Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming one, and are skipped without either).
 
+airlock needs git 2.44 or newer. On an older git the tests that need git are skipped with that reason, so a run that skips the engine has not tested it: get a newer git rather than report "the same failures as main".
+
 In a git worktree the gitleaks hook cannot see the repository (its `.git` is outside the folder Docker is given): run it from a clone. CI runs the checks and the default suite on every push.
 
 After changing `engine/src/airlock_engine/contract.py`: `uv run python -m airlock_engine.contract > docs/project-contract.md`.

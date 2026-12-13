@@ -196,7 +196,7 @@ def _step(
             text = text.replace("{twin:%s}" % name, str(twins_dir / name))
         return text
 
-    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(work), "LANG": "C.UTF-8",
+    env = {"PATH": sealed.search_path(), "HOME": str(work), "LANG": "C.UTF-8",
            "TMPDIR": str(work)}
     env.update({key: fill(value) for key, value in step.env.items()})
     before = {name: len(broker.calls(name)) for name in manifest.twins}

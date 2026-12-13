@@ -27,5 +27,6 @@ markers = [
     "meter: needs the meter registered at the OpenShell gateway; run only on request",
     "docker: builds and runs small local Docker images; run with -m docker",
     "browser: opens the replay page in a real browser (Playwright's Chromium); run with -m browser",
+    "git: runs git as airlock does, so needs git 2.44 or newer; skipped with the reason on an older git",
 ]
 addopts = "-m 'not sandbox and not real and not meter and not docker and not browser'"

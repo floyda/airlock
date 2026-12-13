@@ -37,8 +37,30 @@ SYSTEM = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt/python", "/pr
 DEVICES = ("/dev/null",)   # read and write
 
 
+def interpreter(beside: Sequence[Path] = ()) -> tuple[Path, ...]:
+    """The Python install the harness runs on, which a twin's stand-in runs on too. In the test image it is under
+    /opt/python already; elsewhere (a uv-installed Python on a developer's machine) it can be anywhere. It is
+    left out when it holds the harness itself or any folder in beside (those the seal names), so it never lets a
+    sealed program read the harness, the hidden tests or another program's folder."""
+    base = Path(os.path.realpath(sys.base_prefix))
+    inside = [Path(os.path.realpath(__file__)), *(Path(os.path.realpath(each)) for each in beside)]
+    if base == Path(base.anchor) or any(each.is_relative_to(base) for each in inside):
+        return ()
+    return (base,)
+
+
 class Unsealable(OSError):
     """Landlock was asked for and could not be applied."""
+
+
+def search_path() -> str:
+    """The PATH a program the harness did not write is given: the harness's own, less the harness's virtualenv,
+    so that `python3` there is never the harness's interpreter, which a sealed program may not read."""
+    folders = os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin").split(os.pathsep)
+    if sys.prefix != sys.base_prefix:
+        own = Path(os.path.realpath(sys.prefix))
+        folders = [each for each in folders if not (each and Path(os.path.realpath(each)).is_relative_to(own))]
+    return os.pathsep.join(folders)
 
 
 def _syscall(number: int, *args: object) -> int:
@@ -98,7 +120,7 @@ def restrict(read: Sequence[Path], write: Sequence[Path]) -> None:
     try:
         attr = struct.pack("QQQ", handled(version), 0, scoped(version))[:8 if version < 4 else 16 if version < 6 else 24]
         ruleset = _syscall(CREATE_RULESET, attr, ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
-        allowed = [(Path(each), READ) for each in (*SYSTEM, *read)]
+        allowed = [(Path(each), READ) for each in (*SYSTEM, *interpreter([*read, *write]), *read)]
         allowed += [(Path(each), READ | WRITE_FILE) for each in DEVICES]
         allowed += [(Path(each), handled(version)) for each in write]
         for path, wanted in allowed:

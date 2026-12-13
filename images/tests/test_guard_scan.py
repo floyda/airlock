@@ -5,6 +5,8 @@ import pytest
 
 from airlock_sandbox import guard
 
+pytestmark = pytest.mark.git
+
 SECRET = "tok-12345"
 
 

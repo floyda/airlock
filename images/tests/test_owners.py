@@ -1,5 +1,8 @@
+import os
 import subprocess
 import sys
+
+import pytest
 
 from airlock_sandbox import owners
 
@@ -40,6 +43,7 @@ def test_a_name_that_is_not_a_plain_name_is_never_a_path():
     assert owners.strays(["airlock-../x", "airlock-ok"]) == ["airlock-ok"]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="running as root, a file with mode 0 can still be read")
 def test_an_owner_file_that_cannot_be_read_counts_as_owned_and_the_sweep_says_so(capsys):
     owners.folder().mkdir(parents=True)
     path = owners.folder() / "airlock-worker-ef56"
@@ -52,6 +56,16 @@ def test_an_owner_file_that_cannot_be_read_counts_as_owned_and_the_sweep_says_so
         path.chmod(0o600)
     err = capsys.readouterr().err
     assert "airlock-worker-ef56" in err and "PermissionError" in err
+
+
+def test_an_owner_file_that_cannot_be_opened_counts_as_owned_even_for_root(capsys):
+    # A link to itself cannot be opened by anyone, root included, so this case runs everywhere.
+    owners.folder().mkdir(parents=True)
+    path = owners.folder() / "airlock-worker-ef57"
+    path.symlink_to(path.name)
+    assert owners.is_owned("airlock-worker-ef57") is True
+    assert owners.strays(["airlock-worker-ef57", "airlock-test-0002"]) == ["airlock-test-0002"]
+    assert "airlock-worker-ef57" in capsys.readouterr().err
 
 
 def test_a_directory_in_place_of_an_owner_file_counts_as_owned(capsys):

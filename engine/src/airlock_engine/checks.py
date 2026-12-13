@@ -7,7 +7,7 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
-from airlock_sandbox import image, paths
+from airlock_sandbox import gitcheck, image, paths
 
 from . import agreement_files, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets
 from .stages import implement
@@ -136,6 +136,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
     except lanes.LaneError as exc:
         return exc.problems
     found = lanes.problems(config, starting=starting) + _model_host_problems(config)
+    if (old_git := gitcheck.problem()) is not None:
+        found.append(old_git)
     for name, raw in config.graphs.items():
         try:
             parsed = graph.parse(raw)
