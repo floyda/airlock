@@ -9,7 +9,7 @@ from pathlib import Path
 
 from airlock_sandbox import gitcheck, image, paths
 
-from . import agreement_files, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets
+from . import agreement_files, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets, words
 from .stages import implement
 from .meter import client as meter_client
 from .specs import JOINT_STAGES, SPECS, setting_problems
@@ -499,6 +499,31 @@ def _open_credential(name: str, credential: lanes.Credential | None) -> list[str
             f"(mode {stat.S_IMODE(mode):03o}); chmod 600 {credential.file}"]
 
 
+def _plain_body_notes(name: str, lane: lanes.Lane) -> list[str]:
+    """On a lane with `body: plain`, each ticket whose body holds a criterion id or one of the lane's refused words:
+    the pull request body starts with the ticket's body as written, and airlock never changes the owner's words."""
+    if lane.footprint is None or lane.footprint.body != "plain" or not lane.tickets.is_dir():
+        return []
+    try:
+        ids = sorted(tickets.criteria(lane.holdouts))
+    except (tickets.TicketError, OSError):
+        ids = []
+    matcher = words.Matcher(lane.footprint.words, ids)
+    if not matcher:
+        return []
+    found = []
+    for file in tickets.load_all(lane.tickets):
+        try:
+            ticket = tickets.load(file)
+        except tickets.TicketError:
+            continue   # reported by problems
+        if (word := matcher.first(ticket.title + "\n" + ticket.body)) is not None:
+            found.append(f"lane {name}: ticket {file.name} holds \"{word}\", and a plain pull request body starts "
+                         "with the ticket's title and body as written; reword the ticket, for example by naming "
+                         "what to build rather than the criteria")
+    return found
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
           forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded. `actions`
@@ -537,6 +562,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                 found.append(f"lane {name}: {GITHUB_GATE_NOTE}")
         if lane.repo.forge == "gitlab":
             found += _gitlab_notes(name, lane.repo, (forges or forge.for_repo)(lane.repo))
+        found += _plain_body_notes(name, lane)
         found += _open_credential(name, lane.credential)
         if lane.credential is not None and lane.web_search:
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.

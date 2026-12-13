@@ -631,3 +631,32 @@ def test_check_tries_the_template_with_the_lanes_ticket_ids(project):
     with_branch_template(project, "feature/{ticket}-{counter}")
     found = checks.problems(project / "lanes.yaml")
     assert any("lane toy: the branch template makes" in each and "T..2" in each for each in found), found
+
+
+def plain(project, extra: str = "") -> None:
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", f"    footprint:  {{body: plain{extra}}}\n    budgets:"))
+
+
+def test_a_ticket_naming_a_criterion_on_a_plain_body_lane_gets_a_note(project):
+    plain(project)
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("Write the thing described", "Meet AC-01. Write the thing described"))
+    found = [each for each in checks.notes(project / "lanes.yaml") if "plain pull request body" in each]
+    assert found == ["lane toy: ticket T-001.md holds \"AC-01\", and a plain pull request body starts with the "
+                     "ticket's title and body as written; reword the ticket, for example by naming what to build "
+                     "rather than the criteria"]
+
+
+def test_a_ticket_holding_a_refused_word_on_a_plain_body_lane_gets_a_note(project):
+    plain(project, ", words: [airlock]")
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("title: Write the thing", "title: Write the thing for Airlock"))
+    assert any("holds \"airlock\"" in each for each in checks.notes(project / "lanes.yaml"))
+
+
+def test_a_ticket_with_no_criterion_or_refused_word_gets_no_note(project):
+    plain(project)
+    assert not [each for each in checks.notes(project / "lanes.yaml") if "plain pull request body" in each]
+
+
+def test_a_lane_without_a_plain_body_gets_no_note_for_a_criterion_in_a_ticket(project):
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("Write the thing described", "Meet AC-01. Write the thing described"))
+    assert not [each for each in checks.notes(project / "lanes.yaml") if "plain pull request body" in each]
