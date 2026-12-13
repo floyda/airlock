@@ -580,6 +580,13 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         else:
             found.append(f"lane {name}: the engine's own count; a second Claude Code in the sandbox is not counted, "
                          "and request bodies are not checked")
+        if lane.agree.scenarios is not None and (loose := scenarios.unmarked_by_hand(lane.agree.scenarios.holdouts)):
+            shown = ", ".join(loose[:5]) + (f" and {len(loose) - 5} more" if len(loose) > 5 else "")
+            found.append(f"lane {name}: {len(loose)} hidden {'test' if len(loose) == 1 else 'tests'} beside the agreed "
+                         f"ones {'was' if len(loose) == 1 else 'were'} not written from agreed answers and "
+                         f"{'is' if len(loose) == 1 else 'are'} not marked hand-written ({shown}); no reader agreed "
+                         "their expected results, and validate and stubs cannot see a wrong one; put their inputs "
+                         "through this lane as cases, or begin each file with the line # hand-written: <why>")
         for model in dict.fromkeys(model for model in readers if readers.count(model) > 1):
             found.append(f"lane {name}: two readers run {model}; readers on one model can share a misreading, so "
                          "give each a different model where the account has them")

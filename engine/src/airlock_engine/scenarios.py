@@ -350,6 +350,33 @@ def write_chunk(holdouts: Path, chunk: str, run_id: str, spec: str, scenarios: d
     return done
 
 
+HAND_WRITTEN = re.compile(r"# hand-written: \S.*")
+
+
+def unmarked_by_hand(holdouts: Path) -> list[str]:
+    """The scenario files in the folder that the stage did not write and whose first line is not
+    `# hand-written: <why>`. No reader agreed their expected results, and neither validate nor stubs can see a
+    wrong one, so each should be a choice the owner made and wrote down."""
+    found: list[str] = []
+    try:
+        entries = sorted(os.scandir(holdouts / "scenarios"), key=lambda entry: entry.name)
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.name.endswith(".yaml") or not entry.is_file(follow_symlinks=False):
+            continue
+        if written_by_stage(Path(entry.path)) is not None:
+            continue
+        try:
+            with open(entry.path, "rb") as file:
+                line = file.readline(1024).decode("utf-8").rstrip("\n")
+        except (OSError, UnicodeDecodeError):
+            line = ""
+        if not HAND_WRITTEN.fullmatch(line):
+            found.append(entry.name)
+    return found
+
+
 def specs_named(holdouts: Path) -> dict[str, set[str]]:
     """Each spec the stage's scenarios in the folder name, with the chunks that name it."""
     found: dict[str, set[str]] = {}
