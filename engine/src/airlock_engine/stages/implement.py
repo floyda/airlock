@@ -113,15 +113,26 @@ class _TooLarge(_Unfit):
     """The spec folder is past a limit; the message says which."""
 
 
+def _is_git(name: str) -> bool:
+    """A git checkout's own records, `.git` (a folder, or the file a worktree or submodule has), in any letter
+    case, since a file system that ignores case takes `.GIT` for the same."""
+    return name.casefold() == ".git"
+
+
 def _spec_files(source: Path) -> list[tuple[str, Path]]:
     """Every file in the spec folder, by relative path, sorted. A link anywhere is refused, not followed: it
-    could reach anything on the host. So is anything that is neither a file nor a folder."""
+    could reach anything on the host. So is anything that is neither a file nor a folder.
+    A `.git` anywhere in the folder is left out, never looked inside: it is the checkout's history, not the
+    spec, so it is neither handed to a worker nor counted in the spec's hash, and a fetch, push or change of
+    branch leaves the hash as it was."""
     found: list[tuple[str, Path]] = []
     total = 0
     try:
         if not stat.S_ISDIR(os.stat(source).st_mode):
             raise _Unfit("it cannot be read")
         for top, folders, files in os.walk(source, onerror=_raise):
+            folders[:] = [name for name in folders if not _is_git(name)]   # pruned, so the walk never enters one
+            files = [name for name in files if not _is_git(name)]
             for name in (*folders, *files):
                 held = os.lstat(Path(top) / name)
                 if stat.S_ISLNK(held.st_mode):
@@ -146,7 +157,8 @@ def _raise(exc: OSError) -> None:
 
 
 def spec_hash(source: Path) -> str:
-    """Identifies a spec folder: every file by relative path and bytes, the harness's own construction."""
+    """Identifies a spec folder: every file by relative path and bytes, the harness's own construction (any
+    `.git` left out, as `_spec_files` says)."""
     digest = hashlib.sha256()
     for relative, path in _spec_files(source):
         digest.update(relative.encode() + b"\0")

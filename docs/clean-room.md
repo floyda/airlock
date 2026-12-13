@@ -26,7 +26,7 @@ The policies are `images/policies/worker.yaml` and `images/policies/validator.ya
 
 One module, `engine/src/airlock_engine/crossing.py`, builds every word a worker is given. Its opening comment is the whole list:
 
-- the ticket's body, and the specification folder, which is copied into the sandbox;
+- the ticket's body, and the specification folder, which is copied into the sandbox, all but any `.git` in it;
 - the owner's feedback on the run, as written, under a fixed heading;
 - the project's brief: the build command, built folder, size cap, package hosts, lock file, image definitions, and the names and paths of the programs the hidden tests start;
 - for each criterion in the ticket's gate: its id and "met" or "not met"; for each not met, how many of its scenarios fail out of how many; and the total failing, now and after the attempt before;
@@ -60,6 +60,7 @@ The full table, row by row, with the meter and without it, is [What a worker, or
 | After feedback, every prompt carries the owner's words and nothing of a scorecard | `engine/tests/test_feedback.py::test_every_prompt_of_the_round_carries_every_round_s_feedback_and_nothing_of_a_scorecard` |
 | The specification folder a worker is given cannot be, hold or sit inside hidden tests, and cannot hold a credential file or a tickets folder, however its path is spelt | `engine/tests/test_lanes.py`: `test_a_spec_folder_that_is_the_hidden_tests_folder_is_a_problem`, `test_a_spec_folder_inside_the_hidden_tests_is_a_problem`, `test_a_spec_folder_that_holds_a_credential_file_is_a_problem`, `test_a_spec_folder_naming_the_hidden_tests_in_other_letters_is_a_problem`, `test_a_spec_folder_reached_through_a_symbolic_link_is_checked_where_it_leads` |
 | A worker is given the host's specification, never a copy in the repository | `engine/tests/test_stages_worker.py::test_the_worker_is_handed_the_host_s_spec_and_never_the_repository_s` |
+| No `.git` in the specification folder is handed to a worker or counted in the spec's hash, so the spec's history and unpushed branches never cross | `engine/tests/test_stages_worker.py`: `test_the_worker_is_never_handed_a_git_folder_or_file_from_the_host_s_spec`, `test_the_spec_s_hash_leaves_out_a_git_folder_or_file_anywhere_in_it`, `test_a_git_checkout_s_spec_hash_is_its_files_alone_whatever_its_history` |
 | The build sandbox cannot see the hidden tests; they are brought in only after the build | `images/tests/test_sandbox_validate.py::test_the_build_stage_cannot_see_the_hidden_tests`; `images/tests/test_launcher.py::test_validation_builds_first_and_only_then_brings_in_the_hidden_tests` |
 | A program under test that reaches for the hidden tests or the scorecard is refused by the kernel and does not pass | `images/tests/test_sandbox_seal.py::test_a_build_that_reads_the_hidden_tests_or_writes_the_scorecard_is_refused_and_does_not_pass`; `engine/tests/test_sandbox_attacks.py::test_a_build_that_attacks_the_test_sandbox_is_refused_and_does_not_pass` |
 | A program that ends the harness wins nothing: the run stops | `images/tests/test_sandbox_seal.py::test_a_build_that_kills_the_harness_stops_the_run_and_wins_nothing`; `engine/tests/test_sandbox_attacks.py::test_a_build_that_tries_to_kill_the_harness_never_passes` |

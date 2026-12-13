@@ -75,6 +75,21 @@ def test_the_worker_is_handed_the_host_s_spec_and_never_the_repository_s(ctx, bo
         "SPEC.md": "# The thing, as the host keeps it\n", "notes/zero.md": "zero is refused\n"}
 
 
+def test_the_worker_is_never_handed_a_git_folder_or_file_from_the_host_s_spec(ctx, box, project):
+    spec = project / "spec"
+    (spec / ".git" / "refs").mkdir(parents=True)
+    (spec / ".git" / "HEAD").write_text("ref: refs/heads/unpushed\n")
+    (spec / ".git" / "refs" / "secret").symlink_to("/etc/hostname")   # never looked inside, so not refused
+    (spec / "vendored").mkdir()
+    (spec / "vendored" / ".git").write_text("gitdir: /somewhere/else\n")
+    (spec / "vendored" / "notes.md").write_text("kept\n")
+    box.rounds.append(commits("thing.py"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    copied = ctx.folder / "stage-5" / "spec"
+    assert sorted(p.relative_to(copied).as_posix() for p in copied.rglob("*")) == [
+        "SPEC.md", "vendored", "vendored/notes.md"]
+
+
 def test_a_link_in_the_host_s_spec_folder_is_misconfigured_and_opens_nothing(ctx, box, project):
     (project / "spec" / "deep").mkdir()
     (project / "spec" / "deep" / "outside").symlink_to("/etc/hostname")
@@ -138,6 +153,46 @@ def test_the_spec_s_hash_changes_with_a_file_s_content_or_name(tmp_path):
     second = implement.spec_hash(folder)
     (folder / "a" / "one.md").rename(folder / "a" / "two.md")
     assert len({first, second, implement.spec_hash(folder)}) == 3
+
+
+@pytest.mark.parametrize("git_name", [".git", ".GIT"])
+def test_the_spec_s_hash_leaves_out_a_git_folder_or_file_anywhere_in_it(tmp_path, git_name):
+    from airlock_engine.stages import implement
+    folder = tmp_path / "spec"
+    (folder / "a").mkdir(parents=True)
+    (folder / "a" / "one.md").write_text("one\n")
+    plain = implement.spec_hash(folder)
+    (folder / git_name / "refs" / "heads").mkdir(parents=True)
+    (folder / git_name / "HEAD").write_text("ref: refs/heads/main\n")
+    (folder / "a" / git_name).write_text("gitdir: /somewhere/else\n")
+    assert implement.spec_hash(folder) == plain
+    # What a fetch, push or change of branch writes there leaves the hash as it was.
+    (folder / git_name / "HEAD").write_text("ref: refs/heads/draft-2\n")
+    (folder / git_name / "refs" / "heads" / "draft-2").write_text("0" * 40 + "\n")
+    (folder / git_name / "FETCH_HEAD").write_text("1" * 40 + "\n")
+    assert implement.spec_hash(folder) == plain
+    (folder / "a" / ".gitignore").write_text("*.tmp\n")   # only `.git` itself is left out
+    assert implement.spec_hash(folder) != plain
+
+
+def test_a_git_checkout_s_spec_hash_is_its_files_alone_whatever_its_history(tmp_path):
+    from airlock_engine.stages import implement
+    repo = tmp_path / "spec"
+    repo.mkdir()
+    (repo / "SPEC.md").write_text("x\n")
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "SPEC.md").write_text("x\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "add", ".")
+    git(repo, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-q", "-m", "spec")
+    first = implement.spec_hash(repo)
+    assert first == implement.spec_hash(copy)
+    git(repo, "checkout", "-q", "-b", "draft-2")
+    git(repo, "-c", "user.name=o", "-c", "user.email=o@example.invalid", "commit", "-q", "--allow-empty", "-m", "x")
+    git(repo, "gc", "-q")
+    assert implement.spec_hash(repo) == first
+    assert implement.spec_commit(repo) == git(repo, "rev-parse", "HEAD")
 
 
 def test_the_spec_s_commit_is_recorded_only_for_a_clean_checkout(tmp_path):
