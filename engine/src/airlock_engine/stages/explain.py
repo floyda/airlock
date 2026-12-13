@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import traceback
 from pathlib import Path
 
 from airlock_sandbox import openshell
@@ -228,11 +230,29 @@ def explain(ctx: Context, report_path: Path, dest: Path) -> dict:
         return {**output, "explained": False, "reason": no.reason, "cost_usd": _cost(ctx)}
     except Fault as fault:   # the credential, read as the sandbox opens: the run is handed back all the same
         ctx.drop_session()
-        return {**output, "explained": False, "reason": fault.kind if fault.kind in REASONS else "error",
-                "cost_usd": _cost(ctx)}
-    except Exception:   # a bug here is not the run's result: the run is handed back all the same
+        if fault.kind in REASONS:
+            return {**output, "explained": False, "reason": fault.kind, "cost_usd": _cost(ctx)}
+        return {**output, **_error(ctx, folder, fault.kind, f"{fault.kind}: {fault.detail}"), "cost_usd": _cost(ctx)}
+    except Exception as exc:   # a bug here is not the run's result: the run is handed back all the same
         ctx.drop_session()
-        return {**output, "explained": False, "reason": "error", "cost_usd": _cost(ctx)}
+        return {**output, **_error(ctx, folder, type(exc).__name__, traceback.format_exc()), "cost_usd": _cost(ctx)}
+
+
+def _error(ctx: Context, folder: Path, kind: str, detail: str) -> dict:
+    """An error in airlock itself while explaining: its kind in the output, and the whole of it, with the credential
+    taken out, in the stage's folder on the host for a person to read."""
+    kept: Path | None = folder / "explain-error.txt"
+    try:
+        redact = ctx.services.sandboxes.redactor(ctx.lane.credential)
+        kept.write_bytes(redact(detail.encode("utf-8", errors="replace")))
+    except Exception:
+        try:
+            kept.write_text("The error could not be written here without risk of showing the credential.\n")
+        except OSError:
+            kept = None   # the folder cannot be written: the kind alone is kept
+    return {"explained": False, "reason": "error",
+            "error_type": kind if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,63}", kind) else "other",
+            "error_file": str(kept) if kept is not None else None}
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:

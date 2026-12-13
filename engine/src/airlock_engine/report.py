@@ -98,6 +98,10 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
             lines.append(f"explanation: {one_line(explained['file'], LONG)}")
         else:
             why = explain.REASONS.get(explained.get("reason"), "the explainer did not finish")
+            if explained.get("reason") == "error" and explained.get("error_type"):
+                why += f": {one_line(explained['error_type'], 64)}"
+                if explained.get("error_file"):
+                    why += f"; see {one_line(explained['error_file'], LONG)}"
             lines.append(f"explained: no ({why})")
     return lines
 

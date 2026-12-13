@@ -87,24 +87,34 @@ def _open(ctx: Context, folder: Path) -> None:
         raise Fault("sandbox_failed", implement._line(exc)) from None
 
 
-def _take(ctx: Context, ids: list[str], dest: Path) -> dict[str, str]:
+def _take(ctx: Context, ids: list[str], dest: Path) -> tuple[dict[str, str], int]:
     """Take each case's answer out of the sandbox, through the byte limit: taken, missing or too_large. A sandbox
     that stops being Ready on the way is the reader lost, not answers missing."""
     said: dict[str, str] = {}
     dest.mkdir(parents=True, exist_ok=True)
+    bare = 0   # answers taken at <case id> alone
     for ident in ids:
-        try:
-            ctx.session.pull_capped(f"{ANSWERS}/{ident}.json", dest / f"{ident}.json",
-                                    limit=compare.ANSWER_MAX_BYTES)
-            said[ident] = "taken"
-        except openshell.OverLimit:
-            said[ident] = "too_large"
-        except SandboxError:
-            if ctx.session.state():
-                raise Fault("worker_lost", "the reader's sandbox stopped being Ready while its answers were taken "
-                                           "out") from None
-            said[ident] = "missing"
-    return said
+        said[ident] = _take_one(ctx, ident, dest, f"{ident}.json")
+        # A case whose id already ends in .json is answered at <id>.json.json, as the prompt says; a reader that
+        # writes <id> alone means the same, unless that name is another case's own answer.
+        if (said[ident] == "missing" and ident.endswith(".json") and ident.removesuffix(".json") not in ids):
+            said[ident] = _take_one(ctx, ident, dest, ident)
+            bare += said[ident] != "missing"
+    return said, bare
+
+
+def _take_one(ctx: Context, ident: str, dest: Path, name: str) -> str:
+    """One answer out of the sandbox at name, kept on the host as <id>.json: taken, missing or too_large."""
+    try:
+        ctx.session.pull_capped(f"{ANSWERS}/{name}", dest / f"{ident}.json", limit=compare.ANSWER_MAX_BYTES)
+        return "taken"
+    except openshell.OverLimit:
+        return "too_large"
+    except SandboxError:
+        if ctx.session.state():
+            raise Fault("worker_lost", "the reader's sandbox stopped being Ready while its answers were taken "
+                                       "out") from None
+        return "missing"
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
@@ -137,7 +147,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             raise Fault(kind, "reported by the reader's own output")
         if reader.result is None and not ran.timed_out:
             raise Fault(implement._gone(ctx), f"the reader ended with exit status {ran.exit_code} and no result")
-        taken = _take(ctx, given["ids"], folder / "answers")
+        taken, bare = _take(ctx, given["ids"], folder / "answers")
         result = reader.result or {}
         total = result.get("total_cost_usd")
         cost = (float(total) if isinstance(total, (int, float)) and not isinstance(total, bool)
@@ -156,6 +166,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
               "format_hash": given["format_hash"], "answers_dir": str((folder / "answers").relative_to(ctx.folder)),
               "taken_file": str((folder / "taken.json").relative_to(ctx.folder)),
               "trajectory": str(trajectory), "summary": str(folder / "summary.md"), "exit": ran.exit_code,
+              "bare_names": bare,   # answers taken at <case id>, the id already ending in .json
               "turns": implement._whole(result.get("num_turns")), "tool_calls": reader.tool_calls,
               "output_tokens": implement._whole(usage.get("output_tokens")) or 0, "cost_usd": round(cost, 6),
               **({"ended_by": "time"} if ran.timed_out else {}),

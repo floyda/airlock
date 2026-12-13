@@ -545,7 +545,10 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
             _say(f"explanation: {said['file']}")
             return 0
         from .stages import explain
-        return _fail(f"not explained: {explain.REASONS.get(said.get('reason'), 'the explainer did not finish')}")
+        why = explain.REASONS.get(said.get("reason"), "the explainer did not finish")
+        if said.get("reason") == "error" and said.get("error_type"):
+            why += f": {said['error_type']}" + (f"; see {said['error_file']}" if said.get("error_file") else "")
+        return _fail(f"not explained: {why}")
     run = _find(ledger, args.run)
     if run is None:
         return _fail(f"there is no run {args.run}" if args.run else "there are no runs yet")

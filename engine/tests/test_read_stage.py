@@ -11,7 +11,7 @@ from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.ledger import Ledger
 from airlock_engine.stages import read
-from engine_helpers import FakeMeter, FakeSandboxes, answers, says
+from engine_helpers import FakeMeter, FakeSandboxes, Ran, answers, says
 from test_agreement_lanes import AGREE, with_agree
 
 CASE = "CASE-INPUT-MARKER-7f3a"
@@ -224,3 +224,52 @@ def test_the_meter_s_figure_counts_when_it_is_more_than_the_reader_s_own(project
     box.rounds.append(dear)
     _, output = reads(ctx)
     assert output["cost_usd"] == 1.25
+
+
+def named_by_id(given: dict[str, str]):
+    """A reader that names each answer by the case id alone, without adding .json."""
+    def act(root, command):
+        for case, data in given.items():
+            (root / "answers" / case).write_text(data)
+        return says(), Ran(0, b"", b"")
+    return act
+
+
+def test_an_answer_named_by_a_case_id_that_already_ends_in_json_is_taken(project, box):
+    ctx = agreement_context(project, box, cases=0)
+    for name in ("c-1.json", "c-2.json"):
+        (project / "cases" / "chunk-01" / name).write_text("{}")
+    box.rounds.append(named_by_id({"c-1.json": "1", "c-2.json": "2"}))
+    _, output = reads(ctx)
+    assert (output["taken"], output["missing"], output["bare_names"]) == (2, 0, 2)
+    kept = ctx.folder / output["answers_dir"]
+    assert (kept / "c-1.json.json").read_bytes() == b"1" and (kept / "c-2.json.json").read_bytes() == b"2"
+
+
+def test_the_name_the_prompt_gives_wins_when_a_reader_writes_both(project, box):
+    ctx = agreement_context(project, box, cases=0)
+    (project / "cases" / "chunk-01" / "c-1.json").write_text("{}")
+
+    def both(root, command):
+        (root / "answers" / "c-1.json.json").write_text("1")
+        (root / "answers" / "c-1.json").write_text("9")
+        return says(), Ran(0, b"", b"")
+    box.rounds.append(both)
+    _, output = reads(ctx)
+    assert (ctx.folder / output["answers_dir"] / "c-1.json.json").read_bytes() == b"1"
+
+
+def test_a_bare_name_that_is_another_cases_own_answer_is_never_taken_for_this_one(project, box):
+    ctx = agreement_context(project, box, cases=0)
+    for name in ("c-1", "c-1.json"):
+        (project / "cases" / "chunk-01" / name).write_text("{}")
+    box.rounds.append(answers({"c-1": "1"}))   # writes answers/c-1.json: case c-1's answer, not case c-1.json's
+    _, output = reads(ctx)
+    assert (output["taken"], output["missing"]) == (1, 1)
+
+
+def test_a_case_id_with_no_json_ending_is_taken_only_by_the_prompts_name(project, box):
+    ctx = agreement_context(project, box, cases=1)
+    box.rounds.append(named_by_id({"case-1": "1"}))
+    _, output = reads(ctx)
+    assert (output["taken"], output["missing"]) == (0, 1)

@@ -209,7 +209,7 @@ def test_the_explainers_sandbox_is_named_at_the_meter_on_a_metered_lane(project,
     _, run_id, result, _ = handed_back(project, box, text=text, explainer=explains(), meter=meter)
     assert result == "failed"
     names = [name for name, _ in meter.beats]
-    assert any(name.startswith("airlock-explainer") for name in names)
+    assert any(name.startswith("airlock-why-") for name in names)
     assert box.opened[2]["meter"]["web_search"] is False
 
 
@@ -515,7 +515,23 @@ def test_an_error_inside_the_explainer_leaves_the_run_handed_back(project, box, 
     monkeypatch.setattr(explain, "_given", broken)
     _, run_id, result, reason = handed_back(project, box)
     assert (result, reason) == ("failed", "not_agreed")
-    assert finished(project, run_id)[0]["output"]["reason"] == "error"
+    said = finished(project, run_id)[0]["output"]
+    assert (said["reason"], said["error_type"]) == ("error", "KeyError")
+    assert "a bug" in open(said["error_file"]).read()
+    text = shown(project, run_id, "status")
+    assert f"explained: no (the explainer stopped on an error in airlock: KeyError; see {said['error_file']})" in text
+
+
+def test_the_error_kept_for_a_person_has_the_credential_taken_out(project, box, monkeypatch):
+    from airlock_engine.stages import explain
+    box.secret = "sk-secret-token"
+
+    def broken(*given):
+        raise ValueError("it held sk-secret-token")
+    monkeypatch.setattr(explain, "_given", broken)
+    _, run_id, _, _ = handed_back(project, box)
+    kept = open(finished(project, run_id)[0]["output"]["error_file"]).read()
+    assert "ValueError" in kept and "sk-secret-token" not in kept
 
 
 def test_a_run_killed_while_its_explainer_runs_is_still_handed_back(project, box):
