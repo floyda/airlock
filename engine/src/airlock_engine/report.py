@@ -16,7 +16,7 @@ from .stages import explain
 from .summary import StageRow, Summary, clock, summarise
 from .watch import LONG, one_line
 
-HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'cost':>9}"
+HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
 FAULT = 260         # the longest fault shown: its kind, a cut detail and its response
 MAX_SUMMARY = 20_000    # the most of a worker's closing summary that is read
 MAX_SUMMARY_LINES = 60  # the most lines of it that are shown
@@ -220,6 +220,16 @@ def _metered(run: Run, events: list[Event], ledger_usd: float, total: Callable[[
     return [f"The meter's total for the run, over all days: ${usd:.2f}; {ours}"]
 
 
+def hit_rate(read: int, sent: int) -> str:
+    """What share of the input was read from the cache, as a whole percentage; a dash when nothing was sent."""
+    return f"{read * 100 // sent}%" if sent else "-"
+
+
+def _sent(row: StageRow) -> int:
+    """Every input token the stage's model calls sent: plain, read from the cache and written to it."""
+    return row.input + row.cache_read + row.cache_write
+
+
 def _row(row: StageRow, *, active: bool = False) -> str:
     if row.signal is None and row.duration_s is None:
         return f"  {_label(row):<26}{'-':>12}  {'running' if active else 'did not finish'}"
@@ -228,7 +238,8 @@ def _row(row: StageRow, *, active: bool = False) -> str:
     text = f"  {_label(row):<26}{clock(row.duration_s or 0):>12}  {signal:<12}"
     if row.calls or row.turns is not None or row.cost_usd:
         text += (f"{row.turns if row.turns is not None else '-':>6}{row.input:>10,}{row.output:>10,}"
-                 f"{row.cache_read:>12,}{row.cache_write:>12,}{f'${row.cost_usd:.2f}':>9}")
+                 f"{row.cache_read:>12,}{row.cache_write:>12,}{hit_rate(row.cache_read, _sent(row)):>6}"
+                 f"{f'${row.cost_usd:.2f}':>9}")
         if row.cold:
             text += "   cold" + (f" after {clock(row.gap_s)}" if row.gap_s is not None else "")
     if row.ended_by == "killed":
@@ -267,7 +278,9 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
         lines.append(_row(row, active=active))
         lines += [f"    fault: {one_line(fault, FAULT)}" for fault in row.faults]
     turns = sum(row.turns or 0 for row in summary.rows)
-    lines.append(f"{'total':<28}{clock(summary.duration_s):>12}  {'':<12}{turns:>6}{'':>44}{f'${summary.cost_usd:.2f}':>9}")
+    read, sent = sum(row.cache_read for row in summary.rows), sum(_sent(row) for row in summary.rows)
+    lines.append(f"{'total':<28}{clock(summary.duration_s):>12}  {'':<12}{turns:>6}{'':>44}"
+                 f"{hit_rate(read, sent) if sent else '':>6}{f'${summary.cost_usd:.2f}':>9}")
     resumes = sum(1 for event in events if event.kind == "run_started" and event.body.get("resumed"))
     notes = [f"The run was resumed {resumes} time{'s' if resumes != 1 else ''}."] if resumes else []
     notes += [f"Iteration {one_line(event.body.get('iteration'), 12)} was restarted: {one_line(event.body.get('reason'), LONG)}."
@@ -284,6 +297,9 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     if written:
         life = "a one-hour" if long_lived == written else "a five-minute" if long_lived == 0 else "a mixed"
         lines += ["", f"Cache written with {life} life."]
+    if sent:
+        lines.append(f"Cache hit rate: {hit_rate(read, sent)} of input tokens were read from the cache "
+                     f"({read:,} of {sent:,}).")
     lines += ["", "Costs are Claude Code's own figures at API prices. A subscription is not billed per run."]
     lines += _explanation(summary)
     kept = [row for row in summary.rows if row.summary]

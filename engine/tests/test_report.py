@@ -9,24 +9,35 @@ STARTED = Event(1, at(0), "run_started", {"ticket": "T-001", "lane": "toy", "gra
 LOG = [STARTED] + EVENTS[1:]
 
 
-def test_the_report_has_a_row_for_every_stage_and_marks_the_cold_one(tmp_path):
+def test_the_report_has_a_row_for_every_stage_with_its_cache_hit_rate_and_marks_the_cold_one(tmp_path):
     said = tmp_path / "summary.md"
     said.write_text("Fixed the rounding.\nThe spec does not say what happens at zero.\n")
     log = [e if e.seq != 12 else Event(12, e.at, e.kind, {**e.body, "output": {**e.body["output"], "summary": str(said)}}) for e in LOG]
     text = report.report_text(RUN, log)
     lines = text.splitlines()
     assert lines[0] == "T-001-1  toy  passed"
-    assert lines[1].split() == ["time", "signal", "turns", "in", "out", "cache", "r", "cache", "w", "cost"]
+    assert lines[1].split() == ["time", "signal", "turns", "in", "out", "cache", "r", "cache", "w", "hit", "cost"]
     assert lines[2] == "iteration 1"
-    assert lines[3].split() == ["implement", "(fresh)", "1", "min", "02", "s", "done", "9", "4", "530", "5,000", "5,300", "$0.10"]
+    assert lines[3].split() == ["implement", "(fresh)", "1", "min", "02", "s", "done", "9", "4", "530", "5,000", "5,300", "48%", "$0.10"]
     assert lines[4].split() == ["collect", "3", "s", "new_commit"]
     assert lines[5] == "    fault: forge_unreachable: push: no route; stop"
     assert lines[6] == "iteration 2"
-    assert lines[7].split() == ["implement", "(resumed)", "20", "s", "done", "5", "4", "161", "6,200", "6,050", "$0.14",
+    assert lines[7].split() == ["implement", "(resumed)", "20", "s", "done", "5", "4", "161", "6,200", "6,050", "50%", "$0.14",
                                 "cold", "after", "8", "min", "40", "s"]
-    assert lines[8].split() == ["total", "9", "min", "22", "s", "14", "$0.24"]
+    assert lines[8].split() == ["total", "9", "min", "22", "s", "14", "49%", "$0.24"]
     assert "Cache written with a one-hour life." in text
+    assert "Cache hit rate: 49% of input tokens were read from the cache (11,200 of 22,558)." in text
     assert "Worker's closing summary (iteration 2):\n> Fixed the rounding.\n> The spec does not say what happens at zero." in text
+
+
+def test_the_hit_rate_is_a_whole_percentage_rounded_down_and_a_dash_when_nothing_was_sent():
+    assert [report.hit_rate(read, sent) for read, sent in ((0, 0), (0, 10), (999, 1000), (1000, 1000))] == \
+        ["-", "0%", "99%", "100%"]
+
+
+def test_a_run_with_no_model_calls_says_nothing_of_the_cache():
+    text = report.report_text(RUN, [e for e in LOG if e.kind != "model_call"])
+    assert "Cache hit rate" not in text and "Cache written" not in text
 
 
 def test_a_stage_that_never_finished_and_a_stage_after_the_loop_are_shown(tmp_path):
