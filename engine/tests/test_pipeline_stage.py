@@ -102,7 +102,16 @@ def test_a_green_pipeline_passes_with_its_address_and_the_branch_tip_it_ran_for(
     assert signal == "passed"
     assert output == {"pipeline": 9, "url": URL % 9, "commit": tip(ctx), "state": "success"}
     assert lab.calls[0] == ("start", "ticket/T-001-1", tip(ctx)) and clock.slept == [30, 30]
-    assert started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9}]
+    assert started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9, "url": URL % 9}]
+
+
+def test_each_change_of_the_pipeline_s_state_is_recorded_once_as_it_is_seen(project, tmp_path):
+    lab = Lab(["queued", "queued", "running", "running", "success"])
+    ctx, _ = gated(project, tmp_path, lab)
+    run(ctx, "pipeline", 1)
+    moved = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "pipeline_state"]
+    assert [(each["pipeline"], each["state"]) for each in moved] == [(9, "queued"), (9, "running"), (9, "success")]
+    assert {each["commit"] for each in moved} == {tip(ctx)} and {each["iteration"] for each in moved} == {1}
 
 
 def test_a_red_pipeline_fails_the_attempt_and_names_each_failed_job_with_its_log_tail(project, tmp_path):
@@ -145,7 +154,7 @@ def test_a_pipeline_that_does_not_finish_in_time_stops_the_run_as_pipeline_unfin
     ctx, clock = gated(project, tmp_path, lab, pipeline_minutes=10)
     fault = faulted(ctx)
     assert fault.kind == "pipeline_unfinished" and fault.detail == "pipeline 9 did not finish within 10 minutes"
-    assert sum(clock.slept) == 600 and started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9}]
+    assert sum(clock.slept) == 600 and started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9, "url": URL % 9}]
 
 
 @pytest.mark.parametrize("answer, detail", [

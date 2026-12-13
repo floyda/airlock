@@ -75,9 +75,20 @@ def test_an_attempt_whose_push_runs_are_all_green_passes_and_airlock_starts_no_r
                       "state": "success"}
     assert {call[0] for call in hub.calls} == {"runs", "state"}
     assert hub.calls[0] == ("runs", "ticket/T-001-1", tip(ctx))
-    assert started(ctx) == [{"iteration": 1, "commit": tip(ctx), "run": 11, "workflow": "lint"},
-                            {"iteration": 1, "commit": tip(ctx), "run": 12, "workflow": "tests"}]
+    assert started(ctx) == [{"iteration": 1, "commit": tip(ctx), "run": 11, "workflow": "lint", "url": URL % 11},
+                            {"iteration": 1, "commit": tip(ctx), "run": 12, "workflow": "tests", "url": URL % 12}]
     assert sum(clock.slept) >= 120   # the set of runs is settled before it can be green
+
+
+def moves(ctx) -> list[tuple]:
+    return [(e.body["run"], e.body["state"]) for e in ctx.ledger.events(ctx.run_id) if e.kind == "pipeline_state"]
+
+
+def test_each_run_s_change_of_state_is_recorded_once_as_it_is_seen_queued_running_and_ended(project, tmp_path):
+    hub = Hub([[LINT]], {11: ["queued", "queued", "running", "running", "failed"]}, jobs={11: []})
+    ctx, _ = gated(project, tmp_path, hub)
+    run(ctx, "pipeline", 1)
+    assert moves(ctx) == [(11, "queued"), (11, "running"), (11, "failed")]
 
 
 def test_neutral_counts_as_success_for_github_as_github_itself_counts_it(project, tmp_path):

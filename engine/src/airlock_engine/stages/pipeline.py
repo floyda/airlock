@@ -59,8 +59,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             if number is None:
                 raise Fault("misconfigured", "the project's pipeline does not run for the ticket's branch; gate needs "
                                              "one that does")
-            ctx.event("pipeline_started", {"iteration": ctx.iteration, "commit": commit, "pipeline": number})
-        state = _wait(ctx, lab, name, number)
+            ctx.event("pipeline_started", {"iteration": ctx.iteration, "commit": commit, "pipeline": number,
+                                           "url": lab.pipeline_url(name, number)})
+        state = _wait(ctx, lab, name, number, commit)
     except (forge.Unreachable, OSError):
         raise _unfinished(f"GitLab could not be asked about pipeline {number}" if number is not None
                           else "GitLab could not be asked to start a pipeline") from None
@@ -73,15 +74,25 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     return "failed", {**found, "jobs": _crossed(ctx, lab, name, number).listed()}
 
 
-def _wait(ctx: Context, lab, name: str, number: int) -> str:
+def _moved(ctx: Context, commit: str, key: str, number: int, state: str) -> None:
+    """Record that a pipeline or workflow run is in a new state, so a person watching can see it queued, running or
+    ended, and since when. Airlock's own words only, from a fixed list."""
+    ctx.event("pipeline_state", {"iteration": ctx.iteration, "commit": commit, key: number, "state": state})
+
+
+def _wait(ctx: Context, lab, name: str, number: int, commit: str) -> str:
     """Ask every WAIT seconds until the pipeline ends, for at most the lane's pipeline_minutes. Waiting does not
-    count against stage_minutes."""
+    count against stage_minutes. Each change of state is recorded as it is seen."""
     clock, sleep = ctx.services.clock, ctx.services.sleep
     deadline = clock() + ctx.lane.pipeline_minutes * 60
+    was = None
     while True:
         state = lab.pipeline_state(name, number)
         if state == "gone":
             raise _unfinished(f"pipeline {number} is gone")
+        if state != was:
+            _moved(ctx, commit, "pipeline", number, state)
+            was = state
         if state in forge.PIPELINE_ENDS:
             return state
         if clock() >= deadline:
@@ -136,6 +147,7 @@ def _github(ctx: Context, hub, name: str, branch: str, commit: str) -> tuple[str
     deadline = start + max(minutes * 60, SETTLE)
     runs = _seen(ctx, commit)
     ended: dict[int, str] = {}
+    was: dict[int, str] = {}
     newest = start
     while True:
         try:
@@ -147,7 +159,7 @@ def _github(ctx: Context, hub, name: str, branch: str, commit: str) -> tuple[str
                 runs[each.id] = each
                 newest = clock()
                 ctx.event("pipeline_started", {"iteration": ctx.iteration, "commit": commit, "run": each.id,
-                                               "workflow": each.workflow})
+                                               "workflow": each.workflow, "url": hub.pipeline_url(name, each.id)})
         for number in sorted(runs):
             if number in ended:
                 continue
@@ -157,7 +169,10 @@ def _github(ctx: Context, hub, name: str, branch: str, commit: str) -> tuple[str
                 raise _asked(f"workflow run {number}", exc) from None
             if state == "gone":
                 raise _unfinished(f"workflow run {number} is gone")
-            if state != "running":
+            if was.get(number) != state:
+                _moved(ctx, commit, "run", number, state)
+                was[number] = state
+            if state not in forge.ON_THE_WAY:
                 ended[number] = state
         now = clock()
         settled = now - start >= SETTLE and now - newest >= QUIET

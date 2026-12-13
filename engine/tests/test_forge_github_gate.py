@@ -76,8 +76,8 @@ def test_push_runs_that_cannot_be_read_or_are_too_many_are_unreachable(monkeypat
 
 
 @pytest.mark.parametrize("status, conclusion, state", [
-    ("queued", None, "running"), ("in_progress", None, "running"), ("waiting", None, "running"),
-    ("requested", None, "running"), ("pending", None, "running"),
+    ("queued", None, "queued"), ("in_progress", None, "running"), ("waiting", None, "queued"),
+    ("requested", None, "queued"), ("pending", None, "queued"),
     ("completed", "success", "success"), ("completed", "neutral", "success"),
     ("completed", "failure", "failed"), ("completed", "timed_out", "failed"),
     ("completed", "cancelled", "cancelled"), ("completed", "skipped", "skipped"),

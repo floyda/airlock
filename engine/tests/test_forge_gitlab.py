@@ -934,8 +934,8 @@ def test_a_pipeline_started_for_another_commit_or_unreadable_is_unreachable(fake
 
 @pytest.mark.parametrize("status, state", [
     ("success", "success"), ("failed", "failed"), ("canceled", "canceled"), ("skipped", "skipped"),
-    ("running", "running"), ("pending", "running"), ("created", "running"), ("manual", "running"),
-    ("waiting_for_resource", "running"), ("preparing", "running"), ("scheduled", "running"),
+    ("running", "running"), ("pending", "queued"), ("created", "queued"), ("manual", "queued"),
+    ("waiting_for_resource", "queued"), ("preparing", "queued"), ("scheduled", "queued"),
 ])
 def test_a_pipelines_state_is_read_against_a_fixed_list(fake_glab, slept, status, state):
     lab, log = gated(fake_glab, f"""echo '{{"id": 9, "status": "{status}"}}'\n""", slept)

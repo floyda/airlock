@@ -237,6 +237,8 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "action": _ITEM | {"stage", "iteration", "tool", "text"},
     "stage_finished": _ITEM | {"stage", "iteration", "signal", "ended_by", "duration_s", "cost_usd", "verdicts",
                                "failing_all", "pipeline", "state", "url", "jobs", "pull_request",
+                               # on GitHub, the pipeline stage's workflow runs: each one's id, address and whether red
+                               "runs",
                                # an agreement run's: a reader's counts, and the comparison's. Never a case or answer.
                                "reader", "model", "turns", "tool_calls", "cases", "taken", "missing", "disagreed",
                                "undecided",
@@ -249,7 +251,10 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
     "repo_refused": _ITEM,
-    "pipeline_started": _ITEM | {"iteration", "pipeline"},
+    # A pipeline airlock started (GitLab) or a workflow run it first saw (GitHub), and each change of its state
+    # while the stage waits: airlock's own words from a fixed list, never the forge's text.
+    "pipeline_started": _ITEM | {"iteration", "pipeline", "run", "workflow", "url"},
+    "pipeline_state": _ITEM | {"iteration", "pipeline", "run", "state"},
     "pipeline": _ITEM | {"url"},
     "result": _ITEM | {"result", "reason", "stage", "signal", "fail"},
     "run_closed": _ITEM,
@@ -325,9 +330,39 @@ def _jobs(output: dict) -> list[dict] | None:
     jobs = output.get("jobs")
     if not isinstance(jobs, list):
         return None
-    return [{"name": plain_title(each.get("name"))[:JOB] if isinstance(each.get("name"), str) else None,
-             "stage": plain_title(each.get("stage"))[:JOB] if isinstance(each.get("stage"), str) else None}
+    return [{"name": _job_text(each.get("name")), "stage": _job_text(each.get("stage")),
+             **({"step": _job_text(each.get("step"))} if "step" in each else {})}
             for each in jobs if isinstance(each, dict)]
+
+
+def _job_text(value: object) -> str | None:
+    """A job's, step's or workflow's name as the project's own configuration gives it: one plain line, cut short."""
+    return plain_title(value)[:JOB] if isinstance(value, str) else None
+
+
+# The words a pipeline's or workflow run's state is kept in: airlock's own, as the forge adapters give them.
+PIPELINE_STATES = frozenset({"queued", "running", "success", "failed", "canceled", "cancelled", "skipped",
+                             "action_required", "startup_failure", "stale"})
+
+
+def _state(value: object) -> str | None:
+    return value if isinstance(value, str) and value in PIPELINE_STATES else None
+
+
+def _runs(output: dict, sources: "Sources") -> list[dict] | None:
+    """On GitHub, the workflow runs the pipeline stage judged: each one's id, its address when the forge vouches for
+    it, and whether it was red."""
+    runs, urls, red = output.get("runs"), output.get("urls"), output.get("red")
+    if not isinstance(runs, list):
+        return None
+    urls = urls if isinstance(urls, list) and len(urls) == len(runs) else [None] * len(runs)
+    red = set(each for each in red if isinstance(each, str)) if isinstance(red, list) else set()
+    return [{"run": _int(number), "url": _vouched(url, sources), "red": url in red if isinstance(url, str) else None}
+            for number, url in zip(runs, urls)]
+
+
+def _vouched(url: object, sources: "Sources") -> str | None:
+    return url if isinstance(url, str) and _https(url) and sources.vouched(url) else None
 
 
 def _finished(event: Event, sources: Sources) -> dict:
@@ -341,9 +376,8 @@ def _finished(event: Event, sources: Sources) -> dict:
         fields.update(verdicts=_verdicts(output), failing_all=_int(output.get("failing_all")))
     elif stage == "pipeline":
         url = output.get("url")
-        fields.update(pipeline=_int(output.get("pipeline")), state=_plain_name(output.get("state")),
-                      url=url if isinstance(url, str) and _https(url) and sources.vouched(url) else None,
-                      jobs=_jobs(output))
+        fields.update(pipeline=_int(output.get("pipeline")), state=_state(output.get("state")),
+                      url=_vouched(url, sources), jobs=_jobs(output), runs=_runs(output, sources))
     elif stage is not None and re.fullmatch(r"read-[1-9][0-9]*", stage):
         fields.update(reader=_int(output.get("reader")), model=_plain_name(output.get("model")),
                       turns=_whole(output.get("turns")), tool_calls=_whole(output.get("tool_calls")),
@@ -423,7 +457,12 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
             items.append(_item("repo_refused", event))
         elif event.kind == "pipeline_started":
             items.append(_item("pipeline_started", event, iteration=_int(body.get("iteration")),
-                               pipeline=_int(body.get("pipeline"))))
+                               pipeline=_int(body.get("pipeline")), run=_int(body.get("run")),
+                               workflow=_job_text(body.get("workflow")), url=_vouched(body.get("url"), sources)))
+        elif event.kind == "pipeline_state":
+            items.append(_item("pipeline_state", event, iteration=_int(body.get("iteration")),
+                               pipeline=_int(body.get("pipeline")), run=_int(body.get("run")),
+                               state=_state(body.get("state"))))
         elif event.kind == "pipeline":
             url = body.get("url")
             items.append(_item("pipeline", event,
