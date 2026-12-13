@@ -521,6 +521,21 @@ def _skills(args: argparse.Namespace) -> int:
     return 1 if kept else 0
 
 
+def _clarified(ledger: Ledger | None, run_id: str) -> None:
+    """After feedback on an agreement run: the commit made in the spec's checkout, and the chunks it made stale."""
+    if ledger is None:
+        return
+    given = [event.body.get("clarified") for event in ledger.events(run_id) if event.kind == "feedback"]
+    if not given or not isinstance(given[-1], dict):
+        return
+    made = given[-1]
+    _say(f"committed the edit and the note in the spec's checkout as {str(made.get('commit'))[:12]}; "
+         "nothing was pushed: push it as after any edit")
+    if stale := made.get("stale"):
+        _say("the specification changed, so these chunks' answers are now from another spec; agree them again: "
+             + ", ".join(stale))
+
+
 def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger | None) -> int:
     if args.command in ("resume", "feedback"):
         known = ledger is not None and ledger.run(args.run) is not None
@@ -535,6 +550,8 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
                 result, reason = control.feedback(args.lanes, args.run, args.file, services=SERVICES)
         finally:
             finish()
+        if args.command == "feedback":
+            _clarified(ledger, args.run)
         return _ended(args.run, result, reason)
     if args.command == "list":
         print(report.list_text(config, ledger), end="")

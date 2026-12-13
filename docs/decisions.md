@@ -88,6 +88,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** turning answers into scenarios is mechanical, and done by hand it was the slow, unwatched step the lane was meant to remove. A template applied the same way every time needs no model, so nothing new crosses. It is the one place airlock writes into hidden tests, and only files it can recognise as its own.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-scenarios-from-answers-design.md)
 
+## 13. Feedback on an agreement run becomes part of the specification
+
+- **Chosen:** after a hand-back the owner edits the specification, and `airlock feedback` commits that edit with a dated note in `CLARIFICATIONS.md`, in the spec's own checkout, then both readers read the spec again. Nothing is pushed.
+- **Turned down:** keeping the note on file only, which made round 2 a plain re-run; handing the note to the readers as the owner's words.
+- **Why:** both worked examples gave feedback that never reached a reader, so round 2 changed nothing. Words a reader is given but a worker is not would let a hidden test rest on something no worker reads. As part of the specification, the same words reach readers and workers alike, and nothing new crosses.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-13-airlock-agreement-feedback-as-spec-design.md)
+
 ## 13. A handed-back round is explained to the owner by one more model, which never picks an answer
 
 - **Chosen:** an agreement lane may end a handed-back round with an `explain` stage: one model, in a fresh sandbox, given the specification and the cases that did not agree with each reader's answer by number, writing a report for the owner that groups the cases by cause and sets out each reading. It never says which reading is right. The report stays on the host. The owner's own steps with Claude beside them ship as skills inside airlock, installed by `airlock skills install`.
