@@ -59,6 +59,24 @@ airlock never pulls it. Pull it yourself (`docker pull registry.example.com/owne
 
 **A graph** is the fixed path a ticket takes ([A graph](interfaces.md#a-graph)). Use the one `airlock init` writes: its `hand_back` stage opens a draft pull request when a run does not pass. The toy's graph has none, so a failed toy run opens nothing. The model is chosen in the graph, by the `implement` stage's `model` setting (`claude-sonnet-5-5` in both).
 
+**An agreement lane** works out the hidden tests' expected results, with no repository and no tickets ([what it is for](how-it-works.md#an-agreement-lanes-round)). It takes only `agree`, `credential` and `budgets`. The toy's, `agree-tests` in `examples/toy/lanes.yaml`:
+
+```yaml
+  agree-tests:
+    agree:
+      spec:    spec                        # the same host folder a build worker is given
+      cases:   agree/cases                 # a folder of chunks, each a folder of case files (inputs only)
+      answers: agree/answers               # agreed answers and reports are written here, on the host
+      format:  agree/answer.schema.json    # the shape of one answer, as JSON Schema
+      readers: [{model: claude-sonnet-5-5}, {model: claude-opus-5-5}]   # two or more, in turn
+      # scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}  # write each agreed chunk's scenarios
+      # explain: {model: claude-sonnet-5-5, usd: 0.50}                   # explain a handed-back round
+    credential: {kind: subscription, file: ~/.config/airlock/claude-token}
+    budgets:    {ticket_usd: 2.00, stage_minutes: 30}
+```
+
+`airlock run --lane agree-tests` takes the first chunk with no passed run; name a chunk to run that one. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Fix the specification, then `airlock feedback RUN FILE` starts fresh readers on every case. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
+
 ## The commands
 
 Each takes `--lanes FILE` (default `./lanes.yaml`). `RUN` is a run id such as `T-001-1`.
@@ -76,9 +94,12 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `list` | Every ticket in every lane and the state of its latest run |
 | `report RUN` | Time, tokens and cost per stage and iteration, faults, and the pull request |
 | `resume RUN` | After a stop is dealt with, or a run was cut short (Ctrl-C, a closed terminal, a crash) |
-| `feedback RUN FILE` | To answer a run that ended with a pull request; it carries on in a new round |
+| `feedback RUN FILE` | To answer a run that ended with a pull request, or a handed-back agreement run; it carries on in a new round |
+| `explain RUN` | To run a handed-back agreement run's explainer again, for example on another model |
 | `export [RUN] [--html]` | To keep or show a run later: its story as JSON, or as a page that opens from disk |
 | `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
+| `notify --test --lane NAME` | To try the lane file's notification receiver with one made-up event |
+| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec` |
 | `meter ...` | The optional spend meter (below) |
 
 `run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.

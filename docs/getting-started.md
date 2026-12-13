@@ -12,6 +12,7 @@ The words used here (worker, sandbox, hidden tests, gate, repair loop, iteration
 | OpenShell | The sandbox runtime airlock drives, 0.1.11, with the MicroVM driver and its gateway running (see below). |
 | Docker | To build the sandbox image. OpenShell starts sandboxes from the local image by name. |
 | `uv` | Runs airlock, which needs Python 3.14 or later. |
+| git 2.44 or newer | airlock runs git with `--no-lazy-fetch`, which older git does not know; `airlock check` says so. |
 | A Claude subscription token | A file holding the token alone, at `~/.config/airlock/claude-token`. It goes to an OpenShell provider, never into a sandbox. A Console API key works too, at `~/.config/airlock/api-key` (the `toy-key` lane). |
 | `gh`, logged in to GitHub | The host pushes and opens pull requests through it; no GitHub credential enters a sandbox. |
 | A GitHub repository of your own | For the toy to build into (below). |
@@ -111,6 +112,8 @@ uv run airlock run --lanes examples/toy/lanes.yaml --lane toy
 It runs the first ticket with no run yet, printing a line per event: a time and two spaces for the engine's lines, a time and `>` for the worker's. The run is named after the ticket and a counter, `T-001-1`, and its branch is `ticket/T-001-1`. It ends with one line: `T-001-1: passed`, `T-001-1: failed: REASON` or `T-001-1: stopped: REASON`. Exit status 0 means passed, 1 failed, 2 stopped for a person or could not start.
 
 A pass opens a pull request on your repository, with the ticket, a table of the gate's criteria, the iterations, time and cost, and the worker's own summary. airlock never merges: review it and merge it yourself. [Your project](your-project.md#reviewing-a-pull-request) says what to look for.
+
+To watch it in a browser instead, run `uv run airlock serve --lanes examples/toy/lanes.yaml` in another terminal and open `http://127.0.0.1:8470/` ([Watching a run in the browser](operating.md#watching-a-run-in-the-browser)).
 
 Run files go in `examples/toy/.airlock/`, which holds a `.gitignore` of its own so nothing there is committed.
 

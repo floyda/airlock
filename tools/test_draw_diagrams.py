@@ -7,7 +7,7 @@ import pytest
 
 SCRIPT = Path(__file__).with_name("draw_diagrams.py")
 ROOT = SCRIPT.parents[1]
-NAMES = ["overview", "zones", "ticket-path", "crossing", "hand-back"]
+NAMES = ["overview", "factory", "zones", "ticket-path", "crossing", "hand-back", "agreement", "where-it-runs"]
 FILES = [f"{name}-{theme}.svg" for name in NAMES for theme in ("light", "dark")]
 SVG = "{http://www.w3.org/2000/svg}"
 

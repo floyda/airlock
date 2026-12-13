@@ -1,6 +1,6 @@
 # Decisions
 
-For a contributor, or anyone judging the design: the ten decisions that shape airlock, each with what was chosen and why. **Turned down** names an option the notebook records as set aside; **Instead of** names the plain alternative where the notebook records none.
+For a contributor, or anyone judging the design: the sixteen decisions that shape airlock, each with what was chosen and why. **Turned down** names an option the notebook records as set aside; **Instead of** names the plain alternative where the notebook records none.
 
 The words used here are explained in [How airlock works, and why](how-it-works.md). Each decision links to the notebook page behind it.
 
@@ -94,6 +94,27 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** running the explainer as `claude -p` on the host (the readers' answers are text a model wrote, and on the host a model reading them would sit beside the owner's files and credentials); an explainer that suggests the fix or the answer (it would steer the specification, and so the hidden tests, towards one model's reading); showing the report in an export or a notification; skills kept in the owner's own account, or installed into a repository a lane builds.
 - **Why:** finding the sentence that let two readers differ is mechanical enough to hand to a model once, but choosing what it should say is the owner's: two independent readers are there to stop one model's reading becoming the expected result. The readers' answers reaching a model widened what crosses, and the owner agreed to it by name.
 - [The explainer's design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-agreement-explainer-design.md), [the skills' design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-skills-design.md)
+
+## 14. The project's own CI is part of the repair loop, and airlock starts nothing on it
+
+- **Chosen:** with `pipelines: gate`, an attempt that meets every hidden criterion is tried on the project's own CI before it is delivered: on GitLab, airlock runs the project's pipeline on the ticket's branch; on GitHub, it waits for the runs the push started and judges them. A red one sends the worker round again with each failed job's name, its stage or workflow and failed step, and the tail of its log, cleaned and capped. The repository's own workflows decide what runs; the lane lists none.
+- **Instead of:** running the project's CI once, on a pass, without reading its result, which is still GitLab's default (`on_pass`). **Turned down:** a list of workflows in the lane file. Check runs from other apps are left out for now.
+- **Why:** a change could meet every hidden criterion and still fail the project's linter, type checker or own tests, and the owner then copied each failure into feedback by hand: a round and a person for a mechanical repair. A CI log may cross because the hidden tests never leave the host, so nothing of them can be in it. The owner chose what crosses, on 11 December for GitLab and 12 December for GitHub.
+- [The pipeline gate design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-pipeline-gate-design.md), [the GitHub gate design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-github-pipeline-gate-design.md#decided)
+
+## 15. What leaves the host about a run is a fixed list of fields, built in one module
+
+- **Chosen:** `view.py` names every field a notification, an export or the live dashboard may hold, as `crossing.py` names every word a worker is given. A notification goes to a program the owner names, which does its own sending. An export is one file. The dashboard answers only on this machine and only reads.
+- **Instead of:** copying the ledger's events out whole; airlock posting to chat tools or trackers itself; a dashboard that can start, stop or give feedback to a run.
+- **Why:** a stopped run mostly waits for a person who does not know they are needed, and a run is easier to judge when it can be watched. But each of these is a way out of the host, so each gets the rule the worker's side has: one list a reviewer can read and a test can hold. Of the hidden tests, none of them holds more than a worker already sees.
+- [The run notifications design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-run-notifications-design.md#what-leaves-the-host), [the run viewer design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-run-viewer-design.md#the-clean-room-for-what-leaves-the-host)
+
+## 16. A lane can leave no trace of the tool in the product
+
+- **Chosen:** a lane's `footprint` setting builds images from the host, names branches by a template, writes a plain pull request body, and refuses a commit that holds words the lane lists, such as the tool's name or the criterion ids.
+- **Instead of:** airlock's name, its terms and its image definitions in every repository and pull request it touches.
+- **Why:** a team trying airlock on a real product may stop, and the repository and its merge requests should then read as if a person had made them.
+- [The footprint design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-footprint-design.md)
 
 ## Every decision, by date
 

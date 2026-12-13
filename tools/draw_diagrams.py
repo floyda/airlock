@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the five diagrams of the README and docs/how-it-works.md as SVG, one light and one dark file each.
+"""Draws the diagrams of the README and docs/how-it-works.md as SVG, one light and one dark file each.
 
 Usage: draw_diagrams.py [output folder, by default docs/img]
 Each diagram is data: boxes placed by hand, zones, and arrows with explicit routes and label positions.
@@ -325,7 +325,7 @@ def zones() -> Diagram:
     top, bottom = 170, 330              # the engine's foot and the sandboxes' heads: the arrows between them
     upper, lower = top + 44, top + 102  # the first baselines of labels by an arrow going down, and going up
     boxes = [
-        Box("github", 280, 16, 160, 44, ["GitHub"]),
+        Box("github", 280, 16, 160, 44, ["GitHub or GitLab"]),
         Box("engine", 32, 120, 594, 50, ["Engine"]),
         Box("tests", 640, 104, 94, 78, ["Hidden", "tests"], kind="tests"),
         Box("worker", 16, bottom, 260, 60, ["Worker sandbox"], ["its branch and the specification"]),
@@ -349,17 +349,18 @@ def zones() -> Diagram:
         Arrow([(270, 540), (270, 582), (520, 582)], Label(400, 573, ["GET and HEAD only"], "middle")),
         Arrow([(360, 120), (360, 60)], Label(368, 79, ["push, pull request"])),
     ]
-    return Diagram("zones", "The zones: the host holds the hidden tests and is the only one to push to GitHub; the "
+    return Diagram("zones", "The zones: the host holds the hidden tests and is the only one to push to GitHub or "
+                   "GitLab; the "
                    "worker, build and test sandboxes each get only what is drawn; the test sandbox has no network; "
                    "the worker and the build reach the outside only through the OpenShell gateway, which holds the "
                    "model token.", (780, 620), boxes, arrows, [Zone(16, 88, 740, 108, "The host: your Mac")])
 
 
 def ticket_path() -> Diagram:
-    sx, sw = 180, 260                   # the spine, top to bottom
+    sx, sw = 210, 260                   # the spine, top to bottom
     c = sx + sw / 2
     y = {"intake": 16, "prepare": 112, "implement": 244, "collect": 344, "validate": 444, "filter": 544,
-         "deliver": 664}
+         "pipeline": 644, "deliver": 764}
     boxes = [
         Box("intake", sx, y["intake"], sw, 60, ["intake"], ["every criterion has hidden tests"]),
         Box("prepare", sx, y["prepare"], sw, 60, ["prepare"], ["a clean clone and a branch"]),
@@ -367,35 +368,38 @@ def ticket_path() -> Diagram:
         Box("collect", sx, y["collect"], sw, 60, ["collect"], ["take the commit out"]),
         Box("validate", sx, y["validate"], sw, 60, ["validate"], ["build, then run the hidden tests"]),
         Box("filter", sx, y["filter"], sw, 60, ["filter"], ["each criterion met or not"]),
+        Box("pipeline", sx, y["pipeline"], sw, 60, ["pipeline"], ["the project's CI; gate only"]),
         Box("deliver", sx, y["deliver"], sw, 60, ["deliver"], ["a pull request"]),
-        Box("handback", 600, 394, 176, 60, ["hand back"], ["a draft pull request"], kind="warn"),
-        Box("stop", 620, 16, 180, 60, ["The run stops", "for a person"], kind="pill"),
+        Box("handback", 630, 394, 176, 60, ["hand back"], ["a draft pull request"], kind="warn"),
+        Box("stop", 650, 16, 180, 60, ["The run stops", "for a person"], kind="pill"),
     ]
     mid = {name: top + 30 for name, top in y.items()}
     back = []   # the repair loop: each way round goes left, up and into implement, nested so none crosses another
-    for name, lane, entry, words, at in (("collect", 90, 290, "no commit", 135), ("validate", 60, 274, "build failed", 120),
-                                         ("filter", 30, 258, "not passed", 120)):
+    for name, lane, entry, words in (("collect", 120, 294, "no commit"), ("validate", 90, 280, "build failed"),
+                                     ("filter", 60, 266, "not passed"), ("pipeline", 30, 252, "pipeline red")):
         back.append(Arrow([(sx, mid[name]), (lane, mid[name]), (lane, entry), (sx, entry)],
-                          Label(at, mid[name] - 8, [words],
-                                "middle", on="zone")))
+                          Label((lane + sx) / 2, mid[name] - 8, [words], "middle", on="zone")))
     arrows = back + [
         Arrow([(c, y["intake"] + 60), (c, y["prepare"])]),
         Arrow([(c, y["prepare"] + 60), (c, y["implement"])]),
         Arrow([(c, y["implement"] + 60), (c, y["collect"])]),
         Arrow([(c, y["collect"] + 60), (c, y["validate"])], Label(c + 8, y["collect"] + 84, ["new commit"], on="zone")),
         Arrow([(c, y["validate"] + 60), (c, y["filter"])], Label(c + 8, y["validate"] + 84, ["scored"], on="zone")),
-        Arrow([(c, y["filter"] + 60), (c, y["deliver"])], Label(c + 8, y["filter"] + 98, ["passed"])),
-        Arrow([(460, 424), (600, 424)], Label(530, 373, ["iterations used,", "or no commit", "twice running"], "middle", kind="warn"),
-              kind="warn"),
-        Arrow([(sx + sw, mid["intake"]), (620, mid["intake"])], Label(530, mid["intake"] - 8, ["refused"], "middle")),
-        Arrow([(sx + sw, mid["filter"]), (790, mid["filter"]), (790, 76)],
-              Label(615, mid["filter"] - 8, ["untestable"], "middle")),
+        Arrow([(c, y["filter"] + 60), (c, y["pipeline"])], Label(c + 8, y["filter"] + 84, ["passed"], on="zone")),
+        Arrow([(c, y["pipeline"] + 60), (c, y["deliver"])], Label(c + 8, y["pipeline"] + 98, ["green, or no gate"])),
+        Arrow([(490, 424), (630, 424)], Label(560, 373, ["iterations used,", "or no commit", "twice running"], "middle",
+                                               kind="warn"), kind="warn"),
+        Arrow([(sx + sw, mid["intake"]), (650, mid["intake"])], Label(560, mid["intake"] - 8, ["refused"], "middle")),
+        Arrow([(sx + sw, mid["filter"]), (820, mid["filter"]), (820, 76)],
+              Label(645, mid["filter"] - 8, ["untestable"], "middle")),
     ]
     return Diagram("ticket-path", "One ticket's path: intake, prepare, then the repair loop of implement, collect, "
-                   "validate and filter, which goes round again on no commit, a failed build or a gate not passed; a "
-                   "pass is delivered as a pull request, a loop that runs out or is stuck is handed back as a draft, "
-                   "and a refused ticket or an untestable gate stops the run for a person.",
-                   (816, 740), boxes, arrows, [Zone(16, 204, 444, 424, "The repair loop")])
+                   "validate and filter, which goes round again on no commit, a failed build or a gate not passed; "
+                   "under pipelines: gate, an attempt that meets every criterion is tried on the project's own CI, "
+                   "and a red pipeline goes round again too; a pass is delivered as a pull request, a loop that runs "
+                   "out or is stuck is handed back as a draft, and a refused ticket or an untestable gate stops the "
+                   "run for a person.",
+                   (846, 840), boxes, arrows, [Zone(16, 204, 474, 520, "The repair loop")])
 
 
 def crossing() -> Diagram:
@@ -405,7 +409,7 @@ def crossing() -> Diagram:
         Box("words", 32, 52, 250, 60, ["The ticket and", "the owner's feedback"]),
         Box("brief", 32, 128, 250, 76, ["Project brief"], ["build command, folders, hosts,", "the tests' entry points"]),
         Box("fixed", 32, 220, 250, 60, ["Fixed sentences"], ["no new commit; commit refused"]),
-        Box("log", 32, 296, 250, 44, ["Build log"]),
+        Box("log", 32, 296, 250, 44, ["Build log, red CI jobs"]),
         Box("card", 32, 380, 120, 44, ["Scorecard"]),
         Box("filter", 212, 380, 100, 44, ["filter"]),
         Box("kept", 200, 456, 290, 60, ["Kept back"], ["each scenario's id, input and output"], kind="warn"),
@@ -416,7 +420,7 @@ def crossing() -> Diagram:
         Arrow([(282, 82), (gx, 82)], Label(mid, 74, ["as written"], "middle", on="zone")),
         Arrow([(282, 166), (gx, 166)]),
         Arrow([(282, 250), (gx, 250)]),
-        Arrow([(282, 318), (gx, 318)], Label(mid, 310, ["its end, as plain text"], "middle", on="zone")),
+        Arrow([(282, 318), (gx, 318)], Label(mid, 310, ["their ends, as plain text"], "middle", on="zone")),
         Arrow([(152, 402), (212, 402)]),
         Arrow([(312, 402), (gx, 402)], Label(391, 371, ["met or not met,", "and counts"], "middle", on="zone")),
         Arrow([(92, 424), (92, 486), (200, 486)], Label(146, 478, ["never crosses"], "middle", on="zone", kind="warn"),
@@ -424,7 +428,7 @@ def crossing() -> Diagram:
         Arrow([(gx + gw, 238), (690, 238)], Label(648, 230, ["the prompt"], "middle")),
     ]
     return Diagram("crossing", "What crosses to the worker: the ticket and the owner's feedback, the project brief, "
-                   "fixed sentences, the end of the build log and, from the scorecard through the filter, only met or "
+                   "fixed sentences, the end of the build log and, under pipelines: gate, of each failed CI job's log, and, from the scorecard through the filter, only met or "
                    "not met and counts all pass through one module, crossing.py, which builds the prompt; each "
                    "scenario's id, input and output is kept back on the host.",
                    (806, 548), boxes, arrows, [Zone(16, 16, 590, 516, "On the host")])
@@ -461,7 +465,141 @@ def hand_back() -> Diagram:
                    (806, 490), boxes, arrows)
 
 
-DIAGRAMS: list[Diagram] = [overview(), zones(), ticket_path(), crossing(), hand_back()]
+def factory() -> Diagram:
+    lx, rx, w = 56, 440, 300            # the agreement lane's column and the ticket lane's
+    rows = [164, 254, 344, 434]         # the boxes' tops in each lane
+    boxes = [
+        Box("spec", 300, 16, 360, 60, ["Specification"], ["the owner's; read by every reader and worker"],
+            kind="accent"),
+        Box("cases", lx, rows[0], w - 20, 60, ["Cases and an answer format"], ["inputs only, in chunks"]),
+        Box("readers", lx, rows[1], w - 20, 60, ["Two or more readers"], ["each alone, in a sandbox"]),
+        Box("compare", lx, rows[2], w - 20, 60, ["compare, on the host"], ["equal as JSON values"]),
+        Box("scenarios", lx, rows[3], w - 20, 60, ["scenarios"], ["from a template; no model"]),
+        Box("tests", 131, 552, 130, 72, ["Hidden tests"], kind="tests"),
+        Box("ticket", rx, rows[0], w, 60, ["Ticket"], ["names the criteria of its gate"]),
+        Box("implement", rx, rows[1], w, 60, ["implement"], ["a worker codes in a sandbox"]),
+        Box("validate", rx, rows[2], w, 60, ["build, then test"], ["the hidden tests, no network"]),
+        Box("pipeline", rx, rows[3], w, 60, ["pipeline"], ["the project's own CI (gate)"]),
+        Box("pr", 832, 434, 136, 60, ["Pull request"], ["for review"]),
+        Box("merged", 842, 554, 116, 44, ["Merged"], kind="pill"),
+        Box("back", 300, 660, 360, 60, ["Handed back to the owner"], ["a report, or a draft pull request"],
+            kind="warn"),
+    ]
+    arrows = [
+        Arrow([(388, 76), (388, rows[1] + 30), (lx + w - 20, rows[1] + 30)],
+              Label(380, 104, ["copied", "into each", "sandbox"], "end")),
+        Arrow([(388, 76), (388, rows[1] + 30), (rx, rows[1] + 30)]),
+        Arrow([(lx + 140, rows[0] + 60), (lx + 140, rows[1])]),
+        Arrow([(lx + 140, rows[1] + 60), (lx + 140, rows[2])], Label(lx + 148, rows[1] + 82, ["answers"], on="zone")),
+        Arrow([(lx + 140, rows[2] + 60), (lx + 140, rows[3])], Label(lx + 148, rows[2] + 82, ["agreed"], on="zone")),
+        Arrow([(196, rows[3] + 60), (196, 552)]),
+        Arrow([(261, 588), (420, 588), (420, rows[2] + 30), (rx, rows[2] + 30)],
+              Label(338, 580, ["copied in"], "middle")),
+        Arrow([(rx + 150, rows[0] + 60), (rx + 150, rows[1])]),
+        Arrow([(rx + 150, rows[1] + 60), (rx + 150, rows[2])]),
+        Arrow([(rx + 150, rows[2] + 60), (rx + 150, rows[3])], Label(rx + 158, rows[2] + 82, ["all met"], on="zone")),
+        Arrow([(rx + w, rows[3] + 16), (770, rows[3] + 16), (770, rows[1] + 30), (rx + w, rows[1] + 30)],
+              Label(778, 372, ["again"], on="zone")),
+        Arrow([(rx + w, rows[3] + 46), (832, rows[3] + 46)], Label(795, 472, ["passed"], "middle")),
+        Arrow([(900, 494), (900, 554)], Label(908, 530, ["a person"])),
+        Arrow([(lx, rows[2] + 30), (36, rows[2] + 30), (36, 690), (300, 690)],
+              Label(168, 682, ["not agreed"], "middle", kind="warn"), kind="warn"),
+        Arrow([(590, rows[3] + 60), (590, 660)], Label(598, 560, ["stuck, or out", "of attempts"], kind="warn"),
+              kind="warn"),
+        Arrow([(660, 700), (976, 700), (976, 46), (660, 46)],
+              Label(816, 38, ["the owner answers in it"], "middle")),
+    ]
+    zones = [Zone(16, 124, 360, 400, "Agreement lane, per chunk"), Zone(400, 124, 420, 400, "Ticket lane, per ticket")]
+    return Diagram("factory", "From a specification to merged code: the owner writes a specification and cases; an "
+                   "agreement lane has two or more readers answer each chunk of cases apart, compares their answers on "
+                   "the host and writes the agreed ones into the hidden tests by a template; a ticket lane then has a "
+                   "worker code each ticket, built and tested against those hidden tests and, under gate, the "
+                   "project's own CI, until a pull request opens for a person to merge. Whatever does not agree or "
+                   "pass is handed back to the owner, who answers in the specification.",
+                   (992, 740), boxes, arrows, zones)
+
+
+def agreement() -> Diagram:
+    cx, cw = 200, 300                   # the chain of one round
+    c = cx + cw / 2
+    rx, rw = 600, 260                   # what happens when a round does not agree
+    boxes = [
+        Box("inputs", cx - 20, 16, cw + 40, 60, ["Specification, one chunk of cases,"], ["and the answer format"]),
+        Box("read1", cx, 132, cw, 60, ["read-1"], ["a reader in a fresh sandbox"]),
+        Box("read2", cx, 232, cw, 60, ["read-2"], ["the next reader, the same way"]),
+        Box("compare", cx, 348, cw, 76, ["compare, on the host"], ["parsed, held to the format,", "equal as JSON values"]),
+        Box("scenarios", cx, 480, cw, 60, ["scenarios (if set)"], ["agreed answers, by a template"]),
+        Box("tests", c - 65, 580, 130, 72, ["Hidden tests"], kind="tests"),
+        Box("explain", rx, 348, rw, 76, ["explain (if set)"], ["one more model, its own", "sandbox; never picks"]),
+        Box("back", rx, 480, rw, 60, ["Handed back"], ["a report of each case"], kind="warn"),
+        Box("owner", rx, 590, rw, 60, ["The owner"], ["decides; fixes the spec"]),
+    ]
+    arrows = [
+        Arrow([(c, 76), (c, 132)], Label(c + 8, 98, ["copied in"])),
+        Arrow([(c, 192), (c, 232)], Label(c + 8, 218, ["then"], on="zone")),
+        Arrow([(c, 292), (c, 348)], Label(c + 8, 338, ["their answers"])),
+        Arrow([(cx + cw, 386), (rx, 386)], Label(550, 378, ["not agreed"], "middle", kind="warn"), kind="warn"),
+        Arrow([(c, 424), (c, 480)], Label(c + 8, 456, ["every case agreed"])),
+        Arrow([(c, 540), (c, 580)]),
+        Arrow([(rx + rw / 2, 424), (rx + rw / 2, 480)]),
+        Arrow([(rx + rw / 2, 540), (rx + rw / 2, 590)]),
+        Arrow([(rx + rw, 620), (890, 620), (890, 162), (cx + cw, 162)],
+              Label(700, 128, ["airlock feedback: a new round,", "fresh readers on every case"], "middle")),
+    ]
+    zones = [Zone(cx - 24, 108, cw + 48, 208, "Sandboxes")]
+    labels = [Label(168, 200, ["in turn;", "neither sees", "the other's", "answers"], "end")]
+    return Diagram("agreement", "An agreement lane's round: each reader in turn gets the specification, one chunk's "
+                   "case inputs and the answer format in a fresh sandbox of its own; the host compares their answers "
+                   "by one rule; if every case agrees, the scenarios stage writes them into the hidden tests by a "
+                   "template; if not, an optional explainer describes the disagreement without picking an answer, "
+                   "the run is handed back, and once the owner has fixed the specification, airlock feedback starts "
+                   "a new round of fresh readers.", (906, 668), boxes, arrows, zones, labels)
+
+
+def where_it_runs() -> Diagram:
+    sandboxes = [("worker", "Worker", "codes a ticket"), ("reader", "Reader", "answers cases"),
+                 ("explainer", "Explainer", "on a hand-back"), ("build", "Build", "one commit"),
+                 ("test", "Test", "no network")]
+    boxes = [
+        Box("engine", 36, 56, 180, 70, ["airlock"], ["run, resume, feedback"], kind="accent"),
+        Box("ledger", 276, 56, 120, 70, ["Ledger"], kind="tests"),
+        Box("serve", 456, 56, 180, 70, ["airlock serve"], ["reads only; local"]),
+        Box("browser", 676, 66, 100, 50, ["Browser"]),
+        Box("docker", 86, 166, 150, 60, ["Docker"], ["builds images"]),
+        Box("notify", 276, 166, 200, 60, ["Your notify program"], ["fixed fields only"]),
+        Box("forgecli", 516, 166, 160, 60, ["gh or glab"], ["your login"]),
+        Box("gateway", 36, 276, 464, 70, ["OpenShell gateway"], ["starts each sandbox; holds the model token"]),
+        Box("meter", 540, 276, 220, 50, ["Spend meter (optional)"]),
+        Box("forge", 836, 156, 140, 80, ["GitHub", "or GitLab"], ["and its CI"]),
+        Box("outside", 836, 306, 140, 64, ["Model API and", "package hosts"]),
+    ] + [Box(name, 36 + 144 * n, 426, 128, 60, [title], [sub]) for n, (name, title, sub) in enumerate(sandboxes)]
+    arrows = [
+        Arrow([(216, 91), (276, 91)], Label(246, 82, ["writes"], "middle", on="zone")),
+        Arrow([(456, 91), (396, 91)], Label(426, 82, ["reads"], "middle", on="zone")),
+        Arrow([(676, 91), (636, 91)]),
+        Arrow([(160, 126), (160, 166)]),
+        Arrow([(176, 126), (176, 146), (376, 146), (376, 166)]),
+        Arrow([(206, 126), (206, 140), (596, 140), (596, 166)]),
+        Arrow([(676, 196), (836, 196)], Label(756, 188, ["push, pull request"], "middle")),
+        Arrow([(56, 126), (56, 276)], both=True),
+        Arrow([(500, 301), (540, 301)]),
+        Arrow([(500, 338), (836, 338)], Label(668, 362, ["token added"], "middle")),
+        Arrow([(150, 426), (150, 346)]),
+        Arrow([(270, 426), (270, 346)]),
+        Arrow([(330, 426), (330, 346)]),
+        Arrow([(490, 426), (490, 346)], Label(498, 372, ["downloads only"], on="zone")),
+    ]
+    zones = [Zone(16, 16, 780, 500, "Your Mac"), Zone(24, 396, 764, 108, "Sandboxes")]
+    return Diagram("where-it-runs", "What runs where: on the Mac, the airlock engine writes the ledger, which airlock "
+                   "serve only reads for a browser on the same machine; the engine builds images with Docker, hands a "
+                   "run's fixed fields to the owner's notify program, and reaches GitHub or GitLab only through gh or "
+                   "glab; OpenShell's gateway starts every sandbox and holds the model token, asks the optional spend "
+                   "meter about each call, and is the only way out for the worker, reader, explainer and build "
+                   "sandboxes; the test sandbox has no network.", (992, 532), boxes, arrows, zones)
+
+
+DIAGRAMS: list[Diagram] = [overview(), factory(), zones(), ticket_path(), crossing(), hand_back(), agreement(),
+                           where_it_runs()]
 
 
 def main() -> int:
