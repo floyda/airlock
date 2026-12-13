@@ -290,3 +290,10 @@ def test_every_reason_code_the_meter_can_give_is_named_in_the_engines_table():
     codes = _codes_the_meter_can_give()
     assert {"path_refused", "calls_in_flight", "heartbeat_stale", "reply_not_countable", "body_field_refused"} <= codes
     assert codes - set(worker.DENIALS) == set(), "a meter reason code the engine does not map"
+
+
+def test_with_attribution_off_the_command_carries_settings_that_turn_claude_code_s_attribution_off():
+    argv = worker.command("do it", attribution=False, web_search=False)
+    given = json.loads(argv[argv.index("--settings") + 1])
+    assert given == {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
+    assert argv[-3:] == ["--disallowedTools", "WebSearch", "WebFetch"]
