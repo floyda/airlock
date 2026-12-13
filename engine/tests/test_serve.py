@@ -401,3 +401,23 @@ def test_a_request_it_cannot_read_gets_one_plain_line_that_echoes_nothing_of_it(
         answer = raw(port, data)
         assert b"<marker>" not in answer and b"<html" not in answer.lower() and b'"runs"' not in answer, data[:40]
     assert ask(port, "/runs")[0] == 200
+
+
+def test_a_lane_added_to_the_lane_file_while_the_server_runs_is_shown_without_a_restart(project, box, started):
+    port = started(project / "lanes.yaml")
+    assert json.loads(ask(port, "/runs")[2])["runs"] == []
+    text = (project / "lanes.yaml").read_text()
+    renamed = text.replace("\n  toy:\n", "\n  later:\n", 1)
+    assert renamed != text
+    (project / "lanes.yaml").write_text(renamed)
+    writer = Ledger(project / ".airlock" / "ledger.db")
+    writer.new_run("T-001", "later", "sha256:00")
+    writer.close()
+    assert [each["lane"] for each in json.loads(ask(port, "/runs")[2])["runs"]] == ["later"]
+
+
+def test_a_lane_file_that_no_longer_loads_is_kept_as_it_was_last_read(project, box, started):
+    a_run_that_repairs_once(project, box)
+    port = started(project / "lanes.yaml")
+    (project / "lanes.yaml").write_text("lanes: [not, a, lane, file\n")
+    assert [each["id"] for each in json.loads(ask(port, "/runs")[2])["runs"]] == ["T-001-1"]

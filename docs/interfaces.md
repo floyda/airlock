@@ -627,7 +627,7 @@ The ticket's body, each feedback and the summary are kept as plain lines, at mos
 
 ### The live dashboard
 
-`airlock serve [--lanes FILE]... [--port PORT]` shows the runs of one or more lane files in a browser, at `http://127.0.0.1:PORT/` (8470 unless told). Lane files in the same folder share a ledger, and each run is shown once. It is a small server from Python's standard library, in `engine/src/airlock_engine/serve.py`.
+`airlock serve [--lanes FILE]... [--port PORT]` shows the runs of one or more lane files in a browser, at `http://127.0.0.1:PORT/` (8470 unless told). Lane files in the same folder share a ledger, and each run is shown once. A lane file that changes on disk while the server runs is read again at the next request, so a lane added later is shown without a restart; one that no longer loads is kept as it was last read (`test_a_lane_added_to_the_lane_file_while_the_server_runs_is_shown_without_a_restart`, `test_a_lane_file_that_no_longer_loads_is_kept_as_it_was_last_read`). It is a small server from Python's standard library, in `engine/src/airlock_engine/serve.py`.
 
 | Address | Answer |
 |---|---|
