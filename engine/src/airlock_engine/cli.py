@@ -60,6 +60,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="explain a handed-back agreement run's disagreements again, into a new file"
                         ).add_argument("run")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
+    commands.add_parser("spend", parents=[common],
+                        help="what this lane file's runs spent, by lane: today, the last 7 days and in all")
     export = commands.add_parser("export", parents=[common],
                                  help="write a run's whole story to one file, to replay; the latest run if none is named")
     export.add_argument("run", nargs="?")
@@ -555,6 +557,9 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
         return _ended(args.run, result, reason)
     if args.command == "list":
         print(report.list_text(config, ledger), end="")
+        return 0
+    if args.command == "spend":
+        print(report.spend_text(config, ledger), end="")
         return 0
     if args.command == "explain":
         said = control.explain(args.lanes, args.run, services=SERVICES)

@@ -6,6 +6,7 @@ printed as plain lines cut to a length, as `watch` does it.
 from __future__ import annotations
 
 import threading
+from datetime import date
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
@@ -353,4 +354,38 @@ def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
             summary = summarise(ledger.events(latest.run_id))
             rounded = f", round {summary.round}" if summary.round > 1 else ""
             lines.append(f"  {chunk}  {state(summary, running)} ({latest.run_id}{rounded})")
+    return "\n".join(lines) + "\n"
+
+
+def spend_text(config: lanes.Config, ledger: Ledger | None, *, today: date | None = None) -> str:
+    """What the lane file's runs spent, from its own ledger, by lane: today, the last 7 days (today and the six days
+    before) and in all, by the local calendar. A stage's cost is counted on the day it finished, as report counts it."""
+    from datetime import datetime, timedelta
+    today = today or datetime.now().astimezone().date()
+    week = today - timedelta(days=6)
+    names = [*config.lanes, *config.joint, *config.agree]
+    spent: dict[str, list[float]] = {}
+    for run in ledger.runs() if ledger is not None else []:
+        for event in ledger.events(run.run_id):
+            if event.kind != "stage_finished" or not event.body.get("cost_usd"):
+                continue
+            try:
+                day = datetime.fromisoformat(event.at).astimezone().date()
+            except ValueError:
+                continue
+            cost = float(event.body["cost_usd"])
+            row = spent.setdefault(run.lane, [0.0, 0.0, 0.0])
+            row[0] += cost if day == today else 0.0
+            row[1] += cost if week <= day <= today else 0.0
+            row[2] += cost
+    order = [name for name in names if name in spent] + sorted(name for name in spent if name not in names)
+    width = max([len("total"), *(len(one_line(name, 40)) for name in order)])
+    lines = [f"spend from this lane file's ledger, by local day; today is {today.isoformat()}",
+             f"{'lane':<{width}}  {'today':>9}  {'last 7 days':>11}  {'in all':>9}"]
+    totals = [0.0, 0.0, 0.0]
+    for name in order:
+        row = spent[name]
+        totals = [a + b for a, b in zip(totals, row)]
+        lines.append(f"{one_line(name, 40):<{width}}  {f'${row[0]:.2f}':>9}  {f'${row[1]:.2f}':>11}  {f'${row[2]:.2f}':>9}")
+    lines.append(f"{'total':<{width}}  {f'${totals[0]:.2f}':>9}  {f'${totals[1]:.2f}':>11}  {f'${totals[2]:.2f}':>9}")
     return "\n".join(lines) + "\n"
