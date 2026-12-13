@@ -8,6 +8,13 @@ def test_a_good_project_has_no_problems(project):
     assert checks.problems(project / "lanes.yaml") == []
 
 
+def test_a_git_too_old_for_airlock_is_a_problem_before_a_run_starts(project, monkeypatch):
+    from airlock_sandbox import gitcheck
+    monkeypatch.setattr(gitcheck, "version", lambda: (2, 43))
+    assert checks.problems(project / "lanes.yaml", starting=True) == [
+        "git 2.43 is too old: airlock needs git 2.44 or newer, for --no-lazy-fetch"]
+
+
 def test_every_kind_of_problem_is_reported_in_one_go(project):
     text = LANES.replace("holdouts:   holdouts", "holdouts:   nowhere")
     text = text.replace("- {stage: prepare}", "- {stage: polish}")

@@ -294,6 +294,7 @@ def test_the_base_must_be_a_commit_id_and_the_destination_must_not_exist(here, t
         sb.pull_commits(tmp_path / "got.bundle", head(here))
 
 
+@pytest.mark.git
 def test_the_scan_of_fetched_commits_is_the_credentials_and_none_without_one(here, tmp_path):
     base = head(here)
     commit(here, message="tok-12345")

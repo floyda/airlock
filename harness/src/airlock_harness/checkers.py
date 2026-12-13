@@ -51,7 +51,7 @@ def _remove(folder: Path) -> None:
 
 
 def _run(program: Path, data: bytes, hidden: Path, folder: Path, seal: bool, fsize: int) -> Verdict:
-    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(folder), "LANG": "C.UTF-8",
+    env = {"PATH": sealed.search_path(), "HOME": str(folder), "LANG": "C.UTF-8",
            "TMPDIR": str(folder)}
     # The input from a file outside any folder the program under test had, so nothing need be fed while it runs.
     with tempfile.TemporaryFile() as given:
