@@ -2,6 +2,7 @@
 nothing over the network. Marked `browser`: it needs Playwright's Chromium, so it runs only when asked
 (`uv run pytest -m browser`). AIRLOCK_CHROMIUM names a Chromium to use instead of Playwright's own."""
 import os
+import re
 
 import pytest
 
@@ -468,3 +469,137 @@ def test_the_why_panel_shows_the_explanation_as_plain_text_only_once_it_is_opene
     finally:
         server.shutdown()
         server.server_close()
+
+
+
+def a_gate_run(forge, more):
+    """A gate lane's run whose tests all passed in cycle 1, then CI: `more` is the events after the pipeline began."""
+    from airlock_engine import graph as graphs
+    nodes = graphs.parse([
+        {"stage": "prepare"},
+        {"loop": "build", "max": "iterations", "until": {"pipeline": "passed"}, "body": [
+            {"stage": "implement"}, {"stage": "filter", "repeat_on": ["not_passed"]}, {"stage": "pipeline"}]},
+        {"choice": "build", "converged": [{"stage": "deliver"}], "exhausted": [{"fail": "out_of_attempts"}]},
+    ])
+    run = Run(run_id="T-001-1", ticket="T-001", lane="gate", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [
+        Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "budgets": {"iterations": 4}}),
+        Event(2, "2026-12-11T10:01:00+00:00", "stage_started", {"stage": "implement", "iteration": 1}),
+        Event(3, "2026-12-11T10:05:00+00:00", "stage_finished", {"stage": "implement", "iteration": 1,
+                                                                 "signal": "done"}),
+        Event(4, "2026-12-11T10:06:00+00:00", "stage_finished", {
+            "stage": "filter", "iteration": 1, "signal": "passed",
+            "output": {"verdicts": [{"id": "AC-01", "verdict": "met", "failing": 0, "checks": 3}], "failing_all": 0}}),
+        Event(5, "2026-12-11T10:06:01+00:00", "stage_started", {"stage": "pipeline", "iteration": 1}),
+    ]
+    for n, (kind, body) in enumerate(more):
+        events.append(Event(6 + n, f"2026-12-11T10:{7 + n:02d}:00+00:00", kind, {"iteration": 1, **body}))
+    sources = view.Sources(vouched=lambda url: url.startswith(("https://gitlab.com/g/p/-/pipelines/",
+                                                               "https://github.com/o/r/actions/runs/")))
+    return view.export(run, events, title="gate", body="", forge=forge, graph=nodes, sources=sources)
+
+
+def ci(page):
+    page.locator(".steps button").last.click()
+    return page.inner_text(".ci")
+
+
+def test_a_gitlab_pipeline_shows_its_number_its_state_for_how_long_and_a_link_while_it_runs(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_gate_run("gitlab", [
+        ("pipeline_started", {"pipeline": 9, "url": "https://gitlab.com/g/p/-/pipelines/9"}),
+        ("pipeline_state", {"pipeline": 9, "state": "queued"}),
+        ("pipeline_state", {"pipeline": 9, "state": "running"})]))
+    panel = ci(page)
+    assert "gitlab pipeline" in panel.lower() and "Pipeline #9" in panel and re.search(r"running since \d\d:\d\d:\d\d", panel)
+    assert page.get_attribute(".ci a", "href") == "https://gitlab.com/g/p/-/pipelines/9"
+    assert "#?" not in page.inner_text("main") and "CI running" in page.inner_text(".chart")
+    assert asked == [own]
+
+
+def test_github_workflow_runs_show_by_name_in_github_s_words_with_the_failed_step_when_red(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_gate_run("github", [
+        ("pipeline_started", {"run": 11, "workflow": "lint", "url": "https://github.com/o/r/actions/runs/11"}),
+        ("pipeline_state", {"run": 11, "state": "queued"}),
+        ("pipeline_state", {"run": 11, "state": "running"}),
+        ("pipeline_state", {"run": 11, "state": "failed"}),
+        ("stage_finished", {"stage": "pipeline", "signal": "failed", "output": {
+            "runs": [11], "urls": ["https://github.com/o/r/actions/runs/11"],
+            "red": ["https://github.com/o/r/actions/runs/11"], "state": "failed",
+            "jobs": [{"name": "ruff", "stage": "lint", "step": "Run ruff check", "log": "x"}]}})]))
+    panel = ci(page)
+    assert "github actions" in panel.lower() and "lint · run 11" in panel and "failed after 3 min 00 s" in panel
+    assert "lint › ruff › step: Run ruff check" in panel and "pipeline" not in panel.lower()
+    assert "Pipeline" not in " ".join(page.locator(".steps button").all_inner_texts())
+    assert page.get_attribute(".ci a", "href") == "https://github.com/o/r/actions/runs/11"
+    assert any("Workflow runs red" in each for each in page.locator(".steps button").all_inner_texts())
+    assert "CI red" in page.inner_text(".chart")
+    assert asked == [own]
+
+
+def test_before_github_lists_any_run_the_panel_says_what_it_is_waiting_for(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_gate_run("github", []))
+    assert "Waiting for the push's workflow runs to show up" in ci(page)
+    assert asked == [own]
+
+
+MARKDOWN = """# Quote one parcel
+
+The quote is **in pence** and `int`, see [the spec](https://example.invalid/spec) or <https://example.invalid/x>.
+A [bad link](javascript:window.__ran=3) stays text, and so does <b onclick="window.__ran=4">raw HTML</b>.
+
+- first
+- second
+  - nested, _with emphasis_
+
+1. one
+2. two
+
+| weight | price |
+|---|---|
+| 1 kg | 350 |
+
+```
+<script>window.__ran=5</script>
+```
+"""
+
+
+def test_the_ticket_and_the_summary_are_shown_as_markdown_made_only_of_safe_elements(browser, tmp_path):
+    made = an_export()
+    made["run"]["body"] = MARKDOWN
+    for each in made["items"]:
+        if each["kind"] == "summary":
+            each["text"] = "**Done.** Added `quote()`."
+    page, asked, own = opened(browser, tmp_path, made)
+    page.locator(".steps button").last.click()
+    page.get_by_role("button", name="Ticket text").click()
+    fold = page.locator(".fold .md")
+    assert fold.locator("h3").inner_text() == "Quote one parcel"
+    assert fold.locator("strong").first.inner_text() == "in pence" and fold.locator("code").first.inner_text() == "int"
+    assert [fold.locator("a").nth(n).get_attribute("href") for n in range(fold.locator("a").count())] == [
+        "https://example.invalid/spec", "https://example.invalid/x"]
+    assert "bad link" in fold.inner_text() and '<b onclick="window.__ran=4">raw HTML</b>' in fold.inner_text()
+    assert fold.locator("ul > li").count() == 3 and fold.locator("ul ul em").inner_text() == "with emphasis"
+    assert fold.locator("ol > li").count() == 2 and fold.locator("td").all_inner_texts() == ["1 kg", "350"]
+    assert fold.locator("pre code").inner_text() == "<script>window.__ran=5</script>"
+    assert fold.locator("b, script, img").count() == 0
+    page.get_by_role("button", name="Worker's summary").click()
+    assert page.locator(".fold .md strong").inner_text() == "Done." and page.locator(".fold .md code").inner_text() == "quote()"
+    assert page.evaluate("window.__ran") is None
+    assert asked == [own]
+
+
+def test_live_a_running_pipeline_s_time_keeps_counting_between_the_forge_s_answers(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    run = Writing(project)
+    run.add("stage_finished", {"stage": "filter", "iteration": 1, "signal": "passed",
+                               "output": {"verdicts": [{"id": "AC-01", "verdict": "met"}]}})
+    run.add("stage_started", {"stage": "pipeline", "iteration": 1})
+    run.add("pipeline_started", {"iteration": 1, "commit": "c", "pipeline": 9})
+    run.add("pipeline_state", {"iteration": 1, "commit": "c", "pipeline": 9, "state": "running"})
+    page, asked, base = live_page(browser, served, "#" + run.run_id)
+    sync.expect(page.locator(".ci")).to_contain_text("running for", timeout=10_000)
+    before = page.inner_text(".ci .tick")
+    page.wait_for_timeout(2_200)
+    assert page.inner_text(".ci .tick") != before
+    assert all(url.startswith(base) for url in asked)

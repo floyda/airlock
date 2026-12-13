@@ -64,7 +64,22 @@ main{padding:22px 28px 40px}
 .labels span{flex:none;width:54px;text-align:center}
 .meter{height:8px;background:var(--done);border-radius:4px}.meter i{display:block;height:8px;background:var(--teal);border-radius:4px}
 .kv{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}
-.pipe{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:8px;font-size:13px;background:var(--done)}
+.ci{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;font-size:13px;background:var(--done)}
+.ci .one{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
+.ci .what{font-weight:600}
+.ci ul{margin:0;padding-left:22px}
+.md{max-width:860px;font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
+.md p,.md ul,.md ol,.md pre,.md blockquote,.md .mdtable{margin:0 0 10px}
+.md li>p{margin:0}.md li>ul,.md li>ol{margin:2px 0}
+.md h3,.md h4,.md h5,.md h6{margin:14px 0 6px;font-size:15px}.md h3{font-size:17px}
+.md code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;background:var(--done);padding:1px 4px;border-radius:4px}
+.md pre{background:var(--done);padding:10px 12px;border-radius:6px;overflow-x:auto;white-space:pre}
+.md pre code{background:none;padding:0}
+.md blockquote{border-left:3px solid var(--line);padding-left:12px;color:var(--soft)}
+.md hr{border:0;border-top:1px solid var(--line);margin:12px 0}
+.md .mdtable{overflow-x:auto}.md table{border-collapse:collapse;font-size:13px}
+.md th,.md td{border:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}
 .feed{background:var(--hull);color:var(--hullink);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:10px;min-width:0}
 .feed .sign{color:var(--amber)}
 .line{display:flex;gap:10px;font-size:12.5px;min-width:0}
@@ -94,6 +109,7 @@ button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);borde
 .runrow{display:grid;grid-template-columns:14px minmax(90px,140px) minmax(0,1fr) 110px 80px 90px;gap:12px;align-items:center;text-align:left;width:100%;min-height:48px}
 .runrow .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fold{border-top:1px solid var(--line);padding-top:12px;white-space:pre-line;max-width:860px;font-size:14px}
+.fold .md{white-space:normal;margin-top:8px}
 .banner{background:var(--orangebg);color:var(--orange);font-weight:600;padding:10px 14px;border-radius:8px}
 a{color:var(--teal)}
 .grow1{flex:1 1 360px}.grow2{flex:1 1 260px}
@@ -206,13 +222,16 @@ a{color:var(--teal)}
   let path = { before: [], loop: [], after: [] };
 
   // Steps: the moments a person steps between. Worker actions are not steps; they fill the feed.
-  const STEP = new Set(["run_started", "feedback", "stage_finished", "pipeline_started", "fault", "result"]);
+  const STEP = new Set(["run_started", "feedback", "stage_finished", "pipeline_started", "pipeline_state", "fault", "result"]);
   let steps = [], first = null, roundStarts = [];
   // Worked out again whenever items come: the steps, the path when there is no graph, and where rounds start.
   function recount() {
     steps = [];
     // On an agreement run a reader beginning is a step too: there is little else to step between.
-    items.forEach((each, index) => { if (STEP.has(each.kind) || (agreeing && each.kind === "stage_started")) steps.push(index); });
+    // CI beginning is one too: the wait for it can be long.
+    items.forEach((each, index) => {
+      if (STEP.has(each.kind) || (each.kind === "stage_started" && (agreeing || each.stage === "pipeline"))) steps.push(index);
+    });
     path = Array.isArray(data.graph) ? pathFromGraph(data.graph) : pathFromItems();
     first = items[0] && items[0].at;
     roundStarts = items.filter((each) => each.kind === "feedback").map((each) => each.seq);
@@ -224,8 +243,11 @@ a{color:var(--teal)}
       return item.round > 1 ? "Round " + item.round : "Started";
     }
     if (item.kind === "feedback") return "Feedback";
+    if (item.kind === "stage_started" && item.stage === "pipeline") return "Waiting on CI";
     if (item.kind === "stage_started") return (item.stage || "stage") + " begins";
-    if (item.kind === "pipeline_started") return "Pipeline #" + (item.pipeline || "?");
+    if (item.kind === "pipeline_started") return run.forge === "github" ? "Workflow run seen" + (item.workflow ? ": " + item.workflow : "") :
+      "Pipeline" + (known(item.pipeline) ? " " + item.pipeline : "") + " started";
+    if (item.kind === "pipeline_state") return ciName(item) + " " + (STATE_WORDS[item.state] || "changed");
     if (item.kind === "fault") return "Fault: " + item.fault;
     if (item.kind === "result") return item.result || "ended";
     if (item.stage === "filter" && Array.isArray(item.verdicts)) {
@@ -233,7 +255,7 @@ a{color:var(--teal)}
     }
     if (item.stage === "compare" && known(item.cases) && known(item.disagreed)) return (item.cases - item.disagreed) + " of " + item.cases + " agree";
     if (item.stage === "scenarios" && known(item.written)) return item.written + " scenarios written, " + (item.removed ?? 0) + " removed";
-    if (item.stage === "pipeline") return item.signal === "passed" ? "Pipeline green" : "Pipeline red";
+    if (item.stage === "pipeline") return (run.forge === "github" ? "Workflow runs " : "Pipeline ") + (item.signal === "passed" ? "green" : "red");
     return (item.stage || "stage") + (item.signal ? ": " + item.signal : "") + (item.ended_by === "killed" ? " (killed)" : "");
   }
   const known = (n) => typeof n === "number";
@@ -393,7 +415,7 @@ a{color:var(--teal)}
     finished.forEach((each) => {
       let value = null, height = 6, colour = "var(--teal)";
       if (each.stage === "filter" && each.signal === "not_passed") { value = (each.failing_all ?? "?") + " fail"; height = Math.max(8, Math.min(110, (each.failing_all || 1) * 14)); colour = "var(--orangebar)"; }
-      else if (each.stage === "pipeline" && each.signal === "failed") { value = "pipeline red"; height = 40; colour = "var(--pipered)"; }
+      else if (each.stage === "pipeline" && each.signal === "failed") { value = "CI red"; height = 40; colour = "var(--pipered)"; }
       else if (each.stage === "validate" && each.signal === "build_failed") { value = "build failed"; height = 40; colour = "var(--orangebar)"; }
       else if (each.stage === "compare" && each.signal === "not_agreed") { value = (each.disagreed ?? "?") + " disagree"; height = Math.max(8, Math.min(110, (each.disagreed || 1) * 14)); colour = "var(--orangebar)"; }
       else if (each.stage === "compare" && each.signal === "agreed") { value = "all agree"; }
@@ -409,24 +431,27 @@ a{color:var(--teal)}
       const cycle = typeof each.iteration === "number" ? cycleIn(each, each.iteration) : "?";
       add(labels, el("span", null, agreeing ? "round " + roundOf(each) : roundStarts.length ? "R" + roundOf(each) + " · " + cycle : "cycle " + cycle));
     });
+    // A cycle whose tests all passed and whose CI has not ended yet has not stopped: it shows as waiting.
+    const greenTests = last(finished, (each) => each.stage === "filter" && each.signal === "passed");
+    if (!agreeing && greenTests && path.loop.includes("pipeline") &&
+        !finished.some((each) => each.stage === "pipeline" && each.iteration === greenTests.iteration)) {
+      const bar = add(el("div", "bar"), el("span", null, done ? "CI did not end" : "CI running"));
+      const fill = el("i");
+      fill.style.height = "20px";
+      fill.style.background = done ? "var(--offink)" : "var(--amber)";
+      add(bars, add(bar, fill));
+      const cycle = typeof greenTests.iteration === "number" ? cycleIn(greenTests, greenTests.iteration) : "?";
+      add(labels, el("span", null, roundStarts.length ? "R" + roundOf(greenTests) + " · " + cycle : "cycle " + cycle));
+    }
     const chart = add(el("div", "chart"), bars, labels);
     if (bars.childElementCount || !agreeing) add(plot, chart);
+    if (!bars.childElementCount && !agreeing) add(plot, el("p", "note", "No cycle has ended yet. A bar appears as each one ends."));
     if (agreeing && !done) add(plot, progress(seen, done, latest));
     requestAnimationFrame(() => {
       chart.scrollLeft = chart.scrollWidth;
       if (chart.scrollWidth > chart.clientWidth + 1) chart.after(el("p", "note", "The latest cycles are shown: scroll sideways for earlier ones."));
     });
-    const pipe = last(seen, (each) => (each.kind === "stage_finished" && each.stage === "pipeline") || each.kind === "pipeline_started");
-    if (pipe) {
-      const waiting = pipe.kind === "pipeline_started";
-      const box2 = el("div", "pipe"), dot = el("span", "lamp");
-      dot.style.background = waiting ? "#F2A900" : pipe.signal === "passed" ? "#2BB39B" : "#C86A00";
-      const words = waiting ? "waiting on the forge; not counted against the worker" : pipe.signal === "passed" ? "green" :
-        "red" + (Array.isArray(pipe.jobs) && pipe.jobs.length ? ": " + pipe.jobs.map((j) => (j.name || "?") + " (" + (j.stage || "?") + ")").join(", ") : "");
-      add(box2, dot, add(el("span", null), el("b", null, "Pipeline #" + (pipe.pipeline || "?") + " "),
-        pipe.url ? safeLink(words, pipe.url) : el("span", null, words)));
-      add(plot, box2);
-    }
+    if (!agreeing) add(plot, ciPanel(seen, done, newest && following, latest));
     const share = typeof budgets.ticket_usd === "number" && budgets.ticket_usd > 0 ? Math.min(100, cost / budgets.ticket_usd * 100) : 0;
     const meter = el("div", "meter"), fill = el("i");
     fill.style.width = Math.max(1, share).toFixed(1) + "%";
@@ -497,8 +522,9 @@ a{color:var(--teal)}
     const feedback = last(seen, (each) => each.kind === "feedback");
     const size = items.find((each) => each.kind === "size");
     const stepText = describe(now);
-    const folds = [["ticket", "Ticket text", run.body], ["summary", "Worker's summary", summary && summary.text],
-      ["feedback", "Owner's feedback", feedback && feedback.text], ["size", "Size of the change", size && size.text],
+    // The ticket, the feedback and the summary are Markdown, shown as such; the rest is plain text.
+    const folds = [["ticket", "Ticket text", run.body, true], ["summary", "Worker's summary", summary && summary.text, true],
+      ["feedback", "Owner's feedback", feedback && feedback.text, true], ["size", "Size of the change", size && size.text],
       ["step", "This step", stepText]].filter((each) => each[2]);
     if (folds.length) {
       const bar = add(el("div", "controls"), el("span", "sign", "More, when you want it"));
@@ -511,7 +537,8 @@ a{color:var(--teal)}
       });
       const card = add(el("section", "card"), bar);
       const open = folds.find((each) => each[0] === state.fold);
-      if (open) add(card, add(el("div", "fold"), el("b", null, open[1]), el("br"), document.createTextNode(open[2])));
+      if (open) add(card, open[3] ? add(el("div", "fold"), el("b", null, open[1]), markdown(open[2])) :
+        add(el("div", "fold"), el("b", null, open[1]), el("br"), document.createTextNode(open[2])));
       parts.push(card);
     }
     app.replaceChildren(...parts);
@@ -620,6 +647,250 @@ a{color:var(--teal)}
     });
   }
 
+  // CI under pipelines: gate: the project's own pipeline on GitLab, or the workflow runs its push started on GitHub.
+  // Each one's state as airlock last saw it and since when, its address once the forge has given it a number, and on
+  // a red end the failed jobs by name. Only airlock's own state words reach the page.
+  const STATE_WORDS = { queued: "queued", running: "running", success: "passed", failed: "failed", canceled: "cancelled",
+    cancelled: "cancelled", skipped: "skipped", action_required: "waiting for approval", startup_failure: "could not start", stale: "stale" };
+  const ON_THE_WAY = ["queued", "running"];
+  const STATE_LAMP = { queued: "#9AA3AF", running: "#F2A900", success: "#2BB39B", failed: "#C86A00" };
+  function ciId(item) { return run.forge === "github" ? item.run : item.pipeline; }
+  function ciName(item) {
+    const id = ciId(item);
+    if (run.forge !== "github") return "Pipeline" + (known(id) ? " " + id : "");
+    const seen = items.find((each) => each.kind === "pipeline_started" && known(id) && each.run === id && each.workflow);
+    return "Workflow run" + (seen ? " " + seen.workflow : known(id) ? " " + id : "");
+  }
+  // A span of time that keeps counting while the run is followed live; else it is counted to the step shown.
+  function lasting(from, to, ticking) {
+    const span = el("span", ticking ? "tick" : null, minutes(from, ticking ? new Date().toISOString() : to));
+    if (ticking) span.dataset.from = from;
+    return span;
+  }
+  if (live) setInterval(() => document.querySelectorAll(".tick").forEach((each) => {
+    each.textContent = minutes(each.dataset.from, new Date().toISOString());
+  }), 1000);
+  function ciPanel(seen, done, ticking, latest) {
+    const github = run.forge === "github";
+    const began = last(seen, (each) => each.kind === "stage_started" && each.stage === "pipeline");
+    const anyStarted = last(seen, (each) => each.kind === "pipeline_started");
+    if (!began && !anyStarted) return null;
+    const iteration = (began || anyStarted).iteration;
+    const ended = last(seen, (each) => each.kind === "stage_finished" && each.stage === "pipeline" && each.iteration === iteration);
+    const stopped = !ended && last(seen, (each) => each.kind === "fault" && each.stage === "pipeline" && each.iteration === iteration);
+    const counting = ticking && !ended && !stopped && !done;
+    const forge = github ? "GitHub" : "GitLab";
+    const entries = [];
+    const entry = (each) => {
+      const id = ciId(each);
+      let found = entries.find((one) => one.id === id);
+      if (!found) { found = { id, at: each.at, url: null, workflow: null, states: [] }; entries.push(found); }
+      return found;
+    };
+    seen.forEach((each) => {
+      if (each.iteration !== iteration) return;
+      if (each.kind === "pipeline_started") {
+        const one = entry(each);
+        one.at = each.at; one.url = each.url || one.url; one.workflow = each.workflow || one.workflow;
+      } else if (each.kind === "pipeline_state" && each.state) entry(each).states.push(each);
+    });
+    const runs = ended && Array.isArray(ended.runs) ? ended.runs : [];
+    const panel = add(el("div", "ci"), add(el("div", "head"), el("span", "sign", github ? "CI · GitHub Actions" : "CI · GitLab pipeline"),
+      el("span", "note", "time waiting on CI is not counted against the worker")));
+    if (!entries.length) {
+      const words = stopped ? "Stopped before " + (github ? "any workflow run was seen" : "a pipeline was started") + ": " + label(stopped) :
+        ended ? (github ? "Workflow runs " : "Pipeline ") + (ended.signal === "passed" ? "green" : "red") :
+        github ? "Waiting for the push's workflow runs to show up. GitHub can take a minute or two to list them." :
+        "Asking GitLab to start a pipeline on the ticket's branch.";
+      const one = add(el("div", "one"), el("span", "lamp"), el("span", null, words));
+      one.firstChild.style.background = stopped ? "#C86A00" : ended ? (ended.signal === "passed" ? "#2BB39B" : "#C86A00") : "#F2A900";
+      if (began && !ended && !stopped && !done) add(one, add(el("span", "note"), document.createTextNode("for "), lasting(began.at, latest, counting)));
+      add(panel, one);
+    }
+    entries.forEach((each) => {
+      const now = each.states[each.states.length - 1];
+      const fromEnd = runs.find((one) => known(each.id) && one.run === each.id);
+      let state = now ? now.state : ended ? (fromEnd && fromEnd.red === false ? "success" : fromEnd && fromEnd.red ? "failed" :
+        ended.signal === "passed" ? "success" : "failed") : null;
+      if (!now && !ended && stopped) state = null;
+      const name = github ? (each.workflow || "Workflow run") + (known(each.id) ? " · run " + each.id : "") : "Pipeline" + (known(each.id) ? " #" + each.id : "");
+      const dot = el("span", "lamp");
+      dot.style.background = STATE_LAMP[state] || (state ? "#C86A00" : "#9AA3AF");
+      const when = el("span", "note");
+      if (state && ON_THE_WAY.includes(state)) {
+        // Live, how long it has been so; in a replay, since when, as of the step shown.
+        if (counting) add(when, document.createTextNode(STATE_WORDS[state] + " for "), lasting(now.at, latest, true),
+          document.createTextNode(" (since " + clock(now.at) + ")"));
+        else add(when, document.createTextNode(STATE_WORDS[state] + " since " + clock(now.at) + ((stopped || done) ? ", when airlock stopped asking" : "")));
+        if (now !== each.states[0] || now.at !== each.at) add(when, document.createTextNode(" · seen first at " + clock(each.at)));
+      } else if (state) {
+        add(when, document.createTextNode((STATE_WORDS[state] || state) + (now ? " after " + minutes(each.at, now.at) : "")));
+      } else {
+        add(when, document.createTextNode(stopped ? "airlock stopped asking: " + label(stopped) : "waiting on " + forge));
+      }
+      const link = each.url || (fromEnd && fromEnd.url) || (ended && !github && ended.url) || null;
+      add(panel, add(el("div", "one"), dot, el("span", "what", name), when,
+        link ? safeLink("open on " + forge, link) : el("span", "note", known(each.id) ? "" : "no address yet")));
+    });
+    if (ended && ended.signal === "failed" && Array.isArray(ended.jobs) && ended.jobs.length) {
+      const list = el("ul");
+      ended.jobs.forEach((job) => add(list, el("li", null, github ?
+        (job.stage ? job.stage + " › " : "") + (job.name || "a job") + (job.step ? " › step: " + job.step : "") :
+        (job.name || "a job") + (job.stage ? " (stage " + job.stage + ")" : ""))));
+      add(panel, el("span", null, "Failed " + (ended.jobs.length === 1 ? "job" : "jobs") + ", as the worker is told:"), list);
+    }
+    if (stopped && entries.length) add(panel, el("span", "note", "Stopped: " + label(stopped) + ". Neither a pass nor a fail; a person decides."));
+    return panel;
+  }
+
+  // Markdown, for the owner's ticket and feedback and the worker's summary. Made only of elements and text nodes: a
+  // tag or a script in the text stays text, and a link is made only by safeLink. Raw HTML is never read as HTML.
+  const MD_DEPTH = 6;
+  const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+  const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
+  const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+  const QUOTE = /^ {0,3}>[ ]?/;
+  const ITEM = /^( *)([-*+]|[0-9]{1,9}[.)])(?:[ \t]+(.*))?$/;
+  const DIVIDER = /^ *\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$/;
+  function markdown(text) {
+    const box = el("div", "md");
+    blocks(box, String(text).replace(/\r\n?/g, "\n").replace(/\t/g, "    ").split("\n"), 0);
+    return box;
+  }
+  const lead = (line) => line.length - line.trimStart().length;
+  function opens(line) { return FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || ITEM.test(line); }
+  function cells(line) {
+    let row = line.trim();
+    if (row.startsWith("|")) row = row.slice(1);
+    if (row.endsWith("|") && !row.endsWith("\\|")) row = row.slice(0, -1);
+    return row.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+  }
+  function blocks(parent, lines, depth) {
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      let found;
+      if (!line.trim()) { i++; continue; }
+      if ((found = FENCE.exec(line))) {
+        const mark = found[1], body = [];
+        i++;
+        while (i < lines.length && !(lines[i].trim().startsWith(mark) && !lines[i].trim().slice(mark.length).replace(new RegExp("\\" + mark[0], "g"), "").trim())) body.push(lines[i++]);
+        i++;
+        add(parent, add(el("pre"), el("code", null, body.join("\n"))));
+      } else if ((found = HEADING.exec(line))) {
+        add(parent, inline(el(["h3", "h3", "h4", "h5", "h6", "h6"][found[1].length - 1]), found[2], 0));
+        i++;
+      } else if (RULE.test(line)) {
+        add(parent, el("hr"));
+        i++;
+      } else if (QUOTE.test(line)) {
+        const inner = [];
+        while (i < lines.length && QUOTE.test(lines[i])) inner.push(lines[i++].replace(QUOTE, ""));
+        const quote = el("blockquote");
+        if (depth < MD_DEPTH) blocks(quote, inner, depth + 1); else add(quote, el("p", null, inner.join(" ")));
+        add(parent, quote);
+      } else if ((found = ITEM.exec(line))) {
+        i = list(parent, lines, i, depth);
+      } else if (line.includes("|") && i + 1 < lines.length && DIVIDER.test(lines[i + 1]) && lines[i + 1].includes("-")) {
+        const head = cells(line);
+        const table = el("table"), top = el("tr"), body = el("tbody");
+        head.forEach((cell) => add(top, inline(el("th"), cell, 0)));
+        i += 2;
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+          const row = el("tr");
+          cells(lines[i]).slice(0, head.length).forEach((cell) => add(row, inline(el("td"), cell, 0)));
+          add(body, row);
+          i++;
+        }
+        add(parent, add(el("div", "mdtable"), add(table, add(el("thead"), top), body)));
+      } else {
+        const para = [];
+        while (i < lines.length && lines[i].trim() && (!para.length || !opens(lines[i]))) para.push(lines[i++]);
+        const made = el("p");
+        para.forEach((each, n) => {
+          const hard = / {2,}$/.test(each) || /\\$/.test(each);
+          inline(made, each.trim().replace(/\\$/, ""), 0);
+          if (n < para.length - 1) made.appendChild(hard ? el("br") : document.createTextNode(" "));
+        });
+        add(parent, made);
+      }
+    }
+  }
+  // A list from line i, with its items' own lines read as blocks: nested lists, paragraphs, code. Gives the next line.
+  function list(parent, lines, i, depth) {
+    const first = ITEM.exec(lines[i]);
+    const base = first[1].length, ordered = /[0-9]/.test(first[2]);
+    const made = el(ordered ? "ol" : "ul");
+    if (ordered && parseInt(first[2], 10) !== 1) made.start = parseInt(first[2], 10);
+    const entries = [];
+    let current = null;
+    while (i < lines.length) {
+      const line = lines[i], found = ITEM.exec(line);
+      if (found && found[1].length < base + 2) {
+        if (/[0-9]/.test(found[2]) !== ordered) break;
+        current = { lines: [found[3] || ""], indent: found[1].length + found[2].length + 1 };
+        entries.push(current);
+        i++;
+      } else if (!line.trim()) {
+        let next = i + 1;
+        while (next < lines.length && !lines[next].trim()) next++;
+        if (next >= lines.length || lead(lines[next]) <= base && !(ITEM.test(lines[next]) && lead(lines[next]) < base + 2)) break;
+        current.lines.push("");
+        i++;
+      } else if (lead(line) > base) {
+        current.lines.push(line.slice(Math.min(lead(line), current.indent)));
+        i++;
+      } else if (!opens(line) && current.lines[current.lines.length - 1].trim()) {
+        current.lines.push(line.trim());   // a paragraph's lazy line
+        i++;
+      } else break;
+    }
+    entries.forEach((each) => {
+      const item = el("li");
+      if (depth < MD_DEPTH) blocks(item, each.lines, depth + 1); else inline(item, each.lines.join(" "), 0);
+      add(made, item);
+    });
+    add(parent, made);
+    return i;
+  }
+  // Inline marks: code, links, emphasis, strong and struck-through text. Anything else is text as it was written.
+  const PUNCT = /[!-\/:-@[-`{-~]/;
+  const WORDY = /[A-Za-z0-9]/;
+  const BARE = /^https:\/\/[^\s<>]*[^\s<>.,;:!?'")\]]/;
+  function inline(parent, text, depth) {
+    let plain = "", i = 0;
+    const flush = () => { if (plain) { parent.appendChild(document.createTextNode(plain)); plain = ""; } };
+    const mark = (tag, inner, size) => { flush(); add(parent, depth < MD_DEPTH ? inline(el(tag), inner, depth + 1) : el(tag, null, inner)); i += size; };
+    while (i < text.length) {
+      const c = text[i], rest = text.slice(i), before = i ? text[i - 1] : " ";
+      let found;
+      if (c === "\\" && i + 1 < text.length && PUNCT.test(text[i + 1])) { plain += text[i + 1]; i += 2; continue; }
+      if (c === "`") {
+        const ticks = /^`+/.exec(rest)[0], end = text.indexOf(ticks, i + ticks.length);
+        if (end > 0) { flush(); add(parent, el("code", null, text.slice(i + ticks.length, end))); i = end + ticks.length; continue; }
+        plain += ticks; i += ticks.length; continue;
+      }
+      if ((c === "[" || (c === "!" && text[i + 1] === "[")) && (found = /^!?\[([^\]]*)\]\(\s*<?([^\s()<>]*)>?(?:\s+"[^"]*")?\s*\)/.exec(rest))) {
+        flush();
+        if (c === "!") add(parent, el("span", null, found[1] ? "[image: " + found[1] + "]" : "[image]"));   // never loaded
+        else { const link = safeLink("", found[2]); add(parent, depth < MD_DEPTH ? inline(link, found[1], depth + 1) : link); if (!link.textContent) link.textContent = found[2]; }
+        i += found[0].length; continue;
+      }
+      if (c === "<" && (found = /^<(https:\/\/[^\s<>]+)>/.exec(rest))) { flush(); add(parent, safeLink(found[1], found[1])); i += found[0].length; continue; }
+      if (c === "h" && !WORDY.test(before) && (found = BARE.exec(rest))) { flush(); add(parent, safeLink(found[0], found[0])); i += found[0].length; continue; }
+      if (c === "~" && (found = /^~~(?=\S)([\s\S]*?\S)~~/.exec(rest))) { mark("del", found[1], found[0].length); continue; }
+      if ((c === "*" || c === "_") && !(c === "_" && WORDY.test(before))) {
+        const strong = c === "*" ? /^\*\*(?=\S)([\s\S]*?\S)\*\*/ : /^__(?=\S)([\s\S]*?\S)__(?![A-Za-z0-9])/;
+        const em = c === "*" ? /^\*(?=[^\s*])([\s\S]*?[^\s*])\*(?!\*)/ : /^_(?=[^\s_])([\s\S]*?[^\s_])_(?![A-Za-z0-9_])/;
+        if ((found = strong.exec(rest))) { mark("strong", found[1], found[0].length); continue; }
+        if ((found = em.exec(rest))) { mark("em", found[1], found[0].length); continue; }
+      }
+      plain += c; i++;
+    }
+    flush();
+    return parent;
+  }
+
   function describe(item) {
     if (item.kind === "stage_finished" && item.stage === "filter" && Array.isArray(item.verdicts)) {
       const missed = item.verdicts.filter((v) => !v.met);
@@ -628,7 +899,8 @@ a{color:var(--teal)}
         "\nNo scenario names, inputs or outputs.";
     }
     if (item.kind === "stage_finished" && item.stage === "pipeline" && item.signal === "failed") {
-      return "Every criterion was met and the project's pipeline failed. The worker is told each failed job's name and stage, and the end of its log; the log stays on the host.";
+      return run.forge === "github" ? "Every criterion was met and a workflow run the push started failed. The worker is told each failed job's name, its workflow and failed step, and the end of its log; the log stays on the host." :
+        "Every criterion was met and the project's pipeline failed. The worker is told each failed job's name and stage, and the end of its log; the log stays on the host.";
     }
     if (item.kind === "fault") return "A fault: " + item.fault + ". airlock's fixed response: " + (item.response || "unknown") + ".";
     if (item.kind === "result" && item.reason) return "The run ended: " + item.result + " (" + item.reason + ").";

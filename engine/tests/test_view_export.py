@@ -318,3 +318,52 @@ def test_what_the_worker_says_keeps_its_lines_in_an_export_and_every_action_s_te
     assert len(acts[0]["text"]) <= 2000 and acts[1] == {**acts[1], "tool": "thinks", "text": ""}
     assert acts[2]["text"].startswith("cat <<'EOF'\nzzz") and len(acts[2]["text"]) <= 400
     assert acts[3]["text"] == "ok, 3 lines" and set(acts[0]) == {"kind", "seq", "at", "stage", "iteration", "tool", "text"}
+
+
+def a_github_gate_run_whose_lint_run_goes_red():
+    led = Ledger()
+    led.add("run_started", {"ticket": "T-001", "lane": "toy", "graph_hash": "sha256:00", "resumed": False})
+    led.add("stage_finished", finished("filter", 1, "passed", verdicts(0)))
+    led.add("stage_started", {"stage": "pipeline", "iteration": 1})
+    led.add("pipeline_started", {"iteration": 1, "commit": "COMMIT-MARKER", "run": 11, "workflow": "lint\x1b[31m",
+                                 "url": "https://github.com/o/r/actions/runs/11"})
+    led.add("pipeline_started", {"iteration": 1, "commit": "COMMIT-MARKER", "run": 12, "workflow": "tests",
+                                 "url": "https://elsewhere.example/o/r/actions/runs/12"})
+    for run, state in ((11, "queued"), (12, "running"), (11, "running"), (11, "failed"), (12, "success"),
+                       (12, "SOMETHING-GITHUB-SAID")):
+        led.add("pipeline_state", {"iteration": 1, "commit": "COMMIT-MARKER", "run": run, "state": state})
+    led.add("stage_finished", finished("pipeline", 1, "failed", {
+        "runs": [11, 12], "urls": ["https://github.com/o/r/actions/runs/11", "https://github.com/o/r/actions/runs/12"],
+        "red": ["https://github.com/o/r/actions/runs/11"], "commit": "COMMIT-MARKER", "state": "failed",
+        "jobs": [{"name": "ruff", "stage": "lint", "step": "Run ruff check", "log": "JOBLOG-MARKER",
+                  "said": "JOBLOG-MARKER"}]}))
+    return led.events
+
+
+def test_a_github_run_s_workflow_runs_reach_the_page_with_their_names_states_and_vouched_addresses():
+    vouch = sources((), vouched=lambda url: url.startswith("https://github.com/o/r/actions/runs/"))
+    made = exported(a_github_gate_run_whose_lint_run_goes_red(), sources=vouch)
+    seen = [each for each in made["items"] if each["kind"] == "pipeline_started"]
+    assert [(each["run"], each["workflow"], each["url"]) for each in seen] == [
+        (11, "lint[31m", "https://github.com/o/r/actions/runs/11"), (12, "tests", None)]
+    moved = [(each["run"], each["state"]) for each in made["items"] if each["kind"] == "pipeline_state"]
+    assert moved == [(11, "queued"), (12, "running"), (11, "running"), (11, "failed"), (12, "success"), (12, None)]
+    red = next(each for each in made["items"] if each["kind"] == "stage_finished" and each["stage"] == "pipeline")
+    assert red["runs"] == [{"run": 11, "url": "https://github.com/o/r/actions/runs/11", "red": True},
+                           {"run": 12, "url": "https://github.com/o/r/actions/runs/12", "red": False}]
+    assert red["jobs"] == [{"name": "ruff", "stage": "lint", "step": "Run ruff check"}]
+    text = json.dumps(made)
+    assert "JOBLOG-MARKER" not in text and "COMMIT-MARKER" not in text and "SOMETHING-GITHUB-SAID" not in text
+    for each in made["items"]:
+        assert set(each) <= view.EXPORT_FIELDS[each["kind"]], each
+
+
+def test_a_gitlab_pipeline_s_number_and_vouched_address_reach_the_page_as_soon_as_it_is_started():
+    led = Ledger()
+    led.add("pipeline_started", {"iteration": 2, "commit": "COMMIT-MARKER", "pipeline": 1182,
+                                 "url": "https://gitlab.example.com/g/p/-/pipelines/1182"})
+    led.add("pipeline_state", {"iteration": 2, "commit": "COMMIT-MARKER", "pipeline": 1182, "state": "queued"})
+    made = exported(led.events)
+    started = next(each for each in made["items"] if each["kind"] == "pipeline_started")
+    assert (started["pipeline"], started["url"]) == (1182, "https://gitlab.example.com/g/p/-/pipelines/1182")
+    assert next(each for each in made["items"] if each["kind"] == "pipeline_state")["state"] == "queued"

@@ -43,15 +43,17 @@ def github_ci_rule() -> dict:
     return {"forge": "github", "folders": list(gitio.CI_FOLDERS), "files": []}
 
 
-# A pipeline's states under pipelines: gate: those it ends in, and GitLab's others, which are all on the way.
+# A pipeline's states under pipelines: gate: those it ends in, and GitLab's others, which are all on the way: running,
+# or waiting to run (queued).
 PIPELINE_ENDS = ("success", "failed", "canceled", "skipped")
+ON_THE_WAY = ("queued", "running")   # either forge's state on the way, in airlock's two words
 JOB_PAGES = 10   # pages of 100 failed jobs read at most; past that the pipeline is not read
 PIPELINE_ON_THE_WAY = ("created", "waiting_for_resource", "preparing", "pending", "running", "manual", "scheduled")
 
 
 # pipelines: gate on GitHub. A run's status on the way, and its conclusions: those that pass, those that fail, and
 # those that neither pass nor fail an attempt. Anything else is an answer that cannot be read.
-RUN_ON_THE_WAY = ("queued", "in_progress", "waiting", "requested", "pending")
+RUN_ON_THE_WAY = ("queued", "in_progress", "waiting", "requested", "pending")   # in_progress is running; the rest queued
 RUN_ENDS = {"success": "success", "neutral": "success", "failure": "failed", "timed_out": "failed",
             "cancelled": "cancelled", "skipped": "skipped", "action_required": "action_required",
             "startup_failure": "startup_failure", "stale": "stale"}
@@ -332,8 +334,9 @@ class GitHub(Forge):
         return sorted(runs, key=lambda each: each.id)
 
     def run_state(self, name: str, run: int, commit: str) -> str:
-        """running (any status on the way), success (or neutral), failed (failure or timed_out), gone (GitHub has
-        no run by that id), or GitHub's other conclusion word from a fixed list. Only those words are kept."""
+        """running (in progress), queued (any other status on the way), success (or neutral), failed (failure or
+        timed_out), gone (GitHub has no run by that id), or GitHub's other conclusion word from a fixed list. Only
+        those words are kept."""
         try:
             got = self._api_json(f"repos/{name}/actions/runs/{int(run)}", dict)
         except Unreachable as exc:
@@ -343,7 +346,7 @@ class GitHub(Forge):
         if got.get("head_sha") != commit:
             raise Unreachable("gh api answered with a run that is not the commit's")
         if got.get("status") in RUN_ON_THE_WAY:
-            return "running"
+            return "running" if got["status"] == "in_progress" else "queued"
         if got.get("status") == "completed" and got.get("conclusion") in RUN_ENDS:
             return RUN_ENDS[got["conclusion"]]
         raise Unreachable("gh api answered with a run state that cannot be read")
@@ -729,8 +732,8 @@ class GitLab(Forge):
         return made["id"]
 
     def pipeline_state(self, name: str, number: int) -> str:
-        """success, failed, canceled, skipped, running (any state on the way), or gone (GitLab has none by that
-        number). Only the state word is kept, read against a fixed list."""
+        """success, failed, canceled, skipped, running, queued (any other state on the way), or gone (GitLab has none
+        by that number). Only the state word is kept, read against a fixed list."""
         try:
             raw = self._api("GET", f"{self._project(name)}/pipelines/{int(number)}")
         except Unreachable as exc:
@@ -741,7 +744,7 @@ class GitLab(Forge):
         if status in PIPELINE_ENDS:
             return status
         if status in PIPELINE_ON_THE_WAY:
-            return "running"
+            return "running" if status == "running" else "queued"
         raise Unreachable("glab api answered with a pipeline state that cannot be read")
 
     def failed_jobs(self, name: str, number: int) -> list[Job]:
