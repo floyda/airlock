@@ -56,6 +56,9 @@ def _parser() -> argparse.ArgumentParser:
     feedback.add_argument("run")
     feedback.add_argument("file", type=Path, help="the owner's words: UTF-8 text, at most 16,000 bytes")
     feedback.add_argument("--quiet", action="store_true", help="print only the result")
+    commands.add_parser("explain", parents=[common],
+                        help="explain a handed-back agreement run's disagreements again, into a new file"
+                        ).add_argument("run")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
     export = commands.add_parser("export", parents=[common],
                                  help="write a run's whole story to one file, to replay; the latest run if none is named")
@@ -66,6 +69,17 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--lanes", type=Path, action="append",
                        help="a lane file (default: ./lanes.yaml); give it more than once to show several")
     serve.add_argument("--port", type=int, default=8470, help="the port on 127.0.0.1 (default: 8470)")
+    shipped = commands.add_parser("skills", help="airlock's Claude Code skills for the owner").add_subparsers(
+        dest="skills", required=True)
+    listed = shipped.add_parser("list", parents=[common], help="each skill airlock ships, and whether it is installed "
+                                "and current")
+    listed.add_argument("--project", type=Path, help="look in this folder's .claude/skills as well")
+    install = shipped.add_parser("install", parents=[common], help="copy airlock's skills to ~/.claude/skills/airlock-"
+                                 "<name>/, or with --project to that folder's .claude/skills; runs nothing")
+    install.add_argument("names", nargs="*", metavar="NAME", help="the skills to install; all of them when none is named")
+    install.add_argument("--project", type=Path, help="install into this folder's .claude/skills, checked against "
+                         "the lane file: never a folder a worker or a reader is handed")
+    install.add_argument("--force", action="store_true", help="write over a skill that was changed by hand")
     told = commands.add_parser("notify", parents=[common], help="the lane file's receiver of run notifications")
     told.add_argument("--test", action="store_true", required=True,
                       help="send it one made-up event; nothing is written to the ledger")
@@ -443,6 +457,8 @@ def _main(args: argparse.Namespace) -> int:
         return 0
     if args.command == "init":
         return _init(args.dir, args.lanes, args.lane, contract_files=not args.no_contract)
+    if args.command == "skills":
+        return _skills(args)
     if args.command == "serve":
         return _serve(args.lanes or [Path("lanes.yaml")], args.port)
     config = lanes.load(args.lanes)
@@ -465,6 +481,46 @@ def _main(args: argparse.Namespace) -> int:
             ledger.close()
 
 
+def _skills(args: argparse.Namespace) -> int:
+    from . import skills
+    folders = [skills.user_folder()]
+    if args.project is not None:
+        try:
+            config = lanes.load(args.lanes)
+        except lanes.LaneError as exc:
+            return _fail(f"--project is checked against the lane file, and {args.lanes} cannot be used", *exc.problems)
+        if problems := skills.project_problems(config, args.project):
+            return _fail(*problems)
+        folders = ([skills.project_folder(args.project)] if args.skills == "install"
+                   else [*folders, skills.project_folder(args.project)])
+    if args.skills == "list":
+        words = {"missing": "not installed", "current": "installed and current",
+                 "older": "installed, older than the one shipped", "changed": "changed by hand"}
+        for name in skills.shipped():
+            for folder in folders:
+                now = skills.state(folder, name)
+                _say(f"{name}: {words[now]}" + (f" in {folder}" if now != "missing" or len(folders) > 1 else ""))
+        return 0
+    try:
+        done = skills.install(folders[0], args.names, force=args.force)
+    except skills.SkillError as exc:
+        return _fail(*exc.problems)
+    except OSError as exc:
+        return _fail(f"the skills could not be written: {_plain(exc)}")
+    kept = []
+    for name, what in done:
+        where = folders[0] / f"{skills.PREFIX}{name}"
+        if what == "changed":
+            kept.append(f"{name} was changed by hand and was left as it is; --force writes over it ({where})")
+        elif what == "current":
+            _say(f"{name} is installed and current ({where})")
+        else:
+            _say(f"{what} {name} in {where}")
+    for line in kept:
+        print(line, file=sys.stderr)
+    return 1 if kept else 0
+
+
 def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger | None) -> int:
     if args.command in ("resume", "feedback"):
         known = ledger is not None and ledger.run(args.run) is not None
@@ -483,6 +539,13 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
     if args.command == "list":
         print(report.list_text(config, ledger), end="")
         return 0
+    if args.command == "explain":
+        said = control.explain(args.lanes, args.run, services=SERVICES)
+        if said.get("explained"):
+            _say(f"explanation: {said['file']}")
+            return 0
+        from .stages import explain
+        return _fail(f"not explained: {explain.REASONS.get(said.get('reason'), 'the explainer did not finish')}")
     run = _find(ledger, args.run)
     if run is None:
         return _fail(f"there is no run {args.run}" if args.run else "there are no runs yet")

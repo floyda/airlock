@@ -5,6 +5,8 @@ import pytest
 
 from engine_helpers import LANES, TICKET, git
 
+MACHINE_HOME = Path.home()
+
 
 @pytest.fixture
 def project(tmp_path) -> Path:
@@ -45,3 +47,13 @@ def the_image_is_not_asked_about(request, monkeypatch):
     if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
         from airlock_sandbox import image
         monkeypatch.setattr(image, "stale", lambda name=None: None)
+
+
+@pytest.fixture(autouse=True)
+def the_owners_own_skills_are_not_looked_at(monkeypatch, tmp_path_factory):
+    """`airlock check` notes an installed skill older than the one shipped: no test looks in the machine's own
+    ~/.claude/skills. A test that sets HOME looks in its own."""
+    from airlock_engine import skills
+    empty = tmp_path_factory.mktemp("home")
+    monkeypatch.setattr(skills, "user_folder", lambda: (
+        Path.home() if Path.home() != MACHINE_HOME else empty) / ".claude" / "skills")

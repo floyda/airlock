@@ -50,3 +50,16 @@ def test_a_link_is_made_in_one_place_and_only_for_a_plain_https_address():
 
 def test_the_page_has_exactly_one_data_slot_for_an_export():
     assert TEXT.count(replay.SLOT) == 1
+
+
+def test_the_why_panel_is_folded_and_fetches_nothing_until_it_is_opened():
+    made = SCRIPT[SCRIPT.index("function whyPanel"):]
+    made = made[:made.index("\n  }\n")]
+    assert 'el("details", "why")' in made and "panel.open = why.open" in made
+    assert made.index('addEventListener("toggle"') < made.index("if (why.open) ask();")
+    assert made.count("fetch(") == 1 and made.index("fetch(") > made.index("const ask = () =>")
+    assert '"/explanation"' in made and "textContent" in made
+
+
+def test_the_why_panel_is_drawn_only_in_live_mode():
+    assert "if (live && openId) add(crit, whyPanel(" in SCRIPT

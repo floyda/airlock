@@ -88,6 +88,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** turning answers into scenarios is mechanical, and done by hand it was the slow, unwatched step the lane was meant to remove. A template applied the same way every time needs no model, so nothing new crosses. It is the one place airlock writes into hidden tests, and only files it can recognise as its own.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-scenarios-from-answers-design.md)
 
+## 13. A handed-back round is explained to the owner by one more model, which never picks an answer
+
+- **Chosen:** an agreement lane may end a handed-back round with an `explain` stage: one model, in a fresh sandbox, given the specification and the cases that did not agree with each reader's answer by number, writing a report for the owner that groups the cases by cause and sets out each reading. It never says which reading is right. The report stays on the host. The owner's own steps with Claude beside them ship as skills inside airlock, installed by `airlock skills install`.
+- **Turned down:** running the explainer as `claude -p` on the host (the readers' answers are text a model wrote, and on the host a model reading them would sit beside the owner's files and credentials); an explainer that suggests the fix or the answer (it would steer the specification, and so the hidden tests, towards one model's reading); showing the report in an export or a notification; skills kept in the owner's own account, or installed into a repository a lane builds.
+- **Why:** finding the sentence that let two readers differ is mechanical enough to hand to a model once, but choosing what it should say is the owner's: two independent readers are there to stop one model's reading becoming the expected result. The readers' answers reaching a model widened what crosses, and the owner agreed to it by name.
+- [The explainer's design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-agreement-explainer-design.md), [the skills' design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-skills-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

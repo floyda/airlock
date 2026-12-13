@@ -78,3 +78,19 @@ def test_one_answer_comes_out_through_the_byte_limit_and_an_error_never_carries_
         sb.pull_capped("/sandbox/answers/gone.json", tmp_path / "out" / "gone.json", limit=65536)
     assert "tok-12345" not in str(caught.value)
     sb.close()
+
+
+def test_the_explainers_sandbox_holds_the_spec_the_format_and_the_cases_that_did_not_agree_and_nothing_else(fake, tmp_path):
+    (tmp_path / "answer.schema.json").write_text("{}")
+    started: list[str] = []
+    sb = session.open_explainer(spec=tmp_path / "spec", disagreements=tmp_path / "disagreements",
+                                answer_format=tmp_path / "answer.schema.json", on_start=started.append)
+    assert started == [sb.name] and sb.name.startswith("airlock-explainer")
+    assert [e for e in fake.log if e[0] in ("create", "push", "file")] == [
+        ("create", "airlock-explainer", "worker.yaml", [], []), ("push", "/sandbox/spec"),
+        ("push", "/sandbox/disagreements"), ("file", "/sandbox/answer.schema.json")]
+    ran = [text for kind, text in (e[:2] for e in fake.log if e[0] == "exec")]
+    assert all("/sandbox/repo" not in text and "/sandbox/cases" not in text and "/sandbox/answers" not in text
+               for text in ran)
+    sb.close()
+    assert fake.alive == set()
