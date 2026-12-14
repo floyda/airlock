@@ -88,3 +88,9 @@ def test_the_prompts_a_worker_is_given_do_not_name_the_tool():
 
 def test_the_contract_in_the_docs_still_names_the_tool():
     assert "airlock" in contract.document()
+
+
+def test_the_brief_tells_the_worker_it_can_run_the_build_itself_and_where_a_tool_to_check_its_work_belongs(project):
+    said = " ".join(contract.brief(lane(project), []).split())
+    assert "You run in the same image as the build, so you can run `sh build.sh`" in said
+    assert "belongs in the dev image, never in the image the program is tested in" in said

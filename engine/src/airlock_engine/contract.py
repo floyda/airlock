@@ -69,12 +69,24 @@ def _images(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str | None:
             "base branch. If you need something they lack, say so in your summary.")
 
 
+def _own(lane: lanes.Lane, entry: Sequence[tuple[str, str]]) -> str:
+    return (f"You run in the same image as the build, so you can run `{lane.build.command}` and every tool that "
+            "image holds yourself, as often as you like, before you commit. A tool you would need to check your own "
+            "work belongs in the dev image, never in the image the program is tested in.")
+
+
 RULES: tuple[Rule, ...] = (
     Rule("The build command",
          "`build.command` is run in the repository's top folder, in a fresh sandbox that holds one commit and "
          "nothing else, for at most `budgets.stage_minutes`. It must leave the finished program in "
          "`build.built_dir`, no larger than `build.max_mb` megabytes. A build that fails, or leaves no such folder, "
          "is the work's own failure, and the worker is shown the end of its output.", _build),
+    Rule("Checking the work where it is written",
+         "The worker's sandbox starts from the dev image, as the build sandbox does. So a worker may run the build "
+         "command, and every tool the dev image holds, as often as it likes while it works. A tool the worker uses "
+         "to check its own work, such as one that shows it what it built, belongs in the dev image, never in the "
+         "run image: the hidden tests' sandbox is not changed for it. The build that is judged is still made "
+         "afresh, from the commit alone, in a sandbox of its own.", _own),
     Rule("The built folder stands alone",
          "Only `build.built_dir` is carried to the test sandbox. That sandbox starts from the run image, has no "
          "network, and holds none of the build's tools. Everything the program needs when it runs, its "
