@@ -27,6 +27,10 @@ In a git worktree the gitleaks hook cannot see the repository (its `.git` is out
 
 After changing `engine/src/airlock_engine/contract.py`: `uv run python -m airlock_engine.contract > docs/project-contract.md`.
 
+## Cutting a release
+
+One pull request bumps the version in the four `pyproject.toml` files, `uv.lock` and the engine's and harness's `__version__`, and adds the release's section at the top of `CHANGELOG.md`. The harness's hash then changes, so base images must be built again. Once it merges, the owner tags `main` (annotated, `airlock X.Y.Z: <topic>`) and makes a GitHub release named `airlock X.Y.Z` with the same words as the changelog.
+
 ## Rules you must not break
 
 - Never read the credential file (`~/.config/airlock/claude-token`, or the file a lane's `credential` names), and never print, log or commit a token.
