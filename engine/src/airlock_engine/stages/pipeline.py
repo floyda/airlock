@@ -1,6 +1,9 @@
-"""pipelines: gate. Runs the project's own pipeline on the ticket's branch for an attempt that met every criterion,
+"""pipelines: gate. Runs the project's own pipeline for the ticket's branch for an attempt that met every criterion,
 and waits for it. Green passes; red sends the worker round again with what crosses; anything else stops the run for
 a person, never passing or failing it. airlock never retries a job or a pipeline.
+
+On GitLab the pipeline is the branch's until the ticket's merge request is open, and the merge request's after: a
+merged-results one when the project has those on.
 
 On GitHub airlock starts nothing: the pipeline is every workflow run the push of the passing commit started, which the
 stage waits for until the set has settled and every run has ended."""
@@ -24,15 +27,27 @@ NO_RUNS = ("no workflow runs for a push to the ticket's branch; gate needs one t
            "workflow may run on a push to the branch, or the commit message may skip CI)")
 
 
-def _recorded(ctx: Context, commit: str) -> int | None:
-    """The pipeline this iteration started for the commit, as the ledger has it: a resumed run asks about it again."""
+def _recorded(ctx: Context, commit: str) -> tuple[int, str] | None:
+    """The pipeline this iteration started for the commit and its kind, as the ledger has them: a resumed run asks
+    about it again. A pipeline recorded before kinds were is a branch pipeline."""
     found = None
     for event in ctx.ledger.events(ctx.run_id):
         body = event.body
         if (event.kind == "pipeline_started" and body.get("iteration") == ctx.iteration
                 and body.get("commit") == commit and type(body.get("pipeline")) is int):
-            found = body["pipeline"]
+            kind = body.get("kind", "branch")
+            found = (body["pipeline"], kind if kind in forge.GATE_KINDS else "branch")
     return found
+
+
+def _refused(kind: str) -> Fault:
+    """GitLab's plain no to starting the gate's pipeline, in words naming the kind asked for."""
+    if kind == "branch":
+        return Fault("misconfigured", "the project's pipeline does not run for the ticket's branch (GitLab would not "
+                                      "start a branch pipeline); gate needs one that does")
+    return Fault("misconfigured", "the project's pipeline does not run for the ticket's merge request (GitLab would "
+                                  "not start a merge request pipeline; the project's rules may skip such pipelines); "
+                                  "gate needs one that does")
 
 
 def _unfinished(detail: str) -> Fault:
@@ -51,23 +66,25 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     commit = gitio.rev(Path(prepared["clone"]), branch)
     if lane.repo.forge == "github":
         return _github(ctx, lab, name, branch, commit)
-    number = _recorded(ctx, commit)
+    recorded = _recorded(ctx, commit)
+    number, kind = recorded if recorded is not None else (None, "branch")
     try:
         if number is not None and lab.pipeline_state(name, number) == "gone":
             number = None   # only a pipeline GitLab no longer has is started again
         if number is None:
-            number = lab.start_branch_pipeline(name, branch, commit)
-            if number is None:
-                raise Fault("misconfigured", "the project's pipeline does not run for the ticket's branch; gate needs "
-                                             "one that does")
+            # With the branch's merge request open, its pipeline; else the branch's (issue 40).
+            gated = lab.start_gate_pipeline(name, branch, commit)
+            if gated.number is None:
+                raise _refused(gated.kind)
+            number, kind = gated.number, gated.kind
             ctx.event("pipeline_started", {"iteration": ctx.iteration, "commit": commit, "pipeline": number,
-                                           "url": lab.pipeline_url(name, number)})
+                                           "kind": kind, "url": lab.pipeline_url(name, number)})
         state = _wait(ctx, lab, name, number, commit)
     except (forge.Unreachable, OSError):
         raise _unfinished(f"GitLab could not be asked about pipeline {number}" if number is not None
                           else "GitLab could not be asked to start a pipeline") from None
     url = lab.pipeline_url(name, number)
-    found = {"pipeline": number, "url": url, "commit": commit, "state": state}
+    found = {"pipeline": number, "kind": kind, "url": url, "commit": commit, "state": state}
     if state == "success":
         return "passed", found
     if state != "failed":

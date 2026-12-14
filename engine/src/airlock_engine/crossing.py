@@ -13,7 +13,9 @@
   each failed job's name and stage (the project's configuration), and the tail of each failed job's log. A log is
   read on the host as bytes, decoded with replacement, cleaned of escapes and control characters, cut to the lane's
   caps, and withheld whole when it holds the credential. Never a passed or skipped job's log, an artifact, or
-  anything else GitLab says. The owner chose this, every failed job's log tail, on 11 December 2026;
+  anything else GitLab says. The owner chose this, every failed job's log tail, on 11 December 2026. When the
+  pipeline was a GitLab merged-results one, the fixed sentence MERGED_RESULT too, and nothing else about the target
+  branch (the owner agreed this on 14 December 2026, issue 40);
 - to a reader of an agreement lane, and to no build worker: the specification and one chunk's case inputs, which the
   reader's sandbox holds (the case inputs are hidden-test material: inputs only, never an expected result; the owner
   agreed this by name with the agreement lane's design, 11 December 2026), the lane's answer format, the fixed reader
@@ -155,6 +157,8 @@ def _word_refused(output: Mapping[str, object]) -> WordRefused:
 
 PIPELINE_FAILED = ("Every acceptance criterion was met, but the project's own pipeline failed for your last commit. "
                    "The work is not done until it passes. These jobs failed:")
+MERGED_RESULT = ("This pipeline tested your branch merged with the target branch as it is now, so a failure may come "
+                 "from changes made there since your branch began.")
 JOB_LINE = 100            # the most characters of a job's name or stage that cross
 MAX_PIPELINE_BYTES = 256 * 1024   # the most log text that can cross from one pipeline, whatever a lane says
 SAID = {"whole": "", "cut": "Its log was cut: these are its last lines.",
@@ -195,10 +199,13 @@ class PipelineFailed:
     the pipeline is every workflow run the push started, and the jobs are in run order, then job order."""
     jobs: tuple[JobLog, ...]
     forge: Literal["gitlab", "github"] = "gitlab"
+    merged: bool = False   # GitLab only: a merged-results pipeline, which tested the branch merged with its target
 
     def __post_init__(self) -> None:
         if not all(isinstance(job, JobLog) for job in self.jobs):
             raise ValueError("a failed pipeline is a list of jobs")
+        if self.merged is not False and (self.merged is not True or self.forge != "gitlab"):
+            raise ValueError("only a GitLab pipeline is a merged-results one")
         if self.forge not in ("gitlab", "github") or (self.forge == "gitlab" and any(job.step for job in self.jobs)):
             raise ValueError("a failed pipeline is GitLab's or GitHub's; only GitHub names a failed step")
         if sum(len(job.log.encode()) for job in self.jobs if job.log) > MAX_PIPELINE_BYTES:
@@ -288,13 +295,15 @@ def pipeline_failed(jobs: Sequence[tuple], caps: PipelineLog, redact: Callable[[
 
 def from_pipeline(output: Mapping[str, object], forge: str = "gitlab") -> PipelineFailed:
     """A pipeline stage's output as what crosses, for the lane's kind of forge. Only each job's name, stage, log, word
-    and failed step are taken; an output recorded before failed steps were has none."""
+    and failed step are taken, and on GitLab whether the pipeline's kind is merged_result; an output recorded before
+    failed steps or kinds were has none."""
     listed = output.get("jobs")
     if not isinstance(listed, list) or not all(isinstance(each, dict) for each in listed):
         raise ValueError("the pipeline output has no jobs")
     return PipelineFailed(tuple(JobLog(each.get("name"), each.get("stage"), each.get("log"), each.get("said"),
                                        each.get("step")) for each in listed),  # type: ignore[arg-type]
-                          "github" if forge == "github" else "gitlab")
+                          "github" if forge == "github" else "gitlab",
+                          forge != "github" and output.get("kind") == "merged_result")
 
 
 def _fence(text: str) -> str:
@@ -305,6 +314,8 @@ def _fence(text: str) -> str:
 
 def _pipeline_said(crossed: PipelineFailed) -> str:
     text = PIPELINE_FAILED + "\n"
+    if crossed.merged:
+        text = f"{PIPELINE_FAILED}\n\n{MERGED_RESULT}\n"
     if not crossed.jobs:
         return text + ("\nGitHub listed no failed job.\n" if crossed.forge == "github" else
                        "\nGitLab listed no failed job.\n")

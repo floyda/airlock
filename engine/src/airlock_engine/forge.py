@@ -79,6 +79,17 @@ class Run:
     workflow: str
 
 
+@dataclass(frozen=True)
+class Gated:
+    """A pipeline the gate started on GitLab: its number, or None when GitLab would not start one, and its kind:
+    branch, merge_request or merged_result (the branch merged with the target branch as it is now)."""
+    number: int | None
+    kind: str
+
+
+GATE_KINDS = ("branch", "merge_request", "merged_result")
+
+
 class Unreachable(Exception):
     """One call to the forge did not succeed."""
 
@@ -715,21 +726,43 @@ class GitLab(Forge):
     # pipelines: gate. Each call is asked once and raises Unreachable when GitLab cannot be asked or its answer read:
     # the pipeline stage turns that into a stop for a person, never a pass or a fail.
 
-    def start_branch_pipeline(self, name: str, branch: str, commit: str) -> int | None:
-        """Start the project's pipeline on the ticket's branch, whose tip is the commit, and give its number. None
-        when GitLab gives its plain no (a 4xx): the project starts nothing for the branch."""
+    def start_gate_pipeline(self, name: str, branch: str, commit: str) -> Gated:
+        """Start the project's pipeline for the ticket's branch, whose tip is the commit, and give its number and kind.
+        With the branch's merge request open, that is the merge request's pipeline: GitLab makes it a merged-results
+        one when the project has those on. With none open, a branch pipeline. The number is None when GitLab gives its
+        plain no (a 400): the project starts nothing of that kind, which is then the kind asked for."""
+        opened = self._find(name, branch)
+        if opened is None:
+            where, kind = f"pipeline?ref={urllib.parse.quote(branch, safe='')}", "branch"
+        else:
+            where, kind = f"merge_requests/{int(opened['number'])}/pipelines", "merge_request"
         try:
-            raw = self._api("POST", f"{self._project(name)}/pipeline?ref={urllib.parse.quote(branch, safe='')}")
+            raw = self._api("POST", f"{self._project(name)}/{where}")
         except Unreachable as exc:
             # GitLab's plain no to the request itself: no ref, or nothing in the configuration runs for it. A login
             # refused, a permission or a rate limit (401, 403, 429) is GitLab that could not be asked.
             if re.search(r"\(HTTP 400\)\s*$", str(exc)):
-                return None
+                return Gated(None, kind)
             raise
         made = self._json(raw, dict)
-        if not self._iid(made.get("id")) or made.get("sha") != commit:
-            raise Unreachable("glab api answered with a pipeline that is not the commit's")
-        return made["id"]
+        if not self._iid(made.get("id")):
+            raise Unreachable("glab api answered with a pipeline that cannot be read")
+        if opened is None:
+            if made.get("sha") != commit:
+                raise Unreachable("glab api answered with a pipeline that is not the commit's")
+            return Gated(made["id"], "branch")
+        number = int(opened["number"])
+        ref = made.get("ref")
+        if ref == f"refs/merge-requests/{number}/head" and made.get("sha") == commit:
+            return Gated(made["id"], "merge_request")
+        if ref == f"refs/merge-requests/{number}/merge" and self._head(name, number) == commit:
+            # Its sha is GitLab's throwaway merge, never the tip: the merge request's head must be.
+            return Gated(made["id"], "merged_result")
+        raise Unreachable("glab api answered with a pipeline that is not for the commit's merge request")
+
+    def _head(self, name: str, number: int) -> object:
+        """The merge request's head commit, as GitLab has it now."""
+        return self._json(self._api("GET", f"{self._project(name)}/merge_requests/{number}"), dict).get("sha")
 
     def pipeline_state(self, name: str, number: int) -> str:
         """success, failed, canceled, skipped, running, queued (any other state on the way), or gone (GitLab has none
