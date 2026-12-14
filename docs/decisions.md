@@ -95,6 +95,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** finding the sentence that let two readers differ is mechanical enough to hand to a model once, but choosing what it should say is the owner's: two independent readers are there to stop one model's reading becoming the expected result. The readers' answers reaching a model widened what crosses, and the owner agreed to it by name.
 - [The explainer's design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-agreement-explainer-design.md), [the skills' design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-12-airlock-skills-design.md)
 
+## 14. Feedback on an agreement run becomes part of the specification
+
+- **Chosen:** after a hand-back the owner edits the specification, and `airlock feedback` commits that edit with a dated note in `CLARIFICATIONS.md`, in the spec's own checkout, then both readers read the spec again. Nothing is pushed.
+- **Turned down:** keeping the note on file only, which made round 2 a plain re-run; handing the note to the readers as the owner's words.
+- **Why:** both worked examples gave feedback that never reached a reader, so round 2 changed nothing. Words a reader is given but a worker is not would let a hidden test rest on something no worker reads. As part of the specification, the same words reach readers and workers alike, and nothing new crosses.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-13-airlock-agreement-feedback-as-spec-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

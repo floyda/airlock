@@ -1,6 +1,7 @@
 """Takes the worker's new commits out of its sandbox as one bundle, into the host's clone, and pushes the branch."""
 from __future__ import annotations
 
+import fnmatch
 from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
@@ -12,6 +13,7 @@ from ..graph import StageNode
 
 WORKFLOWS_REFUSED = "the commit changes CI workflows"
 WORDS_REFUSED = "the commit holds a word the lane refuses"
+PROTECTED_REFUSED = "the commit changes a path the lane protects"
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
@@ -56,6 +58,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                                                                **_ci_rule(ctx, prepared, clone)):
         ctx.event("repo_refused", {"reason": WORKFLOWS_REFUSED})
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "workflows"}
+    # The project's own checks and build decide what passes, so a lane may keep a worker from changing them.
+    if ctx.lane.protected and (hit := _protected_path(ctx.lane.protected, clone, prepared["base_commit"], after)):
+        ctx.event("repo_refused", {"reason": PROTECTED_REFUSED})
+        return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "protected",
+                             "path": hit}
     # A lane that keeps its product free of the tool refuses a commit holding one of its words, as CI changes are
     # refused: the message of each new commit, and the paths and lines the branch adds over the base.
     if (matcher := words.for_lane(ctx.lane, ctx.ticket().gate if ctx.lane.footprint is not None else None)) and (found := _refused_word(matcher, clone, prepared["base_commit"], before, after)):
@@ -81,6 +88,20 @@ def _ci_rule(ctx: Context, prepared: dict, clone: Path) -> dict[str, tuple[str, 
                                            for key in ("folders", "files"))):
         raise Fault("misconfigured", "the run's recorded CI rule cannot be read")
     return {"folders": tuple(rule["folders"]), "files": tuple(rule["files"])}
+
+
+def _protected_path(patterns: tuple[str, ...], clone: Path, base: str, tip: str) -> str | None:
+    """The first path the branch changes over the base (added, changed, removed or moved) that a pattern matches:
+    one with no slash matches a file's name in any folder, one with a slash the whole path. Compared without regard
+    to case, as the CI rule is."""
+    for path in gitio.touched(clone, base, tip):
+        folded = path.casefold()
+        name = folded.rsplit("/", 1)[-1]
+        for pattern in patterns:
+            wanted = pattern.casefold()
+            if fnmatch.fnmatchcase(folded if "/" in wanted else name, wanted):
+                return path
+    return None
 
 
 def _refused_word(matcher: words.Matcher, clone: Path, base: str, before: str, after: str) -> dict | None:

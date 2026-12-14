@@ -75,6 +75,22 @@ def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def spec_checkout(spec: Path) -> None:
+    """Make the spec folder a git checkout with one commit, as an owner's spec is: feedback on an agreement run
+    commits the owner's edit there."""
+    git(spec, "init", "-q", "-b", "main")
+    git(spec, "config", "user.email", "owner@example.invalid")
+    git(spec, "config", "user.name", "owner")
+    git(spec, "add", "-A")
+    git(spec, "commit", "-q", "-m", "spec")
+
+
+def edit_spec(spec: Path, line: str = "A rule the readers read the same way.") -> None:
+    """The owner's edit to the specification, not yet committed."""
+    with (spec / "SPEC.md").open("a") as held:
+        held.write(f"\n{line}\n")
+
+
 def make_context(project: Path, *, sandboxes: object = None) -> Context:
     """A run T-001-1 of the toy lane: a real ledger in project/.airlock, the local forge, and no sleeping."""
     config = lanes.load(project / "lanes.yaml")

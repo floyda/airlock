@@ -369,3 +369,25 @@ def test_a_spec_in_a_checkout_is_named_by_its_files_so_a_commit_elsewhere_change
     assert checks.spec_problems(lanes.load(path)) == []
     line = written(project)["answers--chunk-01--case-1.yaml"].splitlines()[0]
     assert ", spec sha256:" in line
+
+
+def loose_notes(path) -> list[str]:
+    return [note for note in checks.notes(path, actions=lambda name: False) if "not marked hand-written" in note]
+
+
+def test_a_hidden_test_not_written_from_agreed_answers_and_not_marked_gets_a_note(project, box):
+    path = project_with(project)
+    assert agree(path, box)[1] == "passed"
+    assert loose_notes(path) == []
+    (project / "holdouts" / "scenarios" / "ac08-by-hand.yaml").write_text("name: by hand\n")
+    (note,) = loose_notes(path)
+    assert "1 hidden test" in note and "(ac08-by-hand.yaml)" in note and "# hand-written: <why>" in note
+
+
+def test_a_hidden_test_marked_hand_written_with_a_reason_gets_no_note(project, box):
+    path = project_with(project)
+    (project / "holdouts" / "scenarios").mkdir(parents=True, exist_ok=True)
+    (project / "holdouts" / "scenarios" / "ac08.yaml").write_text("# hand-written: the reference is random\nname: x\n")
+    assert loose_notes(path) == []
+    (project / "holdouts" / "scenarios" / "ac08.yaml").write_text("# hand-written:\nname: x\n")
+    assert len(loose_notes(path)) == 1   # a mark with no reason is no mark

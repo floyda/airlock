@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -813,3 +814,16 @@ def test_naming_a_receiver_does_not_change_a_lanes_graph_hash(project):
     before = lanes.load(project / "lanes.yaml").graph_hash("toy")
     receiver(project / "notify" / "hook")
     assert notifying(project, "[notify/hook]").graph_hash("toy") == before
+
+
+@pytest.mark.parametrize("bad", ["/etc/passwd", "../x", "a//b", "./x", "a\\\\b", "x`y", ""])
+def test_a_protected_path_must_be_a_plain_relative_path_in_the_repository(project, bad):
+    text = LANES.replace("    budgets:", f"    protected:  [{json.dumps(bad)}]\n    budgets:")
+    (project / "lanes.yaml").write_text(text)
+    with pytest.raises(lanes.LaneError):
+        lanes.load(project / "lanes.yaml")
+
+
+def test_a_lane_takes_protected_paths_and_patterns(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    protected:  [check.sh, \"tsconfig*.json\"]\n    budgets:"))
+    assert lanes.load(project / "lanes.yaml").lanes["toy"].protected == ("check.sh", "tsconfig*.json")

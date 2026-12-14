@@ -8,7 +8,7 @@ import pytest
 from airlock_engine import control, forge, lanes
 from airlock_engine.context import Services
 from airlock_engine.summary import summarise
-from engine_helpers import FakeMeter, FakeSandboxes, Ran, answers, hangs, says
+from engine_helpers import FakeMeter, FakeSandboxes, Ran, answers, edit_spec, hangs, says, spec_checkout
 from test_agreement import events, project_with
 from test_agreement_lanes import AGREE
 
@@ -39,6 +39,7 @@ def disagree(box, cost=0.10):
 
 def handed_back(project, box, *, text=EXPLAIN, explainer=None, meter=None):
     path = project_with(project, text=text)
+    spec_checkout(project / "spec")
     (project / "token").write_text("made-up-token-0123456789\n")   # read only to scan what is shown for it
     disagree(box)
     if explainer is not None:
@@ -215,6 +216,7 @@ def test_the_explainers_sandbox_is_named_at_the_meter_on_a_metered_lane(project,
 
 def test_no_reader_in_a_later_round_is_given_the_explanation(project, box):
     path, run_id, _, _ = handed_back(project, box, explainer=explains())
+    edit_spec(project / "spec")
     (project.parent / "notes").mkdir(exist_ok=True)
     (project.parent / "notes" / "note.md").write_text("fixed section 3\n")
     box.rounds += [answers({"case-1": "1", "case-2": "3"})] * 2
@@ -353,6 +355,7 @@ def test_after_airlock_explain_the_run_is_still_handed_back_and_feedback_still_s
     ended = summarise(events(project, run_id))
     assert (ended.result, ended.reason, ended.closed) == ("failed", "not_agreed", True)
     assert "give feedback" in shown(project, run_id, "status")
+    edit_spec(project / "spec")
     (project.parent / "notes").mkdir(exist_ok=True)
     (project.parent / "notes" / "note.md").write_text("fixed\n")
     box.rounds += [answers({"case-1": "1", "case-2": "3"})] * 2
@@ -545,6 +548,7 @@ def test_a_run_killed_while_its_explainer_runs_is_still_handed_back(project, box
     path = project / "lanes.yaml"
     box.rounds.append(explains("again\n"))
     assert control.explain(path, run_id, services=services(box))["explained"] is True
+    edit_spec(project / "spec")
     (project.parent / "notes").mkdir(exist_ok=True)
     (project.parent / "notes" / "note.md").write_text("fixed\n")
     box.rounds += [answers({"case-1": "1", "case-2": "3"})] * 2

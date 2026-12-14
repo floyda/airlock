@@ -32,14 +32,14 @@ Once the owner has chosen:
 - Draft the smallest change to the specification that states their choice. Match how the specification already says similar things: if it already says, for one field, how a number may be written, say it the same way for the field in question.
 - Check the draft against every case in the group, and against any other case in the chunk it could touch. Say plainly if a case is still open to two readings.
 - If a case itself is wrong, not the specification, say so and let the owner fix the case.
-- Show the diff and wait for the owner's yes before writing it.
+- Show the diff and wait for the owner's yes before writing it. Leave it uncommitted: `airlock feedback` commits it.
 
 ## 4. Start the next round
 
-After the owner commits the fix:
+With the edit in place and not committed:
 
-- Write a short feedback file saying what changed and why, in the owner's terms. It is kept for the record and never shown to a reader.
-- Give the owner the command, `airlock feedback RUN FILE`, and let them run it. Never run `airlock run` or `airlock feedback` yourself. Run `airlock explain` only when the owner asks.
+- Draft a short note, one paragraph, saying what changed and why, as specification text in the owner's terms: for example "An insured value is written in digits only: `1.0`, `1e3` and `-0` are not well formed." airlock adds it to `CLARIFICATIONS.md` in the spec folder and commits it with the edit, so every later reader and worker reads it. It must say what the edit says and nothing more: a rule only in the note is a second, hidden rule. Never name a case id in it (airlock refuses one), and never address a reader ("reader 2, read SPEC.md" is not specification text).
+- Write the note outside the lane's folders, and give the owner the command, `airlock feedback RUN FILE`, and let them run it. It commits but never pushes: the owner pushes the spec as after any edit. Never run `airlock run` or `airlock feedback` yourself. Run `airlock explain` only when the owner asks.
 
 ## Rules
 

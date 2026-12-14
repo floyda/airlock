@@ -7,11 +7,11 @@ import pytest
 from airlock_engine import control, forge, report
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
-from engine_helpers import FakeMeter, FakeSandboxes, answers
+from engine_helpers import FakeMeter, FakeSandboxes, answers, edit_spec, spec_checkout
 from test_agreement import events, project_with
 from test_agreement_lanes import AGREE
 
-WORDS = "FEEDBACK-MARKER-91e2: case-2 is now decided by section 4."
+WORDS = "FEEDBACK-MARKER-91e2: the second rule is now decided by section 4."
 
 
 @pytest.fixture
@@ -20,7 +20,9 @@ def box(tmp_path):
 
 
 def note(project) -> None:
-    """The owner's words, in a folder of their own: everything under the credential file.s folder (the project.s root) is refused."""
+    """The owner's edit to the spec, and their note on it, in a folder of their own: everything under the credential
+    file's folder (the project's root) is refused."""
+    edit_spec(project / "spec")
     (project.parent / "notes").mkdir(exist_ok=True)
     (project.parent / "notes" / "note.md").write_text(WORDS + "\n")
 
@@ -31,6 +33,7 @@ def services(box, meter=None):
 
 def handed_back(project, box, text=AGREE, meter=None):
     path = project_with(project, text=text)
+    spec_checkout(project / "spec")
     box.rounds += [answers({"case-1": "1", "case-2": "2"}), answers({"case-1": "1", "case-2": "3"})]
     run_id, result, _ = control.start(path, "agree-tests", services=services(box, meter))
     assert result == "failed"
@@ -51,14 +54,15 @@ def test_feedback_starts_a_new_round_with_fresh_readers_on_the_changed_spec(proj
     assert said["spec_hash"] != first["spec_hash"]
 
 
-def test_the_feedback_text_reaches_no_reader_in_any_way(project, box):
+def test_the_note_reaches_a_reader_only_as_part_of_the_specification(project, box):
     path, run_id = handed_back(project, box)
     box.rounds += [answers({"case-1": "1", "case-2": "3"})] * 2
     control.feedback(path, run_id, project.parent / "notes" / "note.md", services=services(box))
     for opened in box.opened[2:]:
         for file in opened["root"].rglob("*"):
-            if file.is_file():
-                assert b"FEEDBACK-MARKER" not in file.read_bytes(), file
+            if file.is_file() and b"FEEDBACK-MARKER" in file.read_bytes():
+                assert file.name == "CLARIFICATIONS.md" and file.parent.name == "spec", file
+        assert b"FEEDBACK-MARKER" in (opened["root"] / "spec" / "CLARIFICATIONS.md").read_bytes()
     for command in box.commands[2:]:
         assert all("FEEDBACK-MARKER" not in word for word in command)
         prompt = command[command.index("-p") + 1]

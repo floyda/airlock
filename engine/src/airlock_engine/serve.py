@@ -34,6 +34,15 @@ KEEP_S = 15.0         # how often a quiet stream sends a comment line, so the co
 STREAMS = 16          # the most streams open at once
 
 
+def _stamp(path: Path) -> tuple[int, int] | None:
+    """When a lane file last changed, and its size; None when it cannot be read."""
+    try:
+        held = path.stat()
+    except OSError:
+        return None
+    return held.st_mtime_ns, held.st_size
+
+
 class ServeError(Exception):
     """Why the server could not start: one plain line."""
 
@@ -45,10 +54,30 @@ class Site:
     configs: list[lanes.Config]
     _secrets: dict[tuple[int, str], str] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _stamps: dict[int, tuple[int, int] | None] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        self._stamps = {index: _stamp(config.path) for index, config in enumerate(self.configs)}
+
+    def fresh(self) -> list[lanes.Config]:
+        """The lane files as they are now: one that changed on disk since it was read is read again, so a lane added
+        while the server runs is shown without a restart. One that no longer loads is kept as it was last read."""
+        with self._lock:
+            for index, config in enumerate(self.configs):
+                now = _stamp(config.path)
+                if now == self._stamps.get(index):
+                    continue
+                self._stamps[index] = now
+                try:
+                    self.configs[index] = lanes.load(config.path)
+                except (lanes.LaneError, OSError):
+                    continue
+                self._secrets = {key: value for key, value in self._secrets.items() if key[0] != id(config)}
+            return list(self.configs)
 
     def ledgers(self) -> list[tuple[Path, list[lanes.Config]]]:
         found: dict[Path, list[lanes.Config]] = {}
-        for config in self.configs:
+        for config in self.fresh():
             found.setdefault(control.home(config).resolve(), []).append(config)
         return list(found.items())
 

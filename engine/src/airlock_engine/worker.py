@@ -35,17 +35,25 @@ MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
 # the lane's choice (web_search, on by default). With it on, what a worker can read may go into its queries.
 NO_FETCH = ("--disallowedTools", "WebFetch")
 NO_WEB = ("--disallowedTools", "WebSearch", "WebFetch")
+# Claude Code's own settings for no attribution: `attribution` with empty strings, and the older
+# `includeCoAuthoredBy`, which earlier versions read instead.
+NO_ATTRIBUTION = json.dumps({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False},
+                            separators=(",", ":"))
 
 
 def command(prompt: str, *, program: Sequence[str] = ("claude",), model: str | None = None, max_turns: int = 60,
-            resume: str | None = None, web_search: bool = True) -> list[str]:
-    """The command line for one run of the worker. The model's name is passed as written."""
+            resume: str | None = None, web_search: bool = True, attribution: bool = True) -> list[str]:
+    """The command line for one run of the worker. The model's name is passed as written. With attribution off (a
+    lane with a footprint), Claude Code is told to add no Co-Authored-By trailer or other line of its own to a
+    commit or pull request."""
     argv = [*program, "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--dangerously-skip-permissions", "--max-turns", str(max_turns)]
     if model:
         argv += ["--model", model]
     if resume:
         argv += ["--resume", resume]
+    if not attribution:
+        argv += ["--settings", NO_ATTRIBUTION]
     # Last: the flag takes a list, and nothing after it can be taken for part of that list.
     return [*argv, *(NO_FETCH if web_search else NO_WEB)]
 
