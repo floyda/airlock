@@ -278,3 +278,13 @@ def test_the_dashboard_is_given_the_checker_s_counts_and_never_a_case(project, b
     checked, = [each for each in made["items"] if each["kind"] == "stage_finished" and each["stage"] == "recheck"]
     assert (checked["touched"], checked["carried"], checked["whole"], checked["signal"]) == (1, 1, None, "touched")
     assert "case-1" not in json.dumps(made) and "keeps its place" not in json.dumps(made)
+
+
+def test_a_run_is_numbered_past_an_answers_folder_another_ledger_left(project, box):
+    # The answers folder already holds chunk-01-1 and chunk-01-2, from a ledger that is not this one.
+    path = project_with(project, text=RECHECK)
+    for ident in ("chunk-01-1", "chunk-01-2"):
+        (project / "answers" / "chunk-01" / ident).mkdir(parents=True)
+    box.rounds += [answers(AGREED), answers(AGREED)]
+    run_id, result, _ = run(path, box)
+    assert (run_id, result) == ("chunk-01-3", "passed")

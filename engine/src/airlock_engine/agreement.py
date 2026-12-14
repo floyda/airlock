@@ -126,7 +126,10 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
     ledger = Ledger(home / "ledger.db")
     try:
         chosen = _chunk(lane, name, chunk, ledger)
-        run_id = ledger.new_run(chosen, name, config.agree_hash(name))
+        # A run's answers go to answers/<chunk>/<run id>, which are never written over: an id already there, from
+        # another ledger or a copied folder, is passed over before anything is spent.
+        folder = lane.agree.answers / chosen
+        run_id = ledger.new_run(chosen, name, config.agree_hash(name), taken=lambda ident: (folder / ident).exists())
         if on_run is not None:
             on_run(run_id)
         with control.locked(home / "runs" / run_id):

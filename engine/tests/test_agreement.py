@@ -127,8 +127,9 @@ def test_answers_already_written_for_a_run_are_never_written_over(project, box):
     (project / "answers" / "chunk-01" / "chunk-01-1").mkdir(parents=True)
     (project / "answers" / "chunk-01" / "chunk-01-1" / "agreed.json").write_text("kept")
     box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
-    _, result, reason = run(path, box)
-    assert result == "stopped" and "misconfigured" in reason and "already" in reason
+    run_id, result, _ = run(path, box)
+    # The run is numbered past the folder that is there, before anything is spent.
+    assert (run_id, result) == ("chunk-01-2", "passed")
     assert (project / "answers" / "chunk-01" / "chunk-01-1" / "agreed.json").read_text() == "kept"
 
 
