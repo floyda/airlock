@@ -4,8 +4,8 @@ judges a branch pipeline; the feedback round's judges the merge request's. Spend
 which it closes again, with its branch, however the test ends.
 
 The project's path is read from AIRLOCK_GITLAB_TOY (group/project on gitlab.com). Its base branch is
-AIRLOCK_GITLAB_RULES (default gate-rules): when the project has no such branch, the test makes it from main with a
-.gitlab-ci.yml holding those rules and one job, and leaves it there for the next run."""
+AIRLOCK_GITLAB_RULES (default gate-rules): when the project has no such branch, the test makes it from main with its
+.gitlab-ci.yml (made or replaced) holding those rules and one job, and leaves it there for the next run."""
 import json
 import os
 from pathlib import Path
@@ -44,10 +44,12 @@ def based_on_rules() -> None:
                                           f"?search={_quoted(BASE)}&per_page=100"))
     if any(each.get("name") == BASE for each in listed):
         return
+    on_main = json.loads(_lab(glab, "GET", f"projects/{_quoted(PROJECT)}/repository/tree?ref=main&per_page=100"))
+    action = "update" if any(each.get("path") == ".gitlab-ci.yml" for each in on_main) else "create"
     _lab(glab, "POST", f"projects/{_quoted(PROJECT)}/repository/commits",
          {"branch": BASE, "start_branch": "main",
           "commit_message": "CI: GitLab's recommended workflow rules, for airlock's gate test",
-          "actions": [{"action": "create", "file_path": ".gitlab-ci.yml", "content": RULES}]})
+          "actions": [{"action": action, "file_path": ".gitlab-ci.yml", "content": RULES}]})
 
 
 def gate_lanes(folder: Path) -> Path:
