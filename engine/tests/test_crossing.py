@@ -676,3 +676,9 @@ def test_a_commit_that_changes_a_protected_path_is_told_so_in_fixed_words_naming
     odd = crossing.from_run(signals, {("collect", 1): {"refused": "protected", "path": "a`b"}}, 1)
     assert odd == crossing.ProtectedRefused(None)
     assert "changes a file, which this lane protects" in crossing.repair_prompt(TICKET, "sh build.sh", odd)
+
+
+def test_a_worker_is_told_its_sandbox_holds_the_build_s_image_and_to_run_the_build_itself_first_and_on_repair():
+    said = "Your sandbox holds the same image as the build: run `make` yourself before you finish."
+    assert said in " ".join(crossing.first_prompt(TICKET, "make").split())
+    assert said in " ".join(crossing.repair_prompt(TICKET, "make", NoCommit()).split())
