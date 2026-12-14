@@ -67,7 +67,7 @@ def test_a_ticket_that_passes_first_time_goes_straight_through(ctx):
                           ("deliver", 0, "delivered")]
     kinds = [e.kind for e in ctx.ledger.events(ctx.run_id)]
     assert kinds[-2:] == ["graph_result", "run_closed"] and kinds.count("stage_started") == 7
-    assert result(ctx) == {"result": "passed", "reason": "", "stopped_at": None, "code": ""}
+    assert result(ctx) == {"result": "passed", "reason": "", "stopped_at": None, "code": "", "also_met": []}
 
 
 def test_a_round_that_does_not_pass_is_followed_by_another(ctx):
@@ -371,7 +371,7 @@ def test_a_no_commit_after_a_failed_build_is_one_plain_no_commit(ctx):
 
 
 def _coded(ctx) -> dict:
-    return {key: value for key, value in result(ctx).items() if key not in ("reason", "stopped_at", "result")}
+    return {key: value for key, value in result(ctx).items() if key not in ("reason", "stopped_at", "result", "also_met")}
 
 
 @pytest.mark.parametrize("change, expected", [

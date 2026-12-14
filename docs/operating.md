@@ -72,11 +72,12 @@ airlock never pulls it. Pull it yourself (`docker pull registry.example.com/owne
       readers: [{model: claude-sonnet-5-5}, {model: claude-opus-5-5}]   # two or more, in turn
       # scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}  # write each agreed chunk's scenarios
       # explain: {model: claude-sonnet-5-5, usd: 0.50}                   # explain a handed-back round
+      # recheck: {model: claude-sonnet-5-5, usd: 0.30}                  # after a spec edit, read only touched cases
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}
     budgets:    {ticket_usd: 2.00, stage_minutes: 30}
 ```
 
-`airlock run --lane agree-tests` takes the first chunk with no passed run; name a chunk to run that one. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
+`airlock run --lane agree-tests` takes the first chunk with no passed run; name a chunk to run that one. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case. Any spec edit leaves the other chunks' answers from another spec, and `check` lists them to agree again. With `recheck` set, `airlock run --lane agree-tests CHUNK` on such a chunk first asks one checker which cases the change could alter, reads only those again and carries the rest; `--whole` reads every case, as you should before a release. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
 
 ## The commands
 
@@ -89,7 +90,7 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `check` | After any change to a lane file, ticket or image, and before a run. Starts nothing |
 | `init DIR --lanes FILE` | Once per project: the skeleton into `DIR`, the lane file and `tickets/` at `FILE`, outside it |
 | `images --lane NAME` | Before a lane's first run if it names `images`, and after a change to them is merged |
-| `run --lane NAME [TICKET]` | To run the next ticket, or the one named; `--quiet` prints only the result |
+| `run --lane NAME [TICKET]` | To run the next ticket, or the one named; `--quiet` prints only the result; on an agreement lane with `recheck`, `--whole` reads every case of the chunk |
 | `watch [RUN]` | To follow a run from another terminal; Ctrl-C leaves the run alone |
 | `status [RUN]` | Where a run is, its cost so far, and what it needs if it stopped |
 | `list` | Every ticket in every lane and the state of its latest run |

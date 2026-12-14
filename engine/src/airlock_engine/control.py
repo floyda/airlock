@@ -465,20 +465,22 @@ def _ticket_known(known: dict, file: Path) -> None:
 
 
 def start(config_path: Path, lane: str, ticket: str | None = None, *, services: Services | None = None,
-          on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
+          on_run: Callable[[str], None] | None = None, whole: bool = False) -> tuple[str, str, str]:
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
     known: dict = {"lane": lane}
     try:
-        return _start(config_path, lane, ticket, services, on_run, known)
+        return _start(config_path, lane, ticket, services, on_run, known, whole)
     except CannotStart as exc:
         _refused(config_path, "run", exc, known)
         raise
 
 
 def _start(config_path: Path, lane: str, ticket: str | None, services: Services | None,
-           on_run: Callable[[str], None] | None, known: dict) -> tuple[str, str, str]:
+           on_run: Callable[[str], None] | None, known: dict, whole: bool = False) -> tuple[str, str, str]:
     config = _checked(config_path)
     _one_spec(config, lane)
+    if whole and lane not in config.agree:
+        raise CannotStart("other", [f"--whole is for an agreement lane's chunk; lane {lane} is not an agreement lane"])
     if lane in config.joint:
         if ticket is not None:
             raise CannotStart("joint_lane", [f"lane {lane} is a joint lane and has no tickets; run it without naming one"])
@@ -486,7 +488,7 @@ def _start(config_path: Path, lane: str, ticket: str | None, services: Services 
         return joint.start(config, lane, services=services, on_run=on_run)
     if lane in config.agree:
         from . import agreement  # here, not at the top: agreement needs this module
-        return agreement.start(config, lane, ticket, services=services, on_run=on_run)
+        return agreement.start(config, lane, ticket, services=services, on_run=on_run, whole=whole)
     _lane(config, lane)
     _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"

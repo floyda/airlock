@@ -17,7 +17,7 @@ from ..faults import Fault
 from ..graph import StageNode
 from ..lanes import inside
 from ..meter import client as meter_client
-from . import implement
+from . import implement, recheck
 
 TURNS_A_CASE = 2      # the turns a reader is allowed for each case, on top of TURNS_BASE: one to read, one to write
 TURNS_BASE = 60
@@ -62,9 +62,34 @@ def _given(ctx: Context, folder: Path) -> dict:
         raise Fault("misconfigured", f"the spec folder {given.spec} is too large to hand to a reader: {exc}") from None
     except implement._Unfit as exc:
         raise Fault("misconfigured", f"the spec folder {given.spec} cannot be handed to a reader: {exc}") from None
-    chunk_hash = _copy_cases(listed, folder / "cases")
+    chosen = touched(ctx)
+    if chosen is None:
+        chunk_hash = _copy_cases(listed, folder / "cases")
+    else:
+        # Only the cases the checker listed are read again; the hash is still the whole chunk's, as compare and the
+        # scenarios stage hold every answer to it.
+        try:
+            chunk_hash = recheck.chunk_hash(listed)
+        except OSError:
+            raise Fault("misconfigured", "a case cannot be read") from None
+        listed = [(ident, path) for ident, path in listed if ident in chosen]
+        _copy_cases(listed, folder / "cases")
     return {"ids": [ident for ident, _ in listed], "spec_hash": spec_hash, "format_hash": format_hash,
             "spec_commit": implement.spec_commit(given.spec), "chunk_hash": chunk_hash}
+
+
+def touched(ctx: Context) -> set[str] | None:
+    """The cases the run's checker listed, when it ran and gave a list; None when every case is read."""
+    if ctx.signals.get(("recheck", 0)) != "touched":
+        return None
+    try:
+        said = json.loads(Path(ctx.outputs[("recheck", 0)]["touched_file"]).read_text())
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Fault("misconfigured", "the checker's list cannot be read from the run's folder; run the chunk again "
+                                     "with --whole") from None
+    if not isinstance(said, list) or not all(isinstance(each, str) for each in said):
+        raise Fault("misconfigured", "the checker's list in the run's folder is not a list of case ids")
+    return set(said)
 
 
 def _open(ctx: Context, folder: Path) -> None:
@@ -123,6 +148,15 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     folder = ctx.stage_dir()
     ctx.drop_session()   # a reader never meets the sandbox of the reader before it
     given = _given(ctx, folder)
+    if not given["ids"]:
+        # The checker listed no case: nothing is read, nothing is spent, and every answer is carried.
+        (folder / "answers").mkdir(parents=True, exist_ok=True)
+        (folder / "taken.json").write_text("{}")
+        return "done", {"reader": number, "model": model, "cases": 0, "taken": 0, "missing": 0, "too_large": 0,
+                        "spec_hash": given["spec_hash"], "spec_commit": given["spec_commit"],
+                        "chunk_hash": given["chunk_hash"], "format_hash": given["format_hash"],
+                        "answers_dir": str((folder / "answers").relative_to(ctx.folder)),
+                        "taken_file": str((folder / "taken.json").relative_to(ctx.folder)), "cost_usd": 0.0}
     _open(ctx, folder)
     trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
     spend = prices.Spend()

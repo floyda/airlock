@@ -345,6 +345,25 @@ class FakeSandboxes:
         self.alive.add(name)
         return FakeSession(self, name, root)
 
+    def open_checker(self, *, spec, cases, change, credential, on_start, meter=None, image=None):
+        """What the real checker sandbox holds, as a folder standing for /sandbox: the spec, the cases and the change.
+        A round's function is handed that folder, and writes touched.json in it."""
+        if self.fail_open:
+            raise SandboxError("openshell sandbox create failed: no capacity")
+        name = f"airlock-check-{len(self.opened)}"
+        on_start(name)
+        root = self.tmp / name
+        root.mkdir(parents=True)
+        shutil.copytree(spec, root / "spec")
+        shutil.copytree(cases, root / "cases")
+        shutil.copyfile(change, root / "change.diff")
+        self.opened.append({"name": name, "role": "checker", "files": sorted(p.name for p in root.iterdir()),
+                            "spec": sorted(p.name for p in spec.iterdir()),
+                            "cases": sorted(p.name for p in cases.iterdir()), "credential": credential,
+                            "meter": meter, "image": image, "root": root})
+        self.alive.add(name)
+        return FakeSession(self, name, root)
+
     def open_explainer(self, *, spec, disagreements, answer_format, credential, on_start, meter=None, image=None):
         """What the real explainer sandbox holds, as a folder standing for /sandbox: the spec, the cases that did not
         agree and the format. A round's function is handed that folder, and writes explanation.md in it."""

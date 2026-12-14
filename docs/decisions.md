@@ -1,6 +1,6 @@
 # Decisions
 
-For a contributor, or anyone judging the design: the seventeen decisions that shape airlock, each with what was chosen and why. **Turned down** names an option the notebook records as set aside; **Instead of** names the plain alternative where the notebook records none.
+For a contributor, or anyone judging the design: the eighteen decisions that shape airlock, each with what was chosen and why. **Turned down** names an option the notebook records as set aside; **Instead of** names the plain alternative where the notebook records none.
 
 The words used here are explained in [How airlock works, and why](how-it-works.md). Each decision links to the notebook page behind it.
 
@@ -122,6 +122,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Instead of:** airlock's name, its terms and its image definitions in every repository and pull request it touches.
 - **Why:** a team trying airlock on a real product may stop, and the repository and its merge requests should then read as if a person had made them.
 - [The footprint design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-footprint-design.md)
+
+## 18. After a spec edit, only the cases the change could alter are agreed again
+
+- **Chosen:** with `recheck` set, one checker is handed the new specification, the change as a diff made on the host, and the chunk's case inputs, and lists the cases the change could alter. Only those are read again; the rest keep their agreed answers under the new spec hash. Every failure reads the whole chunk.
+- **Turned down:** agreeing every chunk again after any edit, which cost one worked example about $5 of $7 in a day and led its operator to hold spec fixes back; handing the checker the old answers, which would let one model's reading of an old answer decide what is checked again.
+- **Why:** feedback as a spec edit (14) makes edits frequent. The checker is told to list a case whenever unsure, so its mistakes fall on reading too much, and `--whole` is always there before a release.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-14-airlock-recheck-touched-cases-design.md)
 
 ## Every decision, by date
 

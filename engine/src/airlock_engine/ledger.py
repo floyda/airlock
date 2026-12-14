@@ -56,11 +56,17 @@ class Ledger:
     def _stamp(self) -> str:
         return self._now().isoformat(timespec="seconds")
 
-    def new_run(self, ticket: str, lane: str, graph_hash: str) -> str:
+    def new_run(self, ticket: str, lane: str, graph_hash: str,
+                taken: Callable[[str], bool] | None = None) -> str:
+        """A new run of the ticket, numbered after its runs in this ledger, and after any id `taken` says is in use
+        outside it (an agreement lane's answers folder can hold runs from another ledger)."""
         self._db.execute("BEGIN IMMEDIATE")
         try:
             (count,) = self._db.execute("SELECT COUNT(*) FROM runs WHERE ticket = ?", (ticket,)).fetchone()
-            run_id = f"{ticket}-{count + 1}"
+            number = count + 1
+            while taken is not None and taken(f"{ticket}-{number}"):
+                number += 1
+            run_id = f"{ticket}-{number}"
             self._db.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?)", (run_id, ticket, lane, graph_hash, self._stamp()))
         except BaseException:
             self._db.execute("ROLLBACK")

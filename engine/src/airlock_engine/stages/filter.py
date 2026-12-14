@@ -50,3 +50,27 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     shaped = isinstance(held, str) and re.fullmatch(r"sha256:[0-9a-f]+", held) is not None
     return signal, {"verdicts": listed, "failing_all": failing_all, "holdouts_hash": held if shaped else None,
                     "untestable": untestable}
+
+
+MAX_ALSO_MET = 200   # the most criteria outside the gate that are named
+
+
+def also_met(scorecard: str | None, gate: object) -> list[str]:
+    """For the owner alone, after a run has passed: the criteria outside the gate that the work also meets, read from
+    the whole scorecard. A criterion counts when it has at least one scenario and every one of them passed. This is
+    never a stage's output, so it never reaches a worker; a scorecard that cannot be read gives an empty list."""
+    try:
+        card = json.loads(Path(scorecard).read_text()) if isinstance(scorecard, str) else None
+        scenarios = card["scenarios"] if isinstance(card, dict) else []
+        named: dict[str, bool] = {}
+        for each in scenarios:
+            passed = each.get("result") == "pass"
+            for ident in each["criteria"]:
+                if isinstance(ident, str):
+                    named[ident] = named.get(ident, True) and passed
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+    inside = set(gate) if isinstance(gate, list) else set()
+    found = sorted(ident for ident, passed in named.items()
+                   if passed and ident not in inside and crossing.NAME.fullmatch(ident))
+    return found[:MAX_ALSO_MET]
