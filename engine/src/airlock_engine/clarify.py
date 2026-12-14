@@ -6,12 +6,16 @@ checkout. Nothing is pushed. Readers, and every worker after them, are then hand
 the owner's words reach a model only as part of the specification, never as a message of their own."""
 from __future__ import annotations
 
+import difflib
+import json
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import agreement_files, gitio
+from .stages import implement
 
 FILE = "CLARIFICATIONS.md"
 TITLE = b"# Clarifications\n\nEach change to this specification made after an agreement run, newest last.\n"
@@ -46,6 +50,143 @@ def named_cases(text: str, ids: set[str]) -> list[str]:
     readers at one case's answer rather than at a rule."""
     return sorted(each for each in ids
                   if re.search(r"(?<![\w.-])" + re.escape(each) + r"(?![\w-])", text))
+
+
+QUOTE_WORDS = ("quotes a case's input word for word. Write it as a rule of the specification, in general terms")
+
+
+def _pieces_of(text: str) -> set[str]:
+    """What one case's input holds that a specification must not quote: a JSON case gives each of its string values,
+    at any depth, and each object key; any other case gives each of its lines, trimmed."""
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {line.strip() for line in text.splitlines()}
+    found: set[str] = set()
+    todo = [value]
+    while todo:
+        each = todo.pop()
+        if isinstance(each, str):
+            found.add(each)
+        elif isinstance(each, list):
+            todo += each
+        elif isinstance(each, dict):
+            found.update(each)
+            todo += each.values()
+    return found
+
+
+def case_pieces(cases: Path, quote_min: int, *, only_one_case: bool = False) -> set[str]:
+    """Every piece of every case input of the lane, in every chunk, at least quote_min characters long. With
+    only_one_case, only the pieces that one case alone holds: a value many cases share is the specification's own
+    vocabulary (a service's name, a field's name), not one case's."""
+    seen: dict[str, int] = {}
+    for chunk in agreement_files.chunks(cases):
+        for _, path in agreement_files.case_files(cases, chunk):
+            for piece in _pieces_of(path.read_bytes().decode(errors="replace")):
+                if len(piece) >= quote_min:
+                    seen[piece] = seen.get(piece, 0) + 1
+    return {piece for piece, count in seen.items() if not only_one_case or count == 1}
+
+
+def quoted(lines: Iterable[tuple[int, str]], pieces: set[str]) -> int | None:
+    """The number of the first line that holds a piece word for word, or None. A plain substring search, exact and
+    case-sensitive: no pattern is built from a case."""
+    for number, line in lines:
+        if any(piece in line for piece in pieces):
+            return number
+    return None
+
+
+def numbered(text: str) -> list[tuple[int, str]]:
+    return list(enumerate(text.splitlines(), start=1))
+
+
+class Unreadable(Refused):
+    """The spec folder, or its last commit, could not be read in full to look for a case's input."""
+
+
+def _committed(spec: Path) -> dict[str, str]:
+    """Each file of the spec folder as its checkout's HEAD holds it, by path from the spec folder, as text read with
+    replacement. A link's entry gives its target; a submodule gives nothing."""
+    listed = gitio._read_capped(["ls-tree", "-r", "-z", "HEAD"], spec)
+    if listed is None:
+        raise Unreadable("the spec's last commit could not be read to check the edit for a case's input; nothing was "
+                         "changed")
+    found: dict[str, str] = {}
+    for entry in filter(None, listed.split(b"\0")):
+        head, _, path = entry.partition(b"\t")
+        parts = head.split()
+        if len(parts) != 3 or parts[1] != b"blob":
+            continue
+        blob = gitio._read_capped(["cat-file", "blob", parts[2].decode()], spec)
+        if blob is None:
+            raise Unreadable("the spec's last commit could not be read to check the edit for a case's input; nothing "
+                             "was changed")
+        found[path.decode(errors="replace")] = blob.decode(errors="replace")
+    return found
+
+
+def _handed_over(spec: Path) -> list[tuple[str, str]]:
+    """Each file of the spec folder as a worker is handed it, by path from the spec folder, as text read with
+    replacement, so that a file that is not UTF-8 can neither hide a match nor fail the check."""
+    try:
+        files = implement._spec_files(spec)
+    except implement._Unfit:
+        raise Unreadable("the spec folder could not be read to check the edit for a case's input; nothing was "
+                         "changed") from None
+    return [(relative, path.read_bytes().decode(errors="replace")) for relative, path in files]
+
+
+def added_lines(spec: Path) -> list[tuple[str, list[tuple[int, str]]]]:
+    """The lines the owner's edit adds, file by file: each line of a file that differs from the checkout's HEAD and
+    is not in it there, by its line number now, and every line of a file HEAD does not hold (untracked or ignored, it
+    is handed to a worker all the same). Removed lines are not given. Read on the host from the owner's own checkout."""
+    before = _committed(spec)
+    found: list[tuple[str, list[tuple[int, str]]]] = []
+    for relative, text in _handed_over(spec):
+        now = text.splitlines()
+        was = before.get(relative)
+        if was is None:
+            found.append((relative, list(enumerate(now, start=1))))
+            continue
+        if was == text:
+            continue
+        matcher = difflib.SequenceMatcher(None, was.splitlines(), now, autojunk=False)
+        lines = [(number + 1, now[number]) for tag, _, _, start, end in matcher.get_opcodes()
+                 if tag in ("replace", "insert") for number in range(start, end)]
+        if lines:
+            found.append((relative, lines))
+    return found
+
+
+def fresh(spec: Path, pieces: set[str]) -> set[str]:
+    """The pieces the specification did not hold at its last commit. Only these count as quoting a case: one the
+    specification already held was handed to every worker before, so repeating it adds nothing a worker had not read.
+    That is how a service's or a field's name, which the specification defines and many cases use, is not taken for
+    a quote."""
+    held = "\n".join(_committed(spec).values())
+    return {piece for piece in pieces if piece not in held}
+
+
+def edit_quotes(spec: Path, pieces: set[str]) -> str | None:
+    """Where the owner's edit first quotes a piece, as `<spec folder>/<file> line N`, or None."""
+    for relative, lines in added_lines(spec):
+        if (number := quoted(lines, pieces)) is not None:
+            return f"{spec.name}/{relative} line {number}"
+    return None
+
+
+def spec_quotes(spec: Path, pieces: set[str]) -> tuple[str, int] | None:
+    """Where the spec folder, as a worker is handed it, first quotes a piece, and how many lines quote one."""
+    first: str | None = None
+    count = 0
+    for relative, text in _handed_over(spec):
+        for number, line in numbered(text):
+            if any(piece in line for piece in pieces):
+                first = first or f"{spec.name}/{relative} line {number}"
+                count += 1
+    return (first, count) if first is not None else None
 
 
 def date_words(now: float) -> str:

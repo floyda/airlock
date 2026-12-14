@@ -9,7 +9,7 @@ from pathlib import Path
 
 from airlock_sandbox import gitcheck, image, paths
 
-from . import agreement_files, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets, words
+from . import agreement_files, clarify, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets, words
 from .stages import implement
 from .meter import client as meter_client
 from .specs import JOINT_STAGES, SPECS, setting_problems
@@ -521,6 +521,24 @@ def _plain_body_tickets(lane: lanes.Lane, matcher: words.Matcher) -> list[tuple[
     return found
 
 
+def _quote_notes(name: str, given: lanes.Agree) -> list[str]:
+    """A spec folder that already holds a case's input, said but not refused: a specification written before the lane
+    may hold one innocently, and the owner decides. Only a piece one case alone holds counts here, since a value many
+    cases share is the specification's own vocabulary. Fixed words and the owner's file and line; never the case."""
+    if not (given.spec.is_dir() and given.cases.is_dir()):
+        return []
+    try:
+        found = clarify.spec_quotes(given.spec, clarify.case_pieces(given.cases, given.quote_min, only_one_case=True))
+    except (agreement_files.CasesError, clarify.Unreadable, OSError):
+        return []   # said by problems, where it stops a run
+    if found is None:
+        return []
+    place, count = found
+    more = f" (and {count - 1} more {'line' if count == 2 else 'lines'})" if count > 1 else ""
+    return [f"lane {name}: {place}{more} {clarify.QUOTE_WORDS}, or leave it if you meant it; every worker reads the "
+            "specification, so a worker could fit its code to that one case"]
+
+
 def _plain_body_said(name: str, file: str, word: str) -> str:
     return (f"lane {name}: ticket {file} holds \"{word}\", and a plain pull request body starts with the ticket's "
             "title and body as written; reword the ticket, for example by naming what to build rather than the "
@@ -634,6 +652,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                          f"{'is' if len(loose) == 1 else 'are'} not marked hand-written ({shown}); no reader agreed "
                          "their expected results, and validate and stubs cannot see a wrong one; put their inputs "
                          "through this lane as cases, or begin each file with the line # hand-written: <why>")
+        found += _quote_notes(name, lane.agree)
         for model in dict.fromkeys(model for model in readers if readers.count(model) > 1):
             found.append(f"lane {name}: two readers run {model}; readers on one model can share a misreading, so "
                          "give each a different model where the account has them")

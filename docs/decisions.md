@@ -101,6 +101,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** keeping the note on file only, which made round 2 a plain re-run; handing the note to the readers as the owner's words.
 - **Why:** both worked examples gave feedback that never reached a reader, so round 2 changed nothing. Words a reader is given but a worker is not would let a hidden test rest on something no worker reads. As part of the specification, the same words reach readers and workers alike, and nothing new crosses.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-13-airlock-agreement-feedback-as-spec-design.md)
+- **Added on 14 December 2026:** feedback is refused when the note or the edit quotes a case's input word for word, by a plain substring search over every case of the lane, at least `quote_min` characters long, leaving out what the specification already held. A prefix the owner chooses fits criterion ids, not case inputs, which must look like real input. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-14-airlock-feedback-quotes-a-case-design.md)
 
 ## 15. The project's own CI is part of the repair loop, and airlock starts nothing on it
 
