@@ -15,8 +15,9 @@ from ..graph import StageNode
 
 WAIT = 30            # seconds between two looks at a running pipeline
 SPARE = 4 * 1024     # bytes read past a job's cap, for the escapes cleaning takes out
-SETTLE = 120         # GitHub: seconds after the stage starts before the set of a push's runs can be complete,
-QUIET = 60           # and seconds with no new run before it is
+SETTLE = 120         # GitHub: seconds after the stage starts before a push with no runs at all is taken to have none
+QUIET = 30           # GitHub: seconds with no new run, every run seen ended, before the set of runs is complete
+FIRST_LOOKS = (5, 5, 10, 10)   # GitHub: seconds between the first looks, then WAIT: most pushes' runs end quickly
 MOST_JOBS = 1000     # GitHub: failed jobs read at most across a push's red runs
 NEITHER = ("cancelled", "skipped", "action_required", "startup_failure", "stale")   # GitHub: neither pass nor fail
 NO_RUNS = ("no workflow runs for a push to the ticket's branch; gate needs one that does (Actions may be off, no "
@@ -149,6 +150,7 @@ def _github(ctx: Context, hub, name: str, branch: str, commit: str) -> tuple[str
     ended: dict[int, str] = {}
     was: dict[int, str] = {}
     newest = start
+    looks = 0
     while True:
         try:
             listed = hub.push_runs(name, branch, commit)
@@ -175,14 +177,14 @@ def _github(ctx: Context, hub, name: str, branch: str, commit: str) -> tuple[str
             if state not in forge.ON_THE_WAY:
                 ended[number] = state
         now = clock()
-        settled = now - start >= SETTLE and now - newest >= QUIET
-        if settled and not runs:
+        if not runs and now - start >= SETTLE:
             raise Fault("misconfigured", NO_RUNS)
-        if settled and len(ended) == len(runs):
+        if runs and len(ended) == len(runs) and now - newest >= QUIET:
             break
         if now >= deadline:
             raise _unfinished(f"the workflow runs did not finish within {minutes} minutes")
-        sleep(WAIT)
+        sleep(FIRST_LOOKS[looks] if looks < len(FIRST_LOOKS) else WAIT)
+        looks += 1
     order = sorted(runs)
     for number in order:
         if ended[number] in NEITHER:

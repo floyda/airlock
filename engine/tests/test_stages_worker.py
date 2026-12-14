@@ -1339,3 +1339,45 @@ def test_a_line_number_too_large_to_cross_is_given_as_its_path(ctx, box, monkeyp
         gitio.Added("big.txt", False, [2_000_000], "airlock")])
     signal, output = collected_after(ctx, box, commits("thing.py"))
     assert output["where"] == {"kind": "path", "path": "big.txt"}
+
+
+def test_a_worker_on_a_lane_with_a_footprint_is_told_to_add_no_attribution_to_its_commits(ctx, box):
+    ctx.lane = ctx.lane.model_copy(update={"footprint": lanes.Footprint(body="plain")})
+    box.rounds.append(commits("a.txt"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    command = box.commands[0]
+    given = json.loads(command[command.index("--settings") + 1])
+    assert given["attribution"] == {"commit": "", "pr": ""} and given["includeCoAuthoredBy"] is False
+
+
+def test_a_worker_on_a_lane_with_no_footprint_is_given_no_settings(ctx, box):
+    box.rounds.append(commits("a.txt"))
+    drive(ctx, "implement", 1, **IMPLEMENT)
+    assert "--settings" not in box.commands[0]
+
+
+def protecting(ctx, *patterns):
+    ctx.lane = ctx.lane.model_copy(update={"protected": patterns})
+
+
+def test_a_commit_that_changes_a_protected_path_is_refused_and_not_pushed(ctx, box, project):
+    protecting(ctx, "build.sh")
+    before = git(project / "origin.git", "for-each-ref", "--format=%(refname) %(objectname)")
+    signal, output = collected_after(ctx, box, commits("build.sh", "true\n"))
+    assert signal == "no_commit" and output["refused"] == "protected" and output["path"] == "build.sh"
+    assert output["pushed"] is False
+    assert git(project / "origin.git", "for-each-ref", "--format=%(refname) %(objectname)") == before
+    (refused,) = [e.body for e in ctx.ledger.events(ctx.run_id) if e.kind == "repo_refused"]
+    assert refused == {"reason": "the commit changes a path the lane protects"}
+
+
+def test_a_protected_pattern_with_no_slash_matches_a_file_by_its_name(ctx, box):
+    protecting(ctx, "tsconfig*.json")
+    signal, output = collected_after(ctx, box, commits("tsconfig.build.json", "{}"))
+    assert (signal, output.get("path")) == ("no_commit", "tsconfig.build.json")
+
+
+def test_a_commit_that_changes_no_protected_path_is_taken(ctx, box):
+    protecting(ctx, "build.sh", "ci/*.sh")
+    signal, output = collected_after(ctx, box, commits("thing.py"))
+    assert signal == "new_commit" and output["pushed"] is True

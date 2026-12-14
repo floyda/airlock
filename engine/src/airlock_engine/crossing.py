@@ -29,6 +29,9 @@
   a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
   message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
   checked; and, in the brief, the one fixed sentence contract.NAMING. The list itself never crosses;
+- on a lane with `protected` paths: "the commit was not taken because it changes" a path the lane protects, in fixed
+  words, naming the path the worker's own commit changed (never the lane's list); agreed by the owner with the
+  backlog of 13 December 2026, airlock-lab design note 2026-12-14-airlock-protected-paths-design.md;
 - the name of the branch the worker works on, checked out in its sandbox: ticket/<run id>, or the lane's footprint
   branch template filled in with the ticket's id, the run id or the run's number for the ticket;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
@@ -201,7 +204,14 @@ class PipelineFailed:
                  **({"step": job.step} if self.forge == "github" else {})} for job in self.jobs]
 
 
-Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed | WordRefused
+@dataclass(frozen=True)
+class ProtectedRefused:
+    """The commit changes a path the lane protects and was not taken. path is the path it changed, as it may be
+    shown, or None when it is not plain."""
+    path: str | None
+
+
+Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed | WordRefused | ProtectedRefused
 
 
 def _job_line(text: str) -> str:
@@ -422,6 +432,11 @@ def _said(crossed: Crossed) -> str:
                      else f"line {crossed.where[2]} of an added file")
         return (f"Your last commit was not taken, because {place} holds \"{crossed.word}\", which may not be "
                 "committed. Take it out and commit again.\n")
+    if isinstance(crossed, ProtectedRefused):
+        place = f"`{crossed.path}`" if crossed.path else "a file"
+        return (f"Your last commit was not taken, because it changes {place}, which this lane protects: the "
+                "project's own checks and build depend on it, and a worker may not change them. Undo that change "
+                "and commit again.\n")
     if isinstance(crossed, Refused) and crossed.forge == "gitlab":
         return ("Your last commit was not taken, because it changes the project's CI configuration (`.gitlab-ci.yml`, "
                 "the project's own configuration file, or a file either includes). A worker may not change CI "
@@ -524,6 +539,8 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
         collected = outputs.get(("collect", iteration), {})
         if collected.get("refused") == "words":
             return _word_refused(collected)
+        if collected.get("refused") == "protected":
+            return ProtectedRefused(_plain_path(collected.get("path")))
         if collected.get("refused") != "workflows":
             return NoCommit()
         # The kind of forge from the run's CI rule, as prepare recorded it, or the lane's when it recorded none

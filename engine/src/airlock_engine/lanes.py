@@ -274,6 +274,9 @@ class Review(_Strict):
     max_added_lines: int = Field(ge=1, strict=True)
 
 
+MAX_PROTECTED = 50   # paths or patterns a lane's `protected` may list
+
+
 class Lane(_Strict):
     repo: Repo
     commit: Commit
@@ -288,6 +291,19 @@ class Lane(_Strict):
     lock: str | None = None           # the lock file's path in the repo, so a pull request can say it changed
     review: Review | None = None      # none: the body gives the change's size and notes no review size
     footprint: Footprint | None = None   # none: the tool's name, terms and files are where they always were
+    protected: tuple[str, ...] = ()   # paths in the repo a worker's commit may not change: the project's own checks
+
+    @field_validator("protected")
+    @classmethod
+    def _protected(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) > MAX_PROTECTED:
+            raise ValueError(f"at most {MAX_PROTECTED} paths")
+        for each in value:
+            parts = each.split("/")
+            if (not 0 < len(each) <= 200 or not each.isprintable() or "\\" in each or "`" in each
+                    or each.startswith("/") or any(part in ("", ".", "..") for part in parts)):
+                raise ValueError(f"{each!r} is not a plain relative path or pattern in the repository")
+        return value
 
     @field_validator("lock")
     @classmethod

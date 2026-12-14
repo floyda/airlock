@@ -60,6 +60,8 @@ def _parser() -> argparse.ArgumentParser:
                         help="explain a handed-back agreement run's disagreements again, into a new file"
                         ).add_argument("run")
     commands.add_parser("list", parents=[common], help="each ticket and the state of its latest run")
+    commands.add_parser("spend", parents=[common],
+                        help="what this lane file's runs spent, by lane: today, the last 7 days and in all")
     export = commands.add_parser("export", parents=[common],
                                  help="write a run's whole story to one file, to replay; the latest run if none is named")
     export.add_argument("run", nargs="?")
@@ -521,6 +523,21 @@ def _skills(args: argparse.Namespace) -> int:
     return 1 if kept else 0
 
 
+def _clarified(ledger: Ledger | None, run_id: str) -> None:
+    """After feedback on an agreement run: the commit made in the spec's checkout, and the chunks it made stale."""
+    if ledger is None:
+        return
+    given = [event.body.get("clarified") for event in ledger.events(run_id) if event.kind == "feedback"]
+    if not given or not isinstance(given[-1], dict):
+        return
+    made = given[-1]
+    _say(f"committed the edit and the note in the spec's checkout as {str(made.get('commit'))[:12]}; "
+         "nothing was pushed: push it as after any edit")
+    if stale := made.get("stale"):
+        _say("the specification changed, so these chunks' answers are now from another spec; agree them again: "
+             + ", ".join(stale))
+
+
 def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger | None) -> int:
     if args.command in ("resume", "feedback"):
         known = ledger is not None and ledger.run(args.run) is not None
@@ -535,9 +552,14 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
                 result, reason = control.feedback(args.lanes, args.run, args.file, services=SERVICES)
         finally:
             finish()
+        if args.command == "feedback":
+            _clarified(ledger, args.run)
         return _ended(args.run, result, reason)
     if args.command == "list":
         print(report.list_text(config, ledger), end="")
+        return 0
+    if args.command == "spend":
+        print(report.spend_text(config, ledger), end="")
         return 0
     if args.command == "explain":
         said = control.explain(args.lanes, args.run, services=SERVICES)

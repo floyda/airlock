@@ -108,7 +108,12 @@ RULES: tuple[Rule, ...] = (
          "other `FROM`. Each is built with no build context, so it cannot copy files from the repository. The host "
          "builds both from the base branch, with `airlock images`, and never from a ticket's branch: a worker may "
          "propose a change to either in its pull request, and it takes effect once a person has merged it and "
-         "built the images again. An image that changes the harness under `/opt/airlock` is refused.", _images),
+         "built the images again. An image that changes the harness under `/opt/airlock` is refused. `ARG AIRLOCK_BASE` "
+         "has no default, since airlock always names the base when it builds, so Docker's `InvalidDefaultArgInFrom` "
+         "warning is expected. The base image holds a language runtime and its package manager in `/usr/local`, "
+         "for airlock's own tools. An image that installs another version of either there removes the base's "
+         "first, since two versions of a package manager in one folder can break it, and installs any system "
+         "library the new version needs.", _images),
 )
 
 HEAD = ("# What a project provides\n\n"

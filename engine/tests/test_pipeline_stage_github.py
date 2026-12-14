@@ -77,7 +77,7 @@ def test_an_attempt_whose_push_runs_are_all_green_passes_and_airlock_starts_no_r
     assert hub.calls[0] == ("runs", "ticket/T-001-1", tip(ctx))
     assert started(ctx) == [{"iteration": 1, "commit": tip(ctx), "run": 11, "workflow": "lint", "url": URL % 11},
                             {"iteration": 1, "commit": tip(ctx), "run": 12, "workflow": "tests", "url": URL % 12}]
-    assert sum(clock.slept) >= 120   # the set of runs is settled before it can be green
+    assert sum(clock.slept) >= 30   # the set of runs is settled before it can be green
 
 
 def moves(ctx) -> list[tuple]:
@@ -138,14 +138,28 @@ def test_a_run_that_appears_inside_the_settling_time_is_waited_for_and_the_gate_
     assert [each["run"] for each in started(ctx)] == [11, 13]
 
 
-def test_the_set_of_runs_settles_two_minutes_after_the_stage_starts_with_no_new_run_in_the_last_minute(
-        project, tmp_path):
+def test_a_push_whose_runs_have_all_ended_is_judged_once_no_new_run_has_come_for_30_seconds(project, tmp_path):
+    hub = Hub([[LINT]], {11: ["success"]})
+    ctx, clock = gated(project, tmp_path, hub)
+    assert run(ctx, "pipeline", 1)[0] == "passed"
+    # Looks come quickly at first: 5, 5, 10 and 10 seconds apart, then every 30.
+    assert clock.slept == [5, 5, 10, 10] and sum(clock.slept) == 30
+
+
+def test_a_run_that_comes_late_holds_the_set_open_another_30_seconds(project, tmp_path):
     late = Run(13, "late")
     hub = Hub([[LINT]] * 4 + [[LINT, late]], {11: ["success"], 13: ["success"]})
     ctx, clock = gated(project, tmp_path, hub)
     assert run(ctx, "pipeline", 1)[0] == "passed"
-    # The run seen at 120 seconds holds the set open a minute more.
-    assert sum(clock.slept) == 180 and clock.slept == [30] * 6
+    # The run seen at 30 seconds holds the set open until 60.
+    assert clock.slept == [5, 5, 10, 10, 30] and sum(clock.slept) == 60
+
+
+def test_a_run_still_going_is_looked_at_every_30_seconds_once_the_first_looks_are_done(project, tmp_path):
+    hub = Hub([[LINT]], {11: ["running"] * 6 + ["success"]})
+    ctx, clock = gated(project, tmp_path, hub)
+    assert run(ctx, "pipeline", 1)[0] == "passed"
+    assert clock.slept == [5, 5, 10, 10, 30, 30]
 
 
 def test_a_commit_with_no_runs_once_settled_stops_as_misconfigured_and_names_a_skip_marker(project, tmp_path):
@@ -153,7 +167,7 @@ def test_a_commit_with_no_runs_once_settled_stops_as_misconfigured_and_names_a_s
     ctx, clock = gated(project, tmp_path, hub)
     fault = faulted(ctx)
     assert (fault.kind, fault.detail) == ("misconfigured", SKIP_WORDS)
-    assert sum(clock.slept) == 120 and started(ctx) == []
+    assert sum(clock.slept) == 120 and started(ctx) == []   # no runs at all: two minutes before saying so
 
 
 def test_a_commit_whose_message_skips_ci_so_no_runs_come_is_never_delivered(project, tmp_path):
@@ -237,9 +251,9 @@ def test_a_wait_longer_than_pipeline_minutes_is_pipeline_unfinished(project, tmp
     assert sum(clock.slept) == 600
 
 
-def test_the_wait_is_never_shorter_than_the_settling_time(project, tmp_path):
-    ctx, clock = gated(project, tmp_path, Hub([[LINT]], {11: ["success"]}), pipeline_minutes=1)
-    assert run(ctx, "pipeline", 1)[0] == "passed" and sum(clock.slept) == 120
+def test_a_short_pipeline_minutes_still_waits_the_settling_time_for_a_push_with_no_runs(project, tmp_path):
+    ctx, clock = gated(project, tmp_path, Hub([[]]), pipeline_minutes=1)
+    assert faulted(ctx).kind == "misconfigured" and sum(clock.slept) == 120
 
 
 def test_resume_reads_the_recorded_runs_again_and_takes_a_re_run_jobs_new_conclusion(project, tmp_path):

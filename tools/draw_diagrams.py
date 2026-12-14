@@ -544,7 +544,7 @@ def agreement() -> Diagram:
         Arrow([(rx + rw / 2, 424), (rx + rw / 2, 480)]),
         Arrow([(rx + rw / 2, 540), (rx + rw / 2, 590)]),
         Arrow([(rx + rw, 620), (890, 620), (890, 162), (cx + cw, 162)],
-              Label(700, 128, ["airlock feedback: a new round,", "fresh readers on every case"], "middle")),
+              Label(700, 128, ["airlock feedback: the fix committed,", "fresh readers on every case"], "middle")),
     ]
     zones = [Zone(cx - 24, 108, cw + 48, 208, "Sandboxes")]
     labels = [Label(168, 200, ["in turn;", "neither sees", "the other's", "answers"], "end")]
@@ -552,8 +552,8 @@ def agreement() -> Diagram:
                    "case inputs and the answer format in a fresh sandbox of its own; the host compares their answers "
                    "by one rule; if every case agrees, the scenarios stage writes them into the hidden tests by a "
                    "template; if not, an optional explainer describes the disagreement without picking an answer, "
-                   "the run is handed back, and once the owner has fixed the specification, airlock feedback starts "
-                   "a new round of fresh readers.", (906, 668), boxes, arrows, zones, labels)
+                   "the run is handed back, and once the owner has fixed the specification, airlock feedback commits "
+                   "the fix with a note and starts a new round of fresh readers.", (906, 668), boxes, arrows, zones, labels)
 
 
 def where_it_runs() -> Diagram:

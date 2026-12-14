@@ -143,15 +143,18 @@ def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_worker
     assert ".github/workflows/" in prompt and "secret" not in prompt and "No new commit" not in prompt
 
 
-def test_the_list_of_what_may_cross_to_a_worker_is_exactly_six_things():
-    # A seventh thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
+def test_the_list_of_what_may_cross_to_a_worker_is_exactly_seven_things():
+    # An eighth thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
     # forge, which chooses between fixed words. The fifth, a red pipeline's jobs, came with pipelines: gate (issue
     # #13), agreed by the owner; on GitHub each job's failed step came with it, agreed in the GitHub gate note
-    # (12 December 2026). The sixth, a refused word, was agreed in the footprint design note (issue #14).
+    # (12 December 2026). The sixth, a refused word, was agreed in the footprint design note (issue #14). The
+    # seventh, a commit that changes a protected path, naming that path, was chosen by the owner on 13 December 2026
+    # (airlock-lab design note 2026-12-14-airlock-protected-paths-design.md).
     import dataclasses
     import typing
     assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed",
-                                                                            "Refused", "PipelineFailed", "WordRefused"]
+                                                                            "Refused", "PipelineFailed", "WordRefused",
+                                                                            "ProtectedRefused"]
     assert [field.name for field in dataclasses.fields(crossing.PipelineFailed)] == ["jobs", "forge"]
     assert typing.get_args(typing.get_type_hints(crossing.PipelineFailed)["forge"]) == ("gitlab", "github")
     assert [field.name for field in dataclasses.fields(crossing.JobLog)] == ["name", "stage", "log", "said", "step"]
@@ -661,3 +664,15 @@ def test_a_reader_is_told_that_a_case_s_id_keeps_its_extension_and_the_answer_ad
     first = crossing.reader_prompt(1)
     assert "/sandbox/answers/example-8.json.json" in first and "with any extension it has" in first
     assert "An undecided answer need not fit the shape" in first
+
+
+def test_a_commit_that_changes_a_protected_path_is_told_so_in_fixed_words_naming_that_path_only():
+    signals = {("collect", 1): "no_commit"}
+    refused = crossing.from_run(signals, {("collect", 1): {"refused": "protected", "path": "check.sh",
+                                                           "detail": "biome.json"}}, 1)
+    assert refused == crossing.ProtectedRefused("check.sh")
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", refused)
+    assert "`check.sh`, which this lane protects" in prompt and "biome" not in prompt
+    odd = crossing.from_run(signals, {("collect", 1): {"refused": "protected", "path": "a`b"}}, 1)
+    assert odd == crossing.ProtectedRefused(None)
+    assert "changes a file, which this lane protects" in crossing.repair_prompt(TICKET, "sh build.sh", odd)

@@ -3,19 +3,28 @@ host. A fixed graph, walked by the same runner as any other. The run is named af
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import agreement_files, control, forge, lanes, notify
+from . import agreement_files, clarify, control, forge, lanes, notify
 from .context import Context, Services
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
 from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
 from .specs import SPECS
-from .stages import STAGES, Stage, compare_answers, explain, read, write_scenarios
+from .stages import (
+    STAGES,
+    Stage,
+    compare_answers,
+    explain,
+    implement,
+    read,
+    write_scenarios,
+)
 from .summary import summarise
 
 
@@ -146,8 +155,11 @@ def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> lis
 
 def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
              services: Services | None) -> tuple[str, str]:
-    """A new round for a handed-back run: the owner's words are kept in the run's folder and the ledger, and are
-    never given to a reader; fresh readers read the spec as it now is, for every case."""
+    """A new round for a handed-back run. The owner has edited the specification; their note on what changed and why
+    goes into CLARIFICATIONS.md in the spec folder, and the edit and the note are committed together there (never
+    pushed). Fresh readers then read the specification as it now is, for every case. The note reaches a reader only
+    as part of the specification, which every later worker is handed too; it is also kept in the run's folder and the
+    ledger, as the record of the round."""
     name = run.lane
     lane = config.agree[name]
     folder = control.home(config) / "runs" / run.run_id
@@ -155,8 +167,22 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
         events = ledger.events(run.run_id)
         if problems := _carried_on(name, run, events, lane):
             raise control.CannotStart("other", problems)
+        words = text.decode()   # checked as UTF-8 text by control before this is called
+        if named := clarify.named_cases(words, clarify.case_ids(lane.agree.cases)):
+            raise control.CannotStart("other", [
+                f"the note names a case ({', '.join(named[:5])}); write it as a rule of the specification, since a "
+                "case id means nothing to a worker and would point the readers at one case's answer; nothing was "
+                "changed"])
+        try:
+            clarify.ready(lane.agree.spec)
+        except clarify.Refused as exc:
+            raise control.CannotStart("other", [f"{exc}; nothing was changed"]) from None
         key = control._meter_key(events)
         control._meter_ready(lane, services, f"{key}:{run.run_id}" if key is not None else None)
+        try:
+            made = clarify.commit(lane.agree.spec, words, time.time())
+        except clarify.Refused as exc:
+            raise control.CannotStart("other", [str(exc)]) from None
         ctx = context(config, name, run.run_id, run.ticket, ledger, services)
         ended = summarise(events)
         if not ended.closed:
@@ -166,13 +192,34 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
         kept.write_bytes(text)   # the very bytes that are hashed
         last = max((event.body["iteration"] for event in events
                     if event.kind in ("stage_started", "stage_finished")), default=0)
+        new_hash = implement.spec_hash(lane.agree.spec)
         ledger.add(run.run_id, "feedback", {"round": number, "file": kept.name,
                                             "hash": "sha256:" + hashlib.sha256(text).hexdigest(),
-                                            "from_iteration": last + 1})
+                                            "from_iteration": last + 1,
+                                            "clarified": {"commit": made.commit, "before": made.before,
+                                                          "files": list(made.files), "spec_hash": new_hash,
+                                                          "stale": stale_chunks(lane.agree, new_hash, run.ticket)}})
         events = ledger.events(run.run_id)
-        rounds, ctx.feedback = control._rounds(events, folder)   # checked as kept; never handed to a reader
+        # The kept note is checked against its hash; it is never handed to a reader as words of the owner's.
+        rounds, ctx.feedback = control._rounds(events, folder)
         spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
         return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key)
+
+
+def stale_chunks(lane: lanes.Agree, spec_hash: str, skip: str | None = None) -> list[str]:
+    """The chunks whose agreed answers were read from another specification than the one with this hash."""
+    found = []
+    for chunk in agreement_files.chunks(lane.cases):
+        if chunk == skip:
+            continue
+        try:
+            latest = (lane.answers / chunk / "latest").read_text().strip()
+            said = json.loads((lane.answers / chunk / latest / "agreed.json").read_text())
+        except (OSError, ValueError):
+            continue   # never agreed: not stale, just not done
+        if isinstance(said, dict) and said.get("spec_hash") != spec_hash:
+            found.append(chunk)
+    return found
 
 
 def explain_again(config: lanes.Config, run: Run, ledger: Ledger, services: Services | None) -> dict:
