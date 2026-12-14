@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 992 740" width="992" height="740" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+  <title id="title">From a specification to merged code: the owner writes a specification and cases; an agreement lane has two or more readers answer each chunk of cases apart, compares their answers on the host and writes the agreed ones into the hidden tests by a template; a ticket lane then has a worker code each ticket, built and tested against those hidden tests and, under gate, the project's own CI, until a pull request opens for a person to merge. Whatever does not agree or pass is handed back to the owner, who answers in the specification.</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#59636e"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a6700"/></marker>
+  </defs>
+  <rect x="16" y="124" width="360" height="400" rx="10" fill="#f0f6fd" stroke="#0969da" stroke-width="1.5"/>
+  <text x="28" y="145" fill="#0969da" font-size="13" text-anchor="start" font-weight="600">Agreement lane, per chunk</text>
+  <rect x="400" y="124" width="420" height="400" rx="10" fill="#f0f6fd" stroke="#0969da" stroke-width="1.5"/>
+  <text x="412" y="145" fill="#0969da" font-size="13" text-anchor="start" font-weight="600">Ticket lane, per ticket</text>
+  <polyline points="388,76 388,284 336,284" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="388,76 388,284 440,284" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="196,224 196,254" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="196,314 196,344" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="196,404 196,434" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="196,494 196,552" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="261,588 420,588 420,374 440,374" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="590,224 590,254" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="590,314 590,344" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="590,404 590,434" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="740,450 770,450 770,284 740,284" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="740,480 832,480" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="900,494 900,554" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="56,374 36,374 36,690 300,690" fill="none" stroke="#9a6700" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#w)"/>
+  <polyline points="590,494 590,660" fill="none" stroke="#9a6700" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#w)"/>
+  <polyline points="660,700 976,700 976,46 660,46" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <rect x="300" y="16" width="360" height="60" rx="6" fill="#e1edfb" stroke="#0969da" stroke-width="1.5"/>
+  <text x="480" y="42" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Specification</text>
+  <text x="480" y="59" fill="#59636e" font-size="13" text-anchor="middle">the owner's; read by every reader and worker</text>
+  <rect x="56" y="164" width="280" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="196" y="190" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Cases and an answer format</text>
+  <text x="196" y="207" fill="#59636e" font-size="13" text-anchor="middle">inputs only, in chunks</text>
+  <rect x="56" y="254" width="280" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="196" y="280" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Two or more readers</text>
+  <text x="196" y="297" fill="#59636e" font-size="13" text-anchor="middle">each alone, in a sandbox</text>
+  <rect x="56" y="344" width="280" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="196" y="370" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">compare, on the host</text>
+  <text x="196" y="387" fill="#59636e" font-size="13" text-anchor="middle">equal as JSON values</text>
+  <rect x="56" y="434" width="280" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="196" y="460" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">scenarios</text>
+  <text x="196" y="477" fill="#59636e" font-size="13" text-anchor="middle">from a template; no model</text>
+  <path d="M131,561 v54 a65,9 0 0,0 130,0 v-54" fill="#e1edfb" stroke="#0969da" stroke-width="1.5"/>
+  <ellipse cx="196" cy="561" rx="65" ry="9" fill="#e1edfb" stroke="#0969da" stroke-width="1.5"/>
+  <text x="196" y="601.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Hidden tests</text>
+  <rect x="440" y="164" width="300" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="590" y="190" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Ticket</text>
+  <text x="590" y="207" fill="#59636e" font-size="13" text-anchor="middle">names the criteria of its gate</text>
+  <rect x="440" y="254" width="300" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="590" y="280" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">implement</text>
+  <text x="590" y="297" fill="#59636e" font-size="13" text-anchor="middle">a worker codes in a sandbox</text>
+  <rect x="440" y="344" width="300" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="590" y="370" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">build, then test</text>
+  <text x="590" y="387" fill="#59636e" font-size="13" text-anchor="middle">the hidden tests, no network</text>
+  <rect x="440" y="434" width="300" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="590" y="460" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">pipeline</text>
+  <text x="590" y="477" fill="#59636e" font-size="13" text-anchor="middle">the project's own CI (gate)</text>
+  <rect x="832" y="434" width="136" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="900" y="460" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Pull request</text>
+  <text x="900" y="477" fill="#59636e" font-size="13" text-anchor="middle">for review</text>
+  <rect x="842" y="554" width="116" height="44" rx="22" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="900" y="580.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Merged</text>
+  <rect x="300" y="660" width="360" height="60" rx="6" fill="#f5f0e6" stroke="#9a6700" stroke-width="1.5"/>
+  <text x="480" y="686" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Handed back to the owner</text>
+  <text x="480" y="703" fill="#59636e" font-size="13" text-anchor="middle">a report, or a draft pull request</text>
+  <text x="380" y="104" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">copied</text>
+  <text x="380" y="121" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">into each</text>
+  <text x="380" y="138" fill="#1f2328" font-size="13" text-anchor="end" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">sandbox</text>
+  <text x="204" y="336" fill="#1f2328" font-size="13" text-anchor="start" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">answers</text>
+  <text x="204" y="426" fill="#1f2328" font-size="13" text-anchor="start" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">agreed</text>
+  <text x="338" y="580" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">copied in</text>
+  <text x="598" y="426" fill="#1f2328" font-size="13" text-anchor="start" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">all met</text>
+  <text x="778" y="372" fill="#1f2328" font-size="13" text-anchor="start" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">again</text>
+  <text x="795" y="472" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">passed</text>
+  <text x="908" y="530" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">a person</text>
+  <text x="168" y="682" fill="#9a6700" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">not agreed</text>
+  <text x="598" y="560" fill="#9a6700" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">stuck, or out</text>
+  <text x="598" y="577" fill="#9a6700" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">of attempts</text>
+  <text x="816" y="38" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">the owner answers in it</text>
+</svg>

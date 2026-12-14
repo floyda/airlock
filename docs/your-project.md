@@ -10,7 +10,8 @@ Worker, sandbox, hidden tests, scenario, gate, iteration, handed back and round 
 |---|---|---|
 | A specification, with numbered acceptance criteria | A folder on the host | Every worker, as a copy |
 | Hidden tests, one or more scenarios for each criterion | A folder on the host | The test sandbox only |
-| A repository, with a build script and, optionally, two image definitions | GitHub, or a local bare repository | The worker, its own branch only |
+| A repository, with a build script and, optionally, two image definitions | GitHub, GitLab, or a local bare repository | The worker, its own branch only |
+| For an agreement lane: cases (inputs only), an answer format and, optionally, a scenarios template | Folders on the host | The readers: the spec, one chunk's cases and the format. The template only the host |
 | Tickets, each naming the criteria it must meet | A folder on the host | The worker, the one it is given |
 | A lane file tying them together | The host | No sandbox |
 
@@ -47,6 +48,8 @@ With `explain` set in the lane, a handed-back round is explained before the run 
 Then you decide what the specification means: that is the owner's choice, and the point of having readers who cannot see each other. Working the fix out with Claude, with the report, the specification and the cases open, is expected; Claude may draft the wording once you have chosen, and check it against the cases. airlock ships a skill for this, `fix-agreement-spec`: `airlock skills install` puts it in `~/.claude/skills/` ([Skills](interfaces.md#skills)). Edit the specification in place, write a short note of what changed and why, as specification text, and run `airlock feedback RUN FILE`: airlock adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together (it never pushes), and starts the next round. The note must say what the edit says and no more, and must not name a case id. If it gives the very input of a case that disagreed, that case's agreement then shows only that both readers read the example. Agreed answers of other chunks are now from another spec; the command names them.
 
 The toy has one: `examples/toy/agree`, eight cases of the converter's arguments and what its rates command answers, each bundled as one JSON file. Its answer format fits what the toy's own program does for every case (`test_the_toy_s_own_program_gives_an_answer_in_the_format_for_every_case` in `examples/toy/tests/test_toy_agree.py`).
+
+A scenario written by hand, outside the lane, goes past the readers: `validate` and `stubs` cannot see a wrong expected answer. On the second worked example one such test was wrong, and it held a ticket back for a whole round. Put the inputs of any test you would write by hand through the agreement lane as cases too. Where you cannot, begin its file with `# hand-written: <why>`; `airlock check` notes every scenario there that is neither written by the lane nor marked so ([Interfaces](interfaces.md#an-agreement-lane)).
 
 Do not write a hidden reference implementation to check them against: it would be the program written once already, and a misreading shared by both would pass.
 

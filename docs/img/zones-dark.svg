@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 620" width="780" height="620" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-  <title id="title">The zones: the host holds the hidden tests and is the only one to push to GitHub; the worker, build and test sandboxes each get only what is drawn; the test sandbox has no network; the worker and the build reach the outside only through the OpenShell gateway, which holds the model token.</title>
+  <title id="title">The zones: the host holds the hidden tests and is the only one to push to GitHub or GitLab; the worker, build and test sandboxes each get only what is drawn; the test sandbox has no network; the worker and the build reach the outside only through the OpenShell gateway, which holds the model token.</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198a1"/></marker>
     <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
@@ -19,7 +19,7 @@
   <polyline points="270,540 270,582 520,582" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="360,120 360,60" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <rect x="280" y="16" width="160" height="44" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
-  <text x="360" y="42.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">GitHub</text>
+  <text x="360" y="42.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">GitHub or GitLab</text>
   <rect x="32" y="120" width="594" height="50" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
   <text x="329" y="149.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Engine</text>
   <path d="M640,113 v60 a47,9 0 0,0 94,0 v-60" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
