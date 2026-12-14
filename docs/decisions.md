@@ -102,6 +102,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** both worked examples gave feedback that never reached a reader, so round 2 changed nothing. Words a reader is given but a worker is not would let a hidden test rest on something no worker reads. As part of the specification, the same words reach readers and workers alike, and nothing new crosses.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-13-airlock-agreement-feedback-as-spec-design.md)
 
+## 15. After a spec edit, only the cases the change could alter are agreed again
+
+- **Chosen:** with `recheck` set, one checker is handed the new specification, the change as a diff made on the host, and the chunk's case inputs, and lists the cases the change could alter. Only those are read again; the rest keep their agreed answers under the new spec hash. Every failure reads the whole chunk.
+- **Turned down:** agreeing every chunk again after any edit, which cost the game's operator about $5 of $7 in one day and made it hold spec fixes back; handing the checker the old answers, which would let one model's reading of an old answer decide what is checked again.
+- **Why:** feedback as a spec edit (14) makes edits frequent. The checker is told to list a case whenever unsure, so its mistakes fall on reading too much, and `--whole` is always there before a release.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-14-airlock-recheck-touched-cases-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

@@ -246,7 +246,10 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                "written", "removed",
                                # the explainer's: how many cases it was given and left out, whether it wrote a report,
                                # and if not, why, in one fixed word. Never a word of the report, which stays on the host.
-                               "explained", "left_out", "unexplained"},
+                               "explained", "left_out", "unexplained",
+                               # the checker's: how many cases it listed and carried, or why every case was read, in
+                               # one fixed word. Never a case or the change.
+                               "touched", "carried", "whole"},
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
@@ -394,6 +397,12 @@ def _finished(event: Event, sources: Sources) -> dict:
         fields.update(cases=_int(output.get("cases")), left_out=_int(output.get("left_out")),
                       explained=output.get("explained") if isinstance(output.get("explained"), bool) else None,
                       unexplained=reason if isinstance(reason, str) and reason in REASONS else None)
+    elif stage == "recheck":
+        from .stages.recheck import REASONS as WHOLE   # here: the stage's module is heavy
+        reason = output.get("reason")
+        fields.update(cases=_int(output.get("cases")), touched=_int(output.get("touched")),
+                      carried=_int(output.get("carried")),
+                      whole=reason if isinstance(reason, str) and reason in WHOLE else None)
     elif stage in ("deliver", "hand_back") and isinstance(output.get("url"), str):
         draft = output.get("draft")
         url = output["url"]

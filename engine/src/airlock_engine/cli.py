@@ -45,6 +45,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--lane", required=True)
     run.add_argument("ticket", nargs="?", help="the ticket to run, or on an agreement lane the chunk to agree")
     run.add_argument("--quiet", action="store_true", help="print only the result")
+    run.add_argument("--whole", action="store_true",
+                     help="on an agreement lane with recheck, read every case of the chunk again")
     for name, text in (("status", "where a run is"), ("watch", "follow a run as it happens")):
         commands.add_parser(name, parents=[common], help=f"{text}; the latest run if none is named").add_argument("run", nargs="?")
     commands.add_parser("report", parents=[common], help="time, tokens and cost per stage").add_argument("run")
@@ -471,7 +473,8 @@ def _main(args: argparse.Namespace) -> int:
     if args.command == "run":
         begin, finish = _live(config, args.quiet)
         try:
-            run_id, result, reason = control.start(args.lanes, args.lane, args.ticket, services=SERVICES, on_run=begin)
+            run_id, result, reason = control.start(args.lanes, args.lane, args.ticket, services=SERVICES, on_run=begin,
+                                                     whole=args.whole)
         finally:
             finish()
         return _ended(run_id, result, reason)
@@ -523,7 +526,7 @@ def _skills(args: argparse.Namespace) -> int:
     return 1 if kept else 0
 
 
-def _clarified(ledger: Ledger | None, run_id: str) -> None:
+def _clarified(ledger: Ledger | None, run_id: str, config: lanes.Config | None = None) -> None:
     """After feedback on an agreement run: the commit made in the spec's checkout, and the chunks it made stale."""
     if ledger is None:
         return
@@ -536,6 +539,10 @@ def _clarified(ledger: Ledger | None, run_id: str) -> None:
     if stale := made.get("stale"):
         _say("the specification changed, so these chunks' answers are now from another spec; agree them again: "
              + ", ".join(stale))
+        run = ledger.run(run_id)
+        lane = config.agree.get(run.lane) if run is not None and config is not None else None
+        if lane is not None and lane.agree.recheck is not None:
+            _say(checks.RECHECKED)
 
 
 def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger | None) -> int:
@@ -553,7 +560,7 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
         finally:
             finish()
         if args.command == "feedback":
-            _clarified(ledger, args.run)
+            _clarified(ledger, args.run, config)
         return _ended(args.run, result, reason)
     if args.command == "list":
         print(report.list_text(config, ledger), end="")

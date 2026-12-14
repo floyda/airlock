@@ -23,24 +23,28 @@ from .stages import (
     explain,
     implement,
     read,
+    recheck,
     write_scenarios,
 )
 from .summary import summarise
 
 
-def graph(readers: int, scenarios: bool = False, explain: bool = False) -> tuple[Node, ...]:
+def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck: bool = False) -> tuple[Node, ...]:
     """Each reader once, then the comparison. A round that does not agree fails the run as handed back. With
     `scenarios`, an agreed chunk's scenarios are then written into the hidden tests. With `explain`, a round that does
-    not agree is explained first; the explainer has one signal, so the run is handed back whatever it did."""
+    not agree is explained first; the explainer has one signal, so the run is handed back whatever it did. With
+    `recheck`, the checker runs first and the readers read only the cases it listed; on `whole` they read them all."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
-    return (Loop("once", 1, (*reads, StageNode("compare")), ("compare", "agreed")),
+    return (*((StageNode("recheck"),) if recheck else ()),
+            Loop("once", 1, (*reads, StageNode("compare")), ("compare", "agreed")),
             Choice("once", (StageNode("scenarios"),) if scenarios else (),
                    (*((StageNode("explain"),) if explain else ()), Fail("not_agreed"))))
 
 
 def stages(readers: int) -> dict[str, Stage]:
     return {**STAGES, **{f"read-{number}": Stage(read.run) for number in range(1, readers + 1)},
-            "compare": Stage(compare_answers.run), "scenarios": Stage(write_scenarios.run), "explain": Stage(explain.run)}
+            "compare": Stage(compare_answers.run), "scenarios": Stage(write_scenarios.run), "explain": Stage(explain.run),
+            "recheck": Stage(recheck.run)}
 
 
 def specs(readers: int) -> dict[str, StageSpec]:
@@ -48,7 +52,9 @@ def specs(readers: int) -> dict[str, StageSpec]:
             "compare": StageSpec(("agreed", "not_agreed")), "scenarios": StageSpec(("written",)),
             # Not a worker stage to the runner: its own cap is checked inside it, so a spent limit cannot turn a
             # handed-back run into a failed one.
-            "explain": StageSpec(("done",))}
+            "explain": StageSpec(("done",)),
+            # Not a worker stage to the runner either, for the same reason: every way it ends goes on to the readers.
+            "recheck": StageSpec(("touched", "whole"), continues=frozenset({"whole"}))}
 
 
 def _passed(ledger: Ledger, name: str) -> set[str]:
@@ -85,8 +91,10 @@ def context(config: lanes.Config, name: str, run_id: str, chunk: str, ledger: Le
 
 
 def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, spent: float = 0.0,
-       rounds: list[int] | None = None, meter_key: str | None = None) -> tuple[str, str]:
-    """Walk the lane's graph for the run in ctx, from the round's first iteration. The caller holds the run's lock."""
+       rounds: list[int] | None = None, meter_key: str | None = None, rechecked: bool = False) -> tuple[str, str]:
+    """Walk the lane's graph for the run in ctx, from the round's first iteration. The caller holds the run's lock.
+    With `rechecked`, the checker runs first. A feedback round never has it: the spec changed again, and every case
+    is read."""
     lane = config.agree[name]
     ctx.rounds = rounds or [1]
     if lane.budgets.cap == "meter":
@@ -98,15 +106,20 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
     rounded = {"round": len(ctx.rounds)} if len(ctx.rounds) > 1 else {}
     ctx.event("run_started", {"ticket": ctx.ticket_path.name, "lane": name, "graph_hash": config.agree_hash(name),
                               "budgets": _budgets(lane), "resumed": resumed,
-                              "agree": {"readers": [each.model for each in lane.agree.readers]}, **keyed, **rounded})
+                              "agree": {"readers": [each.model for each in lane.agree.readers],
+                                        **({"recheck": lane.agree.recheck.model} if rechecked else {})},
+                              **keyed, **rounded})
     control._sweep(ctx)
     count = len(lane.agree.readers)
-    return Runner(ctx, graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None), stages=stages(count), specs=specs(count), spent=spent).run()
+    made = graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None, rechecked)
+    return Runner(ctx, made, stages=stages(count), specs=specs(count), spent=spent).run()
 
 
 def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,
-          on_run: Callable[[str], None] | None = None) -> tuple[str, str, str]:
-    """Agree the named chunk, or the first with no passed run. Returns the run id, the result and its reason."""
+          on_run: Callable[[str], None] | None = None, whole: bool = False) -> tuple[str, str, str]:
+    """Agree the named chunk, or the first with no passed run. Returns the run id, the result and its reason. A chunk
+    agreed on an older spec, on a lane with `recheck` set, is checked first and only its touched cases read again,
+    unless `whole` says to read them all."""
     lane = config.agree[name]
     control._meter_ready(lane, services)
     home = control.made_home(config)
@@ -118,7 +131,7 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
             on_run(run_id)
         with control.locked(home / "runs" / run_id):
             ctx = context(config, name, run_id, chosen, ledger, services)
-            return run_id, *go(config, name, ctx)
+            return run_id, *go(config, name, ctx, rechecked=rechecks(lane, chosen, whole))
     finally:
         ledger.close()
 
@@ -204,6 +217,18 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
         rounds, ctx.feedback = control._rounds(events, folder)
         spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
         return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key)
+
+
+def rechecks(lane: lanes.Agreement, chunk: str, whole: bool = False) -> bool:
+    """Whether a run of the chunk starts with the checker: the lane has `recheck`, the run is not asked to be whole,
+    and the chunk's agreed answers are from another specification than the folder holds now."""
+    if lane.agree.recheck is None or whole:
+        return False
+    try:
+        now = implement.spec_hash(lane.agree.spec)
+    except implement._Unfit:
+        return False   # the readers' stage says why
+    return chunk in stale_chunks(lane.agree, now)
 
 
 def stale_chunks(lane: lanes.Agree, spec_hash: str, skip: str | None = None) -> list[str]:

@@ -1,12 +1,19 @@
 """A passed run's report says which criteria outside its gate the work also meets. The worker is never told."""
 import json
 
+import pytest
 from airlock_engine import crossing, report, view
 from airlock_engine.ledger import Event, Run
 from airlock_engine.stages.filter import also_met
-from test_engine_runner import box, go, result, script  # noqa: F401 (box is a fixture)
+from engine_helpers import FakeSandboxes, make_context
+from test_engine_runner import go, result, script
 from test_stages_host import card_with, run
-from engine_helpers import make_context
+
+
+@pytest.fixture
+def box(tmp_path):
+    return FakeSandboxes(tmp_path / "sandboxes")
+
 
 RUN = Run("T-001-1", "T-001", "toy", "sha256:abc", "2026-12-14T09:00:00+00:00")
 SCENARIOS = [{"id": "SCN-a", "criteria": ["AC-01"], "result": "pass"},

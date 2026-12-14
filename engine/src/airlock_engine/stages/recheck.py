@@ -1,0 +1,293 @@
+"""The checker of a chunk agreed on an older specification, when the lane's `recheck` is set. On the host: the
+specification the chunk was agreed on is read back from its commit, and the change from it to the specification as it
+is now is written as a unified diff; no model, and nothing a worker wrote. Then one worker in a fresh sandbox, given
+the specification, the chunk's case inputs and the change, lists the cases the change could alter. Only those are
+read again; every other case keeps its agreed answer (stages/compare_answers.py carries it).
+
+Nothing it is handed is an answer, an agreed result or a hidden test. What it writes is checked against the chunk's
+own ids and given to no model. Every way it can fail, the checker's or airlock's, is the signal `whole` with a reason
+in fixed words: the chunk is then agreed again whole, as with no `recheck`. A failed check never carries a case. The
+output holds counts, hashes and a path, never a case: the list is kept in the run's folder."""
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import re
+import traceback
+from pathlib import Path
+
+from airlock_sandbox import openshell
+from airlock_sandbox.openshell import SandboxError
+from airlock_sandbox.session import TOUCHED
+
+from .. import agreement_files, crossing, gitio, prices, worker
+from ..context import Context
+from ..faults import Fault
+from ..graph import StageNode
+from ..meter import client as meter_client
+from . import implement, read
+
+TURNS = 80
+TOUCHED_MAX_BYTES = 256 * 1024
+REASONS = {
+    "never_agreed": "the chunk has no agreed answers to carry",
+    "not_stale": "the chunk was agreed on the specification as it is now",
+    "no_commit": "the agreed answers name no commit of the specification",
+    "commit_gone": "the specification's checkout no longer has the commit the chunk was agreed on",
+    "commit_differs": "the specification at that commit is not what the readers read",
+    "cases_changed": "the chunk's cases have changed since they were agreed",
+    "format_changed": "the answer format has changed since the chunk was agreed",
+    "unreadable": "the specification as it is now cannot be read",
+    "too_large": "the change to the specification is over 64 KB",
+    "budget": "less than the checker's cap was left of the run's cost limit",
+    "sandbox_failed": "the checker's sandbox could not be started",
+    "misconfigured": "the lane's credential could not be read for the checker",
+    "meter_unreachable": "the meter did not answer",
+    "over_budget": "the checker reached its cost cap",
+    "worker_lost": "the checker's sandbox stopped while it worked",
+    "worker_crashed": "the checker ended before it finished",
+    "denied": "the gateway refused the checker",
+    "timed_out": "the checker ran out of time",
+    "nothing_written": "the checker wrote no list",
+    "list_too_large": "the checker's list was over 256 KB",
+    "not_a_list": "the checker's list is not a JSON array of case ids",
+    "unknown_case": "the checker's list names a case the chunk does not have",
+    "error": "the check stopped on an error in airlock",
+}
+
+MAX_CHANGE_BYTES = 64 * 1024   # a larger change is too large to check by parts: the whole chunk is agreed again
+COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+class Whole(Exception):
+    """Why the chunk is agreed again whole: one key of REASONS."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def agreed(answers: Path, chunk: str) -> dict:
+    """The chunk's latest agreed answers, as compare wrote them."""
+    try:
+        latest = (answers / chunk / "latest").read_text().strip()
+        record = json.loads((answers / chunk / latest / "agreed.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise Whole("never_agreed") from None
+    if not (isinstance(record, dict) and isinstance(record.get("answers"), dict)):
+        raise Whole("never_agreed")
+    return record
+
+
+def old_spec(spec: Path, commit: object, dest: Path, spec_hash: object) -> None:
+    """Write the spec folder's files as they were at the commit into dest, and check they are what the readers read:
+    their hash must be the one the agreed answers name."""
+    if not isinstance(commit, str) or not COMMIT.fullmatch(commit):
+        raise Whole("no_commit")
+    try:
+        top = Path(gitio.git("rev-parse", "--show-toplevel", cwd=spec))
+        prefix = gitio.git("rev-parse", "--show-prefix", cwd=spec)
+        gitio.git("cat-file", "-e", f"{commit}^{{commit}}", cwd=top)
+        gitio.export(top, commit, prefix.rstrip("/"), dest)
+    except gitio.GitError:
+        raise Whole("commit_gone") from None
+    try:
+        found = implement.spec_hash(dest)
+    except implement._Unfit:
+        raise Whole("commit_differs") from None
+    if found != spec_hash:
+        raise Whole("commit_differs")
+
+
+def _files(folder: Path) -> dict[str, bytes]:
+    return {relative: path.read_bytes() for relative, path in implement._spec_files(folder)}
+
+
+def change(old: Path, new: Path) -> bytes:
+    """The change from the old spec folder to the new one, as a unified diff of every file, in path order. A file
+    that is not UTF-8 text is named as changed, not shown."""
+    before, after = _files(old), _files(new)
+    out: list[str] = []
+    for relative in sorted(set(before) | set(after)):
+        was, now = before.get(relative), after.get(relative)
+        if was == now:
+            continue
+        try:
+            old_lines = was.decode("utf-8").splitlines(keepends=True) if was is not None else []
+            new_lines = now.decode("utf-8").splitlines(keepends=True) if now is not None else []
+        except UnicodeDecodeError:
+            out.append(f"Binary file {relative} changed\n")
+            continue
+        for line in difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{relative}" if was is not None
+                                         else "/dev/null", tofile=f"b/{relative}" if now is not None else "/dev/null"):
+            out.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+    return "".join(out).encode("utf-8")
+
+
+def change_hash(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def touched(data: bytes, ids: list[str]) -> list[str]:
+    """The checker's list, held to the chunk's own ids: a JSON array of strings, each one of them. Anything else is
+    a list that cannot be trusted, and the whole chunk is agreed again."""
+    try:
+        said = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise Whole("not_a_list") from None
+    if not isinstance(said, list) or not all(isinstance(each, str) for each in said):
+        raise Whole("not_a_list")
+    known = set(ids)
+    if any(each not in known for each in said):
+        raise Whole("unknown_case")
+    return sorted(set(said))
+
+
+def chunk_hash(listed: list[tuple[str, Path]]) -> str:
+    """The hash of a chunk's cases, as a reader's stage makes it, without copying them."""
+    digest = hashlib.sha256()
+    for ident, path in listed:
+        digest.update(ident.encode() + b"\0" + path.read_bytes() + b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def _given(ctx: Context, folder: Path, record: dict) -> tuple[list[str], bytes]:
+    """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases and
+    the change. Returns the chunk's ids and the change. Raises Whole when the answers cannot be carried."""
+    given = ctx.lane.agree
+    chunk = ctx.ticket_path.name
+    try:
+        schema = agreement_files.load_format(given.format)
+        listed = agreement_files.case_files(given.cases, chunk)
+        cases_hash = chunk_hash(listed)
+    except (agreement_files.FormatError, agreement_files.CasesError, OSError):
+        raise Whole("cases_changed") from None
+    if cases_hash != record.get("chunk_hash"):
+        raise Whole("cases_changed")
+    if "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() != record.get("format_hash"):
+        raise Whole("format_changed")
+    try:
+        now = implement._copy_spec(given.spec, folder / "spec")
+    except implement._Unfit:
+        raise Whole("unreadable") from None
+    if now == record.get("spec_hash"):
+        raise Whole("not_stale")
+    old_spec(given.spec, record.get("spec_commit"), folder / "spec-before", record.get("spec_hash"))
+    made = change(folder / "spec-before", folder / "spec")
+    if len(made) > MAX_CHANGE_BYTES:
+        raise Whole("too_large")
+    (folder / "change.diff").write_bytes(made)
+    read._copy_cases(listed, folder / "cases")
+    return [ident for ident, _ in listed], made
+
+
+def _open(ctx: Context, folder: Path) -> None:
+    meter = implement._meter(ctx)
+
+    def named(name: str) -> None:
+        ctx.event("sandbox_started", {"name": name, "role": "checker"})
+        if meter is not None:
+            meter.beat(name, ctx.run_key)
+
+    try:
+        ctx.session = ctx.services.sandboxes.open_checker(
+            spec=folder / "spec", cases=folder / "cases", change=folder / "change.diff",
+            credential=ctx.lane.credential, on_start=named, image=ctx.base_image,
+            meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
+            if meter is not None else None)
+    except meter_client.MeterDown:
+        raise Whole("meter_unreachable") from None
+    except SandboxError:
+        raise Whole("sandbox_failed") from None
+
+
+def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str) -> tuple[list[str], dict]:
+    """Run the checker and take its list out. Returns the list, held to the chunk's ids, and what the stage records
+    of the worker. Raises Whole with why there is no list that can be used."""
+    trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
+    spend = prices.Spend()
+
+    def on_call(call: dict) -> None:
+        spend.call(call)
+        ctx.event("model_call", {"stage": "recheck", "iteration": ctx.iteration,
+                                 **{key: implement._clean(ctx, value) for key, value in call.items()}})
+
+    reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
+                           gateway=implement._meter(ctx) is not None)
+    argv = worker.command(crossing.recheck_prompt(), model=model, web_search=False, max_turns=TURNS)
+    ctx.stage_searches = lambda: spend.searches
+    ctx.stage_cost = lambda: spend.usd
+    try:
+        ran, _ = implement._work(ctx, argv, reader, spend, limit_usd=cap)
+    except Fault as fault:
+        raise Whole("denied" if fault.ended_by == "denied" else fault.kind if fault.kind in REASONS
+                    else "worker_crashed") from None
+    (folder / "stderr.txt").write_bytes(ctx.session.redact(ran.stderr))
+    if kind := reader.fault():
+        raise Whole("denied" if reader.denied else kind if kind in REASONS else "worker_crashed")
+    if ran.timed_out:
+        raise Whole("timed_out")
+    taken = folder / "touched-as-written.json"
+    try:
+        ctx.session.pull_capped(TOUCHED, taken, limit=TOUCHED_MAX_BYTES)
+    except openshell.OverLimit:
+        raise Whole("list_too_large") from None
+    except SandboxError:
+        raise Whole("nothing_written") from None
+    listed = touched(taken.read_bytes(), ids)
+    result = reader.result or {}
+    total = result.get("total_cost_usd")
+    if isinstance(total, (int, float)) and not isinstance(total, bool):
+        ctx.stage_cost = lambda: float(total)   # the worker's own figure, as a reader's is taken
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    return listed, {"trajectory": str(trajectory), "exit": ran.exit_code,
+                    "turns": implement._whole(result.get("num_turns")), "tool_calls": reader.tool_calls,
+                    "output_tokens": implement._whole(usage.get("output_tokens")) or 0}
+
+
+def _cost(ctx: Context) -> float:
+    cost = float(ctx.stage_cost()) if ctx.stage_cost is not None else 0.0
+    if ctx.metered is not None:
+        cost = max(cost, ctx.metered)
+    return round(cost, 6)
+
+
+def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    setting = ctx.lane.agree.recheck
+    folder = ctx.stage_dir()
+    output: dict = {"model": setting.model, "cases": None, "touched": None, "carried": None}
+    ctx.drop_session()
+    ctx.metered = None
+    try:
+        record = agreed(ctx.lane.agree.answers, ctx.ticket_path.name)
+        output["from_run"] = record.get("run") if isinstance(record.get("run"), str) else None
+        ids, made = _given(ctx, folder, record)
+        output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
+        if ctx.lane.budgets.ticket_usd - ctx.spent < setting.usd:
+            raise Whole("budget")
+        _open(ctx, folder)
+        try:
+            listed, worked = _work(ctx, folder, ids, setting.usd, setting.model)
+        finally:
+            ctx.drop_session()
+        output.update(worked)
+        kept = folder / "touched.json"
+        kept.write_text(json.dumps(listed) + "\n")
+        return "touched", {**output, "touched": len(listed), "carried": len(ids) - len(listed),
+                           "touched_file": str(kept), "cost_usd": _cost(ctx)}
+    except Whole as whole:
+        ctx.drop_session()
+        return "whole", {**output, "reason": whole.reason, "cost_usd": _cost(ctx)}
+    except Fault as fault:   # the credential, read as the sandbox opens: the chunk is agreed whole all the same
+        ctx.drop_session()
+        reason = fault.kind if fault.kind in REASONS else "error"
+        return "whole", {**output, "reason": reason, "cost_usd": _cost(ctx)}
+    except Exception:   # a bug here must not carry a case: the chunk is agreed whole
+        ctx.drop_session()
+        try:
+            redact = ctx.services.sandboxes.redactor(ctx.lane.credential)
+            (folder / "recheck-error.txt").write_bytes(redact(traceback.format_exc().encode()))
+        except Exception:
+            pass   # the reason alone is kept
+        return "whole", {**output, "reason": "error", "cost_usd": _cost(ctx)}

@@ -25,6 +25,12 @@
   explainer prompt (explainer_prompt). The readers' answers reach no other model; the owner agreed by name that they
   cross to the explainer, 12 December 2026. Never an agreed case, an earlier round, the owner's feedback or a hidden
   test. What the explainer writes goes to the owner on the host and to no worker, reader, notification or export;
+- to the checker of a chunk agreed on an older specification, and to no reader or build worker: the specification as
+  it is now, one chunk's case inputs (as a reader is handed them), the change to the specification as a unified diff
+  of its files made on the host, and the fixed checker prompt (recheck_prompt). Never an answer, an agreed result, a
+  hidden test, the owner's feedback or which reader said what. What it writes is a list of case ids, checked on the
+  host against the chunk's own and given to no model. Agreed by the owner with airlock-lab design note
+  2026-12-14-airlock-recheck-touched-cases-design.md, merged 14 December 2026;
 - on a lane that refuses words (footprint words or criteria): "the commit was not taken because" a place in it holds
   a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
   message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
@@ -485,6 +491,12 @@ def explainer_prompt() -> str:
     """What the explainer of a handed-back agreement run is told: fixed words, the same every time. Nothing of the
     lane, the cases or the readers is put in: it reads them from its sandbox."""
     return (PROMPTS / "explain.md").read_text()
+
+
+def recheck_prompt() -> str:
+    """What the checker of a chunk agreed on an older spec is told: fixed words, the same every time. Nothing of the
+    lane, the cases or the change is put in: it reads them from its sandbox."""
+    return (PROMPTS / "recheck.md").read_text()
 
 
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",

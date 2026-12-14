@@ -370,6 +370,16 @@ a{color:var(--teal)}
         add(el("span", "big", cases !== null && split !== null ? String(cases - split) : "–"),
           el("span", "note", cases !== null ? " of " + cases + " cases" + (compared ? "" : " · compared when every reader is done") :
             " of ? cases · counted when the first reader is done"))));
+      const checked = last(round, (each) => each.kind === "stage_finished" && each.stage === "recheck");
+      const checking = !checked && last(round, (each) => each.kind === "stage_started" && each.stage === "recheck");
+      if (checked || checking) {
+        const listed = checked && checked.signal === "touched";
+        add(crit, add(el("div", "crit " + (checking ? "untested" : listed ? "met" : "notmet")), el("span", "id mono", "recheck"),
+          el("span", "v", checking ? "at work" : listed ? "checked" : "every case"),
+          el("span", null, checking ? "the checker reads the change to the specification" : listed ?
+            (known(checked.touched) ? checked.touched + " read again" : "") + (known(checked.carried) ? ", " + checked.carried + " carried" : "") :
+            "every case is read again" + (checked.whole ? " (" + checked.whole.replace(/_/g, " ") + ")" : ""))));
+      }
       for (let number = 1; number <= run.readers; number++) {
         const reading = readerState(round, number, done, latest);
         add(crit, add(el("div", "crit reader " + reading.kind), el("span", "id mono", "reader " + number),

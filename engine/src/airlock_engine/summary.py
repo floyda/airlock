@@ -7,7 +7,6 @@ from datetime import datetime
 from .crossing import NAME
 from .ledger import Event
 
-
 DETAIL = 150   # the longest fault detail kept
 
 
@@ -53,6 +52,7 @@ class Summary:
     round_from: int = 1            # the latest round's first iteration
     agreement: dict | None = None  # an agreement run's latest comparison: its counts and the paths it wrote
     explained: dict | None = None  # a handed-back agreement run's latest explainer: its output, never its report
+    rechecked: dict | None = None  # an agreement run's checker: its output, counts and a reason, never a case
     also_met: list[str] = field(default_factory=list)  # a passed run's criteria outside its gate that it also meets
 
 
@@ -78,7 +78,7 @@ def summarise(events: list[Event]) -> Summary:
             found.round, found.handed_back = found.round + 1, False
             found.round_from = body.get("from_iteration", found.round_from)
             found.result, found.reason, found.closed = None, "", False
-            found.agreement, found.explained = None, None
+            found.agreement, found.explained, found.rechecked = None, None, None
         if event.kind == "stage_started":
             row = StageRow(seq=event.seq, stage=body["stage"], iteration=body["iteration"], at=event.at,
                            mode=body.get("mode"), trajectory=body.get("trajectory"))
@@ -108,6 +108,8 @@ def summarise(events: list[Event]) -> Summary:
                 found.agreement, found.explained = output, None
             if body.get("stage") == "explain" and isinstance(output.get("explained"), bool):
                 found.explained = output
+            if body.get("stage") == "recheck":
+                found.rechecked = {**output, "signal": body.get("signal")}
         elif event.kind == "fault":
             detail = (str(body["detail"]).strip().splitlines() or [""])[0]
             detail = detail if len(detail) <= DETAIL else detail[:DETAIL - 3] + "..."   # cut before the response is joined on

@@ -74,6 +74,16 @@ class Real:
         return session.open_reader(spec=spec, cases=cases, answer_format=answer_format, credential=held,
                                    on_start=on_start, policy=self.policy(meter), image=image or self.base)
 
+    def open_checker(self, *, spec: Path, cases: Path, change: Path, credential: lanes.Credential | None,
+                     on_start: Callable[[str], None], meter: dict | None = None,
+                     image: str | None = None) -> session.WorkerSession:
+        """The checker's sandbox: as a reader's, holding the change to the spec in place of the answer format."""
+        held = None
+        if credential is not None:
+            held = session.Credential(credential.kind, secret(credential))
+        return session.open_checker(spec=spec, cases=cases, change=change, credential=held, on_start=on_start,
+                                    policy=self.policy(meter), image=image or self.base)
+
     def open_explainer(self, *, spec: Path, disagreements: Path, answer_format: Path,
                        credential: lanes.Credential | None, on_start: Callable[[str], None],
                        meter: dict | None = None, image: str | None = None) -> session.WorkerSession:

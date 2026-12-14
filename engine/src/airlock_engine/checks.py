@@ -332,6 +332,10 @@ def _scenarios_problems(name: str, lane: lanes.Agreement) -> list[str]:
     return found
 
 
+RECHECKED = ("the lane has recheck, so each is checked first and only the cases the change could alter are read again; "
+             "run with --whole to read every case")
+
+
 def _spec_now(spec: Path, named: str) -> bool:
     """Whether the spec folder, as it is now, is the spec a written scenario names: by the hash of its files, so a
     copy or another checkout of the same spec is the same spec."""
@@ -352,9 +356,12 @@ def spec_problems(config: lanes.Config, only: str | None = None) -> list[str]:
         uses.append((name, lane.holdouts, lane.spec))
     for name, joint in config.joint.items():
         uses.append((name, joint.holdouts, None))
+    rechecked = set()
     for name, agree in config.agree.items():
         if agree.agree.scenarios is not None:
             uses.append((name, agree.agree.scenarios.holdouts, agree.agree.spec))
+            if agree.agree.recheck is not None:
+                rechecked.add(name)
     for name, holdouts, spec in uses:
         if only is not None and name != only:
             continue
@@ -369,7 +376,8 @@ def spec_problems(config: lanes.Config, only: str | None = None) -> list[str]:
             if spec.is_dir() and not _spec_now(spec, each):
                 found.append(f"lane {name}: the hidden tests hold scenarios written from spec {each}, which is not the "
                              f"spec folder as it is now; agree again: {', '.join(sorted(chunks))} (for a chunk no "
-                             "longer among the cases, delete its answers--<chunk>--*.yaml files)")
+                             "longer among the cases, delete its answers--<chunk>--*.yaml files)"
+                             + (f"; {RECHECKED}" if name in rechecked else ""))
     return found
 
 

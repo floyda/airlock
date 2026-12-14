@@ -12,7 +12,7 @@ from datetime import date
 
 from . import agreement_files, control, lanes, tickets
 from .ledger import Event, Ledger, Run
-from .stages import explain
+from .stages import explain, recheck
 from .summary import StageRow, Summary, clock, summarise
 from .watch import LONG, one_line
 
@@ -88,6 +88,7 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
     lines = [f"agreement: chunk {one_line(run.ticket, 64)}, round {_count(said.get('round'))}: "
              f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
              f"{_count(said.get('undecided'))} undecided"]
+    lines += _rechecked(summary.rechecked, said)
     if said.get("answers"):
         lines.append(f"answers: {one_line(said['answers'], LONG)}")
     if said.get("report"):
@@ -104,6 +105,22 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
                     why += f"; see {one_line(explained['error_file'], LONG)}"
             lines.append(f"explained: no ({why})")
     return lines
+
+
+def _rechecked(checked: dict | None, compared: dict) -> list[str]:
+    """The checker's part of an agreement run: how many cases were read again and how many carried, and its cost; or
+    why every case was read."""
+    if checked is None:
+        return []
+    cost = checked.get("cost_usd")
+    spent = f"${cost:.2f}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "$?"
+    if checked.get("signal") != "touched":
+        why = recheck.REASONS.get(checked.get("reason"), "the check did not finish")
+        return [f"rechecked: no, every case was read ({why}); checker {spent}"]
+    carried = compared.get("carried")
+    carried = checked.get("carried") if carried is None else carried
+    return [f"rechecked: {_count(checked.get('touched'))} cases read again, {_count(carried)} carried; "
+            f"checker {spent}"]
 
 
 def escaped(text: str) -> str:

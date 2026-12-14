@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 
 from .. import compare
@@ -54,6 +55,26 @@ def _answers(ctx: Context, readers: list[dict]) -> tuple[list[str], dict[str, li
     return ids, found
 
 
+def _carried(ctx: Context, reader: dict, read_again: set[str]) -> dict | None:
+    """When the run's checker gave a list, the answers it carries: every case of the chunk it did not list, with its
+    answer as agreed before, and the record of the check that carried them. None when every case was read."""
+    if ctx.signals.get(("recheck", 0)) != "touched":
+        return None
+    checked = ctx.outputs[("recheck", 0)]
+    before = ctx.lane.agree.answers / ctx.ticket_path.name / str(checked.get("from_run")) / "agreed.json"
+    try:
+        old = json.loads(before.read_text(encoding="utf-8"), parse_float=Decimal)
+        answers = old["answers"]
+        assert isinstance(answers, dict) and old.get("chunk_hash") == reader["chunk_hash"]
+    except (OSError, ValueError, KeyError, AssertionError):
+        raise Fault("misconfigured", "the answers the checker carried cannot be read again, or their cases have "
+                                     "changed; run the chunk again with --whole") from None
+    kept = {ident: value for ident, value in answers.items() if ident not in read_again}
+    return {"answers": kept, "cases": len(kept), "from_run": old.get("run"), "spec_hash_before": old.get("spec_hash"),
+            "change_hash": checked.get("change_hash"), "checked_by": checked.get("model"),
+            "check_file": checked.get("touched_file"), "carried_ids": sorted(kept)}
+
+
 def _write(path: Path, value: object) -> None:
     """A new file, never one that is there: a run's answers are not written over."""
     try:
@@ -90,7 +111,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     output = {"round": round_, "cases": len(ids), "disagreed": len(result.disagreed), "undecided": result.undecided,
               "report": None, "answers": None}
     if result.agreed is not None:
-        _write(folder / "agreed.json", {**record, "answers": result.agreed})
+        answers, carried = result.agreed, _carried(ctx, readers[0], set(ids))
+        if carried is not None:
+            answers = {**carried.pop("answers"), **answers}
+            record["carried"] = carried
+            output.update(carried=carried["cases"], change_hash=carried["change_hash"])
+        _write(folder / "agreed.json", {**record, "answers": answers})
         latest = folder.parent / "latest"
         staged = folder.parent / f".latest-{ctx.run_id}"
         staged.write_text(ctx.run_id + "\n")

@@ -415,6 +415,13 @@ class Explain(_Strict):
     usd: float = Field(gt=0, allow_inf_nan=False)   # its own cap; it also counts towards the run's ticket_usd
 
 
+class Recheck(_Strict):
+    """After a spec edit, one checker says which of a chunk's cases the change could alter, and only those are agreed
+    again: the model it runs, passed as written, and what it may spend."""
+    model: str = Field(min_length=1)
+    usd: float = Field(gt=0, allow_inf_nan=False)   # its own cap; it also counts towards the run's ticket_usd
+
+
 class Agree(_Strict):
     """An agreement lane's folders and readers. Paths are host paths; nothing here is a repository's."""
     spec: Path      # handed to each reader, as a build worker is handed a ticket lane's spec
@@ -424,6 +431,7 @@ class Agree(_Strict):
     readers: tuple[Reader, ...] = Field(min_length=2)
     scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
+    recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
 
 
 class AgreeBudgets(_Strict):
