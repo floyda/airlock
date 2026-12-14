@@ -155,7 +155,9 @@ def test_the_list_of_what_may_cross_to_a_worker_is_exactly_seven_things():
     assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed",
                                                                             "Refused", "PipelineFailed", "WordRefused",
                                                                             "ProtectedRefused"]
-    assert [field.name for field in dataclasses.fields(crossing.PipelineFailed)] == ["jobs", "forge"]
+    # A red pipeline's merged flag, which adds only the fixed MERGED_RESULT sentence, was agreed by the owner in the
+    # merge request pipeline note (issue 40, 14 December 2026).
+    assert [field.name for field in dataclasses.fields(crossing.PipelineFailed)] == ["jobs", "forge", "merged"]
     assert typing.get_args(typing.get_type_hints(crossing.PipelineFailed)["forge"]) == ("gitlab", "github")
     assert [field.name for field in dataclasses.fields(crossing.JobLog)] == ["name", "stage", "log", "said", "step"]
     assert dataclasses.fields(crossing.NoCommit) == ()
@@ -682,3 +684,29 @@ def test_a_worker_is_told_its_sandbox_holds_the_build_s_image_and_to_run_the_bui
     said = "Your sandbox holds the same image as the build: run `make` yourself before you finish."
     assert said in " ".join(crossing.first_prompt(TICKET, "make").split())
     assert said in " ".join(crossing.repair_prompt(TICKET, "make", NoCommit()).split())
+
+
+# A GitLab merged-results pipeline (issue 40, agreed 14 December 2026): one more fixed sentence, and nothing else about
+# the target branch.
+@pytest.mark.parametrize("kind, merged", [(None, False), ("branch", False), ("merge_request", False),
+                                          ("merged_result", True), ("TARGET SAID THIS", False)])
+def test_a_merged_results_pipeline_adds_one_fixed_sentence_and_no_other_kind_does(kind, merged):
+    crossed = failed(("lint", "check", b"says\n"))
+    output = {"pipeline": 9, "state": "failed", "jobs": crossed.listed(), **({"kind": kind} if kind else {})}
+    found = crossing.from_run({("filter", 1): "passed", ("pipeline", 1): "failed"}, {("pipeline", 1): output}, 1,
+                              forge="gitlab")
+    assert found.merged is merged
+    prompt = crossing.repair_prompt(TICKET, "sh build.sh", found)
+    assert (crossing.MERGED_RESULT in prompt) is merged and "TARGET SAID THIS" not in prompt
+    assert prompt.index(crossing.PIPELINE_FAILED) < prompt.index("- `lint` (stage `check`)")
+    if merged:
+        assert prompt.index(crossing.MERGED_RESULT) < prompt.index("- `lint` (stage `check`)")
+
+
+def test_only_a_gitlab_pipeline_can_be_a_merged_results_one():
+    with pytest.raises(ValueError):
+        crossing.PipelineFailed((), "github", True)
+    with pytest.raises(ValueError):
+        crossing.PipelineFailed((), "gitlab", "yes")  # type: ignore[arg-type]
+    output = {"runs": [11], "state": "failed", "jobs": [], "kind": "merged_result"}
+    assert crossing.from_pipeline(output, "github").merged is False

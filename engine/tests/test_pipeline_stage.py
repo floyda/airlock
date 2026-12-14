@@ -27,12 +27,12 @@ class Lab(forge.Local):
             raise answer
         return answer
 
-    def start_branch_pipeline(self, name, branch, commit):
+    def start_gate_pipeline(self, name, branch, commit):
         self.calls.append(("start", branch, commit))
         answer = self._give(self.start)
         if isinstance(self.start, list):
             answer = self._give(self.start.pop(0))
-        return answer
+        return answer if isinstance(answer, forge.Gated) else forge.Gated(answer, "branch")
 
     def pipeline_state(self, name, number):
         self.calls.append(("state", number))
@@ -100,9 +100,10 @@ def test_a_green_pipeline_passes_with_its_address_and_the_branch_tip_it_ran_for(
     ctx, clock = gated(project, tmp_path, lab)
     signal, output = run(ctx, "pipeline", 1)
     assert signal == "passed"
-    assert output == {"pipeline": 9, "url": URL % 9, "commit": tip(ctx), "state": "success"}
+    assert output == {"pipeline": 9, "kind": "branch", "url": URL % 9, "commit": tip(ctx), "state": "success"}
     assert lab.calls[0] == ("start", "ticket/T-001-1", tip(ctx)) and clock.slept == [30, 30]
-    assert started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9, "url": URL % 9}]
+    assert started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9, "kind": "branch",
+                                                  "url": URL % 9}]
 
 
 def test_each_change_of_the_pipeline_s_state_is_recorded_once_as_it_is_seen(project, tmp_path):
@@ -154,7 +155,8 @@ def test_a_pipeline_that_does_not_finish_in_time_stops_the_run_as_pipeline_unfin
     ctx, clock = gated(project, tmp_path, lab, pipeline_minutes=10)
     fault = faulted(ctx)
     assert fault.kind == "pipeline_unfinished" and fault.detail == "pipeline 9 did not finish within 10 minutes"
-    assert sum(clock.slept) == 600 and started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9, "url": URL % 9}]
+    assert sum(clock.slept) == 600 and started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9, "kind": "branch",
+                                                  "url": URL % 9}]
 
 
 @pytest.mark.parametrize("answer, detail", [
@@ -180,8 +182,50 @@ def test_a_pipeline_gitlab_cannot_be_asked_to_start_stops_the_run_and_records_no
 def test_a_branch_for_which_gitlab_starts_no_pipeline_stops_the_run_as_misconfigured(project, tmp_path):
     ctx, _ = gated(project, tmp_path, Lab(start=None))
     fault = faulted(ctx)
-    assert fault.kind == "misconfigured"
-    assert fault.detail == "the project's pipeline does not run for the ticket's branch; gate needs one that does"
+    assert fault.kind == "misconfigured" and started(ctx) == []
+    assert fault.detail == ("the project's pipeline does not run for the ticket's branch (GitLab would not start a "
+                            "branch pipeline); gate needs one that does")
+
+
+def test_a_merge_request_for_which_gitlab_starts_no_pipeline_stops_the_run_with_words_naming_one(project, tmp_path):
+    ctx, _ = gated(project, tmp_path, Lab(start=forge.Gated(None, "merge_request")))
+    fault = faulted(ctx)
+    assert fault.kind == "misconfigured" and started(ctx) == []
+    assert fault.detail == ("the project's pipeline does not run for the ticket's merge request (GitLab would not "
+                            "start a merge request pipeline; the project's rules may skip such pipelines); gate needs "
+                            "one that does")
+
+
+@pytest.mark.parametrize("kind", ["merge_request", "merged_result"])
+def test_a_merge_request_s_pipeline_is_judged_as_a_branch_pipeline_is_and_its_kind_recorded(project, tmp_path,
+                                                                                           kind):
+    lab = Lab(["running", "failed"], start=forge.Gated(9, kind), jobs=[Job(30, "lint", "check")],
+              traces={30: b"src/a.py:3: E501\n"})
+    ctx, _ = gated(project, tmp_path, lab)
+    signal, output = run(ctx, "pipeline", 1)
+    assert signal == "failed" and output["kind"] == kind and output["pipeline"] == 9
+    assert output["jobs"] == [{"name": "lint", "stage": "check", "log": "src/a.py:3: E501\n", "said": "whole"}]
+    assert started(ctx) == [{"iteration": 1, "commit": tip(ctx), "pipeline": 9, "kind": kind, "url": URL % 9}]
+
+
+@pytest.mark.parametrize("kind", ["merge_request", "merged_result"])
+def test_resume_asks_again_about_the_recorded_pipeline_of_whichever_kind(project, tmp_path, kind):
+    lab = Lab(["running"] * 61, start=forge.Gated(9, kind))
+    ctx, _ = gated(project, tmp_path, lab)
+    faulted(ctx)
+    lab.states, lab.calls = ["running", "success"], []
+    signal, output = run(ctx, "pipeline", 1)
+    assert signal == "passed" and output["kind"] == kind
+    assert lab.calls == [("state", 9), ("state", 9)] and len(started(ctx)) == 1
+
+
+def test_a_pipeline_recorded_before_kinds_were_is_resumed_as_a_branch_pipeline(project, tmp_path):
+    lab = Lab(["success"])
+    ctx, _ = gated(project, tmp_path, lab)
+    ctx.event("pipeline_started", {"iteration": 1, "commit": tip(ctx), "pipeline": 8, "url": URL % 8})
+    lab.states = ["running", "success"]
+    output = run(ctx, "pipeline", 1)[1]
+    assert (output["pipeline"], output["kind"]) == (8, "branch") and lab.calls[0] == ("state", 8)
 
 
 def test_resume_asks_about_the_same_pipeline_again_and_starts_none(project, tmp_path):
@@ -250,3 +294,54 @@ def test_the_worker_after_a_red_pipeline_is_told_its_failed_jobs_and_logs_and_no
     assert "Every acceptance criterion was met, but the project's own pipeline failed" in told
     assert "- `lint` (stage `check`)" in told and "src/a.py:3: E501 line too long" in told
     assert URL % 9 not in told and "pipelines/9" not in told
+
+
+@pytest.mark.parametrize("kind, told", [("branch", False), ("merge_request", False), ("merged_result", True)])
+def test_the_worker_is_told_the_merged_results_sentence_only_after_a_merged_results_pipeline(project, tmp_path,
+                                                                                             kind, told):
+    from airlock_engine import crossing
+    from airlock_engine.graph import StageNode
+    from airlock_engine.stages import implement
+    lab = Lab(["failed"], start=forge.Gated(9, kind), jobs=[Job(30, "lint", "check")], traces={30: b"E501\n"})
+    ctx, _ = gated(project, tmp_path, lab)
+    ctx.outputs[("filter", 1)] = {"verdicts": [{"id": "AC-01", "verdict": "met", "failing": 0, "checks": 1}],
+                                  "failing_all": 0}
+    run(ctx, "pipeline", 1)
+    ctx.iteration = 2
+    implement.given(ctx, StageNode("implement"))
+    text = ctx.plan["text"]
+    assert "- `lint` (stage `check`)" in text
+    assert (crossing.MERGED_RESULT in text) is told
+    assert "target branch" not in text.replace(crossing.MERGED_RESULT, "")
+
+
+class RulesLab(forge.GitLab):
+    """GitLab with the project's recommended workflow rules, answered in-process: while the ticket's branch has an
+    open merge request, a branch pipeline is refused with a 400 and the merge request's pipeline runs green."""
+
+    def __init__(self, tip: str):
+        super().__init__(sleep=lambda seconds: None, pipelines="gate")
+        self.tip, self.asked = tip, []
+
+    def _api(self, method, path, *, body_file=None):
+        self.asked.append(f"{method} {path}")
+        if path.startswith("projects/g%2Fp/merge_requests?"):
+            return b'[{"iid": 7, "web_url": "https://gitlab.com/g/p/-/merge_requests/7"}]'
+        if method == "POST" and path.startswith("projects/g%2Fp/pipeline?"):
+            raise forge.Unreachable("glab api POST failed: 400 Pipeline will not run (HTTP 400)")
+        if method == "POST" and path == "projects/g%2Fp/merge_requests/7/pipelines":
+            return f'{{"id": 12, "sha": "{self.tip}", "ref": "refs/merge-requests/7/head"}}'.encode()
+        if path == "projects/g%2Fp/pipelines/12":
+            return b'{"status": "success"}'
+        raise AssertionError(f"unexpected call {method} {path}")
+
+
+def test_a_feedback_round_on_a_project_whose_rules_refuse_branch_pipelines_while_a_merge_request_is_open_passes(
+        project, tmp_path):
+    ctx, _ = gated(project, tmp_path, Lab())
+    lab = RulesLab(tip(ctx))
+    ctx.services = dataclasses.replace(ctx.services, forge=lab)
+    ctx.lane = ctx.lane.model_copy(update={"repo": ctx.lane.repo.model_copy(update={"name": "g/p"})})
+    signal, output = run(ctx, "pipeline", 2)
+    assert signal == "passed" and (output["pipeline"], output["kind"]) == (12, "merge_request")
+    assert not any(each.startswith("POST projects/g%2Fp/pipeline?") for each in lab.asked)

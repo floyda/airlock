@@ -903,33 +903,109 @@ def gated(fake_glab, script: str, slept):
     return forge.GitLab(sleep=slept.append, pipelines="gate"), log
 
 
-def test_a_branch_pipeline_is_started_for_the_tickets_branch_and_its_number_is_returned(fake_glab, slept):
-    lab, log = gated(fake_glab, f"""case "$5 $6" in "{ON_BRANCH}") echo '{GATE_PIPE}';; *) exit 1;; esac\n""", slept)
-    assert lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT) == 9
-    assert log.read_text().splitlines() == [f"api --hostname gitlab.com -X {ON_BRANCH}"]
+NONE_OPEN = f"""  "{OPEN}"*) echo '[]';;\n"""
+ONE_OPEN = f"""  "{OPEN}"*) echo '[{MR}]';;\n"""
+MR_HEAD = '{"id": 9, "sha": "' + COMMIT + '", "ref": "refs/merge-requests/7/head", "status": "created"}'
+MR_MERGED = '{"id": 9, "sha": "' + "c" * 40 + '", "ref": "refs/merge-requests/7/merge", "status": "created"}'
+MR_SELF = "GET projects/g%2Fp/merge_requests/7"
 
 
+def test_with_no_open_merge_request_a_branch_pipeline_is_started_for_the_tickets_branch(fake_glab, slept):
+    lab, log = gated(fake_glab, f"""case "$5 $6" in
+{NONE_OPEN}  "{ON_BRANCH}") echo '{GATE_PIPE}';;
+  *) exit 1;;
+esac\n""", slept)
+    assert lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT) == forge.Gated(9, "branch")
+    said = log.read_text().splitlines()
+    assert len(said) == 2 and said[0].startswith(f"api --hostname gitlab.com -X {OPEN}")
+    assert said[1] == f"api --hostname gitlab.com -X {ON_BRANCH}"
+
+
+def test_with_an_open_merge_request_its_pipeline_is_started_and_no_branch_pipeline(fake_glab, slept):
+    lab, log = gated(fake_glab, f"""case "$5 $6" in
+{ONE_OPEN}  "{ON_MR}") echo '{MR_HEAD}';;
+  *) exit 1;;
+esac\n""", slept)
+    assert lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT) == forge.Gated(9, "merge_request")
+    said = log.read_text().splitlines()
+    assert said[-1] == f"api --hostname gitlab.com -X {ON_MR}" and not any(ON_BRANCH in line for line in said)
+
+
+def test_a_project_whose_rules_refuse_branch_pipelines_while_a_merge_request_is_open_still_gets_one(fake_glab,
+                                                                                                    slept):
+    # GitLab's recommended workflow rules: a branch pipeline is refused while the branch has an open merge request.
+    lab, _ = gated(fake_glab, f"""case "$5 $6" in
+{ONE_OPEN}  "{ON_MR}") echo '{MR_HEAD}';;
+  "{ON_BRANCH}") echo 'glab: 400 {{base: [Pipeline will not run for the selected trigger.]}} (HTTP 400)' >&2; exit 1;;
+  *) exit 1;;
+esac\n""", slept)
+    assert lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT) == forge.Gated(9, "merge_request")
+
+
+def test_a_merged_results_pipeline_whose_merge_request_head_is_the_tip_is_judged(fake_glab, slept):
+    lab, log = gated(fake_glab, f"""case "$5 $6" in
+{ONE_OPEN}  "{ON_MR}") echo '{MR_MERGED}';;
+  "{MR_SELF}") echo '{{"iid": 7, "sha": "{COMMIT}"}}';;
+  *) exit 1;;
+esac\n""", slept)
+    assert lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT) == forge.Gated(9, "merged_result")
+    assert log.read_text().splitlines()[-1] == f"api --hostname gitlab.com -X {MR_SELF}"
+
+
+@pytest.mark.parametrize("answer, head", [
+    (MR_MERGED, "b" * 40),                                  # merged results, but the merge request's head moved
+    (MR_HEAD.replace(COMMIT, "b" * 40), COMMIT),            # the merge request's own pipeline, for another commit
+    (MR_HEAD.replace("/7/", "/8/"), COMMIT),                # another merge request's
+    (MR_HEAD.replace("refs/merge-requests/7/head", "ticket/T-001-1"), COMMIT),
+    (MR_MERGED.replace("/merge\"", "/train\""), COMMIT),   # a merge train's: out of scope
+])
+def test_a_merge_request_pipeline_that_is_not_for_the_tip_is_not_judged(fake_glab, slept, answer, head):
+    lab, _ = gated(fake_glab, f"""case "$5 $6" in
+{ONE_OPEN}  "{ON_MR}") echo '{answer}';;
+  "{MR_SELF}") echo '{{"iid": 7, "sha": "{head}"}}';;
+  *) exit 1;;
+esac\n""", slept)
+    with pytest.raises(forge.Unreachable):
+        lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT)
+
+
+@pytest.mark.parametrize("opened, kind", [(NONE_OPEN, "branch"), (ONE_OPEN, "merge_request")])
 @pytest.mark.parametrize("refusal", ["glab: 400 Reference not found (HTTP 400)",
                                      "glab: 400 {base: [No stages / jobs for this pipeline.]} (HTTP 400)"])
-def test_a_branch_gitlab_will_not_start_a_pipeline_for_gives_none(fake_glab, slept, refusal):
-    lab, _ = gated(fake_glab, f"""echo '{refusal}' >&2; exit 1\n""", slept)
-    assert lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT) is None
+def test_a_pipeline_gitlab_will_not_start_gives_no_number_and_the_kind_asked_for(fake_glab, slept, opened, kind,
+                                                                                refusal):
+    lab, _ = gated(fake_glab, f"""case "$5 $6" in
+{opened}  *) echo '{refusal}' >&2; exit 1;;
+esac\n""", slept)
+    assert lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT) == forge.Gated(None, kind)
 
 
+@pytest.mark.parametrize("opened", [NONE_OPEN, ONE_OPEN])
 @pytest.mark.parametrize("answer", ["glab: 502 Bad gateway (HTTP 502)", "glab: connection refused",
                                     "glab: 401 Unauthorized (HTTP 401)", "glab: 403 Forbidden (HTTP 403)",
                                     "glab: 429 Too Many Requests (HTTP 429)"])
-def test_a_pipeline_start_with_no_plain_answer_is_unreachable(fake_glab, slept, answer):
-    lab, _ = gated(fake_glab, f"""echo '{answer}' >&2; exit 1\n""", slept)
+def test_a_pipeline_start_with_no_plain_answer_is_unreachable(fake_glab, slept, opened, answer):
+    lab, _ = gated(fake_glab, f"""case "$5 $6" in
+{opened}  *) echo '{answer}' >&2; exit 1;;
+esac\n""", slept)
     with pytest.raises(forge.Unreachable):
-        lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT)
+        lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT)
+
+
+def test_merge_requests_that_cannot_be_listed_start_no_pipeline_and_are_unreachable(fake_glab, slept):
+    lab, log = gated(fake_glab, f"""case "$5 $6" in "{OPEN}"*) echo 'x';; *) echo '{GATE_PIPE}';; esac\n""", slept)
+    with pytest.raises(forge.Unreachable):
+        lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT)
+    assert not any("POST" in line for line in log.read_text().splitlines())
 
 
 @pytest.mark.parametrize("answer", ['{"id": 9, "sha": "' + "b" * 40 + '"}', '{"sha": "' + COMMIT + '"}', "[]", "x"])
 def test_a_pipeline_started_for_another_commit_or_unreadable_is_unreachable(fake_glab, slept, answer):
-    lab, _ = gated(fake_glab, f"""echo '{answer}'\n""", slept)
+    lab, _ = gated(fake_glab, f"""case "$5 $6" in
+{NONE_OPEN}  *) echo '{answer}';;
+esac\n""", slept)
     with pytest.raises(forge.Unreachable):
-        lab.start_branch_pipeline("g/p", "ticket/T-001-1", COMMIT)
+        lab.start_gate_pipeline("g/p", "ticket/T-001-1", COMMIT)
 
 
 @pytest.mark.parametrize("status, state", [
