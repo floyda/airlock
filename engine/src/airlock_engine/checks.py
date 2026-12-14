@@ -170,6 +170,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             if node.stage in SPECS and SPECS[node.stage].worker and isinstance(model, str) and prices.find(model) is None:
                 found.append(f"lane {name}: model {model} has no price; add it to airlock_engine/prices.json")
     for name, lane in config.lanes.items():
+        found += _footprint_problems(name, lane)
         if (lane.holdouts / "airlock.yaml").is_file():
             try:
                 tickets.entry_points(lane.holdouts)
@@ -507,18 +508,8 @@ def _open_credential(name: str, credential: lanes.Credential | None) -> list[str
             f"(mode {stat.S_IMODE(mode):03o}); chmod 600 {credential.file}"]
 
 
-def _plain_body_notes(name: str, lane: lanes.Lane) -> list[str]:
-    """On a lane with `body: plain`, each ticket whose body holds a criterion id or one of the lane's refused words:
-    the pull request body starts with the ticket's body as written, and airlock never changes the owner's words."""
-    if lane.footprint is None or lane.footprint.body != "plain" or not lane.tickets.is_dir():
-        return []
-    try:
-        ids = sorted(tickets.criteria(lane.holdouts))
-    except (tickets.TicketError, OSError):
-        ids = []
-    matcher = words.Matcher(lane.footprint.words, ids)
-    if not matcher:
-        return []
+def _plain_body_tickets(lane: lanes.Lane, matcher: words.Matcher) -> list[tuple[str, str]]:
+    """Each ticket, by file name, whose title or body holds a word the matcher finds, with the first word."""
     found = []
     for file in tickets.load_all(lane.tickets):
         try:
@@ -526,10 +517,58 @@ def _plain_body_notes(name: str, lane: lanes.Lane) -> list[str]:
         except tickets.TicketError:
             continue   # reported by problems
         if (word := matcher.first(ticket.title + "\n" + ticket.body)) is not None:
-            found.append(f"lane {name}: ticket {file.name} holds \"{word}\", and a plain pull request body starts "
-                         "with the ticket's title and body as written; reword the ticket, for example by naming "
-                         "what to build rather than the criteria")
+            found.append((file.name, word))
     return found
+
+
+def _plain_body_said(name: str, file: str, word: str) -> str:
+    return (f"lane {name}: ticket {file} holds \"{word}\", and a plain pull request body starts with the ticket's "
+            "title and body as written; reword the ticket, for example by naming what to build rather than the "
+            "criteria")
+
+
+def _known(lane: lanes.Lane) -> list[str]:
+    try:
+        return sorted(tickets.criteria(lane.holdouts))
+    except (tickets.TicketError, OSError):
+        return []   # reported by problems
+
+
+def _footprint_problems(name: str, lane: lanes.Lane) -> list[str]:
+    """A lane whose plain body would carry what it refuses, and a lane with `criteria: all` whose spec does not
+    name every criterion id: a refusal could then tell a worker an id it never read."""
+    footprint = lane.footprint
+    if footprint is None:
+        return []
+    found = []
+    if footprint.criteria == "all" and (ids := _known(lane)):
+        try:
+            missing = words.unnamed(lane.spec, ids)
+        except words.SpecUnreadable:
+            missing = None
+        if missing is None:
+            found.append(f"lane {name}: criteria: all needs the spec folder read through, to see that it names "
+                         "every criterion id, and it cannot be")
+        elif missing:
+            found.append(f"lane {name}: criteria: all refuses every criterion id in a commit, so the spec must name "
+                         f"each one, and it does not name {', '.join(missing)}; a refusal would tell a worker an "
+                         "id it never read; use criteria: true, or name them in the spec")
+    if lane.tickets.is_dir() and (matcher := words.for_ticket(lane, _known(lane))):
+        found += [_plain_body_said(name, file, word) for file, word in _plain_body_tickets(lane, matcher)]
+    return found
+
+
+def _plain_body_notes(name: str, lane: lanes.Lane) -> list[str]:
+    """On a lane with `body: plain` that refuses no words or ids, each ticket whose title or body holds a criterion
+    id: the pull request body starts with the ticket's title and body as written, and airlock never changes the
+    owner's words. A lane that refuses words or ids refuses such a ticket instead (_footprint_problems)."""
+    footprint = lane.footprint
+    if footprint is None or footprint.body != "plain" or footprint.words or footprint.criteria \
+            or not lane.tickets.is_dir():
+        return []
+    if not (matcher := words.Matcher((), _known(lane))):
+        return []
+    return [_plain_body_said(name, file, word) for file, word in _plain_body_tickets(lane, matcher)]
 
 
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,

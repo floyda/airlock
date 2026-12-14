@@ -44,6 +44,45 @@ def test_intake_refuses_a_gate_with_no_hidden_tests_and_a_ticket_it_cannot_read(
     assert signal == "refused" and "header" in output["reason"]
 
 
+def with_footprint(project, footprint: str) -> None:
+    from engine_helpers import LANES
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", f"    footprint:  {footprint}\n    budgets:"))
+
+
+def test_intake_refuses_a_ticket_whose_body_holds_a_criterion_id_on_a_plain_body_lane(project):
+    with_footprint(project, "{body: plain, criteria: true}")
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("Write the thing described", "Leave AC-03 for later. Write the thing described"))
+    signal, output = run(make_context(project), "intake")
+    assert signal == "refused" and output == {"reason": "the ticket's title or body holds \"AC-03\", which this "
+                                              "lane's plain pull request body may not; reword the ticket, for "
+                                              "example by naming what to build rather than the criteria"}
+
+
+def test_intake_refuses_a_ticket_whose_title_holds_a_refused_word_on_a_plain_body_lane(project):
+    with_footprint(project, "{body: plain, words: [airlock]}")
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("title: Write the thing", "title: Write the thing for Airlock"))
+    assert run(make_context(project), "intake")[0] == "refused"
+
+
+def test_intake_accepts_a_ticket_holding_a_criterion_id_on_a_lane_without_a_plain_body(project):
+    with_footprint(project, "{criteria: true}")
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("Write the thing described", "Leave AC-03 for later. Write the thing described"))
+    assert run(make_context(project), "intake")[0] == "accepted"
+
+
+def test_a_run_whose_spec_no_longer_names_every_id_stops_as_misconfigured_in_words_that_name_no_id(project, tmp_path):
+    with_footprint(project, "{criteria: all}")
+    (project / "spec" / "SPEC.md").write_text("AC-01 and AC-02 only.\n")
+    sandboxes = FakeSandboxes(tmp_path / "sandboxes")
+    ctx = make_context(project, sandboxes=sandboxes)
+    with pytest.raises(Fault) as caught:
+        run(ctx, "prepare")
+    assert caught.value.kind == "misconfigured" and "AC-" not in str(caught.value)
+    assert not (ctx.folder / "clone.git").exists()
+    (project / "spec" / "SPEC.md").write_text("AC-01, AC-02 and AC-03.\n")
+    assert run(ctx, "prepare")[0] == "ready"
+
+
 def test_prepare_makes_a_clean_clone_with_the_tickets_branch_at_the_base(project, tmp_path):
     ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "sandboxes"))
     signal, output = run(ctx, "prepare")

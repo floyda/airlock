@@ -646,10 +646,55 @@ def test_a_ticket_naming_a_criterion_on_a_plain_body_lane_gets_a_note(project):
                      "rather than the criteria"]
 
 
-def test_a_ticket_holding_a_refused_word_on_a_plain_body_lane_gets_a_note(project):
+def test_on_a_plain_body_lane_that_refuses_ids_check_refuses_a_ticket_whose_body_holds_a_criterion_id(project):
+    plain(project, ", criteria: true")
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("Write the thing described", "Leave AC-03 for later. Write the thing described"))
+    found = [each for each in checks.problems(project / "lanes.yaml") if "plain pull request body" in each]
+    assert found == ["lane toy: ticket T-001.md holds \"AC-03\", and a plain pull request body starts with the "
+                     "ticket's title and body as written; reword the ticket, for example by naming what to build "
+                     "rather than the criteria"]
+    assert not [each for each in checks.notes(project / "lanes.yaml") if "plain pull request body" in each]
+
+
+def test_on_a_plain_body_lane_check_refuses_a_ticket_whose_title_holds_a_refused_word(project):
     plain(project, ", words: [airlock]")
     (project / "tickets" / "T-001.md").write_text(TICKET.replace("title: Write the thing", "title: Write the thing for Airlock"))
-    assert any("holds \"airlock\"" in each for each in checks.notes(project / "lanes.yaml"))
+    assert any("holds \"airlock\"" in each for each in checks.problems(project / "lanes.yaml"))
+
+
+def test_on_a_plain_body_lane_that_refuses_only_words_a_criterion_id_in_a_ticket_is_not_refused(project):
+    plain(project, ", words: [airlock]")
+    (project / "tickets" / "T-001.md").write_text(TICKET.replace("Write the thing described", "Meet AC-01. Write the thing described"))
+    assert not [each for each in checks.problems(project / "lanes.yaml") if "plain pull request body" in each]
+
+
+def test_check_refuses_criteria_all_when_the_spec_does_not_name_every_criterion_id(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    footprint:  {criteria: all}\n    budgets:"))
+    (project / "spec" / "SPEC.md").write_text("# The thing\n\nAC-01: it starts. AC-02: it stops.\n")
+    found = [each for each in checks.problems(project / "lanes.yaml") if "criteria: all" in each]
+    assert found == ["lane toy: criteria: all refuses every criterion id in a commit, so the spec must name each "
+                     "one, and it does not name AC-03; a refusal would tell a worker an id it never read; use "
+                     "criteria: true, or name them in the spec"]
+
+
+def test_check_accepts_criteria_all_when_the_spec_names_every_criterion_id(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    footprint:  {criteria: all}\n    budgets:"))
+    (project / "spec" / "SPEC.md").write_text("# The thing\n\nAC-01: it starts. AC-02: it stops.\n")
+    (project / "spec" / "later.md").write_text("AC-03 comes later.\n")
+    assert not [each for each in checks.problems(project / "lanes.yaml") if "criteria: all" in each]
+
+
+def test_check_does_not_take_an_id_inside_a_longer_word_as_named_for_criteria_all(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    footprint:  {criteria: all}\n    budgets:"))
+    (project / "spec" / "SPEC.md").write_text("AC-01, AC-02 and AC-030.\n")
+    assert any("does not name AC-03;" in each for each in checks.problems(project / "lanes.yaml"))
+
+
+def test_check_refuses_criteria_all_when_the_spec_holds_a_link(project):
+    (project / "lanes.yaml").write_text(LANES.replace("    budgets:", "    footprint:  {criteria: all}\n    budgets:"))
+    (project / "spec" / "SPEC.md").write_text("AC-01 AC-02 AC-03\n")
+    (project / "spec" / "elsewhere.md").symlink_to(project / "lanes.yaml")
+    assert any("criteria: all needs the spec folder read through" in each for each in checks.problems(project / "lanes.yaml"))
 
 
 def test_a_ticket_with_no_criterion_or_refused_word_gets_no_note(project):

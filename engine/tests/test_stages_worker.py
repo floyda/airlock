@@ -1332,6 +1332,28 @@ def test_with_criteria_set_only_the_tickets_gate_ids_are_refused_in_a_commit(ctx
     assert signal == "new_commit"
 
 
+def test_with_criteria_all_a_commit_holding_a_later_tickets_criterion_id_is_refused_naming_only_that_id(ctx, box):
+    refusing(ctx, words=(), criteria="all")   # AC-03 is in the manifest, not in T-001's gate
+    signal, output = collected_after(ctx, box, commits("thing.py", "# not yet: AC-03\n"))
+    assert signal == "no_commit" and output["refused"] == "words" and output["word"] == "AC-03"
+    box.rounds.append(idle(message="m-2"))
+    drive(ctx, "implement", 2, **IMPLEMENT)
+    told = box.commands[1][2]
+    assert 'holds "AC-03", which may not be committed' in told
+
+
+def test_with_criteria_true_the_same_commit_holding_a_later_tickets_id_is_not_refused(ctx, box):
+    refusing(ctx, words=(), criteria=True)
+    signal, _ = collected_after(ctx, box, commits("thing.py", "# not yet: AC-03\n"))
+    assert signal == "new_commit"
+
+
+def test_a_refused_word_used_as_a_prefix_refuses_every_id_that_starts_with_it(ctx, box):
+    refusing(ctx, words=("AC-",))
+    signal, output = collected_after(ctx, box, commits("thing.py", "# not yet: AC-12\n"))
+    assert signal == "no_commit" and output["word"] == "AC-"
+
+
 def test_a_line_number_too_large_to_cross_is_given_as_its_path(ctx, box, monkeypatch):
     refusing(ctx)
     from airlock_engine.stages import collect
