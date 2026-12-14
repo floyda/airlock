@@ -287,6 +287,8 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
     notes += _agreement(run, summary)
+    if summary.also_met:
+        notes.append(f"Outside its gate, this work also meets {', '.join(summary.also_met)}.")
     if summary.pull_request is not None:
         notes.append(f"Pull request: {one_line(summary.pull_request, LONG)}")
     notes += _metered(run, events, summary.cost_usd, meter_total)

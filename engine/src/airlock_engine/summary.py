@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from .crossing import NAME
 from .ledger import Event
 
 
@@ -52,6 +53,7 @@ class Summary:
     round_from: int = 1            # the latest round's first iteration
     agreement: dict | None = None  # an agreement run's latest comparison: its counts and the paths it wrote
     explained: dict | None = None  # a handed-back agreement run's latest explainer: its output, never its report
+    also_met: list[str] = field(default_factory=list)  # a passed run's criteria outside its gate that it also meets
 
 
 def _seconds(start: str, end: str) -> float:
@@ -117,6 +119,9 @@ def summarise(events: list[Event]) -> Summary:
             found.result, found.reason, found.closed = None, "", False   # an earlier ending no longer describes the run
         elif event.kind == "graph_result":
             found.result, found.reason = body["result"], body.get("reason", "")
+            also = body.get("also_met")
+            found.also_met = [each for each in also if isinstance(each, str) and NAME.fullmatch(each)] \
+                if found.result == "passed" and isinstance(also, list) else []
         elif event.kind == "run_closed":
             found.closed = True
     found.cost_usd = sum(each.cost_usd for each in found.rows)

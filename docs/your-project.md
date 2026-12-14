@@ -89,6 +89,10 @@ They stay on the host and are copied only into the test sandbox, which has no ne
 
 Every criterion a ticket's gate names must have hidden tests, or the ticket is refused at `intake`. A criterion is met only when every scenario under it passes, and scenarios are often shared between criteria, so a part of a program cannot be gated on its own. Give each program one ticket judged on every criterion ([the tickets](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-tickets)).
 
+When a specification is split into several tickets, each one must forbid the later sections, not merely allow leaving them out. Write "Do not build the export command; the next ticket adds it", not "the export command may be left out". A worker builds the whole specification unless told not to, and then the next ticket has almost nothing left to do and the first pull request is larger than planned.
+
+The hidden tests run every scenario, not only the gate's. When a run passes, `airlock report` says which criteria outside the gate the work also meets, for example `Outside its gate, this work also meets AC-09, AC-10.` A criterion is listed only when it has at least one scenario and every one passed (`test_a_passed_runs_report_lists_the_criteria_outside_its_gate_that_the_work_also_meets`, `test_a_criterion_with_a_failing_scenario_is_not_listed`, `test_a_criterion_with_no_scenarios_is_not_listed`). That is how you see whether a split held. The line is for you alone: the worker is told only the gate's verdicts, and the pull request body does not change (`test_nothing_outside_the_gate_reaches_the_worker`, `test_a_plain_merge_request_body_names_no_criterion_outside_the_gate`). It never fails a run.
+
 ## The build script and the two images
 
 The repository holds a build command that leaves the program in one folder, and two image definitions: `images.dev` for the worker and the build, `images.run` for the tests. The built folder must stand alone: the test sandbox holds it, the run image and nothing else. [The project contract](project-contract.md) sets out each rule; the worker is told them too.

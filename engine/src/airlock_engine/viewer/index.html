@@ -405,6 +405,9 @@ a{color:var(--teal)}
       add(crit, add(el("div", "crit " + kind), el("span", "id mono", shape.criterion || "?"),
         el("span", "v", !v ? "not tested" : v.met ? "met" : "not met"), el("span", null, count)));
     });
+    if (Array.isArray(run.also_met) && run.also_met.length) {
+      add(crit, el("p", "note also-met", "Outside its gate, this work also meets " + run.also_met.join(", ") + "."));
+    }
     add(crit, el("p", "note", "Through the airlock: ids, verdicts and counts only. No scenario names, inputs or outputs cross."));
     }
 

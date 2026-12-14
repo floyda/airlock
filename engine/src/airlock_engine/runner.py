@@ -9,6 +9,7 @@ from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
 from .specs import SPECS
 from .stages import STAGES, Stage
+from .stages.filter import also_met
 
 
 def fault_code(kind: str) -> dict:
@@ -104,7 +105,9 @@ class Runner:
                 if failed.fault is not None:
                     self._hand_back(failed.fault)
             # reason is for the terminal and may hold a fault's detail; code is fixed words only, for what leaves.
-            self.ctx.event("graph_result", {"result": result, "reason": reason, "stopped_at": stopped_at, **code})
+            also = self._also_met() if result == "passed" else {}
+            self.ctx.event("graph_result", {"result": result, "reason": reason, "stopped_at": stopped_at, **code,
+                                            **also})
         except BaseException:
             # A bug is not a result: the run stays open to be resumed, but nothing it started is left running.
             self.ctx.drop_session()
@@ -113,6 +116,17 @@ class Runner:
         self.ctx.drop_session()
         self.ctx.event("run_closed", _clean_up(self.ctx))
         return result, reason
+
+    def _also_met(self) -> dict:
+        """For a passed run that was tested, the criteria outside its gate that the work also meets, for the owner's
+        report. Read from the last tested iteration's whole scorecard; nothing here reaches a worker."""
+        tested = [iteration for stage, iteration in self.ctx.outputs if stage == "filter"]
+        intake = [iteration for stage, iteration in self.ctx.outputs if stage == "intake"]
+        if not tested or not intake:
+            return {}
+        card = self.ctx.outputs.get(("validate", max(tested)), {}).get("scorecard")
+        gate = self.ctx.outputs[("intake", max(intake))].get("gate")
+        return {"also_met": also_met(card, gate)}
 
     def _walk(self, nodes: tuple[Node, ...]) -> None:
         for node in nodes:

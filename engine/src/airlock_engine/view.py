@@ -226,7 +226,7 @@ _ITEM = frozenset({"kind", "seq", "at"})
 EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
-                      "stage", "signal", "fail", "readers", "models"}),
+                      "stage", "signal", "fail", "readers", "models", "also_met"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
     "feedback": _ITEM | {"round", "text"},
@@ -581,13 +581,24 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
                 "stage": ended["stage"] if ended else None, "signal": ended["signal"] if ended else None,
                 "fail": ended["fail"] if ended else None,
                 "readers": _readers(named, events) if agreement else None,
-                "models": [_plain_name(each) for each in named] if agreement and named is not None else None}
+                "models": [_plain_name(each) for each in named] if agreement and named is not None else None,
+                "also_met": _also_met(events) if ended and ended["result"] == "passed" else None}
     totals = {"wall_s": round(wall, 1) if wall is not None else None,
               "cost_usd": round(sum(each["cost_usd"] or 0 for each in finished), 6),
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),
               "rounds": 1 + sum(1 for each in items if each["kind"] == "feedback")}
     return {"schema": EXPORT_SCHEMA, "source": "recorded", "run": run_part, "graph": _graph(graph),
             "budgets": {key: _number(budgets.get(key)) for key in _BUDGETS}, "items": items, "totals": totals}
+
+
+def _also_met(events: list[Event]) -> list[str] | None:
+    """A passed run's criteria outside its gate that the work also meets, as plain ids; None for a run that
+    recorded none (an agreement run, or one from before the list was kept)."""
+    result = next((each.body for each in reversed(events) if each.kind == "graph_result"), {})
+    listed = result.get("also_met")
+    if not isinstance(listed, list):
+        return None
+    return [each for each in listed if isinstance(each, str) and _plain_name(each) == each]
 
 
 # For `airlock serve` alone, on this machine: what no export, notification or replay ever holds. The explainer's
