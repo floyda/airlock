@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 806 548" width="806" height="548" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-  <title id="title">What crosses to the worker: the ticket and the owner's feedback, the project brief, fixed sentences, the end of the build log and, from the scorecard through the filter, only met or not met and counts all pass through one module, crossing.py, which builds the prompt; each scenario's id, input and output is kept back on the host.</title>
+  <title id="title">What crosses to the worker: the ticket and the owner's feedback, the project brief, fixed sentences, the end of the build log and, under pipelines: gate, of each failed CI job's log, and, from the scorecard through the filter, only met or not met and counts all pass through one module, crossing.py, which builds the prompt; each scenario's id, input and output is kept back on the host.</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#59636e"/></marker>
     <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a6700"/></marker>
@@ -25,7 +25,7 @@
   <text x="157" y="246" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Fixed sentences</text>
   <text x="157" y="263" fill="#59636e" font-size="13" text-anchor="middle">no new commit; commit refused</text>
   <rect x="32" y="296" width="250" height="44" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
-  <text x="157" y="322.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Build log</text>
+  <text x="157" y="322.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Build log, red CI jobs</text>
   <rect x="32" y="380" width="120" height="44" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
   <text x="92" y="406.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Scorecard</text>
   <rect x="212" y="380" width="100" height="44" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
@@ -38,7 +38,7 @@
   <rect x="690" y="214" width="100" height="48" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
   <text x="740" y="242.5" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Worker</text>
   <text x="376" y="74" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">as written</text>
-  <text x="376" y="310" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">its end, as plain text</text>
+  <text x="376" y="310" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">their ends, as plain text</text>
   <text x="391" y="371" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">met or not met,</text>
   <text x="391" y="388" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">and counts</text>
   <text x="146" y="478" fill="#9a6700" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">never crosses</text>

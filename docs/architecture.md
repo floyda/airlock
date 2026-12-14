@@ -2,7 +2,7 @@
 
 For a contributor: the map of the code. The three packages and what each owns, the module behind each stage of a run, the ledger, and where each rule of the clean room is kept.
 
-What airlock does, and the four pictures of it, are in [How airlock works, and why](how-it-works.md); this page does not repeat them. The formats and command lines are in [Interfaces](interfaces.md); why things are as they are is in [Decisions](decisions.md).
+What airlock does, and the seven pictures of it, are in [How airlock works, and why](how-it-works.md); this page does not repeat them. The formats and command lines are in [Interfaces](interfaces.md); why things are as they are is in [Decisions](decisions.md).
 
 ## Three packages
 
@@ -10,9 +10,9 @@ The repository is one `uv` workspace with three Python packages. Each has its ow
 
 | Package | Folder | Command | Owns |
 |---|---|---|---|
-| `airlock-engine` | `engine/src/airlock_engine/` | `airlock` | The lane file, the graph and its runner, the stages, the ledger, the forge (GitHub or a local bare repository), the watchdog and the spend meter, and every word a worker is given |
+| `airlock-engine` | `engine/src/airlock_engine/` | `airlock` | The lane file, the graph and its runner, the stages, the ledger, the forge (GitHub, GitLab or a local bare repository), the watchdog and the spend meter, every word a worker is given (`crossing.py`), every field that leaves the host about a run (`view.py`), the notifications, the export and the live dashboard |
 | `airlock-sandbox` | `images/src/airlock_sandbox/` | `airlock-sandbox` | Everything that touches OpenShell: starting and deleting sandboxes, the policies, the worker session, copying files in and out, building the images, the credential's provider, and the scan for the credential |
-| `airlock-harness` | `harness/src/airlock_harness/` | `airlock-harness` | Running a project's hidden tests against a built folder and writing a scorecard; sealing the program under test; the fake dependencies (twins) and their broker; running hidden checkers (`checkers.py`); checking that broken builds are caught |
+| `airlock-harness` | `harness/src/airlock_harness/` | `airlock-harness` | Running a project's hidden tests against a built folder and writing a scorecard; sealing the program under test; the fake dependencies (twins) and their broker; running hidden checkers (`checkers.py`); checking that broken builds are caught (`mutants.py`) and that every scenario fails on trivial stub programs (`stubs.py`) |
 
 The engine imports the sandbox package, and of the harness only its loader (`airlock_harness.loader`), which reads a hidden-tests folder and runs nothing: an agreement lane's `scenarios` stage checks the folder with it on the host, without running generators. The sandbox package does not import the harness. The harness runs hidden tests only inside a test sandbox, where it is installed with the image (`images/Dockerfile`). The sandbox package reads the harness's source only to hash it, so that an image can be told apart from the checkout it was built from (`images/src/airlock_sandbox/image.py`).
 
@@ -50,6 +50,24 @@ An agreement lane, which works out expected results with no repository, runs a f
 `airlock skills` (`skills.py`) copies the owner's Claude Code skills, shipped in `engine/src/airlock_engine/skills/`, to `~/.claude/skills/` or a folder the lane file does not hand to a worker or a reader. It runs nothing.
 
 `airlock resume` and `airlock feedback` are `control.resume` and `control.feedback`: both read the ledger to find where the run got to and carry it on through the same runner. `status`, `report`, `list` and `watch` (`report.py`, `summary.py`, `watch.py`) only read. `export` (`replay.py`) only reads too, and writes one file outside `.airlock`: the run's story, as `view.py` names it, alone or inside the replay page (`viewer/index.html`). `serve` (`serve.py`) only reads as well: a small server on 127.0.0.1 that lists the runs and streams a run's items as `replay.Reader` builds them, a piece at a time, to the same page in live mode.
+
+## Who reads the ledger
+
+Only the commands that drive a run (`run`, `resume`, `feedback`, `explain`) write the ledger; every other command, and the dashboard, only reads it. What leaves the host about a run is built in one place, `view.py`, as every word a worker is given is built in `crossing.py`. A dashed line below is "takes its fields from".
+
+```mermaid
+flowchart LR
+    runner["runner.py and the stages<br/>(run, resume, feedback, explain)"] -->|"appends events"| ledger[("ledger.db<br/>and run files")]
+    runner -->|"after each event"| notify["notify.py<br/>runs your receiver"]
+    ledger --> summary["summary.py, report.py, watch.py<br/>(status, report, list, watch)"]
+    ledger --> replay["replay.py<br/>a run's story, a piece at a time"]
+    replay --> export["airlock export<br/>one file"]
+    replay --> serve["serve.py<br/>airlock serve, 127.0.0.1 only"]
+    view["view.py<br/>the fixed fields"] -.-> notify
+    view -.-> replay
+    export --> page["viewer/index.html<br/>the replay page"]
+    serve --> page
+```
 
 ## The ledger
 

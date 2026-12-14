@@ -25,6 +25,7 @@ lanes:
     graph:      default                    # the graph of stages, under graphs:
     # optional: images, packages and lock (see the project contract); web_search: false
     # review:   {max_added_lines: 1500}      # optional: a note in the pull request when a change adds more lines
+    # protected: [build.sh]                  # optional: paths a worker's commit may not change
 ```
 
 Paths are relative to the lane file. A credential `command` is run with no shell each time a worker starts, and what it prints is the secret; `check` only looks its program up on `PATH` and never runs it ([a lane file](interfaces.md#a-lane-file)). `images`, `packages` and `lock` are explained in [the project contract](project-contract.md).
@@ -40,7 +41,7 @@ Paths are relative to the lane file. A credential `command` is run with no shell
 
 Whatever the rule, a pipeline runs the worker's build and test scripts with what the project gives it; [Pipelines on GitLab](interfaces.md#pipelines-on-gitlab) has the detail.
 
-**A GitHub repository with `pipelines: gate`**: `repo: {forge: github, name: owner/project, base: main, pipelines: gate}`, with the `gate` graph. airlock starts nothing on GitHub: the repository's own workflows that run `on: push` already run at every push, and at every attempt that meets every criterion airlock waits for the runs that push started (at least two minutes, so that late runs are seen) and judges them. Green delivers, with one `Pipeline:` line per run; red sends the worker round again with each failed job's name, workflow, failed step and log tail. Actions must be on, and a workflow must run on a push to `ticket/**` branches. Jobs kept for `pull_request` do not run before delivery, so run them on push too. A commit message with `[skip ci]` makes no runs and stops the run. The `gh` login needs `repo`, or Actions: read on a fine-grained token. [The pipeline gate on GitHub](interfaces.md#the-pipeline-gate-on-github) has the detail. Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
+**A GitHub repository with `pipelines: gate`**: `repo: {forge: github, name: owner/project, base: main, pipelines: gate}`, with the `gate` graph. airlock starts nothing on GitHub: the repository's own workflows that run `on: push` already run at every push, and at every attempt that meets every criterion airlock waits for the runs that push started and judges them once every run has ended and no new one has come for 30 seconds, so that late runs are seen. Green delivers, with one `Pipeline:` line per run; red sends the worker round again with each failed job's name, workflow, failed step and log tail. Actions must be on, and a workflow must run on a push to `ticket/**` branches. Jobs kept for `pull_request` do not run before delivery, so run them on push too. A commit message with `[skip ci]` makes no runs and stops the run. The `gh` login needs `repo`, or Actions: read on a fine-grained token. [The pipeline gate on GitHub](interfaces.md#the-pipeline-gate-on-github) has the detail. Keep the lane file, tickets, specification and hidden tests outside the project's repository. Every rule is in [A lane file](interfaces.md#a-lane-file).
 
 **A base image from a registry.** By default every sandbox starts from `airlock-base:dev`, built on this machine with `airlock-sandbox build-image`. A team that builds its own base, for example one that adds its own certificates or tools, names it at the top of the lane file:
 
@@ -59,6 +60,24 @@ airlock never pulls it. Pull it yourself (`docker pull registry.example.com/owne
 
 **A graph** is the fixed path a ticket takes ([A graph](interfaces.md#a-graph)). Use the one `airlock init` writes: its `hand_back` stage opens a draft pull request when a run does not pass. The toy's graph has none, so a failed toy run opens nothing. The model is chosen in the graph, by the `implement` stage's `model` setting (`claude-sonnet-5-5` in both).
 
+**An agreement lane** works out the hidden tests' expected results, with no repository and no tickets ([what it is for](how-it-works.md#an-agreement-lanes-round)). It takes only `agree`, `credential` and `budgets`. The toy's, `agree-tests` in `examples/toy/lanes.yaml`:
+
+```yaml
+  agree-tests:
+    agree:
+      spec:    spec                        # the same host folder a build worker is given
+      cases:   agree/cases                 # a folder of chunks, each a folder of case files (inputs only)
+      answers: agree/answers               # agreed answers and reports are written here, on the host
+      format:  agree/answer.schema.json    # the shape of one answer, as JSON Schema
+      readers: [{model: claude-sonnet-5-5}, {model: claude-opus-5-5}]   # two or more, in turn
+      # scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}  # write each agreed chunk's scenarios
+      # explain: {model: claude-sonnet-5-5, usd: 0.50}                   # explain a handed-back round
+    credential: {kind: subscription, file: ~/.config/airlock/claude-token}
+    budgets:    {ticket_usd: 2.00, stage_minutes: 30}
+```
+
+`airlock run --lane agree-tests` takes the first chunk with no passed run; name a chunk to run that one. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
+
 ## The commands
 
 Each takes `--lanes FILE` (default `./lanes.yaml`). `RUN` is a run id such as `T-001-1`.
@@ -76,9 +95,13 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `list` | Every ticket in every lane and the state of its latest run |
 | `report RUN` | Time, tokens and cost per stage and iteration, faults, and the pull request |
 | `resume RUN` | After a stop is dealt with, or a run was cut short (Ctrl-C, a closed terminal, a crash) |
-| `feedback RUN FILE` | To answer a run that ended with a pull request; it carries on in a new round |
+| `feedback RUN FILE` | To answer a run that ended with a pull request, or a handed-back agreement run; it carries on in a new round |
+| `spend` | What each lane spent, today, over the last 7 days and in all, from the ledger |
+| `explain RUN` | To run a handed-back agreement run's explainer again, for example on another model |
 | `export [RUN] [--html]` | To keep or show a run later: its story as JSON, or as a page that opens from disk |
 | `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
+| `notify --test --lane NAME` | To try the lane file's notification receiver with one made-up event |
+| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec` |
 | `meter ...` | The optional spend meter (below) |
 
 `run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.
@@ -111,7 +134,7 @@ On a lane with `footprint: {body: plain}` the body names neither airlock nor the
 
 ## Trying airlock on a product that must show no sign of it
 
-Set `footprint` on the lane ([the lane file](interfaces.md#leaving-no-trace-of-the-tool)): `images: host` with the definitions beside the lane file (`airlock init --no-contract` writes the lane file that way and nothing into the repository), a `branch` template, `body: plain`, and `words` with `criteria: true`. Give the lane's `commit` a name and email the team would use. What is left is outside airlock: `gh` and `glab` send their own user agents, and the forge's own records (who pushed, from where) are the forge's.
+Set `footprint` on the lane ([the lane file](interfaces.md#leaving-no-trace-of-the-tool)): `images: host` with the definitions beside the lane file (`airlock init --no-contract` writes the lane file that way and nothing into the repository), a `branch` template, `body: plain`, and `words` with `criteria: true`. Give the lane's `commit` a name and email the team would use. With any `footprint` key set, the worker's Claude Code adds no `Co-Authored-By` trailer to its commits, and `airlock check` notes a ticket whose text would put a criterion id or a refused word in a plain body. What is left is outside airlock: `gh` and `glab` send their own user agents, and the forge's own records (who pushed, from where) are the forge's.
 
 ## Notifications
 

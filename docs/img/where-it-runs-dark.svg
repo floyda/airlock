@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 992 532" width="992" height="532" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+  <title id="title">What runs where: on the Mac, the airlock engine writes the ledger, which airlock serve only reads for a browser on the same machine; the engine builds images with Docker, hands a run's fixed fields to the owner's notify program, and reaches GitHub or GitLab only through gh or glab; OpenShell's gateway starts every sandbox and holds the model token, asks the optional spend meter about each call, and is the only way out for the worker, reader, explainer and build sandboxes; the test sandbox has no network.</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198a1"/></marker>
+    <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
+  </defs>
+  <rect x="16" y="16" width="780" height="500" rx="10" fill="#121e2e" stroke="#4493f8" stroke-width="1.5"/>
+  <text x="28" y="37" fill="#4493f8" font-size="13" text-anchor="start" font-weight="600">Your Mac</text>
+  <rect x="24" y="396" width="764" height="108" rx="10" fill="#121e2e" stroke="#4493f8" stroke-width="1.5"/>
+  <text x="36" y="417" fill="#4493f8" font-size="13" text-anchor="start" font-weight="600">Sandboxes</text>
+  <polyline points="216,91 276,91" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="456,91 396,91" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="676,91 636,91" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="160,126 160,166" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="176,126 176,146 376,146 376,166" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="206,126 206,140 596,140 596,166" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="676,196 836,196" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="56,126 56,276" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)" marker-start="url(#a)"/>
+  <polyline points="500,301 540,301" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="500,338 836,338" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="150,426 150,346" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="270,426 270,346" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="330,426 330,346" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="490,426 490,346" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <rect x="36" y="56" width="180" height="70" rx="6" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
+  <text x="126" y="87" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">airlock</text>
+  <text x="126" y="104" fill="#9198a1" font-size="13" text-anchor="middle">run, resume, feedback</text>
+  <path d="M276,65 v52 a60,9 0 0,0 120,0 v-52" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
+  <ellipse cx="336" cy="65" rx="60" ry="9" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
+  <text x="336" y="104.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Ledger</text>
+  <rect x="456" y="56" width="180" height="70" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="546" y="87" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">airlock serve</text>
+  <text x="546" y="104" fill="#9198a1" font-size="13" text-anchor="middle">reads only; local</text>
+  <rect x="676" y="66" width="100" height="50" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="726" y="95.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Browser</text>
+  <rect x="86" y="166" width="150" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="161" y="192" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Docker</text>
+  <text x="161" y="209" fill="#9198a1" font-size="13" text-anchor="middle">builds images</text>
+  <rect x="276" y="166" width="200" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="376" y="192" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Your notify program</text>
+  <text x="376" y="209" fill="#9198a1" font-size="13" text-anchor="middle">fixed fields only</text>
+  <rect x="516" y="166" width="160" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="596" y="192" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">gh or glab</text>
+  <text x="596" y="209" fill="#9198a1" font-size="13" text-anchor="middle">your login</text>
+  <rect x="36" y="276" width="464" height="70" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="268" y="307" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">OpenShell gateway</text>
+  <text x="268" y="324" fill="#9198a1" font-size="13" text-anchor="middle">starts each sandbox; holds the model token</text>
+  <rect x="540" y="276" width="220" height="50" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="650" y="305.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Spend meter (optional)</text>
+  <rect x="836" y="156" width="140" height="80" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="906" y="183.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">GitHub</text>
+  <text x="906" y="200.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">or GitLab</text>
+  <text x="906" y="217.5" fill="#9198a1" font-size="13" text-anchor="middle">and its CI</text>
+  <rect x="836" y="306" width="140" height="64" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="906" y="334" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Model API and</text>
+  <text x="906" y="351" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">package hosts</text>
+  <rect x="36" y="426" width="128" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="100" y="452" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Worker</text>
+  <text x="100" y="469" fill="#9198a1" font-size="13" text-anchor="middle">codes a ticket</text>
+  <rect x="180" y="426" width="128" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="244" y="452" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Reader</text>
+  <text x="244" y="469" fill="#9198a1" font-size="13" text-anchor="middle">answers cases</text>
+  <rect x="324" y="426" width="128" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="388" y="452" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Explainer</text>
+  <text x="388" y="469" fill="#9198a1" font-size="13" text-anchor="middle">on a hand-back</text>
+  <rect x="468" y="426" width="128" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="532" y="452" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Build</text>
+  <text x="532" y="469" fill="#9198a1" font-size="13" text-anchor="middle">one commit</text>
+  <rect x="612" y="426" width="128" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="676" y="452" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Test</text>
+  <text x="676" y="469" fill="#9198a1" font-size="13" text-anchor="middle">no network</text>
+  <text x="246" y="82" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">writes</text>
+  <text x="426" y="82" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">reads</text>
+  <text x="756" y="188" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">push, pull request</text>
+  <text x="668" y="362" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">token added</text>
+  <text x="498" y="372" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">downloads only</text>
+</svg>

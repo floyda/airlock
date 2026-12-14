@@ -36,7 +36,7 @@ The first ticket was closed because a product could not be gated part by part: i
 
 ## What is not proven
 
-- **The repair loop on the real specification.** Every such run passed first time; the loop is proven on the ambiguous copy only.
+- **The repair loop on the real specification.** Every such run passed first time; on this example the loop is proven on the ambiguous copy only. A second worked example went through a real repair round on 13 December ([its write-up](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-13-second-worked-example.md)).
 - **Feedback on a run that had passed**, such as a review comment, on real GitHub. Tests cover it; no real run has.
 - **More than one ticket in flight.** Two pull requests in review at once from separate queues, or a ticket waiting behind a handed-back draft.
 - **That a smaller model is never cheaper.** One run says it was not; it is one run.
