@@ -193,6 +193,8 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
             clarify.ready(lane.agree.spec)
         except clarify.Refused as exc:
             raise control.CannotStart("other", [f"{exc}; nothing was changed"]) from None
+        if place := _quotes_a_case(lane.agree, words):
+            raise control.CannotStart("other", [f"{place} {clarify.QUOTE_WORDS}; nothing was changed"])
         key = control._meter_key(events)
         control._meter_ready(lane, services, f"{key}:{run.run_id}" if key is not None else None)
         try:
@@ -220,6 +222,18 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
         rounds, ctx.feedback = control._rounds(events, folder)
         spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
         return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key)
+
+
+def _quotes_a_case(given: lanes.Agree, words: str) -> str | None:
+    """Where the note, or a line the owner's edit adds to the spec folder, first quotes any case input of the lane
+    word for word: fixed words and the owner's own file name and line, never the case or the text (airlock#39)."""
+    try:
+        pieces = clarify.fresh(given.spec, clarify.case_pieces(given.cases, given.quote_min))
+        if (number := clarify.quoted(clarify.numbered(words), pieces)) is not None:
+            return f"the note's line {number}"
+        return clarify.edit_quotes(given.spec, pieces)
+    except clarify.Unreadable as exc:
+        raise control.CannotStart("other", [str(exc)]) from None
 
 
 def rechecks(lane: lanes.Agreement, chunk: str, whole: bool = False) -> bool:

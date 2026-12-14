@@ -38,7 +38,7 @@ Once the owner has chosen:
 
 With the edit in place and not committed:
 
-- Draft a short note, one paragraph, saying what changed and why, as specification text in the owner's terms: for example "An insured value is written in digits only: `1.0`, `1e3` and `-0` are not well formed." airlock adds it to `CLARIFICATIONS.md` in the spec folder and commits it with the edit, so every later reader and worker reads it. It must say what the edit says and nothing more: a rule only in the note is a second, hidden rule. Never name a case id in it (airlock refuses one), and never address a reader ("reader 2, read SPEC.md" is not specification text).
+- Draft a short note, one paragraph, saying what changed and why, as specification text in the owner's terms: for example "An insured value is written in digits only: `1.0`, `1e3` and `-0` are not well formed." airlock adds it to `CLARIFICATIONS.md` in the spec folder and commits it with the edit, so every later reader and worker reads it. It must say what the edit says and nothing more: a rule only in the note is a second, hidden rule. Never name a case id in it, and never quote a case's input word for word, in the note or the edit (airlock refuses both); and never address a reader ("reader 2, read SPEC.md" is not specification text).
 - Write the note outside the lane's folders, and give the owner the command, `airlock feedback RUN FILE`, and let them run it. It commits but never pushes: the owner pushes the spec as after any edit. Never run `airlock run` or `airlock feedback` yourself. Run `airlock explain` only when the owner asks.
 
 ## Rules

@@ -433,6 +433,7 @@ class Agree(_Strict):
     scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
     recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
+    quote_min: int = Field(default=6, ge=4, le=64)   # the shortest piece of a case input feedback may not quote
 
 
 class AgreeBudgets(_Strict):
