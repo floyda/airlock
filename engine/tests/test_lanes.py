@@ -612,6 +612,7 @@ def test_a_lane_without_footprint_loads_as_before(project):
     ("{body: plain}", "body", "plain"),
     ("{words: [airlock, worker]}", "words", ("airlock", "worker")),
     ("{criteria: true}", "criteria", True),
+    ("{criteria: all}", "criteria", "all"),
 ])
 def test_a_lane_may_set_each_part_of_footprint_alone(project, value, setting, expected):
     footprint = with_footprint(project, value).footprint

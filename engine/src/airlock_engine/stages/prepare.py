@@ -1,12 +1,14 @@
 """Makes the host's own clean clone of the repo and the ticket's branch in it. Nothing is pushed yet."""
 from __future__ import annotations
 
-from .. import gitio, lane_images, lanes
+from .. import gitio, lane_images, lanes, tickets, words
 from ..context import Context
+from ..faults import Fault
 from ..graph import StageNode
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    _every_id_named(ctx)
     clone = ctx.folder / "clone.git"
     base = ctx.services.forge.clone(ctx.lane.repo.name, ctx.lane.repo.base, clone)
     branch = _branch(ctx, clone)
@@ -21,6 +23,24 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     ci_rule = None if ctx.lane.repo.allow_workflows else ctx.services.forge.ci_rule(ctx.lane.repo.name, clone, base)
     return "ready", {"clone": str(clone), "branch": branch, "base_commit": base,
                      "image": ctx.services.sandboxes.image(), "lane_images": images, "ci_rule": ci_rule}
+
+
+SPEC_NAMES_TOO_FEW = ("the lane refuses every criterion id in a commit (criteria: all), and the spec folder does not "
+                      "name every criterion id of the hidden tests, or cannot be read; nothing was handed to a worker")
+
+
+def _every_id_named(ctx: Context) -> None:
+    """With `criteria: all` a refusal can name an id outside the gate, so the spec must name every id, or the
+    refusal would tell the worker one it never read. `airlock check` asks the same, but the spec or the hidden
+    tests can change after it, so each run asks again before any worker starts. The words name no id."""
+    footprint = ctx.lane.footprint
+    if footprint is None or footprint.criteria != "all":
+        return
+    try:
+        if words.unnamed(ctx.lane.spec, tickets.criteria(ctx.lane.holdouts)):
+            raise Fault("misconfigured", SPEC_NAMES_TOO_FEW)
+    except (words.SpecUnreadable, tickets.TicketError):
+        raise Fault("misconfigured", SPEC_NAMES_TOO_FEW) from None
 
 
 def _branch(ctx: Context, clone) -> str:

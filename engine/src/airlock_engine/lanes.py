@@ -206,7 +206,8 @@ class Footprint(_Strict):
     branch: str | None = None               # the ticket's branch name, from {ticket}, {counter} and {run}
     body: Literal["plain"] | None = None    # plain: a pull request body and title with no tool words
     words: tuple[str, ...] = ()             # plain strings a worker may not commit, in any letter case
-    criteria: bool = False                  # also refuse the hidden tests' criterion ids, as whole words
+    criteria: bool | Literal["all"] = False  # also refuse the hidden tests' criterion ids, as whole words; all: in a
+                                             # commit every id, not only the gate's, for a spec that names them all
 
     @field_validator("base_arg")
     @classmethod
