@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import os
 import plistlib
+import re
 import shutil
 import socket
 import subprocess
@@ -35,6 +36,18 @@ timeout = "2s"
 allow_insecure_transport = true
 {END}
 """
+
+
+HOMEBREW_CONFIG = Path("/opt/homebrew/var/openshell/gateway.toml")
+# Where the gateway looks first: OpenShell reads $XDG_CONFIG_HOME/openshell/gateway.toml when it is there, and
+# Homebrew's own file only when it is not.
+USER_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "openshell" / "gateway.toml"
+GATEWAY_LOGS = (Path("/opt/homebrew/var/log/openshell/openshell-gateway.out.log"),
+                Path("/opt/homebrew/var/log/openshell/openshell-gateway.err.log"))
+# The line the gateway writes at each start, naming the files it merged: the base file first, then its drop-ins.
+LOADED = re.compile(r"Gateway configuration loaded\b.*?\bfiles=\[([^\]]*)\]")
+NAME = "airlock-meter"     # the middleware's name, as the block registers it and the gateway's log names it
+LOG_TAIL = 1024 * 1024     # how much of the end of a gateway log is read for its last start
 
 
 class InstallError(Exception):
@@ -105,7 +118,11 @@ def _checkout() -> Path | None:
 @dataclass
 class Machine:
     """What set-up touches. The defaults are a Mac with OpenShell from Homebrew."""
-    gateway_config: Path = Path("/opt/homebrew/var/openshell/gateway.toml")
+    gateway_config: Path = HOMEBREW_CONFIG
+    gateway_logs: tuple[Path, ...] = GATEWAY_LOGS
+    gateway_candidates: tuple[Path, ...] = (USER_CONFIG, HOMEBREW_CONFIG)   # in the order the gateway looks
+    other_configs: tuple[Path, ...] = ()   # files the gateway does not load that hold the block all the same
+    found_by: str = ""                     # how gateway_config was found, in words, for the plan
     agents: Path = Path.home() / "Library" / "LaunchAgents"
     program: list[str] = field(default_factory=lambda: [sys.executable, "-m", "airlock_engine.cli", "meter", "serve"])
     run: Callable[[list[str]], int] = _run
@@ -132,12 +149,7 @@ class Machine:
 
     def uninstall_backup(self) -> Path:
         """Where uninstall keeps the config as it found it: beside it, named by the time it was taken."""
-        stem = f"{self.gateway_config.name}.before-uninstall-{time.strftime('%Y%m%dT%H%M%S')}"
-        found, number = self.gateway_config.with_name(stem), 1
-        while found.exists():             # two in one second: the second does not overwrite the first
-            number += 1
-            found = self.gateway_config.with_name(f"{stem}-{number}")
-        return found
+        return _backup_name(self.gateway_config)
 
 
 def _job(machine: Machine) -> bytes:
@@ -191,11 +203,94 @@ def parse_daily(value: float | str | None) -> float | str | None:
 def _registered(text: str) -> bool:
     """Whether the config holds our block. A block that is not exactly ours is not guessed at."""
     if BEGIN not in text and END not in text:
+        if re.search(rf'^\s*name\s*=\s*"{NAME}"', text, re.MULTILINE):
+            raise InstallError(f"the gateway config registers {NAME} without airlock's markers, so it was added by "
+                               f"hand; take that [[openshell.supervisor.middleware]] entry out yourself, then run "
+                               f"this again")
         return False
     if BLOCK not in text or text.count(BEGIN) != 1 or text.count(END) != 1:
         raise InstallError(f"the gateway config holds an airlock-meter block that was changed by hand; "
                            f"remove the lines from `{BEGIN}` to `{END}` yourself and run this again")
     return True
+
+
+def _log_end(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _log_text(path: Path, start: int = 0) -> str:
+    """What a log holds from `start`, at most its last LOG_TAIL bytes. A log that is now shorter than `start`
+    was rotated or emptied, and is read from its beginning."""
+    try:
+        with open(path, "rb") as log:
+            end = log.seek(0, os.SEEK_END)
+            log.seek(max(start if start <= end else 0, end - LOG_TAIL))
+            return log.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def _files(text: str) -> list[Path] | None:
+    """The files named by the last start-up line in some log text, the base file first; None when there is none."""
+    found = LOADED.findall(text)
+    if not found:
+        return None
+    names = [each.strip().strip("'\"").strip() for each in found[-1].split(",")]
+    return [Path(name).expanduser() for name in names if name]
+
+
+def loaded_files(machine: Machine) -> list[Path] | None:
+    """The files the gateway loaded when it last started, by its own log; None when its logs do not say.
+    Of two logs that both say, the one written last is believed."""
+    said = [(path.stat().st_mtime, files) for path in machine.gateway_logs
+            if path.is_file() and (files := _files(_log_text(path))) is not None]
+    return max(said, key=lambda each: each[0])[1] if said else None
+
+
+def _same(one: Path, other: Path) -> bool:
+    try:
+        return one.expanduser().resolve() == other.expanduser().resolve()
+    except OSError:
+        return one == other
+
+
+def _holds_block(path: Path) -> bool:
+    try:
+        return BEGIN in path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def locate(machine: Machine, given: Path | None = None) -> Machine:
+    """Set the machine's gateway config to the file the gateway really loads: the one named with
+    --gateway-config; else the base file its last start-up line names; else the first that is there of the
+    places OpenShell looks. Refuses when none is there. Also notes other known configs that hold the block."""
+    loaded = loaded_files(machine)
+    if given is not None:
+        found, by = given.expanduser(), "named with --gateway-config"
+        if not found.is_file():
+            raise InstallError(f"--gateway-config names {found}, which is not a file")
+    elif loaded:
+        found, by = loaded[0], "the gateway's log says it loaded this file when it last started"
+    else:
+        there = [each for each in machine.gateway_candidates if each.is_file()]
+        if not there:
+            places = ", ".join(str(each) for each in (*machine.gateway_logs, *machine.gateway_candidates))
+            raise InstallError(f"cannot tell which config the gateway loads: its log does not say and none of the "
+                               f"usual files is there (looked at {places}). Name it with --gateway-config PATH")
+        found = there[0]
+        by = (f"the gateway's log does not say which file it loaded; this is the first that is there of "
+              f"{', '.join(str(each) for each in machine.gateway_candidates)}, where OpenShell looks")
+    known = [*machine.gateway_candidates, *(loaded or [])]
+    others: list[Path] = []
+    for each in known:
+        if not _same(each, found) and not any(_same(each, seen) for seen in others) and _holds_block(each):
+            others.append(each)
+    machine.gateway_config, machine.other_configs, machine.found_by = found, tuple(others), by
+    return machine
 
 
 def _replace(path: Path, data: bytes) -> None:
@@ -220,8 +315,7 @@ def _replace(path: Path, data: bytes) -> None:
 
 
 def _keep(machine: Machine, target: Path) -> None:
-    _replace(target, machine.gateway_config.read_bytes())
-    shutil.copymode(machine.gateway_config, target)
+    _keep_at(machine.gateway_config, target)
 
 
 def _restore(path: Path, data: bytes | None) -> None:
@@ -262,13 +356,47 @@ def _stop_and_wait(machine: Machine) -> None:
                            f"(see `launchctl print gui/{UID}/{LABEL}`)")
 
 
+def _logs(machine: Machine) -> str:
+    return " and ".join(str(each) for each in machine.gateway_logs)
+
+
 def _restart_gateway(machine: Machine, state: str) -> None:
     """Restart it and see it answer. Raises if it did not, saying what state it was left in."""
     if machine.run(["brew", "services", "restart", "openshell"]) != 0:
         raise InstallError("`brew services restart openshell` failed")
     if not _wait(machine.gateway_up, machine.wait_s):
-        raise InstallError(f"the gateway did not come back {state}; its log is "
-                           "/opt/homebrew/var/log/openshell/openshell-gateway.err.log")
+        raise InstallError(f"the gateway did not come back {state}; its log is {_logs(machine)}")
+
+
+def _registration_seen(machine: Machine, marks: dict[Path, int]) -> str | None:
+    """Why the gateway's log, since `marks`, does not show it loaded our config with the meter registered;
+    None when it does. A gateway that came back is not enough: it may have loaded another file."""
+    text = "\n".join(_log_text(path, marks.get(path, 0)) for path in machine.gateway_logs)
+    files = _files(text)
+    if files is None:
+        return (f"the gateway's log ({_logs(machine)}) has no start-up line naming the config files it loaded, so "
+                f"the meter's registration cannot be seen")
+    if not any(_same(each, machine.gateway_config) for each in files):
+        named = ", ".join(str(each) for each in files) or "no file"
+        return (f"the gateway loaded {named}, not {machine.gateway_config}, so it does not know the meter; install "
+                f"again with --gateway-config naming the file it loads")
+    if not any(NAME in line and not LOADED.search(line) for line in text.splitlines()):
+        return (f"the gateway loaded {machine.gateway_config} but its log does not show the {NAME} registration "
+                f"(a drop-in config that sets [[openshell.supervisor.middleware]] replaces the base file's list)")
+    return None
+
+
+def _restart_registered(machine: Machine) -> None:
+    """Restart the gateway with the meter registered, and see in its log that it took the registration."""
+    marks = {path: _log_end(path) for path in machine.gateway_logs}
+    _restart_gateway(machine, "with the meter registered")
+    why: list[str | None] = [None]
+
+    def seen() -> bool:
+        why[0] = _registration_seen(machine, marks)
+        return why[0] is None
+    if not _wait(seen, min(machine.wait_s, 30.0)):
+        raise InstallError(str(why[0]))
 
 
 class _Undo:
@@ -316,10 +444,15 @@ def plan(machine: Machine, daily: float | str | None, from_worktree: bool = Fals
         *([f"set the meter's daily limit to ${daily:.2f}"] if isinstance(daily, float) else
           ["take the meter's daily limit off"] if daily == "none" else
           ["leave the meter's daily limit as it is (none, unless you set one: `airlock meter limit --daily N`)"]),
+        f"the gateway's config is {machine.gateway_config}" + (f": {machine.found_by}" if machine.found_by else ""),
+        *[f"{other} also holds the meter's lines, but the gateway does not load it; it is left as it is "
+          f"(`airlock meter uninstall` takes them out)" for other in machine.other_configs],
         f"copy {machine.gateway_config} to {machine.backup}",
         f"add {added} lines to {machine.gateway_config}" + (" (a blank line, then " + str(added - 1) + " lines)" if blank else "")
         + ", registering the meter at http://127.0.0.1:50651",
         "run `brew services restart openshell` and wait for the gateway to answer",
+        f"read the gateway's log ({_logs(machine)}) for the files it loaded and the {NAME} registration; if it did "
+        f"not load {machine.gateway_config.name} or does not name the meter, the install is undone",
         "From then on the gateway will not start unless the meter is running. The service starts both at login"
         + ("; the gateway waits for the meter." if GATEWAY_RETRIES else ", and the meter starts the gateway once it is up."),
         "If anything fails along the way, what was changed is put back, and what could not be is listed.",
@@ -331,10 +464,13 @@ def plan(machine: Machine, daily: float | str | None, from_worktree: bool = Fals
 def unplan(machine: Machine) -> list[str]:
     return [
         *([stale] if (stale := stale_program(machine)) else []),
+        f"the gateway's config is {machine.gateway_config}" + (f": {machine.found_by}" if machine.found_by else ""),
         f"if the meter's lines are in {machine.gateway_config}: copy it to "
         f"{machine.gateway_config.name}.before-uninstall-<date and time> beside it, then take those lines out "
         "(nothing is copied or rewritten if they are not there)",
         "run `brew services restart openshell` and wait for the gateway to answer (this starts it if it was stopped)",
+        *[f"take the meter's lines out of {other} too, which the gateway does not load (a copy is kept beside it "
+          f"first, named the same way)" for other in machine.other_configs],
         f"only then stop the meter's login service and delete {machine.job}",
         f"The meter's books are kept: {state_dir() / 'meter.db'} and {state_dir() / 'meter.json'}.",
         "Lanes with `cap: meter` will not start until it is installed again.",
@@ -427,12 +563,44 @@ def install(machine: Machine, *, daily: float | str | None, from_worktree: bool 
             undo.add("the gateway's config", f"cp {machine.backup} {machine.gateway_config}",
                      lambda: _replace(machine.gateway_config, before))
             _replace(machine.gateway_config, (text + "\n" + BLOCK).encode())
-            _restart_gateway(machine, "with the meter registered")
+            _restart_registered(machine)
     except Exception as exc:
         raise _fail_with(exc, undo) from exc
 
 
+def _without_block(text: str) -> str:
+    """Exactly what install added taken out: the block, and the line break before it."""
+    return text.replace("\n" + BLOCK, "", 1) if "\n" + BLOCK in text else text.replace(BLOCK, "", 1)
+
+
+def _config_at(path: Path) -> tuple[bytes, str]:
+    try:
+        data = path.read_bytes()
+        return data, data.decode()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InstallError(f"the config at {path} cannot be read as text: {exc}") from None
+
+
+def _backup_name(path: Path) -> Path:
+    """A copy's name beside `path`, by the time it was taken; two in one second do not overwrite each other."""
+    stem = f"{path.name}.before-uninstall-{time.strftime('%Y%m%dT%H%M%S')}"
+    found, number = path.with_name(stem), 1
+    while found.exists():
+        number += 1
+        found = path.with_name(f"{stem}-{number}")
+    return found
+
+
+def _keep_at(source: Path, target: Path) -> None:
+    _replace(target, source.read_bytes())
+    shutil.copymode(source, target)
+
+
 def uninstall(machine: Machine) -> None:
+    # Copies of the block in files the gateway does not load are taken out too, so that none is left to mislead.
+    # Each is read and checked before anything is changed; none needs a restart.
+    others = [(other, text) for other in machine.other_configs if other.is_file()
+              for text in [_config_at(other)[1]] if _registered(text)]
     undo = _Undo()
     if machine.gateway_config.is_file():
         before, text = _config(machine)
@@ -444,12 +612,18 @@ def uninstall(machine: Machine) -> None:
                          lambda: _restart_gateway(machine, "with the meter registered again"))
                 undo.add("the gateway's config", f"cp {kept} {machine.gateway_config}",
                          lambda: _replace(machine.gateway_config, before))
-                # Exactly what install added: the block, and the line break before it.
-                _replace(machine.gateway_config, (text.replace("\n" + BLOCK, "", 1) if "\n" + BLOCK in text
-                                                  else text.replace(BLOCK, "", 1)).encode())
+                _replace(machine.gateway_config, _without_block(text).encode())
                 _restart_gateway(machine, "without the meter registered")
             except Exception as exc:
                 raise _fail_with(exc, undo) from exc
+    for other, text in others:
+        try:
+            _keep_at(other, _backup_name(other))
+            _replace(other, _without_block(text).encode())
+        except OSError as exc:
+            raise InstallError(f"the meter is out of the gateway, but its lines could not be taken out of {other} "
+                               f"({exc}), which the gateway does not load; take them out by hand, then run this "
+                               f"again") from None
     # The gateway is back without the meter, or never had it: now the meter can go.
     stop_service(machine)
     try:

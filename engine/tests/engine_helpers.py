@@ -171,6 +171,19 @@ def hangs():
     return lambda repo, command: (says()[:1], Ran(None, b"", b"", timed_out=True))
 
 
+def unanswered(session="s-1") -> list[bytes]:
+    """What Claude Code prints when the model's host could not be reached: after its own retries, a message it made
+    up itself (marked by an error field and its "<synthetic>" model), and a closing line at no cost."""
+    lines = [{"type": "system", "subtype": "init", "session_id": session},
+             {"type": "assistant", "session_id": session, "error": "unknown",
+              "message": {"id": "made-up", "model": "<synthetic>", "role": "assistant",
+                          "content": [{"type": "text", "text": "API Error: Connection error."}],
+                          "usage": {"input_tokens": 0, "output_tokens": 0}}},
+             {"type": "result", "subtype": "success", "is_error": True, "api_error_status": None, "session_id": session,
+              "num_turns": 1, "total_cost_usd": 0, "result": "API Error: Connection error.", "usage": {"output_tokens": 0}}]
+    return [json.dumps(each).encode() + b"\n" for each in lines]
+
+
 def crashes():
     """A worker round that ends without a result line."""
     return lambda repo, command: ([b"not json\n"], Ran(1, b"", b"boom"))

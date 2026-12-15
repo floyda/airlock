@@ -12,7 +12,7 @@ from airlock_sandbox.session import Ran
 
 from airlock_engine import forge, gitio, lanes, worker
 from airlock_engine.faults import Fault
-from engine_helpers import CASELESS, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says
+from engine_helpers import CASELESS, git, FakeSandboxes, FakeSession, commits, crashes, cut_short, drive, hangs, idle, links_out, make_context, says, unanswered
 
 MET = {"AC-01": "met", "AC-02": "met"}
 HALF = {"AC-01": "met", "AC-02": "not_met"}
@@ -1403,3 +1403,21 @@ def test_a_commit_that_changes_no_protected_path_is_taken(ctx, box):
     protecting(ctx, "build.sh", "ci/*.sh")
     signal, output = collected_after(ctx, box, commits("thing.py"))
     assert signal == "new_commit" and output["pushed"] is True
+
+
+def test_a_worker_whose_every_model_call_failed_is_model_unreachable_not_done(ctx, box):
+    box.rounds.append(lambda repo, command: (unanswered(), Ran(1, b"", b"")))
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "model_unreachable"
+    assert "gateway's network and trust settings" in caught.value.detail
+
+
+def test_a_sandbox_that_cannot_start_keeps_every_line_of_openshells_error(ctx, box, monkeypatch):
+    def refused(**kw):
+        raise SandboxError('openshell sandbox create failed: Error:   x code: invalid argument, message: "policy '
+                           'middleware\n  airlock-meter is not known"')
+    monkeypatch.setattr(box, "open_worker", refused)
+    with pytest.raises(Fault) as caught:
+        drive(ctx, "implement", 1, **IMPLEMENT)
+    assert caught.value.kind == "sandbox_failed" and caught.value.detail.endswith('middleware airlock-meter is not known"')

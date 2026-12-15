@@ -95,6 +95,7 @@ class Reader:
         self._errors: set[str] = set()
         self.session_id: str | None = None
         self.calls = 0          # model calls, counted by message id
+        self.answered = 0       # of those, the ones the model answered: not an error Claude Code wrote itself
         self.tool_calls = 0
         self.unreadable = 0     # lines that were not a JSON object
         self.result: dict | None = None   # the closing line; None when the worker ended without one
@@ -157,6 +158,10 @@ class Reader:
             return
         self._seen.add(ident)
         self.calls += 1
+        # A call that failed for good (no connection, after Claude Code's own retries) is printed as a message
+        # Claude Code makes up, marked by an `error` field or a model named in angle brackets ("<synthetic>").
+        if model and not model.startswith("<") and not isinstance(obj.get("error"), str):
+            self.answered += 1
         usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
         creation = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
         server = usage.get("server_tool_use") if isinstance(usage.get("server_tool_use"), dict) else {}
@@ -182,6 +187,11 @@ class Reader:
         if self._errors & LIMIT_ERRORS or status == 429:
             return "usage_limit"
         return None
+
+    def unanswered(self) -> bool:
+        """Whether the worker ran without one model call answered: most likely the model's host could not be
+        reached from the sandbox. Asked only of a worker that ended with its closing line."""
+        return self.answered == 0
 
     def close(self) -> None:
         self._file.close()

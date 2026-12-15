@@ -11,7 +11,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import ANSWERS
 
-from .. import agreement_files, compare, crossing, prices, worker
+from .. import agreement_files, compare, crossing, faults, prices, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -109,7 +109,7 @@ def _open(ctx: Context, folder: Path) -> None:
     except meter_client.MeterDown:
         raise Fault("meter_unreachable", "the meter did not answer when the reader's sandbox was named") from None
     except SandboxError as exc:
-        raise Fault("sandbox_failed", implement._line(exc)) from None
+        raise Fault("sandbox_failed", faults.whole(exc)) from None
 
 
 def _take(ctx: Context, ids: list[str], dest: Path) -> tuple[dict[str, str], int]:
@@ -179,6 +179,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                 advice = f"; {meter_client.STOPPED}" if kind == "meter_fault" else ""
                 raise Fault(kind, f"refused at the gateway: {reader.reason}{advice}", ended_by="denied")
             raise Fault(kind, "reported by the reader's own output")
+        if reader.result is not None and reader.unanswered():
+            raise Fault("model_unreachable", f"the reader ran, but {faults.UNREACHABLE}")
         if reader.result is None and not ran.timed_out:
             raise Fault(implement._gone(ctx), f"the reader ended with exit status {ran.exit_code} and no result")
         taken, bare = _take(ctx, given["ids"], folder / "answers")

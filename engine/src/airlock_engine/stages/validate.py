@@ -6,7 +6,7 @@ from pathlib import Path
 from airlock_sandbox.launcher import BUILD_BRANCH, BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 
-from .. import gitio, lane_images
+from .. import faults, gitio, lane_images
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -54,7 +54,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         raise Fault("holdouts_faulty", no_results(exc.kind, ctx.base_image)) from None
     except SandboxError as exc:
         # The message can name a hidden test. It goes to the ledger for the operator and never to a worker.
-        raise Fault("sandbox_failed", (str(exc).strip().splitlines() or ["validation failed"])[0]) from None
+        raise Fault("sandbox_failed", faults.whole(exc, "validation failed")) from None
     if status not in (0, 1):
         raise Fault("holdouts_faulty", f"the harness ended with exit status {status}")
     return "scored", {"commit": commit, "build_log": str(out / "build.log"),

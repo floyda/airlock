@@ -723,7 +723,7 @@ A fault is something other than the work failing. Each kind has one fixed respon
 |---|---|---|
 | `worker_lost` | The worker sandbox was lost, or was ended from inside | `fresh_worker` |
 | `worker_crashed` | Claude Code ended without a result, or its output was unreadable | `fresh_worker` |
-| `sandbox_failed` | A sandbox failed to start or was lost, or validation ran past its limit | `retry`, twice |
+| `sandbox_failed` | A sandbox failed to start or was lost, or validation ran past its limit. The detail keeps all of OpenShell's error, its lines joined into one (`test_a_sandbox_that_cannot_start_keeps_every_line_of_openshells_error`) | `retry`, twice |
 | `forge_unreachable` | The forge adapter has already retried the failed call | `stop` |
 | `login_rejected` | The credential was refused | `stop`, never retried |
 | `usage_limit` | The model's usage limit was reached | `stop` |
@@ -734,6 +734,7 @@ A fault is something other than the work failing. Each kind has one fixed respon
 | `pipeline_unfinished` | Under `pipelines: gate`: the pipeline did not finish within `pipeline_minutes`, was cancelled or skipped, is gone, or GitLab could not be asked; on GitHub, a run did not finish in time, ended `cancelled`, `skipped`, `action_required`, `startup_failure` or `stale`, is gone, or GitHub could not be asked. Never a pass or a fail | `stop`; resume asks about the same pipeline, or the same runs |
 | `budget_spent` | `ticket_usd` was reached, checked before each worker stage | `fail` |
 | `over_budget` | The watchdog, or the meter, stopped a running worker because the ticket's budget was reached | `fail` |
+| `model_unreachable` | A worker or reader ended with its closing line and no model call answered: every call failed, most likely because the model's host could not be reached from the sandbox. The fault says to check the gateway's network and trust settings. Told from Claude Code's fields: a message it made up itself carries an `error` field or a model in angle brackets (`test_a_worker_whose_every_model_call_failed_is_model_unreachable_not_done`, `test_a_reader_whose_every_model_call_failed_is_model_unreachable_and_the_run_stops`) | `stop` |
 | `meter_unreachable` | The meter is registered at the gateway but is not answering, before a worker starts, for two ticks in a row while one runs, or when one has finished | `stop` |
 | `daily_limit` | The meter's daily limit is reached | `stop`; resume the next day, or once the limit is raised |
 | `meter_fault` | The meter could not count a reply of the run (`reply_not_countable`), or could not book one (`meter_fault`), and refuses the run's calls until it is restarted | `stop`; restart the meter, then resume |

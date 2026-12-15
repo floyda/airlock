@@ -65,9 +65,9 @@ def test_a_withheld_repo_is_explained_on_stderr(monkeypatch, capsys):
 
 @pytest.mark.parametrize("error, text", [
     (ValueError("built folder outside the source"), "usage error: built folder outside the source"),
-    (RuntimeError("first line\nsecond line"), "unexpected error: RuntimeError: first line"),
+    (RuntimeError("first line\nsecond line"), "unexpected error: RuntimeError: first line second line"),
 ])
-def test_other_errors_exit_2_with_one_line(monkeypatch, capsys, error, text):
+def test_other_errors_exit_2_with_one_line_that_keeps_every_line_of_the_error(monkeypatch, capsys, error, text):
     def fail(**kw):
         raise error
     monkeypatch.setattr(launcher, "validate", fail)
@@ -130,3 +130,15 @@ def test_check_image_exits_0_when_the_image_holds_this_checkouts_harness_and_1_w
     monkeypatch.setattr(image, "check", lambda name: f"the image {name} has no harness label")
     assert cli.main(["check-image", "mine:1"]) == 1
     assert capsys.readouterr().err == "the image mine:1 has no harness label\n"
+
+
+def test_a_sandbox_error_of_several_lines_is_printed_whole_on_one_line(monkeypatch, capsys):
+    from airlock_sandbox.openshell import SandboxError
+
+    def fail(**kw):
+        raise SandboxError('openshell sandbox create failed: Error:   x code: invalid argument, message: "policy middleware\n'
+                           '  airlock-meter is not registered at the gateway"')
+    monkeypatch.setattr(launcher, "validate", fail)
+    assert cli.main(VALIDATE) == 2
+    (said,) = capsys.readouterr().err.splitlines()
+    assert said.startswith("sandbox error: openshell sandbox create failed") and said.endswith("registered at the gateway\"")
