@@ -9,7 +9,7 @@ from pathlib import Path
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from .. import contract, crossing, gitio, lane_images, prices, tickets, watchdog, worker
+from .. import contract, crossing, faults, gitio, lane_images, prices, tickets, watchdog, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -232,7 +232,7 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
     except meter_client.MeterDown:
         raise Fault("meter_unreachable", "the meter did not answer when the worker sandbox was named") from None
     except SandboxError as exc:
-        raise Fault("sandbox_failed", _line(exc)) from None
+        raise Fault("sandbox_failed", faults.whole(exc)) from None
 
 
 def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend,
@@ -363,6 +363,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             advice = f"; {meter_client.STOPPED}" if kind == "meter_fault" else ""
             raise Fault(kind, f"refused at the gateway: {reader.reason}{advice}", ended_by="denied")
         raise Fault(kind, "reported by the worker's own output")
+    if reader.result is not None and reader.unanswered():
+        raise Fault("model_unreachable", f"the worker ran, but {faults.UNREACHABLE}")
     if reader.session_id:
         ctx.session_id = _clean(ctx, reader.session_id)
     output = {"session": ctx.session_id, "mode": "fresh" if plan["fresh"] else "resumed", "exit": ran.exit_code,

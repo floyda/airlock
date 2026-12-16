@@ -15,12 +15,15 @@ class Launchd:
     """launchctl as a Mac has it: a job is there from its bootstrap to its bootout, and `print` says so. A bootout
     may return while the job is still going down (`lingers` more prints see it), and a bootstrap then fails."""
 
-    def __init__(self, ran: list, lingers: int = 0, refuse_bootstrap: bool = False) -> None:
+    def __init__(self, ran: list, lingers: int = 0, refuse_bootstrap: bool = False, gateway=None) -> None:
         self.ran, self.lingers, self.refuse_bootstrap = ran, lingers, refuse_bootstrap
         self.loaded, self.going = False, 0
+        self.gateway = gateway      # a Gateway, which writes its log as it restarts
 
     def __call__(self, argv: list[str]) -> int:
         self.ran.append(argv)
+        if argv[:3] == ["brew", "services", "restart"] and self.gateway is not None:
+            self.gateway.restart()
         if argv[:2] == ["launchctl", "bootstrap"]:
             if self.refuse_bootstrap or self.loaded or self.going:
                 return 5                                    # "Bootstrap failed: 5: Input/output error"
@@ -37,17 +40,35 @@ class Launchd:
         return 0
 
 
+class Gateway:
+    """OpenShell's gateway as its log tells it: at each start, a line naming the files it loaded, then a line for
+    each middleware registered in them."""
+
+    def __init__(self, log, loads) -> None:
+        self.log, self.loads = log, loads
+
+    def restart(self) -> None:
+        lines = [f'INFO openshell_server: Gateway configuration loaded from base file and drop-in configs '
+                 f'files=["{self.loads}"]']
+        if 'name = "airlock-meter"' in self.loads.read_text():
+            lines.append('INFO openshell_server: supervisor middleware registered name="airlock-meter"')
+        with open(self.log, "a") as out:
+            out.write("\n".join(lines) + "\n")
+
+
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path / "state"))
     (tmp_path / "gateway.toml").write_text(ORIGINAL)
     (tmp_path / "checkout" / ".git").mkdir(parents=True)
     ran: list[list[str]] = []
+    gateway = Gateway(tmp_path / "gateway.out.log", tmp_path / "gateway.toml")
     held = install.Machine(gateway_config=tmp_path / "gateway.toml", agents=tmp_path / "LaunchAgents",
-                           program=["/venv/bin/airlock", "meter", "serve"], run=Launchd(ran),
+                           gateway_logs=(tmp_path / "gateway.out.log",), gateway_candidates=(tmp_path / "gateway.toml",),
+                           program=["/venv/bin/airlock", "meter", "serve"], run=Launchd(ran, gateway=gateway),
                            meter_up=lambda: True, gateway_up=lambda: True, wait_s=0.2, checkout=tmp_path / "checkout",
                            ports_free=lambda: True, meter_started=lambda: time.time(), can_load=lambda program: None)
-    held.ran = ran
+    held.ran, held.gateway = ran, gateway
     return held
 
 
@@ -256,7 +277,7 @@ def test_a_command_that_fails_is_a_failure_and_everything_is_put_back(machine, t
 
 
 def test_a_failed_brew_restart_rolls_the_config_back(machine, tmp_path):
-    launchd = Launchd([])
+    launchd = Launchd([], gateway=machine.gateway)
     machine.run = lambda argv: machine.ran.append(argv) or (1 if argv[:3] == ["brew", "services", "restart"] and
                                                               "airlock-meter" in (tmp_path / "gateway.toml").read_text()
                                                               else launchd(argv))
@@ -372,7 +393,7 @@ def _stopped_before_started(ran: list[list[str]]) -> None:
 def test_a_reinstall_waits_for_the_old_service_to_go_before_starting_the_new_one(machine, tmp_path):
     """Review I8: a bootout returns while the job is still going down, and a bootstrap then fails."""
     install.install(machine, daily=None)
-    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], run=Launchd(machine.ran, lingers=2))
+    _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], run=Launchd(machine.ran, lingers=2, gateway=machine.gateway))
     machine.run.loaded = True
     install.install(machine, daily=None)
     assert machine.run.loaded
@@ -384,7 +405,7 @@ def test_a_rollback_waits_for_the_new_service_to_go_before_starting_the_old_one_
     plist = tmp_path / "LaunchAgents" / "dev.airlock.meter.plist"
     old = plist.read_bytes()
     _fresh(machine, tmp_path, program=["/elsewhere/airlock", "meter", "serve"], meter_up=lambda: b"/venv/bin/airlock" in plist.read_bytes(),
-           run=Launchd(machine.ran, lingers=2))
+           run=Launchd(machine.ran, lingers=2, gateway=machine.gateway))
     machine.run.loaded = True
     with pytest.raises(install.InstallError, match="did not start") as caught:
         install.install(machine, daily=None)
@@ -518,3 +539,129 @@ def test_a_rollback_whose_old_meter_does_not_answer_says_so_and_what_to_do(machi
     assert f"launchctl bootstrap gui/{install.UID} {plist}" in said and "airlock meter status" in said
     assert "will not start without" in said and f"rm {plist}" not in said
     assert plist.exists()
+
+
+def _started(log, *files):
+    with open(log, "a") as out:
+        out.write("INFO Gateway configuration loaded from base file and drop-in configs files=["
+                  + ", ".join(f'"{each}"' for each in files) + "]\n")
+
+
+def test_the_config_is_the_one_the_gateways_log_says_it_loaded_not_homebrews(machine, tmp_path):
+    user = tmp_path / "home" / "gateway.toml"
+    user.parent.mkdir()
+    user.write_text(ORIGINAL)
+    machine.gateway_candidates = (tmp_path / "gateway.toml",)          # only Homebrew's is where airlock looks
+    _started(tmp_path / "gateway.out.log", user, tmp_path / "home" / "gateway.d" / "10-extra.toml")
+    install.locate(machine)
+    assert machine.gateway_config == user and "log says" in machine.found_by
+    assert str(user) in "\n".join(install.plan(machine, None))
+    machine.gateway.loads = user
+    install.install(machine, daily=None)
+    assert install.BLOCK in user.read_text() and (tmp_path / "gateway.toml").read_text() == ORIGINAL
+
+
+def test_a_tilde_in_the_logs_file_list_is_the_home_folder(machine, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home" / ".config" / "openshell").mkdir(parents=True)
+    (tmp_path / "home" / ".config" / "openshell" / "gateway.toml").write_text(ORIGINAL)
+    _started(tmp_path / "gateway.out.log", "~/.config/openshell/gateway.toml")
+    assert install.locate(machine).gateway_config == tmp_path / "home" / ".config" / "openshell" / "gateway.toml"
+
+
+def test_the_last_start_in_the_log_is_believed(machine, tmp_path):
+    other = tmp_path / "other.toml"
+    other.write_text(ORIGINAL)
+    _started(tmp_path / "gateway.out.log", other)
+    _started(tmp_path / "gateway.out.log", tmp_path / "gateway.toml")
+    assert install.locate(machine).gateway_config == tmp_path / "gateway.toml"
+
+
+def test_without_a_word_in_the_log_the_first_config_where_openshell_looks_is_taken(machine, tmp_path):
+    user = tmp_path / "user.toml"
+    machine.gateway_candidates = (user, tmp_path / "gateway.toml")
+    assert install.locate(machine).gateway_config == tmp_path / "gateway.toml"     # the user's is not there
+    user.write_text(ORIGINAL)
+    assert install.locate(machine).gateway_config == user                          # there, it comes first
+    assert "does not say" in machine.found_by
+
+
+def test_when_it_cannot_tell_which_config_the_gateway_loads_it_asks_for_gateway_config(machine, tmp_path):
+    machine.gateway_candidates = (tmp_path / "none.toml",)
+    with pytest.raises(install.InstallError, match="--gateway-config PATH"):
+        install.locate(machine)
+
+
+def test_a_config_named_with_gateway_config_is_used_and_one_that_is_not_there_is_refused(machine, tmp_path):
+    named = tmp_path / "named.toml"
+    with pytest.raises(install.InstallError, match="not a file"):
+        install.locate(machine, named)
+    named.write_text(ORIGINAL)
+    _started(tmp_path / "gateway.out.log", tmp_path / "gateway.toml")
+    assert install.locate(machine, named).gateway_config == named
+
+
+def test_an_install_the_gateway_did_not_load_is_undone(machine, tmp_path):
+    machine.gateway.loads = tmp_path / "elsewhere.toml"                # the gateway really reads another file
+    machine.gateway.loads.write_text(ORIGINAL)
+    with pytest.raises(install.InstallError, match="not .*gateway.toml.*--gateway-config") as caught:
+        install.install(machine, daily=None)
+    assert "put back" in str(caught.value)
+    assert (tmp_path / "gateway.toml").read_text() == ORIGINAL
+    assert not (tmp_path / "LaunchAgents" / "dev.airlock.meter.plist").exists() and not machine.run.loaded
+    assert [argv[:3] for argv in machine.ran].count(["brew", "services", "restart"]) == 2
+
+
+def test_an_install_whose_registration_is_not_in_the_gateways_log_is_undone(machine, tmp_path):
+    machine.gateway.restart = lambda: _started(tmp_path / "gateway.out.log", tmp_path / "gateway.toml")
+    with pytest.raises(install.InstallError, match="does not show the airlock-meter registration"):
+        install.install(machine, daily=None)
+    assert (tmp_path / "gateway.toml").read_text() == ORIGINAL
+    assert not (tmp_path / "LaunchAgents" / "dev.airlock.meter.plist").exists()
+
+
+def test_an_install_with_no_gateway_log_at_all_is_undone(machine, tmp_path):
+    machine.gateway.restart = lambda: None
+    with pytest.raises(install.InstallError, match="no start-up line"):
+        install.install(machine, daily=None)
+    assert (tmp_path / "gateway.toml").read_text() == ORIGINAL
+
+
+def test_a_registration_seen_in_the_log_before_this_restart_does_not_count(machine, tmp_path):
+    machine.gateway.restart()                                          # an old start, with the meter's name in it
+    (tmp_path / "gateway.out.log").write_text('x files=["' + str(tmp_path / "gateway.toml") + '"]\nairlock-meter\n')
+    machine.gateway.restart = lambda: _started(tmp_path / "gateway.out.log", tmp_path / "gateway.toml")
+    with pytest.raises(install.InstallError, match="registration"):
+        install.install(machine, daily=None)
+
+
+def test_uninstall_also_takes_the_block_out_of_a_config_the_gateway_does_not_load(machine, tmp_path):
+    install.install(machine, daily=None)
+    stale = tmp_path / "homebrew.toml"
+    stale.write_text(ORIGINAL + "\n" + install.BLOCK)
+    machine.gateway_candidates = (tmp_path / "gateway.toml", stale)
+    install.locate(machine)
+    assert machine.other_configs == (stale,)
+    assert str(stale) in "\n".join(install.unplan(machine)) and str(stale) in "\n".join(install.plan(machine, None))
+    install.uninstall(machine)
+    assert stale.read_text() == ORIGINAL and (tmp_path / "gateway.toml").read_text() == ORIGINAL
+    assert [p.read_text() for p in tmp_path.glob("homebrew.toml.before-uninstall-*")] == [ORIGINAL + "\n" + install.BLOCK]
+
+
+def test_a_meter_registered_by_hand_without_the_markers_is_not_added_twice(machine, tmp_path):
+    (tmp_path / "gateway.toml").write_text(ORIGINAL + '\n[[openshell.supervisor.middleware]]\nname = "airlock-meter"\n')
+    with pytest.raises(install.InstallError, match="without airlock's markers"):
+        install.install(machine, daily=None)
+    assert machine.ran == []
+
+
+def test_meter_install_takes_gateway_config_from_the_command_line(machine, tmp_path, monkeypatch, capsys):
+    named = tmp_path / "named.toml"
+    named.write_text(ORIGINAL)
+    machine.gateway.loads = named
+    monkeypatch.setattr(install, "Machine", lambda: machine)
+    assert cli.main(["meter", "install", "--yes", "--gateway-config", str(named)]) == 0
+    assert install.BLOCK in named.read_text() and (tmp_path / "gateway.toml").read_text() == ORIGINAL
+    assert "named with --gateway-config" in capsys.readouterr().out
+    assert cli.main(["meter", "uninstall", "--yes", "--gateway-config", str(named)]) == 0
+    assert named.read_text() == ORIGINAL

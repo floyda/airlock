@@ -99,5 +99,5 @@ def _run(argv: list[str] | None) -> int:
 
 
 def _one_line(exc: BaseException) -> str:
-    lines = str(exc).strip().splitlines()
-    return lines[0] if lines else type(exc).__name__
+    """All of an error's words, its lines joined into one: OpenShell's errors say what went wrong after the first."""
+    return " ".join(line.strip() for line in str(exc).splitlines() if line.strip()) or type(exc).__name__

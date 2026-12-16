@@ -108,8 +108,12 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("--from-worktree", action="store_true",
                        help="install even though this checkout is a linked git worktree that may be removed later")
     setup.add_argument("--yes", action="store_true", help="do not ask")
-    meter.add_parser("uninstall", help="take the meter out of the gateway and stop it; asks first").add_argument(
-        "--yes", action="store_true", help="do not ask")
+    takedown = meter.add_parser("uninstall", help="take the meter out of the gateway and stop it; asks first")
+    takedown.add_argument("--yes", action="store_true", help="do not ask")
+    for each in (setup, takedown):
+        each.add_argument("--gateway-config", type=Path, metavar="PATH",
+                          help="the config file the gateway loads; by default the one its log says it loaded when "
+                               "it last started")
     return parser
 
 
@@ -358,8 +362,10 @@ def _meter(args: argparse.Namespace) -> int:
             if args.meter_command == "install":
                 daily = install.parse_daily(args.daily)      # before anything is shown, let alone changed
                 install.guard(machine, args.from_worktree)
+                install.locate(machine, args.gateway_config)
                 lines = install.plan(machine, daily, args.from_worktree)
             else:
+                install.locate(machine, args.gateway_config)
                 lines = install.unplan(machine)
         except install.InstallError as exc:
             return _fail(str(exc))

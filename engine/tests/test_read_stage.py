@@ -11,7 +11,7 @@ from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.ledger import Ledger
 from airlock_engine.stages import read
-from engine_helpers import FakeMeter, FakeSandboxes, Ran, answers, says
+from engine_helpers import FakeMeter, FakeSandboxes, Ran, answers, says, unanswered
 from test_agreement_lanes import AGREE, with_agree
 
 CASE = "CASE-INPUT-MARKER-7f3a"
@@ -273,3 +273,12 @@ def test_a_case_id_with_no_json_ending_is_taken_only_by_the_prompts_name(project
     box.rounds.append(named_by_id({"case-1": "1"}))
     _, output = reads(ctx)
     assert (output["taken"], output["missing"]) == (0, 1)
+
+
+def test_a_reader_whose_every_model_call_failed_is_model_unreachable_and_the_run_stops(ctx, box):
+    box.rounds.append(lambda root, command: (unanswered(), worker_ran()))
+    with pytest.raises(Fault) as caught:
+        reads(ctx)
+    assert caught.value.kind == "model_unreachable" and "model's host could not be reached" in caught.value.detail
+    from airlock_engine.faults import RESPONSES
+    assert RESPONSES["model_unreachable"].action == "stop"

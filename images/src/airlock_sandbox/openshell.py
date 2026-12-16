@@ -153,7 +153,7 @@ def _openshell(*args: str, timeout: int = 300, env: dict[str, str] | None = None
 def _checked(*args: str, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
     proc = _openshell(*args, timeout=timeout, env=env)
     if proc.returncode != 0:
-        detail = proc.stderr.decode(errors="replace").strip()[-500:]
+        detail = proc.stderr.decode(errors="replace").strip()[-2000:]
         raise SandboxError(f"openshell {' '.join(args[:2])} failed: {detail}")
     return proc
 

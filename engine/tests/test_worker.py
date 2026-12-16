@@ -297,3 +297,15 @@ def test_with_attribution_off_the_command_carries_settings_that_turn_claude_code
     given = json.loads(argv[argv.index("--settings") + 1])
     assert given == {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
     assert argv[-3:] == ["--disallowedTools", "WebSearch", "WebFetch"]
+
+
+def test_a_message_claude_code_made_up_after_a_call_failed_is_a_call_but_not_an_answered_one(tmp_path):
+    from engine_helpers import unanswered
+
+    reader, _ = read(tmp_path / "a", unanswered())
+    assert reader.calls == 1 and reader.answered == 0 and reader.unanswered() and reader.fault() is None
+    reader, _ = read(tmp_path / "b", [INIT, assistant("m", TEXT), RESULT])
+    assert reader.answered == 1 and not reader.unanswered()
+    marked = line({"type": "assistant", "session_id": SID, "error": "unknown",
+                   "message": {"id": "x", "model": "claude-sonnet-5-5", "content": [TEXT]}})
+    assert read(tmp_path / "c", [marked, RESULT])[0].answered == 0

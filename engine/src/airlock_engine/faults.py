@@ -4,6 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+UNREACHABLE = ("no model call was answered: most likely the model's host could not be reached from the sandbox "
+               "(a connection reset, or no connection at all). Check the gateway's network and trust settings: on a "
+               "network that intercepts TLS, the gateway's additional_ca_bundle must hold the network's certificate "
+               "authority (docs/operating.md)")
+
+
 class Fault(Exception):
     """Raised by a stage that could not do its job because something outside the work failed."""
 
@@ -12,6 +18,16 @@ class Fault(Exception):
         self.kind = kind
         self.detail = detail
         self.ended_by = ended_by   # for a worker stage: budget, health, time, heartbeat, denied or crash
+
+
+DETAIL_MAX = 2000   # the most of an error's words a fault keeps
+
+
+def whole(exc: BaseException, otherwise: str = "") -> str:
+    """All of an error's words on one line, its lines joined, cut only past DETAIL_MAX. An error of several lines
+    (OpenShell's, for one) says what went wrong after its first line."""
+    text = " ".join(line.strip() for line in str(exc).splitlines() if line.strip()) or otherwise or type(exc).__name__
+    return text if len(text) <= DETAIL_MAX else text[:DETAIL_MAX - 3] + "..."
 
 
 @dataclass(frozen=True)
@@ -43,6 +59,7 @@ RESPONSES: dict[str, Response] = {
     "scenarios_invalid": Response("fail"),
     "budget_spent": Response("fail"),
     "over_budget": Response("fail"),                 # the watchdog or the meter stopped a worker for spend
+    "model_unreachable": Response("stop"),           # a worker or reader ran with no model call answered
     "meter_unreachable": Response("stop"),           # the meter is registered at the gateway but not answering
     "daily_limit": Response("stop"),                 # the meter's daily limit is reached; resumable
     "meter_fault": Response("stop"),                 # the meter could not count or book a call; it refuses the run until restarted

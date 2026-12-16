@@ -41,6 +41,7 @@ def test_every_fault_kind_has_one_fixed_response():
         "holdouts_faulty": ("stop", 0), "secret_in_repo": ("stop", 0), "misconfigured": ("stop", 0),
         "pipeline_unfinished": ("stop", 0), "scenarios_invalid": ("fail", 0),
         "budget_spent": ("fail", 0), "over_budget": ("fail", 0), "meter_unreachable": ("stop", 0),
+        "model_unreachable": ("stop", 0),
         "daily_limit": ("stop", 0), "meter_fault": ("stop", 0),
     }
     fault = Fault("usage_limit", "resets at noon")
