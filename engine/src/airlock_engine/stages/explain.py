@@ -24,6 +24,17 @@ from . import implement, read
 
 MAX_BYTES = 32 * 1024
 TURNS = 80
+
+
+def turns(size: int) -> int:
+    """The explainer's turns: TURNS, and one for each 32 KB of disagreements it is handed, each holding a case's
+    input, since it reads a large file in parts."""
+    return TURNS + agreement_files.extra_turns(size)
+
+
+def _handed(folder: Path) -> int:
+    """The bytes of the disagreements the explainer is handed."""
+    return sum(each.stat().st_size for each in (folder / "disagreements").iterdir())
 REASONS = {
     "budget": "less than the explainer's cap was left of the run's cost limit",
     "spec_changed": "the specification has changed since the readers read it",
@@ -87,7 +98,7 @@ def _given(ctx: Context, report: dict, folder: Path) -> tuple[int, int]:
     given = ctx.lane.agree
     try:
         schema = agreement_files.load_format(given.format)
-        pairs = agreement_files.case_files(given.cases, report["chunk"])
+        pairs = agreement_files.case_files(given.cases, report["chunk"], agreement_files.limits(given))
     except (agreement_files.FormatError, agreement_files.CasesError, KeyError):
         raise _No("cases_changed") from None
     if "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() != report.get("format_hash"):
@@ -99,7 +110,7 @@ def _given(ctx: Context, report: dict, folder: Path) -> tuple[int, int]:
     if spec_hash != report.get("spec_hash"):
         raise _No("spec_changed")
     try:
-        chunk_hash = read._copy_cases(pairs, folder / "cases")
+        chunk_hash = read._copy_cases(pairs, folder / "cases", agreement_files.limits(given))
     except Fault:
         raise _No("cases_changed") from None
     if chunk_hash != report.get("chunk_hash"):
@@ -140,7 +151,7 @@ def _open(ctx: Context, folder: Path) -> None:
         raise _No("sandbox_failed") from None
 
 
-def _work(ctx: Context, folder: Path, cap: float, model: str) -> tuple[bytes, dict]:
+def _work(ctx: Context, folder: Path, cap: float, model: str, handed: int = 0) -> tuple[bytes, dict]:
     """Run the explainer and take its report out. Returns the report's bytes and what the stage records of the
     worker. Raises _No with why there is no report."""
     trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
@@ -153,7 +164,7 @@ def _work(ctx: Context, folder: Path, cap: float, model: str) -> tuple[bytes, di
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
                            gateway=implement._meter(ctx) is not None)
-    argv = worker.command(crossing.explainer_prompt(), model=model, web_search=False, max_turns=TURNS)
+    argv = worker.command(crossing.explainer_prompt(), model=model, web_search=False, max_turns=turns(handed))
     ctx.stage_searches = lambda: spend.searches
     try:
         ran, _ = implement._work(ctx, argv, reader, spend, limit_usd=cap)
@@ -214,7 +225,7 @@ def explain(ctx: Context, report_path: Path, dest: Path) -> dict:
         output["cases"], output["left_out"] = _given(ctx, report, folder)
         _open(ctx, folder)
         try:
-            data, worked = _work(ctx, folder, setting.usd, setting.model)
+            data, worked = _work(ctx, folder, setting.usd, setting.model, _handed(folder))
         finally:
             ctx.drop_session()
         output.update(worked)

@@ -184,7 +184,7 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
         if problems := _carried_on(name, run, events, lane):
             raise control.CannotStart("other", problems)
         words = text.decode()   # checked as UTF-8 text by control before this is called
-        if named := clarify.named_cases(words, clarify.case_ids(lane.agree.cases)):
+        if named := clarify.named_cases(words, clarify.case_ids(lane.agree.cases, agreement_files.limits(lane.agree))):
             raise control.CannotStart("other", [
                 f"the note names a case ({', '.join(named[:5])}); write it as a rule of the specification, since a "
                 "case id means nothing to a worker and would point the readers at one case's answer; nothing was "
@@ -228,7 +228,8 @@ def _quotes_a_case(given: lanes.Agree, words: str) -> str | None:
     """Where the note, or a line the owner's edit adds to the spec folder, first quotes any case input of the lane
     word for word: fixed words and the owner's own file name and line, never the case or the text (airlock#39)."""
     try:
-        pieces = clarify.fresh(given.spec, clarify.case_pieces(given.cases, given.quote_min))
+        pieces = clarify.fresh(given.spec, clarify.case_pieces(given.cases, given.quote_min,
+                                                                  limit=agreement_files.limits(given)))
         if (number := clarify.quoted(clarify.numbered(words), pieces)) is not None:
             return f"the note's line {number}"
         return clarify.edit_quotes(given.spec, pieces)

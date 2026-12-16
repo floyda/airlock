@@ -54,6 +54,47 @@ def test_a_chunk_of_more_than_a_thousand_cases_or_of_none_is_refused(tmp_path):
     assert len(files.case_files(chunk(tmp_path, *[f"c{n:04}" for n in range(1000)], name="full"), "full")) == 1000
 
 
+def test_a_case_over_64_kb_is_refused_when_the_lane_sets_no_case_kb(tmp_path):
+    cases = chunk(tmp_path)
+    (cases / "chunk-01" / "big").write_bytes(b"x" * (64 * 1024 + 1))
+    with pytest.raises(files.CasesError) as caught:
+        files.case_files(cases, "chunk-01", files.Limits())
+    assert caught.value.reason == "chunk chunk-01: a case is over 64 KB" and "big" in str(caught.value)
+    (cases / "chunk-01" / "big").write_bytes(b"x" * (64 * 1024))
+    assert [ident for ident, _ in files.case_files(cases, "chunk-01")] == ["big"]
+
+
+def test_a_case_of_128_kb_is_taken_when_the_lane_sets_case_kb_to_128(tmp_path):
+    cases = chunk(tmp_path)
+    (cases / "chunk-01" / "big").write_bytes(b"x" * (128 * 1024))
+    assert [ident for ident, _ in files.case_files(cases, "chunk-01", files.Limits(case_kb=128))] == ["big"]
+    (cases / "chunk-01" / "big").write_bytes(b"x" * (128 * 1024 + 1))
+    with pytest.raises(files.CasesError, match="big is over 128 KB"):
+        files.case_files(cases, "chunk-01", files.Limits(case_kb=128))
+
+
+def test_a_chunk_whose_cases_come_to_more_than_chunk_kb_is_refused_naming_the_chunk(tmp_path):
+    cases = chunk(tmp_path)
+    for n in range(3):
+        (cases / "chunk-01" / f"c{n}").write_bytes(b"x" * (128 * 1024))
+    with pytest.raises(files.CasesError) as caught:
+        files.case_files(cases, "chunk-01", files.Limits(case_kb=128, chunk_kb=383))
+    assert str(caught.value).startswith("chunk chunk-01: its cases come to over 383 KB together")
+    assert caught.value.reason == "chunk chunk-01: its cases come to over 383 KB together"
+    assert len(files.case_files(cases, "chunk-01", files.Limits(case_kb=128, chunk_kb=384))) == 3
+
+
+def test_a_lane_s_limits_are_its_case_kb_and_chunk_kb():
+    class Agree:
+        case_kb, chunk_kb = 128, 1024
+    assert files.limits(Agree()) == files.Limits(128, 1024)
+    assert files.Limits() == files.Limits(64, 384)
+
+
+def test_a_worker_handed_cases_gets_one_more_turn_for_each_32_kb():
+    assert [files.extra_turns(size) for size in (0, 32 * 1024 - 1, 32 * 1024, 128 * 1024, 384 * 1024)] == [0, 0, 1, 4, 12]
+
+
 @pytest.mark.parametrize("name", ["../x", "x y", ""])
 def test_a_chunk_named_outside_the_rule_or_missing_is_refused(tmp_path, name):
     with pytest.raises(files.CasesError):

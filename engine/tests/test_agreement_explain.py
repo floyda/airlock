@@ -119,6 +119,15 @@ def test_readers_are_named_by_number_never_by_model_in_what_the_explainer_is_giv
     assert "claude-opus" not in prompt and "claude-sonnet" not in prompt
 
 
+def test_the_explainer_is_given_one_more_turn_for_each_32_kb_of_disagreements_it_is_handed(project, box):
+    from airlock_engine.stages import explain
+    handed_back(project, box, explainer=explains())
+    command = box.commands[2]
+    handed = sum(p.stat().st_size for p in (box.opened[2]["root"] / "disagreements").iterdir())
+    assert int(command[command.index("--max-turns") + 1]) == explain.turns(handed) == 80   # small cases: as before
+    assert explain.turns(128 * 1024) == 84
+
+
 def test_the_explainer_runs_the_lanes_model_with_the_fixed_prompt_and_web_search_off(project, box):
     from airlock_engine import crossing
     handed_back(project, box, explainer=explains())

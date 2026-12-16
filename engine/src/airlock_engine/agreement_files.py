@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -12,9 +13,42 @@ from jsonschema.exceptions import SchemaError
 
 from .tickets import NAME
 
-CASE_MAX_BYTES = 64 * 1024        # one case, bundled by the project into one file
+CASE_KB = 64                      # one case, bundled by the project into one file, when the lane sets no case_kb
+CHUNK_KB = 384                    # a chunk's cases together, when the lane sets no chunk_kb: about half a reader's context
+CASE_KB_MAX = 1024                # the most a lane may set case_kb to
+CHUNK_KB_MAX = 4096               # the most a lane may set chunk_kb to
+CASE_MAX_BYTES = CASE_KB * 1024
 MAX_CASES = 1000                  # cases in one chunk
 FORMAT_MAX_BYTES = 1024 * 1024    # the answer format
+TURN_BYTES = 32 * 1024            # a worker handed cases is given one more turn for each of these: it reads in parts
+
+
+@dataclass(frozen=True)
+class Limits:
+    """The most one case, and a chunk's cases together, may be: the lane's case_kb and chunk_kb."""
+    case_kb: int = CASE_KB
+    chunk_kb: int = CHUNK_KB
+
+    @property
+    def case_bytes(self) -> int:
+        return self.case_kb * 1024
+
+    @property
+    def chunk_bytes(self) -> int:
+        return self.chunk_kb * 1024
+
+
+DEFAULT = Limits()
+
+
+def limits(agree: object) -> Limits:
+    """An agreement lane's limits, from its agree settings."""
+    return Limits(getattr(agree, "case_kb", CASE_KB), getattr(agree, "chunk_kb", CHUNK_KB))
+
+
+def extra_turns(size: int) -> int:
+    """The turns added for a worker handed this many bytes of cases: one for each TURN_BYTES."""
+    return size // TURN_BYTES
 
 
 class CasesError(ValueError):
@@ -41,10 +75,11 @@ def chunks(cases: Path) -> list[str]:
     return sorted(found)
 
 
-def case_files(cases: Path, chunk: str) -> list[tuple[str, Path]]:
+def case_files(cases: Path, chunk: str, limit: Limits = DEFAULT) -> list[tuple[str, Path]]:
     """Each case in the chunk, by id, in id order. A case is a regular file directly in the chunk, named by NAME, of
-    at most CASE_MAX_BYTES; a chunk holds at most MAX_CASES and at least one. Anything else is refused, not passed
-    over: a reader handed part of a chunk would agree on part of it."""
+    at most the lane's case_kb; a chunk holds at most MAX_CASES and at least one, and its cases come to at most the
+    lane's chunk_kb. Anything else is refused, not passed over: a reader handed part of a chunk would agree on part
+    of it."""
     if not NAME.fullmatch(chunk):
         raise CasesError(f"chunk {chunk!r}: a chunk's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
     folder = cases / chunk
@@ -55,6 +90,7 @@ def case_files(cases: Path, chunk: str) -> list[tuple[str, Path]]:
     except OSError:
         raise CasesError(f"chunk {chunk}: it cannot be read") from None
     found: list[tuple[str, Path]] = []
+    total = 0
     for entry in entries:
         if len(found) >= MAX_CASES:
             raise CasesError(f"chunk {chunk}: more than {MAX_CASES} cases")
@@ -65,12 +101,19 @@ def case_files(cases: Path, chunk: str) -> list[tuple[str, Path]]:
                              f"chunk {chunk}: something in it is not a file; a case is one file, directly in its chunk")
         if not NAME.fullmatch(entry.name):
             raise CasesError(f"chunk {chunk}: a case's name is 1 to 64 characters from A-Z a-z 0-9 . _ -")
-        if entry.stat(follow_symlinks=False).st_size > CASE_MAX_BYTES:
-            raise CasesError(f"chunk {chunk}: {entry.name} is over {CASE_MAX_BYTES // 1024} KB",
-                             f"chunk {chunk}: a case is over {CASE_MAX_BYTES // 1024} KB")
+        size = entry.stat(follow_symlinks=False).st_size
+        if size > limit.case_bytes:
+            raise CasesError(f"chunk {chunk}: {entry.name} is over {limit.case_kb} KB; the lane's case_kb is the most "
+                             "one case may be",
+                             f"chunk {chunk}: a case is over {limit.case_kb} KB")
+        total += size
         found.append((entry.name, Path(entry.path)))
     if not found:
         raise CasesError(f"chunk {chunk}: it holds no case")
+    if total > limit.chunk_bytes:
+        raise CasesError(f"chunk {chunk}: its cases come to over {limit.chunk_kb} KB together; the lane's chunk_kb is "
+                         "the most a reader is handed at once. Split the chunk",
+                         f"chunk {chunk}: its cases come to over {limit.chunk_kb} KB together")
     return sorted(found)
 
 

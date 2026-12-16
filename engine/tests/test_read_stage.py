@@ -159,14 +159,40 @@ def test_a_chunk_that_cannot_be_handed_over_stops_the_stage_as_misconfigured(ctx
 def test_a_case_that_changes_size_after_the_check_is_refused_without_its_name(ctx, box, project, monkeypatch):
     from airlock_engine import agreement_files
     real = agreement_files.case_files
-    monkeypatch.setattr(read.agreement_files, "case_files", lambda cases, chunk: real(cases, chunk))
+    monkeypatch.setattr(read.agreement_files, "case_files", lambda cases, chunk, *limit: real(cases, chunk))
     (project / "cases" / "chunk-01" / "case-2").write_bytes(b"x")
     listed = real(project / "cases", "chunk-01")
-    monkeypatch.setattr(read.agreement_files, "case_files", lambda cases, chunk: listed)
+    monkeypatch.setattr(read.agreement_files, "case_files", lambda cases, chunk, *limit: listed)
     (project / "cases" / "chunk-01" / "case-2").write_bytes(b"x" * (64 * 1024 + 1))
     with pytest.raises(Fault) as caught:
         reads(ctx)
     assert "case-2" not in caught.value.detail and "a case is over 64 KB" in caught.value.detail
+
+
+def max_turns(command) -> int:
+    return int(command[command.index("--max-turns") + 1])
+
+
+def test_a_reader_is_given_one_more_turn_for_each_32_kb_of_cases_it_is_handed(project, box):
+    text = AGREE.replace("      answers: answers\n", "      answers: answers\n      case_kb: 128\n")
+    ctx = agreement_context(project, box, text)
+    box.rounds.append(answers({}))
+    reads(ctx)
+    assert max_turns(box.commands[-1]) == 60 + 2 * 2   # two small cases: no more turns than before
+    (project / "cases" / "chunk-01" / "case-2").write_bytes(b"x" * (128 * 1024))
+    box.rounds.append(answers({}))
+    reads(ctx)
+    assert max_turns(box.commands[-1]) == 60 + 2 * 2 + 4
+    assert read.turns(2, 128 * 1024) == 68
+
+
+def test_a_case_of_128_kb_is_handed_to_a_reader_when_the_lane_sets_case_kb_to_128(project, box):
+    text = AGREE.replace("      answers: answers\n", "      answers: answers\n      case_kb: 128\n")
+    ctx = agreement_context(project, box, text)
+    (project / "cases" / "chunk-01" / "case-2").write_bytes(b"x" * (128 * 1024))
+    box.rounds.append(answers({"case-1": "1", "case-2": "2"}))
+    signal, _ = reads(ctx)
+    assert signal == "done" and box.opened[0]["cases"] == ["case-1", "case-2"]
 
 
 def test_a_reader_s_cost_is_what_claude_code_reports_and_its_calls_are_recorded(ctx, box):
