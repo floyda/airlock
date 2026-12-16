@@ -286,7 +286,7 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
                 found.append(f"lane {name}: cases holds no chunk: a chunk is a folder of case files")
             for chunk in listed:
                 try:
-                    agreement_files.case_files(given.cases, chunk)
+                    agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
                 except agreement_files.CasesError as exc:
                     found.append(f"lane {name}: {exc}")
         for reader in given.readers:
@@ -528,7 +528,8 @@ def _quote_notes(name: str, given: lanes.Agree) -> list[str]:
     if not (given.spec.is_dir() and given.cases.is_dir()):
         return []
     try:
-        found = clarify.spec_quotes(given.spec, clarify.case_pieces(given.cases, given.quote_min, only_one_case=True))
+        found = clarify.spec_quotes(given.spec, clarify.case_pieces(given.cases, given.quote_min, only_one_case=True,
+                                                                        limit=agreement_files.limits(given)))
     except (agreement_files.CasesError, clarify.Unreadable, OSError):
         return []   # said by problems, where it stops a run
     if found is None:

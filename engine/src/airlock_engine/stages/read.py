@@ -23,7 +23,14 @@ TURNS_A_CASE = 2      # the turns a reader is allowed for each case, on top of T
 TURNS_BASE = 60
 
 
-def _copy_cases(listed: list[tuple[str, Path]], dest: Path) -> str:
+def turns(cases: int, size: int) -> int:
+    """A reader's turns: TURNS_BASE, TURNS_A_CASE for each case, and one for each 32 KB of cases it is handed, since
+    Claude Code reads a large file in parts."""
+    return TURNS_BASE + TURNS_A_CASE * cases + agreement_files.extra_turns(size)
+
+
+def _copy_cases(listed: list[tuple[str, Path]], dest: Path,
+                limit: agreement_files.Limits = agreement_files.DEFAULT) -> str:
     """Copy the chunk's cases to dest, and return the hash of exactly what was copied."""
     digest = hashlib.sha256()
     dest.mkdir(parents=True, exist_ok=True)
@@ -32,8 +39,8 @@ def _copy_cases(listed: list[tuple[str, Path]], dest: Path) -> str:
             data = path.read_bytes()
         except OSError:
             raise Fault("misconfigured", "a case cannot be read") from None
-        if len(data) > agreement_files.CASE_MAX_BYTES:
-            raise Fault("misconfigured", f"a case is over {agreement_files.CASE_MAX_BYTES // 1024} KB")
+        if len(data) > limit.case_bytes:
+            raise Fault("misconfigured", f"a case is over {limit.case_kb} KB")
         digest.update(ident.encode() + b"\0" + data + b"\0")
         (dest / ident).write_bytes(data)
     return "sha256:" + digest.hexdigest()
@@ -53,7 +60,7 @@ def _given(ctx: Context, folder: Path) -> dict:
     (folder / "answer.schema.json").write_text(written)
     format_hash = "sha256:" + hashlib.sha256(written.encode()).hexdigest()
     try:
-        listed = agreement_files.case_files(given.cases, ctx.ticket_path.name)
+        listed = agreement_files.case_files(given.cases, ctx.ticket_path.name, agreement_files.limits(given))
     except agreement_files.CasesError as exc:
         raise Fault("misconfigured", f"the cases cannot be handed to a reader: {exc.reason}") from None
     try:
@@ -64,7 +71,7 @@ def _given(ctx: Context, folder: Path) -> dict:
         raise Fault("misconfigured", f"the spec folder {given.spec} cannot be handed to a reader: {exc}") from None
     chosen = touched(ctx)
     if chosen is None:
-        chunk_hash = _copy_cases(listed, folder / "cases")
+        chunk_hash = _copy_cases(listed, folder / "cases", agreement_files.limits(given))
     else:
         # Only the cases the checker listed are read again; the hash is still the whole chunk's, as compare and the
         # scenarios stage hold every answer to it.
@@ -73,9 +80,11 @@ def _given(ctx: Context, folder: Path) -> dict:
         except OSError:
             raise Fault("misconfigured", "a case cannot be read") from None
         listed = [(ident, path) for ident, path in listed if ident in chosen]
-        _copy_cases(listed, folder / "cases")
+        _copy_cases(listed, folder / "cases", agreement_files.limits(given))
+    handed = sum(path.stat().st_size for _, path in listed)
     return {"ids": [ident for ident, _ in listed], "spec_hash": spec_hash, "format_hash": format_hash,
-            "spec_commit": implement.spec_commit(given.spec), "chunk_hash": chunk_hash}
+            "spec_commit": implement.spec_commit(given.spec), "chunk_hash": chunk_hash,
+            "handed_bytes": handed}
 
 
 def touched(ctx: Context) -> set[str] | None:
@@ -169,7 +178,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
                            gateway=implement._meter(ctx) is not None)
     argv = worker.command(crossing.reader_prompt(len(ctx.rounds)), model=model, web_search=False,
-                          max_turns=TURNS_BASE + TURNS_A_CASE * len(given["ids"]))
+                          max_turns=turns(len(given["ids"]), given["handed_bytes"]))
     ctx.stage_searches = lambda: spend.searches
     try:
         ran, answered = implement._work(ctx, argv, reader, spend)

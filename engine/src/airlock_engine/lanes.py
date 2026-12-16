@@ -434,6 +434,14 @@ class Agree(_Strict):
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
     recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
     quote_min: int = Field(default=6, ge=4, le=64)   # the shortest piece of a case input feedback may not quote
+    case_kb: int = Field(default=64, ge=1, le=1024)      # the most one case may be
+    chunk_kb: int = Field(default=384, ge=1, le=4096)    # the most a chunk's cases may come to together
+
+    @model_validator(mode="after")
+    def _a_chunk_holds_its_largest_case(self) -> Agree:
+        if self.chunk_kb < self.case_kb:
+            raise ValueError("chunk_kb is the most a chunk's cases come to together and must not be below case_kb")
+        return self
 
 
 class AgreeBudgets(_Strict):

@@ -29,6 +29,12 @@ from ..meter import client as meter_client
 from . import implement, read
 
 TURNS = 80
+
+
+def turns(size: int) -> int:
+    """The checker's turns: TURNS, and one for each 32 KB of cases it is handed, since it reads a large file in
+    parts."""
+    return TURNS + agreement_files.extra_turns(size)
 TOUCHED_MAX_BYTES = 256 * 1024
 REASONS = {
     "never_agreed": "the chunk has no agreed answers to carry",
@@ -152,14 +158,14 @@ def chunk_hash(listed: list[tuple[str, Path]]) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def _given(ctx: Context, folder: Path, record: dict) -> tuple[list[str], bytes]:
+def _given(ctx: Context, folder: Path, record: dict) -> tuple[list[str], bytes, int]:
     """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases and
-    the change. Returns the chunk's ids and the change. Raises Whole when the answers cannot be carried."""
+    the change. Returns the chunk's ids, the change and the bytes of cases handed over. Raises Whole when the answers cannot be carried."""
     given = ctx.lane.agree
     chunk = ctx.ticket_path.name
     try:
         schema = agreement_files.load_format(given.format)
-        listed = agreement_files.case_files(given.cases, chunk)
+        listed = agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
         cases_hash = chunk_hash(listed)
     except (agreement_files.FormatError, agreement_files.CasesError, OSError):
         raise Whole("cases_changed") from None
@@ -178,8 +184,8 @@ def _given(ctx: Context, folder: Path, record: dict) -> tuple[list[str], bytes]:
     if len(made) > MAX_CHANGE_BYTES:
         raise Whole("too_large")
     (folder / "change.diff").write_bytes(made)
-    read._copy_cases(listed, folder / "cases")
-    return [ident for ident, _ in listed], made
+    read._copy_cases(listed, folder / "cases", agreement_files.limits(given))
+    return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed)
 
 
 def _open(ctx: Context, folder: Path) -> None:
@@ -202,7 +208,8 @@ def _open(ctx: Context, folder: Path) -> None:
         raise Whole("sandbox_failed") from None
 
 
-def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str) -> tuple[list[str], dict]:
+def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str,
+          handed: int = 0) -> tuple[list[str], dict]:
     """Run the checker and take its list out. Returns the list, held to the chunk's ids, and what the stage records
     of the worker. Raises Whole with why there is no list that can be used."""
     trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
@@ -215,7 +222,7 @@ def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str) ->
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
                            gateway=implement._meter(ctx) is not None)
-    argv = worker.command(crossing.recheck_prompt(), model=model, web_search=False, max_turns=TURNS)
+    argv = worker.command(crossing.recheck_prompt(), model=model, web_search=False, max_turns=turns(handed))
     ctx.stage_searches = lambda: spend.searches
     ctx.stage_cost = lambda: spend.usd
     try:
@@ -262,13 +269,13 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     try:
         record = agreed(ctx.lane.agree.answers, ctx.ticket_path.name)
         output["from_run"] = record.get("run") if isinstance(record.get("run"), str) else None
-        ids, made = _given(ctx, folder, record)
+        ids, made, handed = _given(ctx, folder, record)
         output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
         if ctx.lane.budgets.ticket_usd - ctx.spent < setting.usd:
             raise Whole("budget")
         _open(ctx, folder)
         try:
-            listed, worked = _work(ctx, folder, ids, setting.usd, setting.model)
+            listed, worked = _work(ctx, folder, ids, setting.usd, setting.model, handed)
         finally:
             ctx.drop_session()
         output.update(worked)

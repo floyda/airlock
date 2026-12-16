@@ -34,11 +34,11 @@ class Committed:
     files: tuple[str, ...]
 
 
-def case_ids(cases: Path) -> set[str]:
+def case_ids(cases: Path, limit: agreement_files.Limits = agreement_files.DEFAULT) -> set[str]:
     """Every case id of an agreement lane, in every chunk, and each id without a .json ending."""
     ids: set[str] = set()
     for chunk in agreement_files.chunks(cases):
-        for ident, _ in agreement_files.case_files(cases, chunk):
+        for ident, _ in agreement_files.case_files(cases, chunk, limit):
             ids.add(ident)
             if ident.endswith(".json"):
                 ids.add(ident[: -len(".json")])
@@ -76,13 +76,14 @@ def _pieces_of(text: str) -> set[str]:
     return found
 
 
-def case_pieces(cases: Path, quote_min: int, *, only_one_case: bool = False) -> set[str]:
+def case_pieces(cases: Path, quote_min: int, *, only_one_case: bool = False,
+                limit: agreement_files.Limits = agreement_files.DEFAULT) -> set[str]:
     """Every piece of every case input of the lane, in every chunk, at least quote_min characters long. With
     only_one_case, only the pieces that one case alone holds: a value many cases share is the specification's own
     vocabulary (a service's name, a field's name), not one case's."""
     seen: dict[str, int] = {}
     for chunk in agreement_files.chunks(cases):
-        for _, path in agreement_files.case_files(cases, chunk):
+        for _, path in agreement_files.case_files(cases, chunk, limit):
             for piece in _pieces_of(path.read_bytes().decode(errors="replace")):
                 if len(piece) >= quote_min:
                     seen[piece] = seen.get(piece, 0) + 1

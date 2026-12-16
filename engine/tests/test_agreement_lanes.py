@@ -74,12 +74,34 @@ ONLY = "lanes.agree-tests: a lane with agree is an agreement lane and takes only
      ONLY + "repo, graph"),
     ("    budgets:", "    web_search: true\n    budgets:", ONLY + "web_search"),
     ("    budgets:", "    inputs: {}\n    budgets:", ONLY + "inputs"),
+    ("      answers: answers\n", "      answers: answers\n      case_kb: 0\n", "lanes.agree-tests.agree.case_kb"),
+    ("      answers: answers\n", "      answers: answers\n      case_kb: 1025\n", "lanes.agree-tests.agree.case_kb"),
+    ("      answers: answers\n", "      answers: answers\n      case_kb: 128\n      chunk_kb: 4097\n",
+     "lanes.agree-tests.agree.chunk_kb"),
 ])
 def test_a_bad_agreement_lane_is_refused_naming_the_setting(project, old, new, says):
     assert old in AGREE
     with pytest.raises(lanes.LaneError) as caught:
         with_agree(project, AGREE.replace(old, new))
     assert any(problem.startswith(says) for problem in caught.value.problems), caught.value.problems
+
+
+def test_a_lane_without_case_kb_or_chunk_kb_takes_64_kb_a_case_and_384_kb_a_chunk(project):
+    agree = with_agree(project).agree["agree-tests"].agree
+    assert (agree.case_kb, agree.chunk_kb) == (64, 384)
+
+
+def test_a_lane_may_raise_case_kb_and_chunk_kb(project):
+    text = AGREE.replace("      answers: answers\n", "      answers: answers\n      case_kb: 128\n      chunk_kb: 1024\n")
+    agree = with_agree(project, text).agree["agree-tests"].agree
+    assert (agree.case_kb, agree.chunk_kb) == (128, 1024)
+
+
+def test_a_lane_whose_chunk_kb_is_below_its_case_kb_is_refused(project):
+    text = AGREE.replace("      answers: answers\n", "      answers: answers\n      case_kb: 512\n")
+    with pytest.raises(lanes.LaneError) as caught:
+        with_agree(project, text)
+    assert any("chunk_kb" in problem and "must not be below case_kb" in problem for problem in caught.value.problems)
 
 
 @pytest.mark.parametrize("name", ["../../x", "x y"])

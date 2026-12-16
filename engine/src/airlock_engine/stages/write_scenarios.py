@@ -41,7 +41,7 @@ def _agreed(ctx: Context) -> dict:
 def _cases(ctx: Context, chunk: str, record: dict) -> dict[str, object]:
     """Each case of the chunk, read from the host now and held to the bytes the readers were handed."""
     try:
-        listed = agreement_files.case_files(ctx.lane.agree.cases, chunk)
+        listed = agreement_files.case_files(ctx.lane.agree.cases, chunk, agreement_files.limits(ctx.lane.agree))
         digest = hashlib.sha256()
         found: dict[str, object] = {}
         for ident, path in listed:

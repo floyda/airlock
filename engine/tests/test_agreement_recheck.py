@@ -101,6 +101,16 @@ def test_the_checker_is_handed_the_new_spec_the_change_and_the_case_inputs_and_n
     assert "/sandbox/touched.json" in check.saw["prompt"]
 
 
+def test_the_checker_is_given_one_more_turn_for_each_32_kb_of_cases_it_is_handed(project, box):
+    path, _ = agreed_then_edited(project, box)
+    box.rounds += [checker(["case-2.json"]), answers(CHANGED), answers(CHANGED)]
+    run(path, box)
+    command = box.commands[2]
+    handed = sum(p.stat().st_size for p in (project / "cases" / "chunk-01").iterdir())
+    assert int(command[command.index("--max-turns") + 1]) == recheck.turns(handed) == 80   # small cases: as before
+    assert recheck.turns(128 * 1024) == 84 and recheck.turns(384 * 1024) == 92
+
+
 def test_the_checker_s_prompt_names_no_answer_and_says_to_list_a_case_when_unsure():
     from airlock_engine import crossing
     prompt = crossing.recheck_prompt()

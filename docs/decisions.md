@@ -80,6 +80,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** a comparer supplied by the project; readers that run at the same time; giving readers the owner's feedback or which cases disagreed.
 - **Why:** a project's comparer would run the project's code over what readers wrote, on the host. Readers in turn are seen by the cost limit as worker stages are. A reader told which cases disagreed, or what the owner said about them, is led to an answer, and agreement then proves less.
 - [The agreement lane design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-agreement-lane-design.md#comparing)
+- **Added on 16 December 2026:** a case may be as large as the lane's `case_kb` (64 KB unless set, up to 1 MB), and a chunk's cases together at most `chunk_kb` (384 KB unless set, about half a 200,000-token context). The old fixed 64 KB a case guarded nothing real, while a chunk could hold 64 MB; what a reader must hold in its context is the real limit. A worker handed cases gets one more turn for each 32 KB, since it reads a large file in parts. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-14-airlock-larger-agreement-cases-design.md)
 
 ## 12. Agreed answers become hidden tests in the lane, by a template, with no model
 
