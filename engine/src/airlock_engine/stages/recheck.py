@@ -24,7 +24,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import TOUCHED
 
-from .. import agreement_files, crossing, gitio, prices, worker
+from .. import agreement_files, crossing, gitio, pool, prices, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -170,11 +170,10 @@ def chunk_hash(listed: list[tuple[str, Path]]) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def _given(ctx: Context, folder: Path, record: dict) -> tuple[list[str], bytes, int]:
+def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[str], bytes, int]:
     """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases and
     the change. Returns the chunk's ids, the change and the bytes of cases handed over. Raises Whole when the answers cannot be carried."""
     given = ctx.lane.agree
-    chunk = ctx.ticket_path.name
     try:
         schema = agreement_files.load_format(given.format)
         listed = agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
@@ -275,13 +274,15 @@ def _cost(ctx: Context) -> float:
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     setting = ctx.lane.agree.recheck
     folder = ctx.stage_dir()
-    output: dict = {"model": setting.model, "cases": None, "touched": None, "carried": None}
+    chunk = node.settings.get("chunk") or ctx.ticket_path.name   # in a pool, each chunk has a stage of its own
+    output: dict = {"model": setting.model, "cases": None, "touched": None, "carried": None,
+                    **({"chunk": chunk} if pool.pooled(ctx) else {})}
     ctx.drop_session()
     ctx.metered = None
     try:
-        record = agreed(ctx.lane.agree.answers, ctx.ticket_path.name)
+        record = agreed(ctx.lane.agree.answers, chunk)
         output["from_run"] = record.get("run") if isinstance(record.get("run"), str) else None
-        ids, made, handed = _given(ctx, folder, record)
+        ids, made, handed = _given(ctx, folder, record, chunk)
         output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
         if ctx.lane.budgets.ticket_usd - ctx.spent < setting.usd:
             raise Whole("budget")
@@ -293,12 +294,16 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         output.update(worked)
         # A sample of what it carries is read again beside what it listed, drawn only now, from what it left off,
         # so it cannot shape the draw. The readers are handed one list and never told which cases were drawn.
+        # Cases the last run agreed only on a second look are never carried: they are read again as well.
+        split = record.get("relooked") if isinstance(record.get("relooked"), list) else []
+        again = sorted(set(split) & set(ids) - set(listed))
         seed = secrets.randbits(32)
-        drawn = draw([each for each in ids if each not in set(listed)], setting.sample, seed)
+        drawn = draw([each for each in ids if each not in {*listed, *again}], setting.sample, seed)
         (folder / "sampled.json").write_text(json.dumps(drawn) + "\n")
         kept = folder / "touched.json"
-        kept.write_text(json.dumps(sorted({*listed, *drawn})) + "\n")
-        return "touched", {**output, "touched": len(listed), "carried": len(ids) - len(listed) - len(drawn),
+        read = {*listed, *again, *drawn}
+        kept.write_text(json.dumps(sorted(read)) + "\n")
+        return "touched", {**output, "touched": len(listed), "carried": len(ids) - len(read), "relooked": len(again),
                            "sampled": len(drawn), "sample_seed": seed, "sampled_file": str(folder / "sampled.json"),
                            "touched_file": str(kept), "cost_usd": _cost(ctx)}
     except Whole as whole:

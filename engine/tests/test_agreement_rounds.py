@@ -177,7 +177,7 @@ def test_status_and_report_show_where_a_passed_run_s_answers_are_and_report_adds
 def test_list_shows_each_chunk_and_its_latest_run(project, box):
     path = project_with(project, chunks=("chunk-01", "chunk-02"))
     box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
-    control.start(path, "agree-tests", services=services(box))
+    control.start(path, "agree-tests", "chunk-01", services=services(box))
     from airlock_engine import lanes
     config = lanes.load(path)
     ledger = Ledger(project / ".airlock" / "ledger.db")

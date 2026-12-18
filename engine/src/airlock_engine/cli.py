@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 from airlock_sandbox import layers
 
-from . import checks, contract, control, forge, lane_images, lanes, report, tickets, view, watch
+from . import checks, contract, control, forge, lane_images, lanes, person, report, tickets, view, watch
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
@@ -54,6 +54,13 @@ def _parser() -> argparse.ArgumentParser:
     judge.add_argument("--lane", required=True)
     judge.add_argument("run", nargs="?", help="a passed run whose branch is judged merged into the base branch")
     judge.add_argument("--quiet", action="store_true", help="print only the result")
+    judged = commands.add_parser("judged", parents=[common],
+                                 help="record a person's verdict on a criterion listed under by_person")
+    judged.add_argument("--lane", required=True)
+    judged.add_argument("criterion")
+    judged.add_argument("verdict", choices=("met", "not_met"))
+    judged.add_argument("line", help="one line: what the verdict rests on")
+    judged.add_argument("--commit", help="the commit judged; the base branch's tip if none is named")
     stubbed = commands.add_parser("stubs", parents=[common],
                                   help="try a lane's hidden tests against stub programs and record a pass")
     stubbed.add_argument("--lane", required=True)
@@ -344,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     except (control.Busy, tickets.TicketError) as exc:
         return _fail(str(exc))
     except sqlite3.Error as exc:
-        if args.command in ("run", "resume", "feedback", "judge", "stubs"):
+        if args.command in ("run", "resume", "feedback", "judge", "stubs", "judged"):
             return _fail(f"the ledger could not be used: {_plain(exc)}")
         return _fail(f"the ledger cannot be read ({type(exc).__name__})")
     except KeyboardInterrupt:
@@ -496,6 +503,15 @@ def _main(args: argparse.Namespace) -> int:
         finally:
             finish()
         return _ended(run_id, result, reason)
+    if args.command == "judged":
+        forges = (lambda repo: SERVICES.forge) if SERVICES is not None else forge.for_repo
+        try:
+            run_id = person.record(config, args.lane, args.criterion, args.verdict, args.line, commit=args.commit,
+                                   forges=forges)
+        except person.Refused as exc:
+            return _fail(str(exc))
+        _say(f"recorded {args.criterion}: {args.verdict} ({run_id})")
+        return 0
     if args.command == "stubs":
         from . import proof
         run_id, result, reason = proof.start(config, args.lane, services=SERVICES)
@@ -635,7 +651,10 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
     if args.command == "report":
         from .meter import client       # light: the control port's client; asked only about a metered run
         meter = (SERVICES.meter if SERVICES is not None else None) or client
-        print(report.report_text(run, ledger.events(run.run_id), running=running, meter_total=meter.total), end="")
+        forges = (lambda repo: SERVICES.forge) if SERVICES is not None else forge.for_repo
+        events = ledger.events(run.run_id)
+        said = person.lines(config, ledger, run.lane, forges) if summarise(events).by_person else None
+        print(report.report_text(run, events, running=running, meter_total=meter.total, person=said), end="")
         return 0
     print(report.status_text(run, ledger.events(run.run_id), running=running), end="", flush=True)
     if args.command == "watch":

@@ -21,8 +21,10 @@
 - to a reader of an agreement lane, and to no build worker: the specification and one chunk's case inputs, which the
   reader's sandbox holds (the case inputs are hidden-test material: inputs only, never an expected result; the owner
   agreed this by name with the agreement lane's design, 11 December 2026), the lane's answer format, the fixed reader
-  prompt (reader_prompt), and after the first round the fixed sentence SPEC_CHANGED_FOR_READERS. Never the owner's
-  feedback, another reader's answers, an earlier round's answers, or which cases disagreed;
+  prompt (reader_prompt), and after the first round the fixed sentence SPEC_CHANGED_FOR_READERS. In a pool, the case
+  inputs of each of its chunks, in a folder by chunk, and the fixed sentence POOLED_FOR_READERS (airlock-lab design
+  note 2026-12-18-airlock-pooled-reading-design.md, merged 18 December 2026). Never the owner's feedback, another
+  reader's answers, an earlier round's answers, or which cases disagreed;
 - to the explainer of a handed-back agreement run, and to no reader or build worker: the specification, the answer
   format, the inputs of at most EXPLAIN_MAX_CASES cases that did not agree, each reader's answer, undecided
   paragraph or refusal reason for those cases with the readers named by number and never by model, and the fixed
@@ -35,6 +37,14 @@
   hidden test, the owner's feedback or which reader said what. What it writes is a list of case ids, checked on the
   host against the chunk's own and given to no model. Agreed by the owner with airlock-lab design note
   2026-12-14-airlock-recheck-touched-cases-design.md, merged 14 December 2026;
+- to a saboteur, on a lane with `sabotage`, after an attempt met its gate and before it is delivered, and to no
+  reader or ticket worker: the repository at the attempt's commit, the specification and the build, as a ticket's
+  worker has them, one gate criterion's id and the fixed sabotage prompt (sabotage_prompt), which asks for the
+  smallest change after which that criterion is no longer met. Never the ticket, a hidden test, a scenario, an
+  answer, a scorecard or an earlier sabotage result. What it commits is built and tested in sandboxes, kept only in
+  the run's own clone and never pushed; what is kept is caught or escaped, and for an escape the diff as text in the
+  run's folder on the host. Agreed by the owner with airlock-lab design note 2026-12-18-airlock-saboteur-design.md,
+  merged 18 December 2026 ("as long as its only a report back and nothing is kept");
 - on a lane that refuses words (footprint words or criteria): "the commit was not taken because" a place in it holds
   a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
   message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
@@ -70,6 +80,8 @@ NOTHING_BEFORE = "Nothing is known about the last attempt."
 CARRIED = "Met by earlier work: keep it met."
 SPEC_CHANGED_FOR_READERS = ("The specification may have changed since it was last read. Read it afresh, and answer "
                             "every case again.")
+POOLED_FOR_READERS = ("The cases are in folders by chunk; answer every case in every folder, the case in "
+                      "/sandbox/cases/<chunk>/<case id> at /sandbox/answers/<chunk>/<case id>.json.")
 
 
 def whole(value: object) -> bool:
@@ -496,14 +508,15 @@ def first_prompt(ticket_body: str, build_command: str, contract: str = "") -> st
     return _fill("implement.md", ticket_body, build_command, contract=contract)
 
 
-def reader_prompt(round_: int) -> str:
-    """What a reader of an agreement lane is told: fixed words, the same for every reader and every case, and in a
-    round after the first one fixed sentence more. Nothing of the lane, the cases or the format is put in: the
-    reader reads them from its sandbox."""
+def reader_prompt(round_: int, pooled: bool = False) -> str:
+    """What a reader of an agreement lane is told: fixed words, the same for every reader and every case, in a round
+    after the first one fixed sentence more, and in a pool another. Nothing of the lane, the cases or the format is
+    put in: the reader reads them from its sandbox."""
     if type(round_) is not int or round_ < 1:
         raise ValueError("a round is a whole number from 1")
     changed = SPEC_CHANGED_FOR_READERS + "\n\n" if round_ > 1 else ""
-    return re.sub("@CHANGED@", lambda found: changed, (PROMPTS / "read.md").read_text(), count=1)
+    text = re.sub("@CHANGED@", lambda found: changed, (PROMPTS / "read.md").read_text(), count=1)
+    return text.rstrip("\n") + "\n\n" + POOLED_FOR_READERS + "\n" if pooled else text
 
 
 EXPLAIN_MAX_CASES = 50
@@ -519,6 +532,15 @@ def recheck_prompt() -> str:
     """What the checker of a chunk agreed on an older spec is told: fixed words, the same every time. Nothing of the
     lane, the cases or the change is put in: it reads them from its sandbox."""
     return (PROMPTS / "recheck.md").read_text()
+
+
+def sabotage_prompt(criterion: str, build_command: str) -> str:
+    """What a saboteur is told: fixed words, one criterion's id and the lane's build command. Nothing of the ticket,
+    the hidden tests or what any run found is put in: it reads the specification from its sandbox."""
+    if not NAME.fullmatch(criterion):
+        raise ValueError("a criterion's id is not a plain name")
+    values = {"CRITERION": criterion, "BUILD": build_command}
+    return re.sub(r"@(CRITERION|BUILD)@", lambda found: values[found.group(1)], (PROMPTS / "sabotage.md").read_text())
 
 
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",

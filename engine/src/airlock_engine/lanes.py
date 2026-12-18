@@ -290,6 +290,15 @@ class Review(_Strict):
 MAX_PROTECTED = 50   # paths or patterns a lane's `protected` may list
 
 
+class Sabotage(_Strict):
+    """Before a passed attempt is delivered, `sample` of its own gate criteria are each handed to a saboteur, a
+    worker asked to break that one criterion; the hidden tests must then catch it. Reported only, never kept."""
+    model: str = Field(min_length=1)
+    usd: float = Field(gt=0, allow_inf_nan=False)   # each saboteur's own cap; it also counts towards ticket_usd
+    sample: int = Field(default=2, ge=1, le=20)
+    max_turns: int = Field(default=40, ge=1, le=500)
+
+
 class Lane(_Strict):
     repo: Repo
     commit: Commit
@@ -306,6 +315,7 @@ class Lane(_Strict):
     footprint: Footprint | None = None   # none: the tool's name, terms and files are where they always were
     protected: tuple[str, ...] = ()   # paths in the repo a worker's commit may not change: the project's own checks
     carry: bool = True                # a ticket is judged on the criteria earlier tickets delivered, too
+    sabotage: Sabotage | None = None  # set: before delivery, saboteurs try to break criteria the hidden tests must catch
 
     @field_validator("protected")
     @classmethod
@@ -438,6 +448,12 @@ class Recheck(_Strict):
     sample: float = Field(default=0.10, ge=0, le=1, allow_inf_nan=False)
 
 
+class Relook(_Strict):
+    """An agreement lane's second look: when a round splits on no more than `max` cases, two fresh readers read only
+    those before the chunk is handed back."""
+    max: int = Field(default=10, ge=1, le=1000)
+
+
 class Agree(_Strict):
     """An agreement lane's folders and readers. Paths are host paths; nothing here is a repository's."""
     spec: Path      # handed to each reader, as a build worker is handed a ticket lane's spec
@@ -448,6 +464,7 @@ class Agree(_Strict):
     scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
     recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
+    relook: Relook | None = None         # set: split cases are read again by fresh readers before a hand-back
     # With scenarios: after they are written, judge the base branch of each ticket lane using the same hidden tests.
     judge: bool = True
     quote_min: int = Field(default=6, ge=4, le=64)   # the shortest piece of a case input feedback may not quote

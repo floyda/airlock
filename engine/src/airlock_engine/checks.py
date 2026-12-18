@@ -14,7 +14,7 @@ from . import agreement_files, carry, clarify, forge, gitio, graph, lane_images,
 from .stages import implement
 from .ledger import Ledger
 from .meter import client as meter_client
-from .specs import JOINT_STAGES, JUDGE_STAGES, SPECS, setting_problems
+from .specs import JOINT_STAGES, JUDGE_STAGES, PLACED_STAGES, SPECS, placed, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
 
@@ -158,6 +158,9 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             if node.stage in JUDGE_STAGES:
                 found.append(f"graph {name}: stage {node.stage} belongs to `airlock judge` and cannot be used in a "
                              "lane's graph")
+            if node.stage in PLACED_STAGES:
+                found.append(f"graph {name}: stage {node.stage} is placed by the engine on a lane that sets "
+                             f"`{node.stage}`; leave it out of the graph")
     for name, lane in config.lanes.items():
         found += _gate_problems(config, name, lane)
         if ask_meter and lane.budgets.cap == "meter":
@@ -173,6 +176,12 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             nodes = stage_nodes(graph.parse(config.graphs[lane.graph]))
         except graph.GraphError:
             continue   # reported above
+        if lane.sabotage is not None:
+            if prices.find(lane.sabotage.model) is None:
+                found.append(f"lane {name}: model {lane.sabotage.model} has no price; add it to airlock_engine/prices.json")
+            if "sabotage" not in {each.stage for each in stage_nodes(placed(graph.parse(config.graphs[lane.graph]), lane))}:
+                found.append(f"lane {name}: sabotage is set but graph {lane.graph} delivers nowhere after its loop, "
+                             "so no attempt would be tried")
         for node in nodes:
             model = node.settings.get("model")
             if node.stage in SPECS and SPECS[node.stage].worker and isinstance(model, str) and prices.find(model) is None:

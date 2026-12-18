@@ -15,7 +15,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import EXPLANATION
 
-from .. import agreement_files, crossing, prices, worker
+from .. import agreement_files, crossing, pool, prices, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -205,16 +205,19 @@ def _cost(ctx: Context) -> float:
     return round(cost, 6)
 
 
-def explain(ctx: Context, report_path: Path, dest: Path) -> dict:
+def explain(ctx: Context, report_path: Path, dest: Path, folder: Path | None = None, already: float = 0.0) -> dict:
     """Explain the disagreements report at report_path into dest, a file that must not be there. Never raises a
-    fault: returns the stage's output, with `explained` and, when it is false, the reason."""
+    fault: returns the stage's output, with `explained` and, when it is false, the reason. In a pool, each chunk is
+    explained in a folder of its own, and `already` is what the stage spent on the chunks before it."""
     setting = ctx.lane.agree.explain
-    folder = ctx.stage_dir()
+    folder = folder or ctx.stage_dir()
+    folder.mkdir(parents=True, exist_ok=True)
     output: dict = {"model": setting.model, "cases": 0, "left_out": 0}
     ctx.drop_session()   # the explainer never meets a reader's sandbox
     ctx.metered = None
+    ctx.stage_cost = None
     try:
-        if ctx.lane.budgets.ticket_usd - ctx.spent < setting.usd:
+        if ctx.lane.budgets.ticket_usd - ctx.spent - already < setting.usd:
             raise _No("budget")
         if dest.exists():
             raise _No("already_there")
@@ -270,9 +273,31 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # The choice after the readers' loop runs at iteration 0: the round's comparison is the latest one.
     done = sorted(iteration for stage, iteration in ctx.outputs if stage == "compare")
     compared = ctx.outputs[("compare", done[-1])] if done else {}
+    if pool.pooled(ctx):
+        return "done", _pooled(ctx, compared)
     report = compared.get("report")
     if not isinstance(report, str):
         return "done", {"model": ctx.lane.agree.explain.model, "cases": 0, "left_out": 0, "explained": False,
                         "reason": "unreadable", "cost_usd": 0.0}
     path = Path(report)
     return "done", explain(ctx, path, path.parent / f"explanation-{len(ctx.rounds)}.md")
+
+
+def _pooled(ctx: Context, compared: dict) -> dict:
+    """In a pool, each chunk handed back is explained on its own, one after another, each beside its own report. The
+    output is the first chunk's, with every chunk's under `chunks` and the cost of them all."""
+    folder = ctx.stage_dir()
+    done: dict[str, dict] = {}
+    spent = 0.0
+    for chunk, state in sorted((compared.get("chunks") or {}).items()):
+        report = state.get("report")
+        if state.get("signal") != "not_agreed" or not isinstance(report, str):
+            continue
+        path = Path(report)
+        done[chunk] = explain(ctx, path, path.parent / f"explanation-{len(ctx.rounds)}.md", folder / chunk, spent)
+        spent += done[chunk].get("cost_usd") or 0.0
+    if not done:
+        return {"model": ctx.lane.agree.explain.model, "cases": 0, "left_out": 0, "explained": False,
+                "reason": "unreadable", "cost_usd": 0.0}
+    first = next(iter(done.values()))
+    return {**first, "chunks": done, "cost_usd": round(spent, 6)}

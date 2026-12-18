@@ -168,6 +168,34 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** a ticket that built the new spec correctly was sent round twice on one carried test the checker had missed, then handed back as stuck.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-carried-test-fails-design.md)
 
+## 24. Split cases get a second look before a hand-back
+
+- **Chosen:** with `relook`, when a round splits on no more than `max` cases, two fresh readers read only those; what they agree stands, and a case that splits again hands the chunk back. Two readers, not one, so a case is still agreed by two readers who agree with each other (the owner, 18 December).
+- **Turned down:** one fresh reader that sides with one of the first two (three readers could outvote one, which agreement never allows).
+- **Why:** a reader's slip and a real gap in the spec look the same from outside, and a slip handed back cost the owner a decision and a whole run of the chunk.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-second-look-design.md)
+
+## 25. Saboteurs try to break a passed attempt before it is delivered
+
+- **Chosen:** on a lane with `sabotage`, a stage before `deliver` asks a worker to break each of a few of the ticket's criteria in the smallest way, and the hidden tests must catch it. Caught, escaped or void is reported; nothing the saboteur writes is kept, and an escape never stops the ticket.
+- **Turned down:** hand-written broken builds (they cover one way of being wrong and go stale with the spec); classic mutation tools (each knows one language, and they make changes nobody would make by mistake); refusing a lane with an unanswered escape (for now).
+- **Why:** every ticket for a week was delivered, and nothing said whether the hidden tests could have caught a mistake. The owner agreed the prompt "as long as its only a report back and nothing is kept" (18 December).
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-saboteur-design.md)
+
+## 26. A person's verdict on a by-person criterion is kept in the ledger
+
+- **Chosen:** `airlock judged` records a verdict on a `by_person` criterion with its commit, who and when; reports give each one's latest verdict and say to judge it again once the base branch has moved. A shipped skill records the owner's words for them and reads back what it recorded.
+- **Turned down:** making such a criterion part of a gate, or letting a not-met verdict stop a run: it is the owner's finding, for them to turn into a ticket.
+- **Why:** verdicts given by playing the product lived only in a chat, so nothing said whether a criterion was ever met, on which commit, or how long ago.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-person-verdicts-design.md)
+
+## 27. After a spec edit, every stale chunk is read in one pool
+
+- **Chosen:** `airlock run --lane NAME` with no chunk named takes every stale and every never-agreed chunk as one run, and feedback reads the other chunks the edit made stale with the ones handed back. Each reader reads the specification once for all of them; each chunk is checked, compared, written and handed back on its own.
+- **Turned down:** a separate command to agree every stale chunk (the owner, 18 December: another command that gets forgotten).
+- **Why:** readers were 92% of a week's cost, and a reader's first job in every run is to read the whole specification, so a run that read two cases cost nearly as much as one that read twenty.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-pooled-reading-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

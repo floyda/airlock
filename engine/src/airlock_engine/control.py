@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import carry, checks, crossing, forge, gitio, graph, lanes, notify, prices, tickets, view, watch, worker
+from . import carry, checks, crossing, forge, gitio, graph, lanes, notify, prices, specs, tickets, view, watch, worker
 from .context import Context, Services
 from .faults import Fault
 from .ledger import Event, Ledger, Run
@@ -396,7 +396,7 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
         ctx.meter_last = spent
     restarts = [event.body.get("allowance") for event in before
                 if event.kind == "fault" and event.body["response"] == "fresh_worker"]
-    runner = Runner(ctx, graph.parse(config.graphs[lane.graph]), recorded=done, spent=spent,
+    runner = Runner(ctx, specs.placed(graph.parse(config.graphs[lane.graph]), lane), recorded=done, spent=spent,
                     fresh_restarts=restarts.count(None), sleeps=restarts.count("heartbeat"))
     return runner.run()
 
@@ -568,8 +568,9 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
         if run.lane in config.agree:
+            chunk = "" if run.ticket == "pool" else f" {run.ticket}"   # a pool's chunks: a plain run of the lane
             raise CannotStart("other", [f"run {run_id} is an agreement lane's and is not resumed; run its chunk again: "
-                                        f"airlock run --lane {run.lane} {run.ticket}"])
+                                        f"airlock run --lane {run.lane}{chunk}"])
         if _judged(ledger, run_id):
             raise CannotStart("other", [f"run {run_id} is a judge run and is not resumed; judge again: "
                                         f"airlock judge --lane {run.lane}"])

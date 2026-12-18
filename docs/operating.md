@@ -82,11 +82,12 @@ On a network that intercepts TLS, that bundle must hold the authority that signs
       # scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}  # write each agreed chunk's scenarios
       # explain: {model: claude-sonnet-5-5, usd: 0.50}                   # explain a handed-back round
       # recheck: {model: claude-sonnet-5-5, usd: 0.30}                  # after a spec edit, read only touched cases
+      # relook: {max: 10}                                               # fresh readers read split cases once more
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}
     budgets:    {ticket_usd: 2.00, stage_minutes: 30}
 ```
 
-`airlock run --lane agree-tests` takes the first chunk with no passed run; name a chunk to run that one. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case. Any spec edit leaves the other chunks' answers from another spec, and `check` lists them to agree again. With `recheck` set, `airlock run --lane agree-tests CHUNK` on such a chunk first asks one checker which cases the change could alter, reads only those again with a 10% sample of the rest, and carries the rest unless the sample differs; `--whole` reads every case, as you should before a release. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
+`airlock run --lane agree-tests` takes every chunk not yet agreed, and every chunk agreed on an older spec, as one run, a pool, so each reader reads the specification once for all of them; name a chunk to run that one alone. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case. Any spec edit leaves the other chunks' answers from another spec, and `check` lists them to agree again; the feedback round reads them too, and a plain `airlock run --lane agree-tests` takes any left. With `recheck` set, `airlock run --lane agree-tests CHUNK` on such a chunk first asks one checker which cases the change could alter, reads only those again with a 10% sample of the rest, and carries the rest unless the sample differs; `--whole` reads every case, as you should before a release. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
 
 ## The commands
 
@@ -111,7 +112,8 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `export [RUN] [--html]` | To keep or show a run later: its story as JSON, or as a page that opens from disk |
 | `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
 | `notify --test --lane NAME` | To try the lane file's notification receiver with one made-up event |
-| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec` |
+| `judged --lane NAME CRITERION met\|not_met "LINE"` | To keep a person's verdict on a criterion listed under `by_person`; reports then say where each one stands |
+| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec` and `record-verdict` |
 | `meter ...` | The optional spend meter (below) |
 
 `run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.

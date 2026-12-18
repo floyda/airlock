@@ -12,7 +12,7 @@ from airlock_harness.loader import HoldoutsError, load
 from airlock_sandbox.launcher import NoResults
 from airlock_sandbox.openshell import SandboxError
 
-from .. import agreement_files, faults, proof, scenarios
+from .. import agreement_files, faults, pool, proof, scenarios
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -26,18 +26,27 @@ def _failed(ctx: Context, lines: list[str], says: str) -> Fault:
     return Fault("scenarios_invalid", f"{says}; see {PROBLEMS} in the run's folder")
 
 
-def _agreed(ctx: Context) -> dict:
-    """The agreed answers compare wrote in this run, as it wrote them."""
+def _agreed(ctx: Context) -> list[tuple[str, dict]]:
+    """Each chunk this run agreed, with its agreed answers as compare wrote them, in name order. In a pool, a chunk
+    handed back has none, and is left out."""
     found = [key for key in ctx.outputs if key[0] == "compare"]
     if not found:
         raise Fault("misconfigured", "the comparison has no record; run the chunk again")
-    path = ctx.outputs[max(found, key=lambda key: key[1])].get("answers")
-    try:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
-        assert isinstance(record["answers"], dict) and record["run"] == ctx.run_id
-    except (OSError, TypeError, ValueError, KeyError, AssertionError):
-        raise Fault("misconfigured", "the agreed answers cannot be read from the answers folder") from None
-    return record
+    compared = ctx.outputs[max(found, key=lambda key: key[1])]
+    if pool.pooled(ctx):
+        paths = [(chunk, state.get("answers")) for chunk, state in sorted((compared.get("chunks") or {}).items())
+                 if state.get("signal") == "agreed"]
+    else:
+        paths = [(ctx.ticket_path.name, compared.get("answers"))]
+    records = []
+    for chunk, path in paths:
+        try:
+            record = json.loads(Path(path).read_text(encoding="utf-8"))
+            assert isinstance(record["answers"], dict) and record["run"] == ctx.run_id
+        except (OSError, TypeError, ValueError, KeyError, AssertionError):
+            raise Fault("misconfigured", "the agreed answers cannot be read from the answers folder") from None
+        records.append((chunk, record))
+    return records
 
 
 def _cases(ctx: Context, chunk: str, record: dict) -> dict[str, object]:
@@ -77,17 +86,15 @@ def _carried(record: dict) -> dict[str, tuple[str, str]]:
     return {ident: (run, spec) for ident in ids if isinstance(ident, str)}
 
 
-def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
-    given = ctx.lane.agree.scenarios
-    chunk = ctx.ticket_path.name
-    record = _agreed(ctx)
+def _made(ctx: Context, chunk: str, record: dict) -> tuple[str, dict[str, dict]]:
+    """The chunk's scenarios by the owner's template, and the spec they were agreed on."""
     cases = _cases(ctx, chunk, record)
     # By the hash of the spec's files, never its commit: a commit elsewhere in the checkout changes no spec.
     spec = record.get("spec_hash")
     if not (isinstance(spec, str) and spec.startswith("sha256:")):
         raise Fault("misconfigured", "the agreed answers name no spec")
     try:
-        template = scenarios.load_template(given.template)
+        template = scenarios.load_template(ctx.lane.agree.scenarios.template)
     except scenarios.TemplateError as exc:
         raise _failed(ctx, [str(exc)], "the scenarios template cannot be used") from None
     made: dict[str, dict] = {}
@@ -99,12 +106,40 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             problems.append(f"{exc.case}: {exc}")
     if problems:
         raise _failed(ctx, problems, f"the template did not apply to {len(problems)} case(s)")
+    return spec, made
+
+
+class _Undo:
+    """Every chunk's writing, put back together: in a pool, one chunk's problem puts back every chunk's scenarios."""
+
+    def __init__(self) -> None:
+        self.done: list = []
+
+    def undo(self) -> None:
+        for each in reversed(self.done):
+            each.undo()
+
+
+def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    given = ctx.lane.agree.scenarios
+    records = _agreed(ctx)
+    if not records:
+        return "written", {"written": 0, "removed": 0}   # a pool with every chunk handed back: nothing to write
+    done = _Undo()
     try:
-        done = scenarios.write_chunk(given.holdouts, chunk, ctx.run_id, spec, made, _carried(record))
-    except (scenarios.StrayFile, scenarios.TemplateError) as exc:
-        raise _failed(ctx, [str(exc)], "nothing was written") from None
-    except OSError as exc:
-        raise _failed(ctx, [f"writing the scenarios failed ({type(exc).__name__})"], "nothing was written") from None
+        for chunk, record in records:
+            spec, made = _made(ctx, chunk, record)
+            try:
+                done.done.append(scenarios.write_chunk(given.holdouts, chunk, ctx.run_id, spec, made,
+                                                       _carried(record)))
+            except (scenarios.StrayFile, scenarios.TemplateError) as exc:
+                raise _failed(ctx, [str(exc)], "nothing was written") from None
+            except OSError as exc:
+                raise _failed(ctx, [f"writing the scenarios failed ({type(exc).__name__})"],
+                              "nothing was written") from None
+    except BaseException:
+        done.undo()
+        raise
     try:
         load(given.holdouts)
     except HoldoutsError as exc:
@@ -134,4 +169,6 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         done.undo()
         raise
     ctx.event(proof.EVENT, {**record, "ok": True})
-    return "written", {"written": len(done.written), "removed": len(done.removed)}
+    return "written", {"written": sum(len(each.written) for each in done.done),
+                       "removed": sum(len(each.removed) for each in done.done),
+                       **({"chunks": len(records)} if pool.pooled(ctx) else {})}

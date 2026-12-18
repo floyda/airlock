@@ -88,18 +88,19 @@ def test_the_ledger_of_an_agreement_run_holds_no_case_id_input_or_answer(project
         assert word not in text, word
 
 
-def test_run_takes_the_first_chunk_with_no_passed_run(project, box):
+def test_a_run_with_no_chunk_named_takes_the_one_chunk_never_agreed_alone_and_then_says_none_is_waiting(project, box):
     path = project_with(project, chunks=("chunk-01", "chunk-02"))
+    box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
+    assert run(path, box, "chunk-01")[:2] == ("chunk-01-1", "passed")
     box.rounds += [answers({"case-1": "1", "case-2": "2"}), answers({"case-1": "1", "case-2": "3"})]
-    assert run(path, box)[0] == "chunk-01-1"          # handed back: not passed
+    assert run(path, box)[:2] == ("chunk-02-1", "failed")    # handed back: still waiting
     box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
-    assert run(path, box)[:2] == ("chunk-01-2", "passed")
-    box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
-    assert run(path, box)[:2] == ("chunk-02-1", "passed")
+    assert run(path, box)[:2] == ("chunk-02-2", "passed")
     with pytest.raises(control.CannotStart) as caught:
         run(path, box)
     assert caught.value.code == "no_ticket_waiting"
-    assert caught.value.problems == ["every chunk of lane agree-tests has passed; name a chunk to agree it again"]
+    assert caught.value.problems == ["every chunk of lane agree-tests is agreed on the specification as it is now; "
+                                     "name a chunk to agree it again"]
 
 
 def test_a_chunk_that_is_not_there_cannot_be_named(project, box):
