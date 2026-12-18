@@ -73,6 +73,7 @@ airlock never pulls it. Pull it yourself (`docker pull registry.example.com/owne
       # scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}  # write each agreed chunk's scenarios
       # explain: {model: claude-sonnet-5-5, usd: 0.50}                   # explain a handed-back round
       # recheck: {model: claude-sonnet-5-5, usd: 0.30}                  # after a spec edit, read only touched cases
+      # relook: {max: 10}                                               # fresh readers read split cases once more
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}
     budgets:    {ticket_usd: 2.00, stage_minutes: 30}
 ```

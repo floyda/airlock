@@ -211,6 +211,7 @@ class Result:
     agreed: dict[str, object] | None   # each case's agreed value, numbers exact (dumps), in case order; None when any case did not agree
     disagreed: list[dict]              # each case that did not agree, with what each reader gave
     undecided: int                     # cases that at least one reader said the specification does not decide
+    part: dict[str, object] = field(default_factory=dict)   # the cases that agreed, even when others did not
 
 
 def _said(reader: int, answer: Answer) -> dict:
@@ -236,4 +237,4 @@ def compare(answers: dict[str, list[Answer]]) -> Result:
             agreed[case] = values[0].exact
         else:
             disagreed.append({"case": case, "readers": [_said(n, each) for n, each in enumerate(given, start=1)]})
-    return Result(None if disagreed else agreed, disagreed, undecided)
+    return Result(None if disagreed else agreed, disagreed, undecided, dict(agreed))

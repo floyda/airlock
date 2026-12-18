@@ -438,6 +438,12 @@ class Recheck(_Strict):
     sample: float = Field(default=0.10, ge=0, le=1, allow_inf_nan=False)
 
 
+class Relook(_Strict):
+    """An agreement lane's second look: when a round splits on no more than `max` cases, two fresh readers read only
+    those before the chunk is handed back."""
+    max: int = Field(default=10, ge=1, le=1000)
+
+
 class Agree(_Strict):
     """An agreement lane's folders and readers. Paths are host paths; nothing here is a repository's."""
     spec: Path      # handed to each reader, as a build worker is handed a ticket lane's spec
@@ -448,6 +454,7 @@ class Agree(_Strict):
     scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
     recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
+    relook: Relook | None = None         # set: split cases are read again by fresh readers before a hand-back
     # With scenarios: after they are written, judge the base branch of each ticket lane using the same hidden tests.
     judge: bool = True
     quote_min: int = Field(default=6, ge=4, le=64)   # the shortest piece of a case input feedback may not quote

@@ -69,13 +69,7 @@ def _given(ctx: Context, folder: Path) -> dict:
         raise Fault("misconfigured", f"the spec folder {given.spec} is too large to hand to a reader: {exc}") from None
     except implement._Unfit as exc:
         raise Fault("misconfigured", f"the spec folder {given.spec} cannot be handed to a reader: {exc}") from None
-    chosen = touched(ctx)
-    before = ctx.signals.get(("compare", ctx.iteration - 1))
-    if chosen is not None and before == "sample_differs":
-        # The sample showed the checker missed a case: every case not yet read is read now, in the same run.
-        chosen = {ident for ident, _ in listed} - chosen
-    elif chosen is not None and before == "not_agreed":
-        chosen = set()   # handed back already: nothing more is read
+    chosen = _chosen(ctx, [ident for ident, _ in listed])
     if chosen is None:
         chunk_hash = _copy_cases(listed, folder / "cases", agreement_files.limits(given))
     else:
@@ -91,6 +85,28 @@ def _given(ctx: Context, folder: Path) -> dict:
     return {"ids": [ident for ident, _ in listed], "spec_hash": spec_hash, "format_hash": format_hash,
             "spec_commit": implement.spec_commit(given.spec), "chunk_hash": chunk_hash,
             "handed_bytes": handed}
+
+
+def _chosen(ctx: Context, ids: list[str]) -> set[str] | None:
+    """The cases this iteration's readers read; None for every case. After a sample that differed, every case not yet
+    agreed in this run; after a split round, only the split cases, by fresh readers; after a round that did not
+    agree, none."""
+    before = ctx.signals.get(("compare", ctx.iteration - 1))
+    earlier = ctx.outputs.get(("compare", ctx.iteration - 1), {})
+    if before == "not_agreed":
+        return set()   # handed back already: nothing more is read
+    try:
+        if before == "sample_differs":
+            # The sample showed the checker missed a case: every case not yet read is read now, in the same run.
+            return set(ids) - set(json.loads(Path(earlier["held_answers"]).read_text(encoding="utf-8")))
+        if before == "split":
+            split = json.loads(Path(earlier["split_file"]).read_text(encoding="utf-8"))
+            assert isinstance(split, list) and all(isinstance(each, str) for each in split)
+            return set(split) & set(ids)
+    except (OSError, ValueError, KeyError, TypeError, AssertionError):
+        raise Fault("misconfigured", "what an earlier round of this run kept cannot be read from its folder; run "
+                                     "the chunk again") from None
+    return touched(ctx)
 
 
 def touched(ctx: Context) -> set[str] | None:

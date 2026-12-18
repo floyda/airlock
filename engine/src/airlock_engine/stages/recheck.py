@@ -293,12 +293,16 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         output.update(worked)
         # A sample of what it carries is read again beside what it listed, drawn only now, from what it left off,
         # so it cannot shape the draw. The readers are handed one list and never told which cases were drawn.
+        # Cases the last run agreed only on a second look are never carried: they are read again as well.
+        split = record.get("relooked") if isinstance(record.get("relooked"), list) else []
+        again = sorted(set(split) & set(ids) - set(listed))
         seed = secrets.randbits(32)
-        drawn = draw([each for each in ids if each not in set(listed)], setting.sample, seed)
+        drawn = draw([each for each in ids if each not in {*listed, *again}], setting.sample, seed)
         (folder / "sampled.json").write_text(json.dumps(drawn) + "\n")
         kept = folder / "touched.json"
-        kept.write_text(json.dumps(sorted({*listed, *drawn})) + "\n")
-        return "touched", {**output, "touched": len(listed), "carried": len(ids) - len(listed) - len(drawn),
+        read = {*listed, *again, *drawn}
+        kept.write_text(json.dumps(sorted(read)) + "\n")
+        return "touched", {**output, "touched": len(listed), "carried": len(ids) - len(read), "relooked": len(again),
                            "sampled": len(drawn), "sample_seed": seed, "sampled_file": str(folder / "sampled.json"),
                            "touched_file": str(kept), "cost_usd": _cost(ctx)}
     except Whole as whole:

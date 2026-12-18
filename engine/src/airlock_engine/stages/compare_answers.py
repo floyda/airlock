@@ -3,7 +3,6 @@ answers/<chunk>/<run id>/agreed.json, and answers/<chunk>/latest names the run; 
 report, disagreements-<round>.json. Nothing is written over. The output holds counts and paths, never a case."""
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 from decimal import Decimal
@@ -59,7 +58,8 @@ def _answers(ctx: Context, readers: list[dict]) -> tuple[list[str], dict[str, li
 def _carried(ctx: Context, reader: dict, read_again: set[str]) -> dict | None:
     """When the run's checker gave a list, the answers it carries: every case of the chunk it did not list, with its
     answer as agreed before, and the record of the check that carried them. None when every case was read."""
-    if ctx.signals.get(("recheck", 0)) != "touched" or ctx.signals.get(("compare", ctx.iteration - 1)) is not None:
+    differed = any(signal == "sample_differs" for (stage, _), signal in ctx.signals.items() if stage == "compare")
+    if ctx.signals.get(("recheck", 0)) != "touched" or differed:
         return None   # every case was read, or the sample differed and the rest was read too
     checked = ctx.outputs[("recheck", 0)]
     before = ctx.lane.agree.answers / ctx.ticket_path.name / str(checked.get("from_run")) / "agreed.json"
@@ -104,10 +104,34 @@ def _sampled(ctx: Context, agreed: dict, reader: dict) -> dict | None:
     return {"sampled": len(drawn), "differed": differed, "seed": checked.get("sample_seed")}
 
 
+HELD = "held_answers"   # an output's path to the answers this run agreed in its earlier iterations
+SPLIT = "split_file"     # an output's path to the cases a round split on, read again on a second look
+COUNTS = ("sampled", "differed", "read_whole", "relooked", "split_again")
+
+
+def _held(earlier: dict) -> dict:
+    """The answers agreed in this run's earlier iterations, kept in its folder."""
+    path = earlier.get(HELD)
+    if not path:
+        return {}
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"), parse_float=Decimal, parse_int=Decimal)
+    except (OSError, ValueError):
+        raise Fault("misconfigured", "the answers agreed earlier in this run cannot be read from its folder") from None
+
+
+def _keep(ctx: Context, answers: dict) -> str:
+    """Keep what this iteration agreed in the run's folder, for the next iteration to add to."""
+    path = ctx.folder / f"held-answers-{ctx.iteration}.json"
+    path.write_text(compare.dumps({ident: answers[ident] for ident in sorted(answers)}) + "\n")
+    return str(path)
+
+
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     before = ctx.signals.get(("compare", ctx.iteration - 1))
+    earlier = ctx.outputs.get(("compare", ctx.iteration - 1), {})
     if before == "not_agreed":
-        return "not_agreed", dict(ctx.outputs[("compare", ctx.iteration - 1)])   # handed back: nothing more read
+        return "not_agreed", dict(earlier)   # handed back: nothing more read
     readers = _readers(ctx)
     if not _same(readers, "spec_hash"):
         raise Fault("misconfigured", "the specification changed while the readers read it; run the chunk again")
@@ -131,46 +155,58 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     if (folder / "agreed.json").exists():
         raise Fault("misconfigured", f"{folder / 'agreed.json'} is already there; answers are never written over")
     folder.mkdir(parents=True, exist_ok=True)
-    output = {"round": round_, "cases": len(ids), "disagreed": len(result.disagreed), "undecided": result.undecided,
-              "report": None, "answers": None}
-    if result.agreed is not None and before is None and (sample := _sampled(ctx, result.agreed, readers[0])):
+    # Earlier iterations of this run: a sample that differed, or a round that split, and what they agreed.
+    held = _held(earlier) if before in ("sample_differs", "split") else {}
+    agreed = {**held, **result.part}
+    output = {"round": round_, "cases": len(set(ids) | set(held)), "disagreed": len(result.disagreed),
+              "undecided": result.undecided, "report": None, "answers": None,
+              **{key: earlier[key] for key in COUNTS if key in earlier}}
+    if before == "split":
+        # The second look: fresh readers read only the cases the round split on. Counts only reach the ledger.
+        output.update(relooked=earlier.get("split"), split_again=len(result.disagreed))
+    if result.disagreed:
+        for each in result.disagreed:
+            for said in each["readers"]:
+                said["model"] = models[said["reader"] - 1]
+            each["readers"] = [{"reader": said.pop("reader"), "model": said.pop("model"), **said}
+                               for said in each["readers"]]
+        relook = ctx.lane.agree.relook
+        second = before == "split"
+        report = folder / f"disagreements-{round_}{'-second-look' if second else ''}.json"
+        _write(report, {**record, "cases": len(ids), "undecided": result.undecided, "disagreed": result.disagreed})
+        if relook is not None and "relooked" not in output and len(result.disagreed) <= relook.max:
+            # Split on a few cases: before handing back, two fresh readers read only those, in the next iteration.
+            split = ctx.folder / f"split-{ctx.iteration}.json"
+            split.write_text(json.dumps(sorted(each["case"] for each in result.disagreed)) + "\n")
+            return "split", {**output, "split": len(result.disagreed), "report": str(report), HELD: _keep(ctx, agreed),
+                             SPLIT: str(split)}
+        return "not_agreed", {**output, "report": str(report)}
+    if "sampled" not in output and (sample := _sampled(ctx, agreed, readers[0])):
         output.update(sampled=sample["sampled"], differed=len(sample["differed"]))
         record["sample"] = {"sampled": sample["sampled"], "differed": len(sample["differed"]), "seed": sample["seed"]}
         if sample["differed"]:
             # The checker missed a case the change altered: nothing it carried is trusted. What was agreed now is kept
             # in the run's folder, and every case not yet read is read in the next iteration. Only counts are logged.
             (ctx.folder / "sample-differs.txt").write_text("".join(f"{each}\n" for each in sample["differed"]))
-            first = ctx.folder / f"first-answers-{ctx.iteration}.json"
-            first.write_text(compare.dumps(result.agreed) + "\n")
-            return "sample_differs", {**output, "first_answers": str(first)}
-    if result.agreed is not None and before == "sample_differs":
-        earlier = ctx.outputs[("compare", ctx.iteration - 1)]
-        first = json.loads(Path(earlier["first_answers"]).read_text(encoding="utf-8"), parse_float=Decimal,
-                           parse_int=Decimal)
-        merged = {**first, **result.agreed}
-        result = dataclasses.replace(result, agreed={ident: merged[ident] for ident in sorted(merged)})
-        record["sample"] = {"sampled": earlier.get("sampled"), "differed": earlier.get("differed"),
-                            "read_whole": True}
-        ids = sorted(result.agreed)
-        output.update(cases=len(ids), sampled=earlier.get("sampled"), differed=earlier.get("differed"),
-                      read_whole=True)
-    if result.agreed is not None:
-        answers, carried = result.agreed, _carried(ctx, readers[0], set(ids))
-        if carried is not None:
-            answers = {**carried.pop("answers"), **answers}
-            record["carried"] = carried
-            output.update(carried=carried["cases"], change_hash=carried["change_hash"])
-        _write(folder / "agreed.json", {**record, "answers": answers})
-        latest = folder.parent / "latest"
-        staged = folder.parent / f".latest-{ctx.run_id}"
-        staged.write_text(ctx.run_id + "\n")
-        os.replace(staged, latest)
-        return "agreed", {**output, "answers": str(folder / "agreed.json")}
-    for each in result.disagreed:
-        for said in each["readers"]:
-            said["model"] = models[said["reader"] - 1]
-        each["readers"] = [{"reader": said.pop("reader"), "model": said.pop("model"), **said}
-                           for said in each["readers"]]
-    report = folder / f"disagreements-{round_}.json"
-    _write(report, {**record, "cases": len(ids), "undecided": result.undecided, "disagreed": result.disagreed})
-    return "not_agreed", {**output, "report": str(report)}
+            return "sample_differs", {**output, HELD: _keep(ctx, agreed)}
+    elif output.get("differed"):
+        record["sample"] = {"sampled": output.get("sampled"), "differed": output.get("differed"), "read_whole": True}
+        output["read_whole"] = True
+    elif "sampled" in output:
+        record["sample"] = {"sampled": output.get("sampled"), "differed": output.get("differed"),
+                            "seed": (ctx.outputs.get(("recheck", 0)) or {}).get("sample_seed")}
+    if "relooked" in output:
+        record["relooked"] = sorted(json.loads(Path(earlier[SPLIT]).read_text()))   # agreed on a second look
+    answers, carried = agreed, _carried(ctx, readers[0], set(agreed))
+    if carried is not None:
+        answers = {**carried.pop("answers"), **answers}
+        record["carried"] = carried
+        output.update(carried=carried["cases"], change_hash=carried["change_hash"])
+    answers = {ident: answers[ident] for ident in sorted(answers)}
+    output["cases"] = len(set(ids) | set(held))
+    _write(folder / "agreed.json", {**record, "answers": answers})
+    latest = folder.parent / "latest"
+    staged = folder.parent / f".latest-{ctx.run_id}"
+    staged.write_text(ctx.run_id + "\n")
+    os.replace(staged, latest)
+    return "agreed", {**output, "answers": str(folder / "agreed.json")}

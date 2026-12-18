@@ -89,6 +89,10 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
              f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
              f"{_count(said.get('undecided'))} undecided"]
     lines += _rechecked(summary.rechecked, said)
+    relooked, again = said.get("relooked"), said.get("split_again")
+    if isinstance(relooked, int) and isinstance(again, int) and relooked > 0:
+        lines.append(f"second look: {relooked} cases split; on a second look {relooked - again} agreed and {again} "
+                     "split again" + (", which very likely shows a gap in the specification" if again else ""))
     if said.get("answers"):
         lines.append(f"answers: {one_line(said['answers'], LONG)}")
     if said.get("report"):

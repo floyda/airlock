@@ -168,6 +168,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** a ticket that built the new spec correctly was sent round twice on one carried test the checker had missed, then handed back as stuck.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-carried-test-fails-design.md)
 
+## 24. Split cases get a second look before a hand-back
+
+- **Chosen:** with `relook`, when a round splits on no more than `max` cases, two fresh readers read only those; what they agree stands, and a case that splits again hands the chunk back. Two readers, not one, so a case is still agreed by two readers who agree with each other (the owner, 18 December).
+- **Turned down:** one fresh reader that sides with one of the first two (three readers could outvote one, which agreement never allows).
+- **Why:** a reader's slip and a real gap in the spec look the same from outside, and a slip handed back cost the owner a decision and a whole run of the chunk.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-second-look-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

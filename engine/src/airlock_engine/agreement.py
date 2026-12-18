@@ -31,19 +31,23 @@ from .summary import summarise
 
 
 def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck: bool = False,
-          judge: bool = False) -> tuple[Node, ...]:
+          judge: bool = False, relook: bool = False) -> tuple[Node, ...]:
     """Each reader once, then the comparison. A round that does not agree fails the run as handed back. With
     `scenarios`, an agreed chunk's scenarios are then written into the hidden tests. With `explain`, a round that does
     not agree is explained first; the explainer has one signal, so the run is handed back whatever it did. With
     `recheck`, the checker runs first and the readers read only the cases it listed; on `whole` they read them all.
     With `judge` (and `scenarios`), the written scenarios then judge the base branch of each ticket lane that uses
-    them; what that finds never changes the agreement run's result."""
+    them; what that finds never changes the agreement run's result. With `relook`, a round that splits on a few
+    cases has them read again by fresh readers, once, before the chunk is handed back."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
     return (*((StageNode("recheck"),) if recheck else ()),
-            # With recheck, a sample of the carried cases that differs reads the rest of the chunk in a second
-            # iteration; a round that did not agree reads nothing more in it.
-            Loop("once", 2 if recheck else 1,
-                 (*reads, StageNode("compare", repeat_on=("sample_differs",) if recheck else ())), ("compare", "agreed")),
+            # With recheck, a sample of the carried cases that differs reads the rest of the chunk in another
+            # iteration; with relook, the cases a round split on are read by fresh readers in another. A round that
+            # did not agree reads nothing more.
+            Loop("once", 1 + recheck + relook,
+                 (*reads, StageNode("compare", repeat_on=(*(("sample_differs",) if recheck else ()),
+                                                          *(("split",) if relook else ())))),
+                 ("compare", "agreed")),
             Choice("once", ((StageNode("scenarios"), *((StageNode("judge"),) if judge else ())) if scenarios else ()),
                    (*((StageNode("explain"),) if explain else ()), Fail("not_agreed"))))
 
@@ -56,7 +60,7 @@ def stages(readers: int) -> dict[str, Stage]:
 
 def specs(readers: int) -> dict[str, StageSpec]:
     return {**SPECS, **{f"read-{number}": StageSpec(("done",), worker=True) for number in range(1, readers + 1)},
-            "compare": StageSpec(("agreed", "not_agreed", "sample_differs")), "scenarios": StageSpec(("written",)),
+            "compare": StageSpec(("agreed", "not_agreed", "sample_differs", "split")), "scenarios": StageSpec(("written",)),
             # Not a worker stage to the runner: its own cap is checked inside it, so a spent limit cannot turn a
             # handed-back run into a failed one.
             "explain": StageSpec(("done",)),
@@ -123,7 +127,7 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
     control._sweep(ctx)
     count = len(lane.agree.readers)
     made = graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None, rechecked,
-                 lane.agree.judge)
+                 lane.agree.judge, lane.agree.relook is not None)
     ctx.config = config
     return Runner(ctx, made, stages=stages(count), specs=specs(count), spent=spent).run()
 
