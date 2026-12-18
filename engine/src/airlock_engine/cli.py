@@ -18,6 +18,7 @@ from . import checks, contract, control, forge, lane_images, lanes, report, tick
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
+from .summary import judge_line, summarise
 
 SERVICES: Services | None = None   # tests put fakes here; None means the real sandboxes and forge
 CODES = {"passed": 0, "failed": 1}  # anything else, stopped included, is 2
@@ -47,6 +48,12 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--quiet", action="store_true", help="print only the result")
     run.add_argument("--whole", action="store_true",
                      help="on an agreement lane with recheck, read every case of the chunk again")
+    judge = commands.add_parser("judge", parents=[common],
+                                help="judge the base branch, or a passed run's branch merged into it, on every "
+                                     "criterion the lane has delivered; no worker, no model")
+    judge.add_argument("--lane", required=True)
+    judge.add_argument("run", nargs="?", help="a passed run whose branch is judged merged into the base branch")
+    judge.add_argument("--quiet", action="store_true", help="print only the result")
     for name, text in (("status", "where a run is"), ("watch", "follow a run as it happens")):
         commands.add_parser(name, parents=[common], help=f"{text}; the latest run if none is named").add_argument("run", nargs="?")
     commands.add_parser("report", parents=[common], help="time, tokens and cost per stage").add_argument("run")
@@ -334,12 +341,14 @@ def main(argv: list[str] | None = None) -> int:
     except (control.Busy, tickets.TicketError) as exc:
         return _fail(str(exc))
     except sqlite3.Error as exc:
-        if args.command in ("run", "resume", "feedback"):
+        if args.command in ("run", "resume", "feedback", "judge"):
             return _fail(f"the ledger could not be used: {_plain(exc)}")
         return _fail(f"the ledger cannot be read ({type(exc).__name__})")
     except KeyboardInterrupt:
         if args.command == "watch":
             return 0   # stopping a viewer is not a failure
+        if args.command == "judge":
+            return _fail("interrupted; judge again")
         if args.command in ("run", "resume", "feedback"):
             return _fail("interrupted; carry on with `airlock resume`")
         return _fail("interrupted")
@@ -484,6 +493,22 @@ def _main(args: argparse.Namespace) -> int:
         finally:
             finish()
         return _ended(run_id, result, reason)
+    if args.command == "judge":
+        from . import judge
+        begin, finish = _live(config, args.quiet)
+        try:
+            run_id, result, reason = judge.start(args.lanes, args.lane, args.run, services=SERVICES, on_run=begin)
+        finally:
+            finish()
+        code = _ended(run_id, result, reason)
+        ledger = _ledger(config)
+        if ledger is not None:
+            try:
+                if (line := judge_line(summarise(ledger.events(run_id)))) is not None:
+                    _say(line)
+            finally:
+                ledger.close()
+        return code
     ledger = _ledger(config)
     try:
         return _with_ledger(args, config, ledger)
@@ -569,7 +594,8 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
             _clarified(ledger, args.run, config)
         return _ended(args.run, result, reason)
     if args.command == "list":
-        print(report.list_text(config, ledger), end="")
+        forges = (lambda repo: SERVICES.forge) if SERVICES is not None else forge.for_repo
+        print(report.list_text(config, ledger, forges), end="")
         return 0
     if args.command == "spend":
         print(report.spend_text(config, ledger), end="")

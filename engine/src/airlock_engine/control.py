@@ -253,6 +253,12 @@ def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledg
     return ctx
 
 
+def _judged(ledger: Ledger, run_id: str) -> bool:
+    """Whether the run is one `airlock judge` made: it has no ticket to resume or give feedback to."""
+    from . import judge      # here, not at the top: judge needs this module
+    return judge.is_judge_run(ledger.events(run_id))
+
+
 def _sweep(ctx: Context) -> None:
     """Delete every airlock sandbox on this machine that no live process owns. Never raises; says what it did
     only when there was something to say."""
@@ -562,6 +568,9 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
         if run.lane in config.agree:
             raise CannotStart("other", [f"run {run_id} is an agreement lane's and is not resumed; run its chunk again: "
                                         f"airlock run --lane {run.lane} {run.ticket}"])
+        if _judged(ledger, run_id):
+            raise CannotStart("other", [f"run {run_id} is a judge run and is not resumed; judge again: "
+                                        f"airlock judge --lane {run.lane}"])
         with _resumable(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)
@@ -691,6 +700,8 @@ def _feedback(config_path: Path, run_id: str, path: Path, services: Services | N
         _named_run(known, run, config)
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's; feedback is for a ticket lane's run"])
+        if _judged(ledger, run_id):
+            raise CannotStart("other", [f"run {run_id} is a judge run; feedback is for a ticket's run"])
         if run.lane in config.agree:
             from . import agreement  # here, not at the top: agreement needs this module
             try:

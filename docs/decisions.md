@@ -140,6 +140,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** without it a ticket that breaks earlier work still passes, and the hidden tests are not a regression suite. Andy agreed on 16 December 2026.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-carried-gate-design.md)
 
+## 20. A commit can be judged with no worker, and is after every change to the hidden tests
+
+- **Chosen:** `airlock judge` builds and tests the base branch, or a passed run's branch merged into it, in sandboxes with no model, on every criterion the lane has delivered. An agreement lane runs it on each ticket lane's base branch after its scenarios are written, unless told `judge: false`. It never mends, merges or pushes.
+- **Turned down for now:** judging every open pull request after the scenarios stage (the owner, 18 December: "lets see how useful it is"); `list` says which ones need it.
+- **Why:** the hidden tests judged a commit only at the moment a worker made it. After a spec change, or once the base branch moved, nothing said what now failed until the next paid ticket met it.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-judge-without-a-worker-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

@@ -1,6 +1,7 @@
 """A run, worked out from its events. Nothing here is stored; it is computed each time it is asked for."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -58,6 +59,8 @@ class Summary:
     gate: dict | None = None       # the latest intake's gate: own, carried, carried_from, left_out and because
     broke: list[str] = field(default_factory=list)     # carried criteria the latest tested attempt did not meet
     without_ci: bool = False       # delivered without the project's own CI deciding the pass
+    judged: dict | None = None     # a judge run: what it judged (base, run) and, once read, its verdicts
+    judges: list[dict] = field(default_factory=list)   # an agreement run's judge runs after its scenarios
 
 
 def _seconds(start: str, end: str) -> float:
@@ -129,6 +132,14 @@ def summarise(events: list[Event]) -> Summary:
                 found.explained = output
             if body.get("stage") == "recheck":
                 found.rechecked = {**output, "signal": body.get("signal")}
+            if body.get("stage") == "judgement" and isinstance(output.get("verdicts"), list):
+                found.judged = {**(found.judged or {}), "verdicts": [
+                    each for each in output["verdicts"] if isinstance(each, dict) and isinstance(each.get("id"), str)
+                    and NAME.fullmatch(each["id"])], "commit": output.get("commit"),
+                    "holdouts_hash": output.get("holdouts_hash")}
+            if body.get("stage") == "judge" and isinstance(output.get("judged"), list):
+                found.judges = [each for each in output["judged"] if isinstance(each, dict)
+                                and isinstance(each.get("lane"), str)]
             if body.get("stage") == "deliver":
                 found.without_ci = output.get("waited_for_ci") is False
             if body.get("stage") == "intake" and body.get("signal") == "accepted":
@@ -145,7 +156,9 @@ def summarise(events: list[Event]) -> Summary:
             mine = row is not None and (row.stage, row.iteration) == (body.get("stage"), body.get("iteration"))
             (row.faults if mine else found.faults).append(said)
         elif event.kind == "run_started":
-            found.result, found.reason, found.closed = None, "", False   # an earlier ending no longer describes the run
+            found.result, found.reason, found.closed = None, "", False
+            if isinstance(body.get("judge"), dict):
+                found.judged = {"base": body["judge"].get("base"), "run": body["judge"].get("run")}   # an earlier ending no longer describes the run
         elif event.kind == "graph_result":
             found.result, found.reason = body["result"], body.get("reason", "")
             also = body.get("also_met")
@@ -160,3 +173,28 @@ def summarise(events: list[Event]) -> Summary:
     found.iterations = max((each.iteration for each in found.rows), default=0)
     found.duration_s = _seconds(events[0].at, events[-1].at) if events else 0.0
     return found
+
+
+def judge_line(summary: Summary) -> str | None:
+    """A judge run's finding in one line: what it judged, on which hidden tests, how many delivered criteria are met,
+    and each that now fails with its counts. None for any other run, or one that judged nothing."""
+    judged = summary.judged
+    if judged is None or "verdicts" not in judged:
+        return None
+    base = judged.get("base") if isinstance(judged.get("base"), str) and NAME.fullmatch(judged["base"]) else "the base"
+    what = (f"{judged['run']}'s branch merged into {base}" if isinstance(judged.get("run"), str)
+            and NAME.fullmatch(judged["run"]) else base)
+    commit = judged.get("commit")
+    at = f" at {commit[:12]}" if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40,64}", commit) else ""
+    held = judged.get("holdouts_hash")
+    tests = f" on hidden tests {held[:19]}…" if isinstance(held, str) and re.fullmatch(r"sha256:[0-9a-f]+", held) else ""
+    verdicts = judged["verdicts"]
+    met = sum(1 for each in verdicts if each.get("verdict") == "met")
+    line = f"Judged {what}{at}{tests}: {met} of {len(verdicts)} delivered criteria met."
+    failing = [f"{each['id']} ({_counted(each.get('failing'))} of {_counted(each.get('checks'))} checks)"
+               for each in verdicts if each.get("verdict") != "met"]
+    return line + (f" Now failing: {', '.join(failing)}." if failing else "")
+
+
+def _counted(value: object) -> str:
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else "?"

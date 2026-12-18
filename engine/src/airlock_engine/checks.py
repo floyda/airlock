@@ -14,7 +14,7 @@ from . import agreement_files, carry, clarify, forge, gitio, graph, lane_images,
 from .stages import implement
 from .ledger import Ledger
 from .meter import client as meter_client
-from .specs import JOINT_STAGES, SPECS, setting_problems
+from .specs import JOINT_STAGES, JUDGE_STAGES, SPECS, setting_problems
 
 BUDGETS = {"iterations"}   # the budgets a loop's max may name
 
@@ -155,6 +155,9 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             found += [f"graph {name}: stage {node.stage}: {problem}" for problem in setting_problems(node)]
             if node.stage in JOINT_STAGES:
                 found.append(f"graph {name}: stage {node.stage} belongs to a joint lane and cannot be used in a lane's graph")
+            if node.stage in JUDGE_STAGES:
+                found.append(f"graph {name}: stage {node.stage} belongs to `airlock judge` and cannot be used in a "
+                             "lane's graph")
     for name, lane in config.lanes.items():
         found += _gate_problems(config, name, lane)
         if ask_meter and lane.budgets.cap == "meter":

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from .faults import RESPONSES
 from .graph import Choice, Fail, Loop, StageNode
 from .ledger import Event
-from .summary import summarise
+from .summary import judge_line, summarise
 
 SCHEMA = 1   # added fields keep it; a changed meaning raises it
 KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back")
@@ -227,7 +227,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
                       "stage", "signal", "fail", "readers", "models", "also_met", "carried", "carried_from",
-                      "left_out", "by_person", "without_ci"}),
+                      "left_out", "by_person", "without_ci", "judged"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
     "feedback": _ITEM | {"round", "text"},
@@ -619,7 +619,10 @@ def _gate_made(events: list[Event], *, passed: bool) -> dict:
                       and each.body.get("stage") == "deliver"), {})
     return {"carried": _ids(intake.get("carried")), "carried_from": _ids(intake.get("carried_from")),
             "left_out": _ids(intake.get("left_out")), "by_person": _ids(result.get("by_person")) if passed else None,
-            "without_ci": delivered.get("waited_for_ci") is False if passed else None}
+            "without_ci": delivered.get("waited_for_ci") is False if passed else None,
+            "judged": judge_line(summarise(events)) if any(each.kind == "run_started"
+                                                         and isinstance(each.body.get("judge"), dict)
+                                                         for each in events) else None}
 
 
 def _also_met(events: list[Event]) -> list[str] | None:

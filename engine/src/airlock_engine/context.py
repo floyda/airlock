@@ -57,6 +57,9 @@ class Context:
         self.meter_last: float | None = None
         self.meter_key: str | None = None   # a metered run's own random part of its key, kept in the ledger
         self.product: tuple[str, ...] = ()   # the ticket lanes whose delivered criteria this run carries
+        self.judging: dict = {}         # `airlock judge`: the gate it judges, and the run whose branch, if any
+        self.config = None              # an agreement run's lane file, for its judge stage, which starts judge runs
+        self.given: Services | None = None   # the services the run was started with, if any, for those judge runs
         self.notifier = None            # notify.Notifier when the lane file names a receiver: told of each event
 
     @property

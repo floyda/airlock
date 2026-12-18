@@ -33,7 +33,11 @@ def environment() -> dict[str, str]:
 
 
 class GitError(RuntimeError):
-    """A git command did not succeed."""
+    """A git command did not succeed. `status`: its exit status, or None when it did not end by itself."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class Unexportable(GitError):
@@ -55,7 +59,7 @@ def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT) -> str:
             raise GitError(f"git {_name(args)} timed out after {timeout:g} seconds") from None
     proc = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     if proc.returncode != 0:
-        raise GitError(f"git {_name(args)} failed: {proc.stderr.strip()[-300:]}")
+        raise GitError(f"git {_name(args)} failed: {proc.stderr.strip()[-300:]}", proc.returncode)
     return proc.stdout.strip()
 
 
@@ -318,6 +322,21 @@ def _linked(clone: Path, tree: str, parts: list[str], seen: dict[str, list[tuple
         if mode == b"040000" and _linked(clone, oid.decode(), parts[1:], seen):
             return True
     return False
+
+
+JUDGE_IDENTITY = ("-c", "user.name=airlock judge", "-c", "user.email=judge@airlock.invalid")
+
+
+def merged(clone: Path, base: str, tip: str, message: str) -> str | None:
+    """A merge commit of tip into base, made in the bare clone's object store alone: no work tree is written, and no
+    hook or attribute filter of the repository runs. None when the two do not merge cleanly."""
+    try:
+        tree = git("merge-tree", "--write-tree", "--no-messages", base, tip, cwd=clone).splitlines()[0]
+    except GitError as exc:
+        if exc.status == 1:   # merge-tree's word for a conflict; any other status is a failure
+            return None
+        raise
+    return git(*JUDGE_IDENTITY, "commit-tree", tree, "-p", base, "-p", tip, "-m", message, cwd=clone)
 
 
 def bundle(clone: Path, commit: str, branch: str, dest: Path) -> None:

@@ -24,27 +24,31 @@ from .stages import (
     implement,
     read,
     recheck,
+    judge_bases,
     write_scenarios,
 )
 from .summary import summarise
 
 
-def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck: bool = False) -> tuple[Node, ...]:
+def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck: bool = False,
+          judge: bool = False) -> tuple[Node, ...]:
     """Each reader once, then the comparison. A round that does not agree fails the run as handed back. With
     `scenarios`, an agreed chunk's scenarios are then written into the hidden tests. With `explain`, a round that does
     not agree is explained first; the explainer has one signal, so the run is handed back whatever it did. With
-    `recheck`, the checker runs first and the readers read only the cases it listed; on `whole` they read them all."""
+    `recheck`, the checker runs first and the readers read only the cases it listed; on `whole` they read them all.
+    With `judge` (and `scenarios`), the written scenarios then judge the base branch of each ticket lane that uses
+    them; what that finds never changes the agreement run's result."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
     return (*((StageNode("recheck"),) if recheck else ()),
             Loop("once", 1, (*reads, StageNode("compare")), ("compare", "agreed")),
-            Choice("once", (StageNode("scenarios"),) if scenarios else (),
+            Choice("once", ((StageNode("scenarios"), *((StageNode("judge"),) if judge else ())) if scenarios else ()),
                    (*((StageNode("explain"),) if explain else ()), Fail("not_agreed"))))
 
 
 def stages(readers: int) -> dict[str, Stage]:
     return {**STAGES, **{f"read-{number}": Stage(read.run) for number in range(1, readers + 1)},
             "compare": Stage(compare_answers.run), "scenarios": Stage(write_scenarios.run), "explain": Stage(explain.run),
-            "recheck": Stage(recheck.run)}
+            "recheck": Stage(recheck.run), "judge": Stage(judge_bases.run)}
 
 
 def specs(readers: int) -> dict[str, StageSpec]:
@@ -54,7 +58,9 @@ def specs(readers: int) -> dict[str, StageSpec]:
             # handed-back run into a failed one.
             "explain": StageSpec(("done",)),
             # Not a worker stage to the runner either, for the same reason: every way it ends goes on to the readers.
-            "recheck": StageSpec(("touched", "whole"), continues=frozenset({"whole"}))}
+            "recheck": StageSpec(("touched", "whole"), continues=frozenset({"whole"})),
+            # Always judged: what the judge runs find is for the owner, and never decides the agreement run.
+            "judge": StageSpec(("judged",))}
 
 
 def _passed(ledger: Ledger, name: str) -> set[str]:
@@ -85,9 +91,11 @@ def context(config: lanes.Config, name: str, run_id: str, chunk: str, ledger: Le
             services: Services | None) -> Context:
     lane = config.agree[name]
     folder = control.home(config) / "runs" / run_id
-    return Context(run_id=run_id, lane=lane, ticket_path=lane.agree.cases / chunk, folder=folder, ledger=ledger,
-                   services=services or Services(sandboxes=Real(config.base), forge=forge.Local()),
-                   base_image=config.base)
+    ctx = Context(run_id=run_id, lane=lane, ticket_path=lane.agree.cases / chunk, folder=folder, ledger=ledger,
+                  services=services or Services(sandboxes=Real(config.base), forge=forge.Local()),
+                  base_image=config.base)
+    ctx.given = services
+    return ctx
 
 
 def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, spent: float = 0.0,
@@ -111,7 +119,9 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
                               **keyed, **rounded})
     control._sweep(ctx)
     count = len(lane.agree.readers)
-    made = graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None, rechecked)
+    made = graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None, rechecked,
+                 lane.agree.judge)
+    ctx.config = config
     return Runner(ctx, made, stages=stages(count), specs=specs(count), spent=spent).run()
 
 

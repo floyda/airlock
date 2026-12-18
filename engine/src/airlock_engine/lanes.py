@@ -446,6 +446,8 @@ class Agree(_Strict):
     scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
     recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
+    # With scenarios: after they are written, judge the base branch of each ticket lane using the same hidden tests.
+    judge: bool = True
     quote_min: int = Field(default=6, ge=4, le=64)   # the shortest piece of a case input feedback may not quote
     case_kb: int = Field(default=64, ge=1, le=1024)      # the most one case may be
     chunk_kb: int = Field(default=384, ge=1, le=4096)    # the most a chunk's cases may come to together

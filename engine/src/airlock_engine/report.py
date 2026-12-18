@@ -13,7 +13,7 @@ from datetime import date
 from . import agreement_files, control, lanes, tickets
 from .ledger import Event, Ledger, Run
 from .stages import explain, recheck
-from .summary import StageRow, Summary, clock, summarise
+from .summary import StageRow, Summary, clock, judge_line, summarise
 from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
@@ -303,6 +303,15 @@ def gate_lines(summary: Summary) -> list[str]:
         lines.append(f"For a person to judge: {', '.join(summary.by_person)}.")
     if summary.result == "passed" and summary.without_ci:
         lines.append(WITHOUT_CI)
+    if (judged := judge_line(summary)) is not None:
+        lines.append(judged)
+    for each in summary.judges:
+        lane = one_line(each["lane"], 64)
+        if isinstance(each.get("skipped"), str):
+            lines.append(f"Not judged after the scenarios: lane {lane}: {one_line(each['skipped'], LONG)}.")
+        else:
+            said = one_line(each.get("said") or f"{each.get('result')}", LONG)
+            lines.append(f"Judged after the scenarios, lane {lane} ({one_line(each.get('run'), 64)}): {said}")
     return lines
 
 
@@ -357,9 +366,45 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     return "\n".join(lines) + "\n"
 
 
-def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
-    """One line for each ticket in each lane: its id, title, and the state of its latest run."""
+def _prepared(events: list[Event]) -> dict:
+    return next((event.body.get("output") or {} for event in reversed(events) if event.kind == "stage_finished"
+                 and event.body.get("stage") == "prepare"), {})
+
+
+class _Moved:
+    """Whether the base branch has moved past a passed run's tested base commit while its pull request is open: one
+    `git ls-remote` a lane and one question a run, asked only when the base has moved. Never raises."""
+
+    def __init__(self, forges: Callable[[lanes.Repo], object] | None) -> None:
+        self.forges, self.tips = forges, {}
+
+    def line(self, name: str, lane: lanes.Lane, run_id: str, summary: Summary, events: list[Event]) -> str | None:
+        if self.forges is None or summary.result != "passed":
+            return None
+        prepared = _prepared(events)
+        tested, branch = prepared.get("base_commit"), prepared.get("branch")
+        if not isinstance(tested, str) or not isinstance(branch, str):
+            return None
+        try:
+            asked = self.forges(lane.repo)
+            if name not in self.tips:
+                self.tips[name] = asked.branch_tip(lane.repo.name, lane.repo.base)
+            if self.tips[name] in (None, tested) or asked.pr_state(lane.repo.name, branch) != "open":
+                return None
+        except Exception:
+            return None   # a list never waits on, or fails for, the forge
+        return (f"    {lane.repo.base} has moved since this was tested; "
+                f"`airlock judge --lane {name} {run_id}`")
+
+
+def list_text(config: lanes.Config, ledger: Ledger | None,
+              forges: Callable[[lanes.Repo], object] | None = None) -> str:
+    """One line for each ticket in each lane: its id, title, and the state of its latest run; under a passed run
+    whose pull request is open, whether the base branch has moved since it was tested (asked of `forges`, when
+    given); and the lane's latest judge run."""
+    from . import judge   # here, not at the top: judge needs control, as this module does
     runs = ledger.runs() if ledger is not None else []
+    moved = _Moved(forges)
     lines: list[str] = []
     for name, lane in config.lanes.items():
         lines.append(name)
@@ -376,9 +421,20 @@ def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
                 continue
             latest = mine[-1]
             running = control.is_locked(control.home(config) / "runs" / latest.run_id)
-            summary = summarise(ledger.events(latest.run_id))
+            events = ledger.events(latest.run_id)
+            summary = summarise(events)
             rounded = f", round {summary.round}" if summary.round > 1 else ""
             lines.append(f"  {ticket.id}  {title}  {state(summary, running)} ({latest.run_id}{rounded})")
+            if not running and (said := moved.line(name, lane, latest.run_id, summary, events)) is not None:
+                lines.append(said)
+        judged = [run for run in runs if run.lane == name and run.ticket == judge.TICKET
+                  and judge.is_judge_run(ledger.events(run.run_id))]
+        if judged:
+            latest = judged[-1]
+            running = control.is_locked(control.home(config) / "runs" / latest.run_id)
+            summary = summarise(ledger.events(latest.run_id))
+            found = judge_line(summary)
+            lines.append(f"  judged  {state(summary, running)} ({latest.run_id})" + (f": {found}" if found else ""))
     for name, lane in config.joint.items():
         lines.append(name)
         mine = [run for run in runs if run.lane == name]
