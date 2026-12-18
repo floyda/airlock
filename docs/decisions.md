@@ -161,6 +161,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** what the checker left off its list was never looked at again, so a miss became a hidden test expecting the old reading, and nothing showed how often the checker was wrong.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-recheck-sample-design.md)
 
+## 23. A ticket that fails only on carried hidden tests stops for the owner
+
+- **Chosen:** scenarios written from answers `recheck` carried are marked. When every hidden test an attempt failed is marked, the run stops as `carried_suspect`, names the chunks to agree whole, and does not send the worker round. The worker is never told a test was carried.
+- **Turned down:** carrying on with a warning (the owner, 18 December: it wastes money and invites the worker to fit a wrong answer); agreeing the chunks again by itself, for now.
+- **Why:** a ticket that built the new spec correctly was sent round twice on one carried test the checker had missed, then handed back as stuck.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-carried-test-fails-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

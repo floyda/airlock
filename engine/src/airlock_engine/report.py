@@ -358,6 +358,11 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += _left(events)
     notes += _agreement(run, summary)
     notes += gate_lines(summary)
+    if summary.suspect:
+        named = ", ".join(f"{chunk} ({count} test{'s' if count != 1 else ''})"
+                          for chunk, count in sorted(summary.suspect.items()))
+        notes.append("Every failing hidden test was carried by recheck, not read again. Agree these chunks whole: "
+                     f"{named}. Then run the ticket again.")
     if summary.also_met:
         notes.append(f"Outside its gate, this work also meets {', '.join(summary.also_met)}.")
     if summary.pull_request is not None:

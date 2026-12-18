@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from .. import crossing
+from .. import crossing, proof, scenarios
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -26,6 +26,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         scenarios = [(each["criteria"], each.get("result") == "pass") for each in card["scenarios"]]
         if not all(isinstance(named, list) for named, _ in scenarios):
             raise TypeError("a scenario's criteria is not a list")
+        failing_ids = [each.get("id") for each in card["scenarios"]
+                       if each.get("result") != "pass" and any(ident in each["criteria"] for ident in gate)]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         # A scorecard that cannot be read is never a verdict. Only the kind of failure is reported, not its text.
         raise Fault("holdouts_faulty", f"the scorecard could not be read: {type(exc).__name__}") from None
@@ -51,8 +53,41 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         signal = "passed" if all(each["verdict"] == "met" for each in listed) else "not_passed"
     held = card.get("holdouts_hash")
     shaped = isinstance(held, str) and re.fullmatch(r"sha256:[0-9a-f]+", held) is not None
+    if signal == "not_passed" and shaped:
+        _carried_suspect(ctx, failing_ids, held)
     return signal, {"verdicts": listed, "failing_all": failing_all, "holdouts_hash": held if shaped else None,
                     "untestable": untestable}
+
+
+SUSPECT_FILE = "carried-suspect.txt"
+SUSPECT_EVENT = "carried_suspect"
+
+
+def _carried_suspect(ctx: Context, failing: list, held: str) -> None:
+    """When every hidden test the attempt failed was written from an answer recheck carried, and so never read again
+    on the spec as it is now, the test is as likely wrong as the work: the run stops for the owner to agree those
+    chunks whole, and the worker is not sent round. Read on the host, from the hidden tests the scorecard was made
+    from. The scenario ids go to the run's folder; the ledger holds the chunks and counts only."""
+    if not failing or not all(isinstance(each, str) for each in failing):
+        return
+    holdouts = ctx.lane.holdouts
+    try:
+        if proof.holdouts_hash(holdouts) != held:
+            return   # the hidden tests changed since this scorecard: what they mark now says nothing of it
+    except (OSError, ValueError):
+        return
+    carried = scenarios.carried_scenarios(holdouts)
+    if not all(each in carried for each in failing):
+        return   # at least one failing test was read by the readers on this spec: the worker goes round as now
+    chunks: dict[str, int] = {}
+    for each in failing:
+        chunks[carried[each]] = chunks.get(carried[each], 0) + 1
+    (ctx.folder / SUSPECT_FILE).write_text("".join(f"{carried[each]}  {each}\n" for each in sorted(failing)),
+                                           encoding="utf-8")
+    ctx.event(SUSPECT_EVENT, {"failing": len(failing), "chunks": dict(sorted(chunks.items()))})
+    named = ", ".join(f"{chunk} ({count} test{'s' if count != 1 else ''})" for chunk, count in sorted(chunks.items()))
+    raise Fault("carried_suspect", f"every failing hidden test was carried by recheck, not read again; agree these "
+                f"chunks whole: {named}; see {SUSPECT_FILE} in the run's folder")
 
 
 MAX_ALSO_MET = 200   # the most criteria outside the gate that are named

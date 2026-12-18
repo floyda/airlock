@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .crossing import NAME
+
+CHUNK = re.compile(r"[A-Za-z0-9._-]{1,128}")
 from .ledger import Event
 
 DETAIL = 150   # the longest fault detail kept
@@ -61,6 +63,7 @@ class Summary:
     without_ci: bool = False       # delivered without the project's own CI deciding the pass
     judged: dict | None = None     # a judge run: what it judged (base, run) and, once read, its verdicts
     judges: list[dict] = field(default_factory=list)   # an agreement run's judge runs after its scenarios
+    suspect: dict[str, int] | None = None   # carried_suspect: each chunk whose carried tests alone failed, and how many
     proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
 
 
@@ -157,7 +160,7 @@ def summarise(events: list[Event]) -> Summary:
             mine = row is not None and (row.stage, row.iteration) == (body.get("stage"), body.get("iteration"))
             (row.faults if mine else found.faults).append(said)
         elif event.kind == "run_started":
-            found.result, found.reason, found.closed = None, "", False
+            found.result, found.reason, found.closed, found.suspect = None, "", False, None
             if isinstance(body.get("judge"), dict):
                 found.judged = {"base": body["judge"].get("base"), "run": body["judge"].get("run")}   # an earlier ending no longer describes the run
         elif event.kind == "graph_result":
@@ -168,6 +171,11 @@ def summarise(events: list[Event]) -> Summary:
             person = body.get("by_person")
             found.by_person = [each for each in person if isinstance(each, str) and NAME.fullmatch(each)] \
                 if found.result == "passed" and isinstance(person, list) else []
+        elif event.kind == "carried_suspect":
+            chunks = body.get("chunks")
+            found.suspect = {name: count for name, count in chunks.items() if isinstance(name, str)
+                             and CHUNK.fullmatch(name) and isinstance(count, int) and not isinstance(count, bool)} \
+                if isinstance(chunks, dict) else {}
         elif event.kind == "stubs_record":
             found.proved = _ids(body.get("proved"))
         elif event.kind == "run_closed":

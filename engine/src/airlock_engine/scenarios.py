@@ -260,11 +260,24 @@ def first_line(chunk: str, run_id: str, spec: str) -> str:
             "the chunk again.")
 
 
-def dumps(scenario: dict, chunk: str, run_id: str, spec: str) -> bytes:
-    """A scenario file: the fixed first line, then YAML with sorted keys and no anchors. The same in, the same bytes."""
+RUN_ID = re.compile(r"[A-Za-z0-9._-]+")
+SPEC_HASH = re.compile(r"sha256:[0-9a-f]+")
+CARRIED = re.compile(r"# Carried from (?P<run>[A-Za-z0-9._-]+) by recheck on spec (?P<spec>sha256:[0-9a-f]+)\.")
+
+
+def carried_line(from_run: str, spec: str) -> str:
+    """The second line of a scenario whose answer recheck carried: the run it was carried from and the spec that
+    run agreed it on. Neither reader read it again on the spec as it is now. The harness never reads it."""
+    return f"# Carried from {from_run} by recheck on spec {spec}."
+
+
+def dumps(scenario: dict, chunk: str, run_id: str, spec: str, carried: tuple[str, str] | None = None) -> bytes:
+    """A scenario file: the fixed first line, the carried line when recheck carried its answer, then YAML with sorted
+    keys and no anchors. The same in, the same bytes."""
     text = yaml.dump(scenario, Dumper=_Plain, sort_keys=True, default_flow_style=False, allow_unicode=True,
                      width=4096)
-    return (first_line(chunk, run_id, spec) + "\n" + text).encode("utf-8")
+    second = carried_line(*carried) + "\n" if carried is not None else ""
+    return (first_line(chunk, run_id, spec) + "\n" + second + text).encode("utf-8")
 
 
 def file_name(chunk: str, case_id: str) -> str:
@@ -280,6 +293,35 @@ def written_by_stage(path: Path) -> dict | None:
         return None
     found = FIRST.fullmatch(line)
     return found.groupdict() if found else None
+
+
+def carried_scenarios(holdouts: Path) -> dict[str, str]:
+    """On the host: each scenario in the hidden tests that the stage wrote from an answer recheck carried, by its id,
+    with its chunk. A file that cannot be read, or whose id cannot be found, is left out."""
+    found: dict[str, str] = {}
+    try:
+        entries = sorted(os.scandir(holdouts / "scenarios"), key=lambda entry: entry.name)
+    except OSError:
+        return found
+    for entry in entries:
+        if not (entry.name.startswith(PREFIX) and entry.name.endswith(".yaml")) \
+                or not entry.is_file(follow_symlinks=False):
+            continue
+        try:
+            text = Path(entry.path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        lines = text.split("\n", 2)
+        said = FIRST.fullmatch(lines[0])
+        if said is None or len(lines) < 2 or CARRIED.fullmatch(lines[1]) is None:
+            continue
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("id"), str):
+            found[data["id"]] = said["chunk"]
+    return found
 
 
 def _own(folder: Path, chunk: str) -> tuple[list[Path], list[Path]]:
@@ -322,9 +364,11 @@ class Written:
                 pass   # something else is in it now
 
 
-def write_chunk(holdouts: Path, chunk: str, run_id: str, spec: str, scenarios: dict[str, dict]) -> Written:
-    """Replace the chunk's scenarios with these, one for each case id, in the folder's scenarios/. Files the stage did
-    not write are never touched; one named as the stage names its own stops it before anything changes."""
+def write_chunk(holdouts: Path, chunk: str, run_id: str, spec: str, scenarios: dict[str, dict],
+                carried: dict[str, tuple[str, str]] | None = None) -> Written:
+    """Replace the chunk's scenarios with these, one for each case id, in the folder's scenarios/. A case named in
+    `carried` (its run and spec) is marked as carried. Files the stage did not write are never touched; one named as
+    the stage names its own stops it before anything changes."""
     folder = holdouts / "scenarios"
     mine, stray = _own(folder, chunk)
     if stray:
@@ -343,7 +387,7 @@ def write_chunk(holdouts: Path, chunk: str, run_id: str, spec: str, scenarios: d
             path = folder / file_name(chunk, case_id)
             with open(path, "xb") as file:
                 done.written.append(path)
-                file.write(dumps(scenario, chunk, run_id, spec))
+                file.write(dumps(scenario, chunk, run_id, spec, (carried or {}).get(case_id)))
     except BaseException:
         done.undo()
         raise
