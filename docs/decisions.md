@@ -175,6 +175,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** a reader's slip and a real gap in the spec look the same from outside, and a slip handed back cost the owner a decision and a whole run of the chunk.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-second-look-design.md)
 
+## 25. Saboteurs try to break a passed attempt before it is delivered
+
+- **Chosen:** on a lane with `sabotage`, a stage before `deliver` asks a worker to break each of a few of the ticket's criteria in the smallest way, and the hidden tests must catch it. Caught, escaped or void is reported; nothing the saboteur writes is kept, and an escape never stops the ticket.
+- **Turned down:** hand-written broken builds (they cover one way of being wrong and go stale with the spec); classic mutation tools (each knows one language, and they make changes nobody would make by mistake); refusing a lane with an unanswered escape (for now).
+- **Why:** every ticket for a week was delivered, and nothing said whether the hidden tests could have caught a mistake. The owner agreed the prompt "as long as its only a report back and nothing is kept" (18 December).
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-saboteur-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

@@ -21,9 +21,30 @@ SPECS: dict[str, StageSpec] = {
     "take": StageSpec(("taken", "no_merge")),
     "try_build": StageSpec(("scored", "build_failed")),
     "judgement": StageSpec(("met", "not_met", "untestable")),
+    # Placed by the engine before deliver on a lane with `sabotage`; it never stops the ticket.
+    "sabotage": StageSpec(("done",)),
 }
 JOINT_STAGES = ("gather", "assemble", "verdict")   # a joint lane's fixed graph's: they read the lane's inputs
 JUDGE_STAGES = ("take", "try_build", "judgement")   # `airlock judge`'s fixed graph's: no lane file names them
+PLACED_STAGES = ("sabotage",)   # put into a lane's graph by the engine, from the lane's settings: no graph names them
+
+
+def placed(nodes: tuple, lane: object) -> tuple:
+    """A ticket lane's graph as it runs: with `sabotage` set, a sabotage stage just before each deliver in a
+    choice's converged branch."""
+    from .graph import Choice
+    if getattr(lane, "sabotage", None) is None:
+        return nodes
+
+    def put(branch: tuple) -> tuple:
+        out: list = []
+        for node in branch:
+            if isinstance(node, StageNode) and node.stage == "deliver":
+                out.append(StageNode("sabotage"))
+            out.append(node)
+        return tuple(out)
+    return tuple(Choice(node.loop, put(node.converged), node.exhausted, node.stuck) if isinstance(node, Choice)
+                 else node for node in nodes)
 
 
 def _count(value: object) -> bool:

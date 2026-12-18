@@ -290,6 +290,15 @@ class Review(_Strict):
 MAX_PROTECTED = 50   # paths or patterns a lane's `protected` may list
 
 
+class Sabotage(_Strict):
+    """Before a passed attempt is delivered, `sample` of its own gate criteria are each handed to a saboteur, a
+    worker asked to break that one criterion; the hidden tests must then catch it. Reported only, never kept."""
+    model: str = Field(min_length=1)
+    usd: float = Field(gt=0, allow_inf_nan=False)   # each saboteur's own cap; it also counts towards ticket_usd
+    sample: int = Field(default=2, ge=1, le=20)
+    max_turns: int = Field(default=40, ge=1, le=500)
+
+
 class Lane(_Strict):
     repo: Repo
     commit: Commit
@@ -306,6 +315,7 @@ class Lane(_Strict):
     footprint: Footprint | None = None   # none: the tool's name, terms and files are where they always were
     protected: tuple[str, ...] = ()   # paths in the repo a worker's commit may not change: the project's own checks
     carry: bool = True                # a ticket is judged on the criteria earlier tickets delivered, too
+    sabotage: Sabotage | None = None  # set: before delivery, saboteurs try to break criteria the hidden tests must catch
 
     @field_validator("protected")
     @classmethod

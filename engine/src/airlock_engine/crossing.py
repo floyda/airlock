@@ -35,6 +35,14 @@
   hidden test, the owner's feedback or which reader said what. What it writes is a list of case ids, checked on the
   host against the chunk's own and given to no model. Agreed by the owner with airlock-lab design note
   2026-12-14-airlock-recheck-touched-cases-design.md, merged 14 December 2026;
+- to a saboteur, on a lane with `sabotage`, after an attempt met its gate and before it is delivered, and to no
+  reader or ticket worker: the repository at the attempt's commit, the specification and the build, as a ticket's
+  worker has them, one gate criterion's id and the fixed sabotage prompt (sabotage_prompt), which asks for the
+  smallest change after which that criterion is no longer met. Never the ticket, a hidden test, a scenario, an
+  answer, a scorecard or an earlier sabotage result. What it commits is built and tested in sandboxes, kept only in
+  the run's own clone and never pushed; what is kept is caught or escaped, and for an escape the diff as text in the
+  run's folder on the host. Agreed by the owner with airlock-lab design note 2026-12-18-airlock-saboteur-design.md,
+  merged 18 December 2026 ("as long as its only a report back and nothing is kept");
 - on a lane that refuses words (footprint words or criteria): "the commit was not taken because" a place in it holds
   a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
   message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
@@ -519,6 +527,15 @@ def recheck_prompt() -> str:
     """What the checker of a chunk agreed on an older spec is told: fixed words, the same every time. Nothing of the
     lane, the cases or the change is put in: it reads them from its sandbox."""
     return (PROMPTS / "recheck.md").read_text()
+
+
+def sabotage_prompt(criterion: str, build_command: str) -> str:
+    """What a saboteur is told: fixed words, one criterion's id and the lane's build command. Nothing of the ticket,
+    the hidden tests or what any run found is put in: it reads the specification from its sandbox."""
+    if not NAME.fullmatch(criterion):
+        raise ValueError("a criterion's id is not a plain name")
+    values = {"CRITERION": criterion, "BUILD": build_command}
+    return re.sub(r"@(CRITERION|BUILD)@", lambda found: values[found.group(1)], (PROMPTS / "sabotage.md").read_text())
 
 
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",

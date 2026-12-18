@@ -63,6 +63,7 @@ class Summary:
     without_ci: bool = False       # delivered without the project's own CI deciding the pass
     judged: dict | None = None     # a judge run: what it judged (base, run) and, once read, its verdicts
     judges: list[dict] = field(default_factory=list)   # an agreement run's judge runs after its scenarios
+    sabotage: list[dict] | None = None   # each criterion a saboteur tried: caught, escaped or void, with counts
     suspect: dict[str, int] | None = None   # carried_suspect: each chunk whose carried tests alone failed, and how many
     proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
 
@@ -144,6 +145,10 @@ def summarise(events: list[Event]) -> Summary:
             if body.get("stage") == "judge" and isinstance(output.get("judged"), list):
                 found.judges = [each for each in output["judged"] if isinstance(each, dict)
                                 and isinstance(each.get("lane"), str)]
+            if body.get("stage") == "sabotage" and isinstance(output.get("tried"), list):
+                found.sabotage = [each for each in output["tried"] if isinstance(each, dict)
+                                  and isinstance(each.get("id"), str) and NAME.fullmatch(each["id"])
+                                  and each.get("result") in ("caught", "escaped", "void")]
             if body.get("stage") == "deliver":
                 found.without_ci = output.get("waited_for_ci") is False
             if body.get("stage") == "intake" and body.get("signal") == "accepted":
@@ -161,6 +166,7 @@ def summarise(events: list[Event]) -> Summary:
             (row.faults if mine else found.faults).append(said)
         elif event.kind == "run_started":
             found.result, found.reason, found.closed, found.suspect = None, "", False, None
+            found.sabotage = None
             if isinstance(body.get("judge"), dict):
                 found.judged = {"base": body["judge"].get("base"), "run": body["judge"].get("run")}   # an earlier ending no longer describes the run
         elif event.kind == "graph_result":
@@ -184,6 +190,23 @@ def summarise(events: list[Event]) -> Summary:
     found.iterations = max((each.iteration for each in found.rows), default=0)
     found.duration_s = _seconds(events[0].at, events[-1].at) if events else 0.0
     return found
+
+
+def sabotage_lines(summary: Summary) -> list[str]:
+    """One line for each criterion a saboteur tried: caught, with how many of its hidden tests failed; ESCAPED;
+    or void, with why."""
+    lines = []
+    for each in summary.sabotage or []:
+        failing, checks = each.get("failing"), each.get("checks")
+        counted = isinstance(failing, int) and isinstance(checks, int)
+        if each["result"] == "caught":
+            lines.append(f"{each['id']}: caught" + (f" ({failing} of {checks} hidden tests failed)" if counted else ""))
+        elif each["result"] == "escaped":
+            lines.append(f"{each['id']}: ESCAPED: no hidden test failed")
+        else:
+            why = each.get("reason")
+            lines.append(f"{each['id']}: void" + (f" ({why})" if isinstance(why, str) and NAME.fullmatch(why) else ""))
+    return lines
 
 
 def judge_line(summary: Summary) -> str | None:

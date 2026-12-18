@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import carry, checks, crossing, forge, gitio, graph, lanes, notify, prices, tickets, view, watch, worker
+from . import carry, checks, crossing, forge, gitio, graph, lanes, notify, prices, specs, tickets, view, watch, worker
 from .context import Context, Services
 from .faults import Fault
 from .ledger import Event, Ledger, Run
@@ -396,7 +396,7 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
         ctx.meter_last = spent
     restarts = [event.body.get("allowance") for event in before
                 if event.kind == "fault" and event.body["response"] == "fresh_worker"]
-    runner = Runner(ctx, graph.parse(config.graphs[lane.graph]), recorded=done, spent=spent,
+    runner = Runner(ctx, specs.placed(graph.parse(config.graphs[lane.graph]), lane), recorded=done, spent=spent,
                     fresh_restarts=restarts.count(None), sleeps=restarts.count("heartbeat"))
     return runner.run()
 

@@ -27,7 +27,7 @@ FIELDS: dict[str, frozenset[str]] = {
     "run_started": _COMMON | {"resumed"},
     "attempt": _COMMON | {"iteration", "outcome", "criteria_met", "criteria_total", "failing_all"},
     "run_ended": _COMMON | {"result", "reason", "stage", "signal", "fail", "pull_request", "pipeline", "iterations",
-                            "rounds", "wall_s", "cost_usd"},
+                            "rounds", "wall_s", "cost_usd", "sabotage"},
     # Before anything starts: no ledger event, so no seq and no round.
     "run_refused": (_COMMON - {"seq", "round"}) | {"command", "reason", "held_by", "problems"},
     # An agreement run's comparison did not agree: its counts only, never a case, an answer or the report's path.
@@ -165,7 +165,12 @@ def ended(facts: RunFacts, event: Event, events: list[Event], *,
             "pull_request": _vouched_pull(_pull_request([each for each in events if each.seq < event.seq]), pull_ok),
             "pipeline": pipeline,
             "iterations": summary.iterations, "rounds": summary.round, "wall_s": round(summary.duration_s, 1),
-            "cost_usd": round(summary.cost_usd, 6)}
+            "cost_usd": round(summary.cost_usd, 6),
+            # Each criterion a saboteur tried, on a lane with sabotage: never its diff or a hidden test's name.
+            "sabotage": [{"criterion": each["id"], "result": each["result"],
+                          "failing": each.get("failing") if isinstance(each.get("failing"), int) else None,
+                          "checks": each.get("checks") if isinstance(each.get("checks"), int) else None}
+                         for each in summary.sabotage] if summary.sabotage is not None else None}
 
 
 def _now() -> str:

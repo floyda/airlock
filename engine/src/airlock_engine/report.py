@@ -13,7 +13,7 @@ from datetime import date
 from . import agreement_files, control, lanes, tickets
 from .ledger import Event, Ledger, Run
 from .stages import explain, recheck
-from .summary import StageRow, Summary, clock, judge_line, summarise
+from .summary import StageRow, Summary, clock, judge_line, sabotage_lines, summarise
 from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
@@ -362,6 +362,12 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += _left(events)
     notes += _agreement(run, summary)
     notes += gate_lines(summary)
+    if summary.sabotage:
+        notes.append("Sabotage: " + "; ".join(sabotage_lines(summary)) + ".")
+        if any(each["result"] == "escaped" for each in summary.sabotage):
+            notes.append("An escape means the hidden tests did not catch a deliberate break: the saboteur's diff is in "
+                         "the run's folder. Add a case through the agreement lane that it would fail, or note that "
+                         "the change does not break the criterion as the specification reads.")
     if summary.suspect:
         named = ", ".join(f"{chunk} ({count} test{'s' if count != 1 else ''})"
                           for chunk, count in sorted(summary.suspect.items()))
@@ -461,6 +467,8 @@ def list_text(config: lanes.Config, ledger: Ledger | None,
             summary = summarise(ledger.events(latest.run_id))
             found = judge_line(summary)
             lines.append(f"  judged  {state(summary, running)} ({latest.run_id})" + (f": {found}" if found else ""))
+        if lane.sabotage is not None:
+            lines += _sabotage_totals(ledger, [run for run in runs if run.lane == name])
     for name, lane in config.joint.items():
         lines.append(name)
         mine = [run for run in runs if run.lane == name]
@@ -485,6 +493,18 @@ def list_text(config: lanes.Config, ledger: Ledger | None,
         if lane.agree.recheck is not None and (found := _sample_totals(ledger, [r for r in runs if r.lane == name])):
             lines.append(found)
     return "\n".join(lines) + "\n"
+
+
+def _sabotage_totals(ledger: Ledger, runs: list[Run]) -> list[str]:
+    """A ticket lane's sabotage record over all its runs, one line for each criterion tried: tried, caught,
+    escaped and void."""
+    counts: dict[str, dict[str, int]] = {}
+    for run in runs:
+        for each in summarise(ledger.events(run.run_id)).sabotage or []:
+            mine = counts.setdefault(each["id"], {"caught": 0, "escaped": 0, "void": 0})
+            mine[each["result"]] += 1
+    return [f"  sabotage  {ident}: tried {sum(mine.values())}, caught {mine['caught']}, escaped {mine['escaped']}, "
+            f"void {mine['void']}" for ident, mine in sorted(counts.items())]
 
 
 def _sample_totals(ledger: Ledger, runs: list[Run]) -> str | None:
