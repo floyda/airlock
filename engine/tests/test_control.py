@@ -229,6 +229,8 @@ sys.path.insert(0, sys.argv[2])
 from airlock_sandbox import image
 from airlock_engine import control, forge
 image.stale = lambda name=None: None      # as the suite's own fixture has it: Docker is not asked about the image
+from airlock_engine import proof
+proof.problem = lambda ledger_path, holdouts, lane: None   # as the suite's fixture has it: stubs taken as passed
 from airlock_engine.context import Services
 from engine_helpers import FakeSandboxes, FakeSession
 from test_stages_worker import spends

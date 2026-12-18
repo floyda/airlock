@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, crossing, forge, gitio, graph, lanes, notify, prices, tickets, view, watch, worker
+from . import carry, checks, crossing, forge, gitio, graph, lanes, notify, prices, tickets, view, watch, worker
 from .context import Context, Services
 from .faults import Fault
 from .ledger import Event, Ledger, Run
@@ -184,9 +184,13 @@ def _checked(config_path: Path) -> lanes.Config:
     return lanes.load(config_path)
 
 
-def _one_spec(config: lanes.Config, lane: str) -> None:
-    """A ticket or joint lane is never judged on hidden tests written from two readings of the spec."""
-    if lane not in config.agree and (problems := checks.spec_problems(config, lane)):
+def _one_spec(config: lanes.Config, lane: str, *, proved: bool = True) -> None:
+    """A ticket or joint lane is never judged on hidden tests written from two readings of the spec, nor on hidden
+    tests that leave a criterion untested; a ticket lane's, unless `proved` is False (a judge run, which only
+    reports), nor on hidden tests no stub was tried against."""
+    if lane not in config.agree and (problems := checks.spec_problems(config, lane) +
+                                     checks.coverage_problems(config, lane) +
+                                     (checks.stubs_problems(config, lane) if proved else [])):
         raise CannotStart("lane_file", problems)
 
 
@@ -243,11 +247,18 @@ def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledg
     ctx = Context(run_id=run_id, lane=lane, ticket_path=file, folder=home(config) / "runs" / run_id, ledger=ledger,
                   services=services or Services(sandboxes=Real(config.base), forge=forge.for_repo(lane.repo)),
                   base_image=config.base)
+    ctx.product = carry.same_product(config, lane_name) if lane.carry else ()
     if config.notify is not None:
         ticket = ledger.run(run_id)
         ctx.notifier = notify.Notifier(config, run_id=run_id, ticket=ticket.ticket if ticket else file.stem,
                                        lane=lane_name, ticket_path=file)
     return ctx
+
+
+def _judged(ledger: Ledger, run_id: str) -> bool:
+    """Whether the run is one `airlock judge` made: it has no ticket to resume or give feedback to."""
+    from . import judge      # here, not at the top: judge needs this module
+    return judge.is_judge_run(ledger.events(run_id))
 
 
 def _sweep(ctx: Context) -> None:
@@ -559,6 +570,9 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
         if run.lane in config.agree:
             raise CannotStart("other", [f"run {run_id} is an agreement lane's and is not resumed; run its chunk again: "
                                         f"airlock run --lane {run.lane} {run.ticket}"])
+        if _judged(ledger, run_id):
+            raise CannotStart("other", [f"run {run_id} is a judge run and is not resumed; judge again: "
+                                        f"airlock judge --lane {run.lane}"])
         with _resumable(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)
@@ -688,6 +702,8 @@ def _feedback(config_path: Path, run_id: str, path: Path, services: Services | N
         _named_run(known, run, config)
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's; feedback is for a ticket lane's run"])
+        if _judged(ledger, run_id):
+            raise CannotStart("other", [f"run {run_id} is a judge run; feedback is for a ticket's run"])
         if run.lane in config.agree:
             from . import agreement  # here, not at the top: agreement needs this module
             try:

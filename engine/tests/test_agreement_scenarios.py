@@ -58,7 +58,9 @@ def agree(path, box, chunk=None, said=AGREED):
 
 def written(project) -> dict[str, str]:
     folder = project / "holdouts" / "scenarios"
-    return {p.name: p.read_text() for p in sorted(folder.iterdir())} if folder.is_dir() else {}
+    # The project fixture's own hidden test is not the stage's.
+    return {p.name: p.read_text() for p in sorted(folder.iterdir()) if p.name != "fixture.yaml"} \
+        if folder.is_dir() else {}
 
 
 def events(project, run_id):
@@ -206,7 +208,7 @@ def test_a_failing_case_is_named_only_in_the_runs_folder(project, box):
 
 def test_a_stray_file_named_like_the_stages_stops_it_and_nothing_is_removed(project, box):
     path = project_with(project)
-    (project / "holdouts" / "scenarios").mkdir()
+    (project / "holdouts" / "scenarios").mkdir(exist_ok=True)
     (project / "holdouts" / "scenarios" / "answers--chunk-01--mine.yaml").write_text("id: mine\n")
     run_id, result, reason = agree(path, box)
     assert (result, reason.split(":")[0]) == ("failed", "scenarios_invalid")

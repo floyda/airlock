@@ -13,7 +13,10 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import math
+import random
 import re
+import secrets
 import traceback
 from pathlib import Path
 
@@ -133,6 +136,15 @@ def change(old: Path, new: Path) -> bytes:
 
 def change_hash(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def draw(carried: list[str], share: float, seed: int) -> list[str]:
+    """The cases read again as a sample of those carried: `share` of them, at least 2 when share is above 0, all of
+    them when there are fewer. The same seed draws the same cases."""
+    if share <= 0 or not carried:
+        return []
+    wanted = min(len(carried), max(2, math.ceil(share * len(carried))))
+    return sorted(random.Random(seed).sample(sorted(carried), wanted))
 
 
 def touched(data: bytes, ids: list[str]) -> list[str]:
@@ -279,9 +291,15 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         finally:
             ctx.drop_session()
         output.update(worked)
+        # A sample of what it carries is read again beside what it listed, drawn only now, from what it left off,
+        # so it cannot shape the draw. The readers are handed one list and never told which cases were drawn.
+        seed = secrets.randbits(32)
+        drawn = draw([each for each in ids if each not in set(listed)], setting.sample, seed)
+        (folder / "sampled.json").write_text(json.dumps(drawn) + "\n")
         kept = folder / "touched.json"
-        kept.write_text(json.dumps(listed) + "\n")
-        return "touched", {**output, "touched": len(listed), "carried": len(ids) - len(listed),
+        kept.write_text(json.dumps(sorted({*listed, *drawn})) + "\n")
+        return "touched", {**output, "touched": len(listed), "carried": len(ids) - len(listed) - len(drawn),
+                           "sampled": len(drawn), "sample_seed": seed, "sampled_file": str(folder / "sampled.json"),
                            "touched_file": str(kept), "cost_usd": _cost(ctx)}
     except Whole as whole:
         ctx.drop_session()

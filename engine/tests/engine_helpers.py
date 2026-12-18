@@ -308,6 +308,25 @@ class FakeSandboxes:
         self.end_misses = 0           # session.end() calls still to come before the run's process has started
         self.names_timeouts: list[int | None] = []
         self.joined: list[dict] = []
+        self.stub_reports: list = []  # one per stubs check: (exit status, report), or an exception; none: all fail
+        self.stubbed: list[dict] = []
+
+    def stubs(self, *, holdouts, out, image, test_limit, on_start):
+        """As the real one: the harness's stubs report written to out/stubs.json, and its exit status."""
+        import yaml
+        self.stubbed.append({"holdouts": holdouts, "image": image, "test_limit": test_limit,
+                             "files": sorted(p.name for p in (Path(holdouts) / "scenarios").glob("*"))})
+        on_start("test", f"airlock-stubs-{len(self.stubbed)}")
+        given = self.stub_reports.pop(0) if self.stub_reports else None
+        if isinstance(given, BaseException):
+            raise given
+        if given is None:
+            criteria = yaml.safe_load((Path(holdouts) / "airlock.yaml").read_text())["criteria"]
+            given = (0, {"stubs": [{"name": "exit-0", "passed": [], "errored": []}], "proved": criteria,
+                         "error": False, "ok": True})
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "stubs.json").write_text(json.dumps(given[1]))
+        return given[0]
 
     def strays(self) -> list[str]:
         return sorted(self.stray)

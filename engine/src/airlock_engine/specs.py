@@ -18,8 +18,12 @@ SPECS: dict[str, StageSpec] = {
     "gather": StageSpec(("gathered",)),
     "assemble": StageSpec(("scored", "build_failed")),
     "verdict": StageSpec(("passed", "not_passed", "untestable")),
+    "take": StageSpec(("taken", "no_merge")),
+    "try_build": StageSpec(("scored", "build_failed")),
+    "judgement": StageSpec(("met", "not_met", "untestable")),
 }
 JOINT_STAGES = ("gather", "assemble", "verdict")   # a joint lane's fixed graph's: they read the lane's inputs
+JUDGE_STAGES = ("take", "try_build", "judgement")   # `airlock judge`'s fixed graph's: no lane file names them
 
 
 def _count(value: object) -> bool:

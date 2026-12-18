@@ -412,9 +412,25 @@ a{color:var(--teal)}
       const count = !v ? (known(shape.checks) ? shape.checks + " checks" : "") :
         v.met ? (known(v.checks) ? v.checks + " of " + v.checks + " pass" : "") :
         (known(v.failing) && known(v.checks) ? v.failing + " of " + v.checks + " checks fail" : "");
-      add(crit, add(el("div", "crit " + kind), el("span", "id mono", shape.criterion || "?"),
-        el("span", "v", !v ? "not tested" : v.met ? "met" : "not met"), el("span", null, count)));
+      add(crit, add(el("div", "crit " + kind + (shape.carried ? " carried" : "")), el("span", "id mono", shape.criterion || "?"),
+        el("span", "v", !v ? "not tested" : v.met ? "met" : "not met"),
+        el("span", null, count + (shape.carried ? (count ? " · " : "") + "from earlier work" : ""))));
     });
+    if (Array.isArray(run.carried) && (run.carried.length || (Array.isArray(run.left_out) && run.left_out.length))) {
+      const from = Array.isArray(run.carried_from) && run.carried_from.length ?
+        (run.carried_from.length === 1 ? run.carried_from[0] : run.carried_from[0] + " to " + run.carried_from[run.carried_from.length - 1]) : "earlier tickets";
+      add(crit, el("p", "note carried-line", run.carried.length + " carried from " + from +
+        (Array.isArray(run.left_out) && run.left_out.length ? "; left out: " + run.left_out.join(", ") : "") + "."));
+    }
+    if (Array.isArray(run.by_person) && run.by_person.length) {
+      add(crit, el("p", "note by-person", "For a person to judge: " + run.by_person.join(", ") + "."));
+    }
+    if (typeof run.judged === "string" && run.judged) {
+      add(crit, el("p", "note judged", run.judged));
+    }
+    if (run.without_ci === true) {
+      add(crit, el("p", "note without-ci", "Delivered without waiting for the project's own CI."));
+    }
     if (Array.isArray(run.also_met) && run.also_met.length) {
       add(crit, el("p", "note also-met", "Outside its gate, this work also meets " + run.also_met.join(", ") + "."));
     }

@@ -80,15 +80,25 @@ class Repo(_Strict):
     base: str = Field(min_length=1)
     allow_workflows: bool = False     # let a worker's commit change the CI configuration (CI should then be off)
     host: str | None = None           # gitlab only: the instance; none: gitlab.com
-    # gitlab: when a pipeline runs; none: on_pass. gate: the project's pipeline is part of the repair loop. github: only
-    # gate, which judges the runs the repository's own push workflows started.
-    pipelines: Literal["on_pass", "skip", "run", "gate"] | None = None
+    # gate (the default on github and gitlab): the project's own CI is part of the repair loop; on github it judges the
+    # runs the repository's own push workflows started. github: else ignore, for a repository with no CI. gitlab: else
+    # on_pass, skip or run, which say when a pipeline runs and never fail a run. local: none.
+    pipelines: Literal["on_pass", "skip", "run", "gate", "ignore"] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _gate_by_default(cls, data: object) -> object:
+        """A GitHub or GitLab repo that leaves pipelines out has its project's own CI decide a pass."""
+        if isinstance(data, dict) and data.get("forge") in ("github", "gitlab") and data.get("pipelines") is None:
+            return {**data, "pipelines": "gate"}
+        return data
 
     @model_validator(mode="after")
     def _name_fits_forge(self) -> Repo:
         if self.pipelines == "gate" and self.allow_workflows:
             # The gate judges what the project's own CI runs: a worker able to change that could make any run green.
-            raise ValueError("allow_workflows cannot go with pipelines: gate: a worker could change what the gate runs")
+            raise ValueError("allow_workflows cannot go with pipelines: gate, the default: a worker could change what "
+                             "the gate runs; with CI off, say so with another pipelines value")
         if self.forge == "github" and not GITHUB_NAME.fullmatch(self.name):
             raise ValueError("a github repository is named owner/name")
         if self.forge == "local" and self.name.startswith("-"):
@@ -101,12 +111,14 @@ class Repo(_Strict):
                                  "nor .atom")
             if self.host is not None and not HOST.fullmatch(self.host):
                 raise ValueError(f"{self.host!r} is not a host name: lower case, dots, no scheme, port, path or user")
+            if self.pipelines == "ignore":
+                raise ValueError("on a gitlab repo, pipelines takes gate, on_pass, skip or run")
         else:
             if self.host is not None:
                 raise ValueError("host is only for a gitlab repo")
-            if self.forge == "github" and self.pipelines not in (None, "gate"):
-                # GitHub has no push option to skip CI: a push's workflows always run, so only the gate has a meaning.
-                raise ValueError("on a github repo, pipelines takes only gate")
+            if self.forge == "github" and self.pipelines not in ("gate", "ignore"):
+                # GitHub has no push option to skip CI: a push's workflows always run, so the gate reads them or not.
+                raise ValueError("on a github repo, pipelines takes gate or ignore")
             if self.forge == "local" and self.pipelines is not None:
                 raise ValueError("pipelines is only for a gitlab or github repo")
         return self
@@ -118,8 +130,8 @@ class Repo(_Strict):
 
     @property
     def pipeline_rule(self) -> str:
-        """When GitLab runs a pipeline for the repo: on_pass, skip, run or gate."""
-        return self.pipelines or "on_pass"
+        """When GitLab runs a pipeline for the repo: gate, on_pass, skip or run."""
+        return self.pipelines or "gate"
 
 
 class Commit(_Strict):
@@ -293,6 +305,7 @@ class Lane(_Strict):
     review: Review | None = None      # none: the body gives the change's size and notes no review size
     footprint: Footprint | None = None   # none: the tool's name, terms and files are where they always were
     protected: tuple[str, ...] = ()   # paths in the repo a worker's commit may not change: the project's own checks
+    carry: bool = True                # a ticket is judged on the criteria earlier tickets delivered, too
 
     @field_validator("protected")
     @classmethod
@@ -421,6 +434,8 @@ class Recheck(_Strict):
     again: the model it runs, passed as written, and what it may spend."""
     model: str = Field(min_length=1)
     usd: float = Field(gt=0, allow_inf_nan=False)   # its own cap; it also counts towards the run's ticket_usd
+    # The share of the cases it carries that are read again as a check on it, at least 2 when above 0; 0: none.
+    sample: float = Field(default=0.10, ge=0, le=1, allow_inf_nan=False)
 
 
 class Agree(_Strict):
@@ -433,6 +448,8 @@ class Agree(_Strict):
     scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
     recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
+    # With scenarios: after they are written, judge the base branch of each ticket lane using the same hidden tests.
+    judge: bool = True
     quote_min: int = Field(default=6, ge=4, le=64)   # the shortest piece of a case input feedback may not quote
     case_kb: int = Field(default=64, ge=1, le=1024)      # the most one case may be
     chunk_kb: int = Field(default=384, ge=1, le=4096)    # the most a chunk's cases may come to together

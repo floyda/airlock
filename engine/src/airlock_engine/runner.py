@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping
 
+from . import tickets
 from .context import Context
 from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
@@ -126,7 +127,14 @@ class Runner:
             return {}
         card = self.ctx.outputs.get(("validate", max(tested)), {}).get("scorecard")
         gate = self.ctx.outputs[("intake", max(intake))].get("gate")
-        return {"also_met": also_met(card, gate)}
+        found: dict = {"also_met": also_met(card, gate)}
+        try:
+            person = sorted(tickets.standing(self.ctx.lane.holdouts).by_person)
+        except tickets.TicketError:
+            person = []
+        if person:
+            found["by_person"] = person   # for the owner: what the hidden tests leave to a person
+        return found
 
     def _walk(self, nodes: tuple[Node, ...]) -> None:
         for node in nodes:

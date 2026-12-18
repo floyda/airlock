@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from .faults import RESPONSES
 from .graph import Choice, Fail, Loop, StageNode
 from .ledger import Event
-from .summary import summarise
+from .summary import judge_line, summarise
 
 SCHEMA = 1   # added fields keep it; a changed meaning raises it
 KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back")
@@ -226,7 +226,8 @@ _ITEM = frozenset({"kind", "seq", "at"})
 EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
-                      "stage", "signal", "fail", "readers", "models", "also_met"}),
+                      "stage", "signal", "fail", "readers", "models", "also_met", "carried", "carried_from",
+                      "left_out", "by_person", "without_ci", "judged"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
     "feedback": _ITEM | {"round", "text"},
@@ -325,7 +326,8 @@ def _verdicts(output: dict) -> list[dict] | None:
     if not isinstance(verdicts, list):
         return None
     return [{"criterion": _plain_name(each.get("id")), "met": each.get("verdict") == "met",
-             "failing": _int(each.get("failing")), "checks": _int(each.get("checks"))}
+             "failing": _int(each.get("failing")), "checks": _int(each.get("checks")),
+             "carried": each.get("carried") is True}
             for each in verdicts if isinstance(each, dict)]
 
 
@@ -591,13 +593,36 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
                 "fail": ended["fail"] if ended else None,
                 "readers": _readers(named, events) if agreement else None,
                 "models": [_plain_name(each) for each in named] if agreement and named is not None else None,
-                "also_met": _also_met(events) if ended and ended["result"] == "passed" else None}
+                "also_met": _also_met(events) if ended and ended["result"] == "passed" else None,
+                **_gate_made(events, passed=bool(ended and ended["result"] == "passed"))}
     totals = {"wall_s": round(wall, 1) if wall is not None else None,
               "cost_usd": round(sum(each["cost_usd"] or 0 for each in finished), 6),
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),
               "rounds": 1 + sum(1 for each in items if each["kind"] == "feedback")}
     return {"schema": EXPORT_SCHEMA, "source": "recorded", "run": run_part, "graph": _graph(graph),
             "budgets": {key: _number(budgets.get(key)) for key in _BUDGETS}, "items": items, "totals": totals}
+
+
+def _ids(value: object) -> list[str] | None:
+    return [each for each in value if isinstance(each, str) and _plain_name(each) == each] \
+        if isinstance(value, list) else None
+
+
+def _gate_made(events: list[Event], *, passed: bool) -> dict:
+    """What the run's gate carried from earlier tickets and left out, as plain ids (never the owner's reason for
+    leaving any out), and on a pass the criteria for a person to judge and whether it was delivered without the
+    project's own CI deciding it. None for what a run did not record."""
+    intake = next((each.body.get("output") or {} for each in reversed(events) if each.kind == "stage_finished"
+                   and each.body.get("stage") == "intake" and each.body.get("signal") == "accepted"), {})
+    result = next((each.body for each in reversed(events) if each.kind == "graph_result"), {})
+    delivered = next((each.body.get("output") or {} for each in reversed(events) if each.kind == "stage_finished"
+                      and each.body.get("stage") == "deliver"), {})
+    return {"carried": _ids(intake.get("carried")), "carried_from": _ids(intake.get("carried_from")),
+            "left_out": _ids(intake.get("left_out")), "by_person": _ids(result.get("by_person")) if passed else None,
+            "without_ci": delivered.get("waited_for_ci") is False if passed else None,
+            "judged": judge_line(summarise(events)) if any(each.kind == "run_started"
+                                                         and isinstance(each.body.get("judge"), dict)
+                                                         for each in events) else None}
 
 
 def _also_met(events: list[Event]) -> list[str] | None:

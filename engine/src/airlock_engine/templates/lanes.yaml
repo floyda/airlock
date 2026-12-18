@@ -8,11 +8,14 @@
 version: 1
 lanes:
   @LANE@:
-    repo:       {forge: github, name: OWNER/REPO, base: main}   # or {forge: local, name: path/to/bare.git, base: main}
-    #           with pipelines: gate, the runs the repository's push workflows start are part of the repair loop:
-    #           use graph: gate
-    # repo:     {forge: gitlab, host: gitlab.example.com, name: GROUP/PROJECT, base: main}   # host: gitlab.com when left out
-    #           with pipelines: gate, the project's own pipeline is part of the repair loop: use graph: gate
+    repo:       {forge: github, name: OWNER/REPO, base: main, pipelines: gate}
+    #           pipelines: gate: the runs the repository's push workflows start are part of the repair loop, and a
+    #           red run is never delivered; it needs graph: gate. A repository with no CI says pipelines: ignore and
+    #           uses graph: default.
+    # repo:     {forge: gitlab, host: gitlab.example.com, name: GROUP/PROJECT, base: main, pipelines: gate}
+    #           host: gitlab.com when left out; pipelines: gate makes the project's own pipeline part of the repair
+    #           loop (graph: gate); on_pass, skip or run never fail a run (graph: default)
+    # repo:     {forge: local, name: path/to/bare.git, base: main}   # no CI: graph: default
     commit:     {name: airlock worker, email: worker@example.invalid}   # the identity the worker commits with
     spec:       ../spec                      # a folder on this machine, outside the project's repository
     holdouts:   ../holdouts                  # the hidden tests: on the host only, never inside this repository
@@ -25,7 +28,7 @@ lanes:
     # footprint: {body: plain, words: [airlock], criteria: true}   # leave no sign of the tool in the product
     # credential: {kind: subscription, file: ~/.config/airlock/claude-token}   # without one the worker has no model
     budgets:    {iterations: 4, ticket_usd: 5.00, stage_minutes: 30}
-    graph:      default
+    graph:      gate
 graphs:
   default:
     - {stage: intake, stop_on: [refused]}
@@ -42,7 +45,7 @@ graphs:
       converged: [{stage: deliver}]
       exhausted: [{stage: hand_back}, {fail: attempts_exhausted}]
       stuck:     [{stage: hand_back}, {fail: worker_stuck}]
-  gate:   # pipelines: gate only: an attempt that meets every criterion is tried on the project's own pipeline
+  gate:   # pipelines: gate only: an attempt that meets every criterion is tried on the project's own CI
     - {stage: intake, stop_on: [refused]}
     - {stage: prepare}
     - loop: build

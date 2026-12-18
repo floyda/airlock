@@ -7,7 +7,7 @@
 version: 1
 lanes:
   toy:                                     # the worker uses a Claude subscription
-    repo:       {forge: gitlab, name: OWNER/airlock-toy, base: main}   # host: gitlab.com; pipelines: on_pass
+    repo:       {forge: gitlab, name: OWNER/airlock-toy, base: main, pipelines: on_pass}   # host: gitlab.com
     commit:     {name: airlock worker, email: worker@example.invalid}
     spec:       spec                       # a folder on the host, beside this file, handed to the worker
     holdouts:   holdouts                   # on the host only

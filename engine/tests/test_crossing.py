@@ -164,7 +164,10 @@ def test_the_list_of_what_may_cross_to_a_worker_is_exactly_seven_things():
     assert [field.name for field in dataclasses.fields(crossing.Refused)] == ["forge"]
     assert typing.get_args(typing.get_type_hints(crossing.Refused)["forge"]) == ("github", "gitlab")
     assert [field.name for field in dataclasses.fields(crossing.BuildFailed)] == ["log_tail"]
-    assert [field.name for field in dataclasses.fields(crossing.Verdicts)] == ["items", "counts", "failing_all", "before"]
+    # Each verdict's carried mark, which adds only the fixed CARRIED sentence after a criterion an earlier ticket
+    # delivered, was agreed by the owner in the carried-gate note (airlock-lab PR 59, 16 December 2026).
+    assert [field.name for field in dataclasses.fields(crossing.Verdicts)] == ["items", "counts", "failing_all", "before",
+                                                                             "carried"]
     assert [field.name for field in dataclasses.fields(crossing.WordRefused)] == ["word", "where"]
 
 

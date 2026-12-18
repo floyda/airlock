@@ -251,6 +251,43 @@ def _test(archives: Sequence[tuple[Path, str, int, str | None, Path]], *, tmp: P
     return max(run.returncode for run in runs)
 
 
+# The hidden tests against the harness's own stub programs and the project's, with no build: nothing a worker wrote
+# is in the sandbox. The report goes to a file of its own, then alone into a fresh folder to be pulled out.
+STUBS = "airlock-harness stubs --seal --holdouts /sandbox/holdouts --seed 0 > /sandbox/out/stubs.json"
+COLLECT_STUBS = ('rm -rf "$1" && mkdir -p "$1" && if [ -f /sandbox/out/stubs.json ]; then '
+                 'cp /sandbox/out/stubs.json "$1/stubs.json"; fi')
+
+
+def stubs(*, holdouts: Path, out: Path, image: str | None = None, test_limit: int = 3600,
+          on_start: Callable[[str, str], None] | None = None) -> int:
+    """Run `airlock-harness stubs` on the hidden tests in a fresh test sandbox with the validator's policy (no
+    network). Writes out/stubs.json, the harness's report, once it is a JSON object. Returns the harness's exit
+    status: 0 every scenario failed every stub it may not pass, 1 one did not, 2 the harness could not judge."""
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("stubs.json", "harness.log"):
+        (out / name).unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        pulled = Path(tmp) / "results"
+        with openshell.sandbox("airlock-test", image=image or paths.base(), policy=paths.POLICIES / "validator.yaml",
+                               on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
+            transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
+            openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
+            ran = openshell.exec(sb, ["sh", "-c", STUBS], timeout=test_limit)
+            openshell.exec(sb, ["sh", "-c", COLLECT_STUBS, "sh", RESULTS])
+            transfer.pull_dir(sb, RESULTS, pulled)
+        data = (pulled / "stubs.json").read_bytes() if (pulled / "stubs.json").is_file() else b""
+        try:
+            value = json.loads(data)
+        except ValueError:
+            value = None
+        if not isinstance(value, dict):
+            words = ran.stderr[-HARNESS_LOG_KEEP:]
+            (out / "harness.log").write_bytes(words)
+            raise NoResults("the stubs check produced no report", _fault_kind(words))
+        (out / "stubs.json").write_bytes(data)
+        return ran.returncode
+
+
 PART_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
 

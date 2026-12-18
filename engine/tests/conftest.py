@@ -8,6 +8,9 @@ from engine_helpers import LANES, TICKET, git
 MACHINE_HOME = Path.home()
 
 
+FIXTURE_SCENARIO = "fixture.yaml"   # the project fixture's own hidden test, beside any a test writes
+
+
 @pytest.fixture
 def project(tmp_path) -> Path:
     """A project folder: lanes.yaml, one ticket, a hidden-tests manifest, a spec, and a bare origin with a main branch."""
@@ -20,6 +23,9 @@ def project(tmp_path) -> Path:
     (root / "tickets" / "T-001.md").write_text(TICKET)
     (root / "holdouts" / "airlock.yaml").write_text(
         "project: thing\ncriteria: [AC-01, AC-02, AC-03]\nentry_points:\n  thing: bin/thing\n")
+    (root / "holdouts" / "scenarios").mkdir()
+    (root / "holdouts" / "scenarios" / FIXTURE_SCENARIO).write_text(
+        "# hand-written: the fixture's one test, so that every criterion has hidden tests\nid: runs\ncriteria: [AC-01, AC-02, AC-03]\nsteps:\n  - run: thing\n    expect: {exit: 0}\n")
     seed = tmp_path / "seed"
     (seed / "spec").mkdir(parents=True)
     (seed / "spec" / "SPEC.md").write_text("# The thing\n")
@@ -39,6 +45,15 @@ def owner_files_in_a_temporary_folder(request, monkeypatch, tmp_path_factory):
     machine's own folder, or their sweep would take another live run's sandboxes for strays."""
     if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
         monkeypatch.setenv("AIRLOCK_STATE", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture(autouse=True)
+def stubs_are_taken_as_passed(request, monkeypatch):
+    """A ticket lane is refused until stubs have passed on its hidden tests as they are now. Tests that write their own
+    hidden tests are not about that: they run as if stubs had passed, except those marked `stubs_record`."""
+    if not request.node.get_closest_marker("stubs_record"):
+        from airlock_engine import proof
+        monkeypatch.setattr(proof, "problem", lambda ledger_path, holdouts, lane: None)
 
 
 @pytest.fixture(autouse=True)

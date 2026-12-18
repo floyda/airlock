@@ -315,7 +315,7 @@ def test_a_gitlab_repo_is_built_into_a_gitlab_forge_with_its_host_and_pipeline_r
     assert type(lab) is forge.GitLab and lab.host == "gitlab.example.com" and lab.pipelines == "run"
     assert lab._sleep is slept and lab._timeout == 7
     lab = forge.for_repo(lanes.Repo(forge="gitlab", name="g/p", base="main"))
-    assert lab.host == "gitlab.com" and lab.pipelines == "on_pass" and lab._timeout == gitio.LIMIT
+    assert lab.host == "gitlab.com" and lab.pipelines == "gate" and lab._timeout == gitio.LIMIT
 
 
 def based(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:

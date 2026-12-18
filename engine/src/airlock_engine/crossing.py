@@ -5,7 +5,9 @@
   and a fixed sentence that the specification may have changed. It is trusted as the ticket's body is;
 - the verdict list: each gate criterion's id and "met" or "not met"; for each that is not met, how many of the hidden
   checks under it fail and how many there are; how many distinct checks fail in all under the gate's criteria, and
-  the same total after the tested attempt before. Whole numbers only: no check's id, input or output;
+  the same total after the tested attempt before. Whole numbers only: no check's id, input or output. The gate holds
+  the ticket's own criteria and those earlier tickets delivered (carry.py); each of the latter is followed by the fixed
+  sentence CARRIED. The owner agreed this by merging its design note, 16 December 2026 (airlock-lab PR 59);
 - "no new commit was found";
 - "the build failed", with the end of the build log. The build sandbox never holds the hidden tests;
 - "the commit was not taken because it changes CI workflows or actions", in fixed words chosen by the kind of forge;
@@ -65,6 +67,7 @@ MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT|FEEDBACK)@")
 MAX_FEEDBACK_BYTES = 16_000
 SPEC_CHANGED = "The specification may have changed since the last attempt: read it again where the feedback points."
 NOTHING_BEFORE = "Nothing is known about the last attempt."
+CARRIED = "Met by earlier work: keep it met."
 SPEC_CHANGED_FOR_READERS = ("The specification may have changed since it was last read. Read it afresh, and answer "
                             "every case again.")
 
@@ -82,8 +85,14 @@ class Verdicts:
     counts: tuple[tuple[int, int], ...] | None = None
     failing_all: int | None = None
     before: int | None = None
+    # Only from a filter of a run that carried criteria: for each item, in its order, whether an earlier ticket
+    # delivered it. The worker is told so in fixed words.
+    carried: tuple[bool, ...] | None = None
 
     def __post_init__(self) -> None:
+        if self.carried is not None and (not isinstance(self.carried, tuple) or len(self.carried) != len(self.items)
+                                         or not all(type(each) is bool for each in self.carried)):
+            raise ValueError("there is one carried mark for each verdict, true or false")
         for ident, word in self.items:
             if not isinstance(ident, str) or not NAME.fullmatch(ident) or word not in WORDS:
                 raise ValueError("a verdict is a criterion id and met or not met")
@@ -424,7 +433,9 @@ def _said(crossed: Crossed) -> str:
     if isinstance(crossed, PipelineFailed):
         return _pipeline_said(crossed)
     if isinstance(crossed, Verdicts):
-        text = "".join(f"- {ident}: {word}\n" for ident, word in results(crossed))
+        marks = crossed.carried or (False,) * len(crossed.items)
+        text = "".join(f"- {ident}: {word}{f'. {CARRIED}' if mark else ''}\n"
+                       for (ident, word), mark in zip(results(crossed), marks))
         if crossed.failing_all is None:
             return text
         total = crossed.failing_all
@@ -525,10 +536,13 @@ def from_filter(output: Mapping[str, object], before: int | None = None) -> Verd
     if not isinstance(listed, list):
         raise ValueError("the filter output has no verdicts")
     items = tuple((each["id"], each["verdict"]) for each in listed)
+    # A mark is taken only when it is exactly true: anything else is false, so nothing but the fixed sentence follows.
+    carried = tuple(each.get("carried") is True for each in listed)
+    marks = carried if any(carried) else None
     if "failing_all" not in output:
-        return Verdicts(items)
+        return Verdicts(items, carried=marks)
     counts = tuple((each.get("failing"), each.get("checks")) for each in listed)
-    return Verdicts(items, counts, output["failing_all"], before)  # type: ignore[arg-type]
+    return Verdicts(items, counts, output["failing_all"], before, marks)  # type: ignore[arg-type]
 
 
 def failing_totals(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],

@@ -70,6 +70,12 @@ def _given(ctx: Context, folder: Path) -> dict:
     except implement._Unfit as exc:
         raise Fault("misconfigured", f"the spec folder {given.spec} cannot be handed to a reader: {exc}") from None
     chosen = touched(ctx)
+    before = ctx.signals.get(("compare", ctx.iteration - 1))
+    if chosen is not None and before == "sample_differs":
+        # The sample showed the checker missed a case: every case not yet read is read now, in the same run.
+        chosen = {ident for ident, _ in listed} - chosen
+    elif chosen is not None and before == "not_agreed":
+        chosen = set()   # handed back already: nothing more is read
     if chosen is None:
         chunk_hash = _copy_cases(listed, folder / "cases", agreement_files.limits(given))
     else:

@@ -13,7 +13,7 @@ from datetime import date
 from . import agreement_files, control, lanes, tickets
 from .ledger import Event, Ledger, Run
 from .stages import explain, recheck
-from .summary import StageRow, Summary, clock, summarise
+from .summary import StageRow, Summary, clock, judge_line, summarise
 from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
@@ -119,8 +119,21 @@ def _rechecked(checked: dict | None, compared: dict) -> list[str]:
         return [f"rechecked: no, every case was read ({why}); checker {spent}"]
     carried = compared.get("carried")
     carried = checked.get("carried") if carried is None else carried
-    return [f"rechecked: {_count(checked.get('touched'))} cases read again, {_count(carried)} carried; "
-            f"checker {spent}"]
+    if compared.get("read_whole"):
+        carried = 0
+    lines = [f"rechecked: {_count(checked.get('touched'))} cases read again, {_count(carried)} carried; "
+             f"checker {spent}"]
+    sampled = compared.get("sampled", checked.get("sampled"))
+    if isinstance(sampled, int) and not isinstance(sampled, bool) and sampled > 0:
+        differed = compared.get("differed")
+        if compared.get("read_whole") or (isinstance(differed, int) and differed > 0):
+            lines.append(f"sample: {_count(sampled)} carried cases read again, {_count(differed)} differed, "
+                         "so every case was read")
+        elif differed == 0:
+            lines.append(f"sample: {_count(sampled)} carried cases read again, none differed")
+        else:
+            lines.append(f"sample: {_count(sampled)} carried cases drawn to read again")
+    return lines
 
 
 def escaped(text: str) -> str:
@@ -279,6 +292,46 @@ def _closing(row: StageRow) -> list[str]:
             *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
 
 
+WITHOUT_CI = "Delivered without waiting for the project's own CI."
+
+
+def gate_lines(summary: Summary) -> list[str]:
+    """What the run was judged on, when it carried or left out criteria; which carried criteria the last tested
+    attempt broke, when the run did not pass; and on a pass, what a person is to judge and whether the project's own
+    CI decided it."""
+    lines: list[str] = []
+    made = summary.gate
+    if made is not None and (made["carried"] or made["left_out"]):
+        sources = made["carried_from"]
+        span = sources[0] if len(sources) == 1 else f"{sources[0]} to {sources[-1]}" if sources else "earlier tickets"
+        line = (f"Judged on {len(made['gate'])} criteria: {len(made['own'])} its own, {len(made['carried'])} carried "
+                f"from {span}")
+        if made["left_out"]:
+            line += f" (left out: {', '.join(made['left_out'])}, because {one_line(made['because'] or '', LONG)})"
+        lines.append(line + ".")
+    if summary.result != "passed" and summary.broke:
+        lines.append(f"Not met, though earlier tickets delivered {'it' if len(summary.broke) == 1 else 'them'}: "
+                     f"{', '.join(summary.broke)}.")
+    if summary.by_person:
+        lines.append(f"For a person to judge: {', '.join(summary.by_person)}.")
+    if summary.result == "passed" and summary.without_ci:
+        lines.append(WITHOUT_CI)
+    if summary.proved is not None and made is not None:
+        if unproved := [each for each in made["gate"] if each not in summary.proved]:
+            lines.append(f"Not proved by stubs: {', '.join(unproved)} (a stub may pass some of "
+                         f"{'its' if len(unproved) == 1 else 'their'} tests).")
+    if (judged := judge_line(summary)) is not None:
+        lines.append(judged)
+    for each in summary.judges:
+        lane = one_line(each["lane"], 64)
+        if isinstance(each.get("skipped"), str):
+            lines.append(f"Not judged after the scenarios: lane {lane}: {one_line(each['skipped'], LONG)}.")
+        else:
+            said = one_line(each.get("said") or f"{each.get('result')}", LONG)
+            lines.append(f"Judged after the scenarios, lane {lane} ({one_line(each.get('run'), 64)}): {said}")
+    return lines
+
+
 def report_text(run: Run, events: list[Event], *, running: bool = False,
                 meter_total: Callable[[str], float] | None = None) -> str:
     """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold.
@@ -304,6 +357,12 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
     notes += _agreement(run, summary)
+    notes += gate_lines(summary)
+    if summary.suspect:
+        named = ", ".join(f"{chunk} ({count} test{'s' if count != 1 else ''})"
+                          for chunk, count in sorted(summary.suspect.items()))
+        notes.append("Every failing hidden test was carried by recheck, not read again. Agree these chunks whole: "
+                     f"{named}. Then run the ticket again.")
     if summary.also_met:
         notes.append(f"Outside its gate, this work also meets {', '.join(summary.also_met)}.")
     if summary.pull_request is not None:
@@ -329,9 +388,45 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     return "\n".join(lines) + "\n"
 
 
-def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
-    """One line for each ticket in each lane: its id, title, and the state of its latest run."""
+def _prepared(events: list[Event]) -> dict:
+    return next((event.body.get("output") or {} for event in reversed(events) if event.kind == "stage_finished"
+                 and event.body.get("stage") == "prepare"), {})
+
+
+class _Moved:
+    """Whether the base branch has moved past a passed run's tested base commit while its pull request is open: one
+    `git ls-remote` a lane and one question a run, asked only when the base has moved. Never raises."""
+
+    def __init__(self, forges: Callable[[lanes.Repo], object] | None) -> None:
+        self.forges, self.tips = forges, {}
+
+    def line(self, name: str, lane: lanes.Lane, run_id: str, summary: Summary, events: list[Event]) -> str | None:
+        if self.forges is None or summary.result != "passed":
+            return None
+        prepared = _prepared(events)
+        tested, branch = prepared.get("base_commit"), prepared.get("branch")
+        if not isinstance(tested, str) or not isinstance(branch, str):
+            return None
+        try:
+            asked = self.forges(lane.repo)
+            if name not in self.tips:
+                self.tips[name] = asked.branch_tip(lane.repo.name, lane.repo.base)
+            if self.tips[name] in (None, tested) or asked.pr_state(lane.repo.name, branch) != "open":
+                return None
+        except Exception:
+            return None   # a list never waits on, or fails for, the forge
+        return (f"    {lane.repo.base} has moved since this was tested; "
+                f"`airlock judge --lane {name} {run_id}`")
+
+
+def list_text(config: lanes.Config, ledger: Ledger | None,
+              forges: Callable[[lanes.Repo], object] | None = None) -> str:
+    """One line for each ticket in each lane: its id, title, and the state of its latest run; under a passed run
+    whose pull request is open, whether the base branch has moved since it was tested (asked of `forges`, when
+    given); and the lane's latest judge run."""
+    from . import judge   # here, not at the top: judge needs control, as this module does
     runs = ledger.runs() if ledger is not None else []
+    moved = _Moved(forges)
     lines: list[str] = []
     for name, lane in config.lanes.items():
         lines.append(name)
@@ -348,9 +443,20 @@ def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
                 continue
             latest = mine[-1]
             running = control.is_locked(control.home(config) / "runs" / latest.run_id)
-            summary = summarise(ledger.events(latest.run_id))
+            events = ledger.events(latest.run_id)
+            summary = summarise(events)
             rounded = f", round {summary.round}" if summary.round > 1 else ""
             lines.append(f"  {ticket.id}  {title}  {state(summary, running)} ({latest.run_id}{rounded})")
+            if not running and (said := moved.line(name, lane, latest.run_id, summary, events)) is not None:
+                lines.append(said)
+        judged = [run for run in runs if run.lane == name and run.ticket == judge.TICKET
+                  and judge.is_judge_run(ledger.events(run.run_id))]
+        if judged:
+            latest = judged[-1]
+            running = control.is_locked(control.home(config) / "runs" / latest.run_id)
+            summary = summarise(ledger.events(latest.run_id))
+            found = judge_line(summary)
+            lines.append(f"  judged  {state(summary, running)} ({latest.run_id})" + (f": {found}" if found else ""))
     for name, lane in config.joint.items():
         lines.append(name)
         mine = [run for run in runs if run.lane == name]
@@ -372,7 +478,26 @@ def list_text(config: lanes.Config, ledger: Ledger | None) -> str:
             summary = summarise(ledger.events(latest.run_id))
             rounded = f", round {summary.round}" if summary.round > 1 else ""
             lines.append(f"  {chunk}  {state(summary, running)} ({latest.run_id}{rounded})")
+        if lane.agree.recheck is not None and (found := _sample_totals(ledger, [r for r in runs if r.lane == name])):
+            lines.append(found)
     return "\n".join(lines) + "\n"
+
+
+def _sample_totals(ledger: Ledger, runs: list[Run]) -> str | None:
+    """An agreement lane's sample of what its checker carried, over all its runs: how many cases were drawn, how many
+    differed, and how many chunks were read whole because of it. None when nothing was ever sampled."""
+    sampled = differed = whole = 0
+    for run in runs:
+        said = summarise(ledger.events(run.run_id)).agreement or {}
+        drawn, found = said.get("sampled"), said.get("differed")
+        if not isinstance(drawn, int) or isinstance(drawn, bool) or drawn <= 0:
+            continue
+        sampled += drawn
+        differed += found if isinstance(found, int) and not isinstance(found, bool) else 0
+        whole += 1 if said.get("read_whole") else 0
+    if not sampled:
+        return None
+    return f"  sampled  {sampled} carried cases read again, {differed} differed, {whole} chunks read whole"
 
 
 def spend_text(config: lanes.Config, ledger: Ledger | None, *, today: date | None = None) -> str:

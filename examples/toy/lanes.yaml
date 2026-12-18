@@ -1,14 +1,15 @@
 # The toy project's lanes. Run from the repo root:
 #   uv run airlock check --lanes examples/toy/lanes.yaml
 #   uv run airlock run   --lanes examples/toy/lanes.yaml --lane toy
-# toy and toy-key build the same project; they differ only in how the worker pays for the model. toy-gate is toy
-# with pipelines: gate: the repository's own push workflow (.github/workflows/gate.yml on its main branch) is part of
+# toy and toy-key build the same project; they differ only in how the worker pays for the model, and say
+# pipelines: ignore, so the repository's CI does not decide a pass (keep Actions off for them). toy-gate is toy with
+# pipelines: gate: the repository's own push workflow (.github/workflows/gate.yml on its main branch) is part of
 # the repair loop. agree-tests works out the expected results of the toy's cases:
 #   uv run airlock run --lanes examples/toy/lanes.yaml --lane agree-tests
 version: 1
 lanes:
   toy:                                     # the worker uses a Claude subscription
-    repo:       {forge: github, name: floyda/airlock-toy, base: main}
+    repo:       {forge: github, name: floyda/airlock-toy, base: main, pipelines: ignore}
     commit:     {name: airlock worker, email: 2824846+floyda@users.noreply.github.com}
     spec:       spec                       # a folder on the host, beside this file, handed to the worker
     holdouts:   holdouts                   # on the host only
@@ -18,7 +19,7 @@ lanes:
     budgets:    {iterations: 4, ticket_usd: 2.00, stage_minutes: 30}
     graph:      default
   toy-key:                                 # the same, with an API key: costs are then real money
-    repo:       {forge: github, name: floyda/airlock-toy, base: main}
+    repo:       {forge: github, name: floyda/airlock-toy, base: main, pipelines: ignore}
     commit:     {name: airlock worker, email: 2824846+floyda@users.noreply.github.com}
     spec:       spec
     holdouts:   holdouts

@@ -110,6 +110,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Instead of:** running the project's CI once, on a pass, without reading its result, which is still GitLab's default (`on_pass`). **Turned down:** a list of workflows in the lane file. Check runs from other apps are left out for now.
 - **Why:** a change could meet every hidden criterion and still fail the project's linter, type checker or own tests, and the owner then copied each failure into feedback by hand: a round and a person for a mechanical repair. A CI log may cross because the hidden tests never leave the host, so nothing of them can be in it. The owner chose what crosses, on 11 December for GitLab and 12 December for GitHub.
 - [The pipeline gate design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-pipeline-gate-design.md), [the GitHub gate design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-github-pipeline-gate-design.md#decided)
+- **Changed on 18 December 2026:** `gate` is the default for a GitHub or GitLab lane that leaves `pipelines` out, and `airlock init` writes it; a repository with no CI says `ignore` on GitHub, or a GitLab value. The owner chose this on 16 December: both worked examples were covered only because their owner knew to choose `gate`. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-project-ci-by-default-design.md)
 
 ## 16. What leaves the host about a run is a fixed list of fields, built in one module
 
@@ -131,6 +132,41 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** agreeing every chunk again after any edit, which cost one worked example about $5 of $7 in a day and led its operator to hold spec fixes back; handing the checker the old answers, which would let one model's reading of an old answer decide what is checked again.
 - **Why:** feedback as a spec edit (14) makes edits frequent. The checker is told to list a case whenever unsure, so its mistakes fall on reading too much, and `--whole` is always there before a release.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-14-airlock-recheck-touched-cases-design.md)
+
+## 19. A ticket is judged on what earlier tickets delivered, too
+
+- **Chosen:** a run's gate is its ticket's own criteria and every criterion an earlier passed ticket of the same product was judged on, read from the ledger. Criteria that stop being judged are listed under `retired` in the manifest, and those a person judges under `by_person`; every other criterion must have hidden tests. A lane can turn it off with `carry: false`, and a ticket can leave carried criteria out for one run with a written reason.
+- **Turned down:** listing every earlier criterion in each ticket's gate by hand, which both worked examples did and which the game's second and third tickets did not; `criteria: all`-style judging on everything, which an early ticket of a split specification can never pass.
+- **Why:** without it a ticket that breaks earlier work still passes, and the hidden tests are not a regression suite. Andy agreed on 16 December 2026.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-carried-gate-design.md)
+
+## 20. A commit can be judged with no worker, and is after every change to the hidden tests
+
+- **Chosen:** `airlock judge` builds and tests the base branch, or a passed run's branch merged into it, in sandboxes with no model, on every criterion the lane has delivered. An agreement lane runs it on each ticket lane's base branch after its scenarios are written, unless told `judge: false`. It never mends, merges or pushes.
+- **Turned down for now:** judging every open pull request after the scenarios stage (the owner, 18 December: "lets see how useful it is"); `list` says which ones need it.
+- **Why:** the hidden tests judged a commit only at the moment a worker made it. After a spec change, or once the base branch moved, nothing said what now failed until the next paid ticket met it.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-judge-without-a-worker-design.md)
+
+## 21. New hidden tests are tried against stubs before a ticket is judged on them
+
+- **Chosen:** the agreement lane's `scenarios` stage runs `stubs` on what it wrote, in a test sandbox, and fails the run as `scenarios_weak` with the folder put back when a scenario passes a stub it may not. Each pass is recorded by the hidden tests' hash, and a ticket lane does not start without a record for its hidden tests as they are now; `airlock stubs` makes one after a hand edit.
+- **Turned down:** a note instead of a refusal, and keeping weak scenarios with a report (the owner chose to block, 16 and 18 December).
+- **Why:** stubs were run by hand, when someone remembered, and nothing said whether the tests a ticket was about to be judged on had ever been tried.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-stubs-for-new-hidden-tests-design.md)
+
+## 22. A sample of what recheck carries is read again
+
+- **Chosen:** after the checker lists the cases a spec edit could alter, the host draws 10% of the others (at least 2; `sample` in `recheck` sets the share) and the readers read them with the listed ones, not told which is which. When one sampled answer differs from the one agreed before, the rest of the chunk is read in the same run.
+- **Turned down:** handing the run back to the owner when the sample differs (the owner, 16 December: the answer is almost always "read it all").
+- **Why:** what the checker left off its list was never looked at again, so a miss became a hidden test expecting the old reading, and nothing showed how often the checker was wrong.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-recheck-sample-design.md)
+
+## 23. A ticket that fails only on carried hidden tests stops for the owner
+
+- **Chosen:** scenarios written from answers `recheck` carried are marked. When every hidden test an attempt failed is marked, the run stops as `carried_suspect`, names the chunks to agree whole, and does not send the worker round. The worker is never told a test was carried.
+- **Turned down:** carrying on with a warning (the owner, 18 December: it wastes money and invites the worker to fit a wrong answer); agreeing the chunks again by itself, for now.
+- **Why:** a ticket that built the new spec correctly was sent round twice on one carried test the checker had missed, then handed back as stuck.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-carried-test-fails-design.md)
 
 ## Every decision, by date
 

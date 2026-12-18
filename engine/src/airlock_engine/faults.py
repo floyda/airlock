@@ -57,6 +57,11 @@ RESPONSES: dict[str, Response] = {
     "pipeline_unfinished": Response("stop"),
     # An agreement lane's scenarios could not be written from its agreed answers; the hidden tests are as they were.
     "scenarios_invalid": Response("fail"),
+    # A scenario it wrote passed a stub it may not: too weak to judge a build. The hidden tests are as they were.
+    "scenarios_weak": Response("fail"),
+    # Every hidden test an attempt failed was carried by recheck and never read again: the test may be wrong, so the
+    # worker is not sent round. Agree the chunks whole, then run the ticket again.
+    "carried_suspect": Response("stop"),
     "budget_spent": Response("fail"),
     "over_budget": Response("fail"),                 # the watchdog or the meter stopped a worker for spend
     "model_unreachable": Response("stop"),           # a worker or reader ran with no model call answered

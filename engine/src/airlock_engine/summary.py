@@ -1,10 +1,13 @@
 """A run, worked out from its events. Nothing here is stored; it is computed each time it is asked for."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from .crossing import NAME
+
+CHUNK = re.compile(r"[A-Za-z0-9._-]{1,128}")
 from .ledger import Event
 
 DETAIL = 150   # the longest fault detail kept
@@ -54,6 +57,14 @@ class Summary:
     explained: dict | None = None  # a handed-back agreement run's latest explainer: its output, never its report
     rechecked: dict | None = None  # an agreement run's checker: its output, counts and a reason, never a case
     also_met: list[str] = field(default_factory=list)  # a passed run's criteria outside its gate that it also meets
+    by_person: list[str] = field(default_factory=list)  # a passed run's criteria for a person to judge
+    gate: dict | None = None       # the latest intake's gate: own, carried, carried_from, left_out and because
+    broke: list[str] = field(default_factory=list)     # carried criteria the latest tested attempt did not meet
+    without_ci: bool = False       # delivered without the project's own CI deciding the pass
+    judged: dict | None = None     # a judge run: what it judged (base, run) and, once read, its verdicts
+    judges: list[dict] = field(default_factory=list)   # an agreement run's judge runs after its scenarios
+    suspect: dict[str, int] | None = None   # carried_suspect: each chunk whose carried tests alone failed, and how many
+    proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
 
 
 def _seconds(start: str, end: str) -> float:
@@ -63,6 +74,21 @@ def _seconds(start: str, end: str) -> float:
 def clock(seconds: float) -> str:
     whole = round(seconds)
     return f"{whole} s" if whole <= 60 else f"{whole // 60} min {whole % 60:02d} s"
+
+
+def _ids(value: object) -> list[str]:
+    return [each for each in value if isinstance(each, str) and NAME.fullmatch(each)] if isinstance(value, list) else []
+
+
+def _gate(output: dict) -> dict | None:
+    """What an intake recorded of the gate's makeup, ids only, and the owner's reason for leaving any out. An intake
+    from before carrying recorded only the gate."""
+    if not isinstance(output.get("gate"), list) or "own" not in output:
+        return None
+    because = output.get("because")
+    return {"gate": _ids(output.get("gate")), "own": _ids(output.get("own")), "carried": _ids(output.get("carried")),
+            "carried_from": _ids(output.get("carried_from")), "left_out": _ids(output.get("left_out")),
+            "because": because if isinstance(because, str) else None}
 
 
 def summarise(events: list[Event]) -> Summary:
@@ -110,6 +136,22 @@ def summarise(events: list[Event]) -> Summary:
                 found.explained = output
             if body.get("stage") == "recheck":
                 found.rechecked = {**output, "signal": body.get("signal")}
+            if body.get("stage") == "judgement" and isinstance(output.get("verdicts"), list):
+                found.judged = {**(found.judged or {}), "verdicts": [
+                    each for each in output["verdicts"] if isinstance(each, dict) and isinstance(each.get("id"), str)
+                    and NAME.fullmatch(each["id"])], "commit": output.get("commit"),
+                    "holdouts_hash": output.get("holdouts_hash")}
+            if body.get("stage") == "judge" and isinstance(output.get("judged"), list):
+                found.judges = [each for each in output["judged"] if isinstance(each, dict)
+                                and isinstance(each.get("lane"), str)]
+            if body.get("stage") == "deliver":
+                found.without_ci = output.get("waited_for_ci") is False
+            if body.get("stage") == "intake" and body.get("signal") == "accepted":
+                found.gate = _gate(output)
+            if body.get("stage") == "filter" and isinstance(output.get("verdicts"), list):
+                found.broke = [each["id"] for each in output["verdicts"] if isinstance(each, dict)
+                               and each.get("carried") is True and each.get("verdict") != "met"
+                               and isinstance(each.get("id"), str) and NAME.fullmatch(each["id"])]
         elif event.kind == "fault":
             detail = (str(body["detail"]).strip().splitlines() or [""])[0]
             detail = detail if len(detail) <= DETAIL else detail[:DETAIL - 3] + "..."   # cut before the response is joined on
@@ -118,15 +160,52 @@ def summarise(events: list[Event]) -> Summary:
             mine = row is not None and (row.stage, row.iteration) == (body.get("stage"), body.get("iteration"))
             (row.faults if mine else found.faults).append(said)
         elif event.kind == "run_started":
-            found.result, found.reason, found.closed = None, "", False   # an earlier ending no longer describes the run
+            found.result, found.reason, found.closed, found.suspect = None, "", False, None
+            if isinstance(body.get("judge"), dict):
+                found.judged = {"base": body["judge"].get("base"), "run": body["judge"].get("run")}   # an earlier ending no longer describes the run
         elif event.kind == "graph_result":
             found.result, found.reason = body["result"], body.get("reason", "")
             also = body.get("also_met")
             found.also_met = [each for each in also if isinstance(each, str) and NAME.fullmatch(each)] \
                 if found.result == "passed" and isinstance(also, list) else []
+            person = body.get("by_person")
+            found.by_person = [each for each in person if isinstance(each, str) and NAME.fullmatch(each)] \
+                if found.result == "passed" and isinstance(person, list) else []
+        elif event.kind == "carried_suspect":
+            chunks = body.get("chunks")
+            found.suspect = {name: count for name, count in chunks.items() if isinstance(name, str)
+                             and CHUNK.fullmatch(name) and isinstance(count, int) and not isinstance(count, bool)} \
+                if isinstance(chunks, dict) else {}
+        elif event.kind == "stubs_record":
+            found.proved = _ids(body.get("proved"))
         elif event.kind == "run_closed":
             found.closed = True
     found.cost_usd = sum(each.cost_usd for each in found.rows)
     found.iterations = max((each.iteration for each in found.rows), default=0)
     found.duration_s = _seconds(events[0].at, events[-1].at) if events else 0.0
     return found
+
+
+def judge_line(summary: Summary) -> str | None:
+    """A judge run's finding in one line: what it judged, on which hidden tests, how many delivered criteria are met,
+    and each that now fails with its counts. None for any other run, or one that judged nothing."""
+    judged = summary.judged
+    if judged is None or "verdicts" not in judged:
+        return None
+    base = judged.get("base") if isinstance(judged.get("base"), str) and NAME.fullmatch(judged["base"]) else "the base"
+    what = (f"{judged['run']}'s branch merged into {base}" if isinstance(judged.get("run"), str)
+            and NAME.fullmatch(judged["run"]) else base)
+    commit = judged.get("commit")
+    at = f" at {commit[:12]}" if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40,64}", commit) else ""
+    held = judged.get("holdouts_hash")
+    tests = f" on hidden tests {held[:19]}…" if isinstance(held, str) and re.fullmatch(r"sha256:[0-9a-f]+", held) else ""
+    verdicts = judged["verdicts"]
+    met = sum(1 for each in verdicts if each.get("verdict") == "met")
+    line = f"Judged {what}{at}{tests}: {met} of {len(verdicts)} delivered criteria met."
+    failing = [f"{each['id']} ({_counted(each.get('failing'))} of {_counted(each.get('checks'))} checks)"
+               for each in verdicts if each.get("verdict") != "met"]
+    return line + (f" Now failing: {', '.join(failing)}." if failing else "")
+
+
+def _counted(value: object) -> str:
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else "?"
