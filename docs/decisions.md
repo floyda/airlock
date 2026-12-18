@@ -154,6 +154,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** stubs were run by hand, when someone remembered, and nothing said whether the tests a ticket was about to be judged on had ever been tried.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-stubs-for-new-hidden-tests-design.md)
 
+## 22. A sample of what recheck carries is read again
+
+- **Chosen:** after the checker lists the cases a spec edit could alter, the host draws 10% of the others (at least 2; `sample` in `recheck` sets the share) and the readers read them with the listed ones, not told which is which. When one sampled answer differs from the one agreed before, the rest of the chunk is read in the same run.
+- **Turned down:** handing the run back to the owner when the sample differs (the owner, 16 December: the answer is almost always "read it all").
+- **Why:** what the checker left off its list was never looked at again, so a miss became a hidden test expecting the old reading, and nothing showed how often the checker was wrong.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-recheck-sample-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

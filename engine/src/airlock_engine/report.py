@@ -119,8 +119,21 @@ def _rechecked(checked: dict | None, compared: dict) -> list[str]:
         return [f"rechecked: no, every case was read ({why}); checker {spent}"]
     carried = compared.get("carried")
     carried = checked.get("carried") if carried is None else carried
-    return [f"rechecked: {_count(checked.get('touched'))} cases read again, {_count(carried)} carried; "
-            f"checker {spent}"]
+    if compared.get("read_whole"):
+        carried = 0
+    lines = [f"rechecked: {_count(checked.get('touched'))} cases read again, {_count(carried)} carried; "
+             f"checker {spent}"]
+    sampled = compared.get("sampled", checked.get("sampled"))
+    if isinstance(sampled, int) and not isinstance(sampled, bool) and sampled > 0:
+        differed = compared.get("differed")
+        if compared.get("read_whole") or (isinstance(differed, int) and differed > 0):
+            lines.append(f"sample: {_count(sampled)} carried cases read again, {_count(differed)} differed, "
+                         "so every case was read")
+        elif differed == 0:
+            lines.append(f"sample: {_count(sampled)} carried cases read again, none differed")
+        else:
+            lines.append(f"sample: {_count(sampled)} carried cases drawn to read again")
+    return lines
 
 
 def escaped(text: str) -> str:
@@ -460,7 +473,26 @@ def list_text(config: lanes.Config, ledger: Ledger | None,
             summary = summarise(ledger.events(latest.run_id))
             rounded = f", round {summary.round}" if summary.round > 1 else ""
             lines.append(f"  {chunk}  {state(summary, running)} ({latest.run_id}{rounded})")
+        if lane.agree.recheck is not None and (found := _sample_totals(ledger, [r for r in runs if r.lane == name])):
+            lines.append(found)
     return "\n".join(lines) + "\n"
+
+
+def _sample_totals(ledger: Ledger, runs: list[Run]) -> str | None:
+    """An agreement lane's sample of what its checker carried, over all its runs: how many cases were drawn, how many
+    differed, and how many chunks were read whole because of it. None when nothing was ever sampled."""
+    sampled = differed = whole = 0
+    for run in runs:
+        said = summarise(ledger.events(run.run_id)).agreement or {}
+        drawn, found = said.get("sampled"), said.get("differed")
+        if not isinstance(drawn, int) or isinstance(drawn, bool) or drawn <= 0:
+            continue
+        sampled += drawn
+        differed += found if isinstance(found, int) and not isinstance(found, bool) else 0
+        whole += 1 if said.get("read_whole") else 0
+    if not sampled:
+        return None
+    return f"  sampled  {sampled} carried cases read again, {differed} differed, {whole} chunks read whole"
 
 
 def spend_text(config: lanes.Config, ledger: Ledger | None, *, today: date | None = None) -> str:

@@ -751,6 +751,8 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         found.append(f"lane {name}: an agreement lane; {len(readers)} readers ({', '.join(readers)}) read the spec and "
                      "each chunk's cases, with web search off; case inputs cross to them, and nothing else of the "
                      "hidden tests")
+        if lane.agree.recheck is not None and lane.agree.recheck.sample == 0:
+            found.append(f"lane {name}: recheck has sample: 0, so what recheck carries is never checked")
         if lane.budgets.cap == "meter":
             found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a run")
         else:

@@ -40,7 +40,10 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
     them; what that finds never changes the agreement run's result."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
     return (*((StageNode("recheck"),) if recheck else ()),
-            Loop("once", 1, (*reads, StageNode("compare")), ("compare", "agreed")),
+            # With recheck, a sample of the carried cases that differs reads the rest of the chunk in a second
+            # iteration; a round that did not agree reads nothing more in it.
+            Loop("once", 2 if recheck else 1,
+                 (*reads, StageNode("compare", repeat_on=("sample_differs",) if recheck else ())), ("compare", "agreed")),
             Choice("once", ((StageNode("scenarios"), *((StageNode("judge"),) if judge else ())) if scenarios else ()),
                    (*((StageNode("explain"),) if explain else ()), Fail("not_agreed"))))
 
@@ -53,7 +56,7 @@ def stages(readers: int) -> dict[str, Stage]:
 
 def specs(readers: int) -> dict[str, StageSpec]:
     return {**SPECS, **{f"read-{number}": StageSpec(("done",), worker=True) for number in range(1, readers + 1)},
-            "compare": StageSpec(("agreed", "not_agreed")), "scenarios": StageSpec(("written",)),
+            "compare": StageSpec(("agreed", "not_agreed", "sample_differs")), "scenarios": StageSpec(("written",)),
             # Not a worker stage to the runner: its own cap is checked inside it, so a spent limit cannot turn a
             # handed-back run into a failed one.
             "explain": StageSpec(("done",)),

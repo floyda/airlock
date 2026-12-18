@@ -3,6 +3,7 @@ answers/<chunk>/<run id>/agreed.json, and answers/<chunk>/latest names the run; 
 report, disagreements-<round>.json. Nothing is written over. The output holds counts and paths, never a case."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 from decimal import Decimal
@@ -58,8 +59,8 @@ def _answers(ctx: Context, readers: list[dict]) -> tuple[list[str], dict[str, li
 def _carried(ctx: Context, reader: dict, read_again: set[str]) -> dict | None:
     """When the run's checker gave a list, the answers it carries: every case of the chunk it did not list, with its
     answer as agreed before, and the record of the check that carried them. None when every case was read."""
-    if ctx.signals.get(("recheck", 0)) != "touched":
-        return None
+    if ctx.signals.get(("recheck", 0)) != "touched" or ctx.signals.get(("compare", ctx.iteration - 1)) is not None:
+        return None   # every case was read, or the sample differed and the rest was read too
     checked = ctx.outputs[("recheck", 0)]
     before = ctx.lane.agree.answers / ctx.ticket_path.name / str(checked.get("from_run")) / "agreed.json"
     try:
@@ -84,7 +85,29 @@ def _write(path: Path, value: object) -> None:
         raise Fault("misconfigured", f"{path} is already there; answers are never written over") from None
 
 
+def _sampled(ctx: Context, agreed: dict, reader: dict) -> dict | None:
+    """When the checker's carried cases were sampled: how many, and the ids whose agreed answer now differs from the
+    carried one (equal as JSON values, as compare judges). None when nothing was sampled."""
+    if ctx.signals.get(("recheck", 0)) != "touched":
+        return None
+    checked = ctx.outputs[("recheck", 0)]
+    try:
+        drawn = json.loads(Path(checked["sampled_file"]).read_text())
+    except (OSError, ValueError, KeyError, TypeError):
+        return None   # a check from before samples were drawn
+    if not drawn:
+        return {"sampled": 0, "differed": [], "seed": checked.get("sample_seed")}
+    carried = _carried(ctx, reader, set())
+    old = carried["answers"] if carried is not None else {}
+    differed = sorted(ident for ident in drawn if ident in agreed and ident in old
+                      and compare._canon(agreed[ident]) != compare._canon(old[ident]))
+    return {"sampled": len(drawn), "differed": differed, "seed": checked.get("sample_seed")}
+
+
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    before = ctx.signals.get(("compare", ctx.iteration - 1))
+    if before == "not_agreed":
+        return "not_agreed", dict(ctx.outputs[("compare", ctx.iteration - 1)])   # handed back: nothing more read
     readers = _readers(ctx)
     if not _same(readers, "spec_hash"):
         raise Fault("misconfigured", "the specification changed while the readers read it; run the chunk again")
@@ -110,6 +133,27 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     folder.mkdir(parents=True, exist_ok=True)
     output = {"round": round_, "cases": len(ids), "disagreed": len(result.disagreed), "undecided": result.undecided,
               "report": None, "answers": None}
+    if result.agreed is not None and before is None and (sample := _sampled(ctx, result.agreed, readers[0])):
+        output.update(sampled=sample["sampled"], differed=len(sample["differed"]))
+        record["sample"] = {"sampled": sample["sampled"], "differed": len(sample["differed"]), "seed": sample["seed"]}
+        if sample["differed"]:
+            # The checker missed a case the change altered: nothing it carried is trusted. What was agreed now is kept
+            # in the run's folder, and every case not yet read is read in the next iteration. Only counts are logged.
+            (ctx.folder / "sample-differs.txt").write_text("".join(f"{each}\n" for each in sample["differed"]))
+            first = ctx.folder / f"first-answers-{ctx.iteration}.json"
+            first.write_text(compare.dumps(result.agreed) + "\n")
+            return "sample_differs", {**output, "first_answers": str(first)}
+    if result.agreed is not None and before == "sample_differs":
+        earlier = ctx.outputs[("compare", ctx.iteration - 1)]
+        first = json.loads(Path(earlier["first_answers"]).read_text(encoding="utf-8"), parse_float=Decimal,
+                           parse_int=Decimal)
+        merged = {**first, **result.agreed}
+        result = dataclasses.replace(result, agreed={ident: merged[ident] for ident in sorted(merged)})
+        record["sample"] = {"sampled": earlier.get("sampled"), "differed": earlier.get("differed"),
+                            "read_whole": True}
+        ids = sorted(result.agreed)
+        output.update(cases=len(ids), sampled=earlier.get("sampled"), differed=earlier.get("differed"),
+                      read_whole=True)
     if result.agreed is not None:
         answers, carried = result.agreed, _carried(ctx, readers[0], set(ids))
         if carried is not None:

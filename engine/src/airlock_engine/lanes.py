@@ -434,6 +434,8 @@ class Recheck(_Strict):
     again: the model it runs, passed as written, and what it may spend."""
     model: str = Field(min_length=1)
     usd: float = Field(gt=0, allow_inf_nan=False)   # its own cap; it also counts towards the run's ticket_usd
+    # The share of the cases it carries that are read again as a check on it, at least 2 when above 0; 0: none.
+    sample: float = Field(default=0.10, ge=0, le=1, allow_inf_nan=False)
 
 
 class Agree(_Strict):

@@ -19,7 +19,9 @@ from test_agreement_scenarios import (
     written,
 )
 
-RECHECK = SCENARIOS.replace("      readers:", "      recheck: {model: claude-sonnet-5-5, usd: 0.30}\n      readers:")
+# These tests are about what the checker carries; the sample that checks it is tested in test_recheck_sample.py.
+RECHECK = SCENARIOS.replace("      readers:", "      recheck: {model: claude-sonnet-5-5, usd: 0.30, sample: 0}\n      readers:")
+SAMPLED = SCENARIOS.replace("      readers:", "      recheck: {model: claude-sonnet-5-5, usd: 0.30}\n      readers:")
 CHANGED = {"case-2.json": '{"exit": 0, "stdout": {"n": 2}}'}
 
 
