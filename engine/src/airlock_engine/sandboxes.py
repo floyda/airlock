@@ -119,6 +119,11 @@ class Real:
         return launcher.validate_joint(parts=parts, holdouts=holdouts, out=out, test_image=test_image, label=label,
                                        test_limit=test_limit, on_start=on_start)
 
+    def stubs(self, *, holdouts: Path, out: Path, image: str | None, test_limit: int,
+              on_start: Callable[[str, str], None]) -> int:
+        return launcher.stubs(holdouts=holdouts, out=out, image=image or self.base, test_limit=test_limit,
+                              on_start=on_start)
+
     def delete(self, name: str) -> None:
         openshell.delete(name)
 

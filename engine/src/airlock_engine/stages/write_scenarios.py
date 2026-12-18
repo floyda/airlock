@@ -9,8 +9,10 @@ import json
 from pathlib import Path
 
 from airlock_harness.loader import HoldoutsError, load
+from airlock_sandbox.launcher import NoResults
+from airlock_sandbox.openshell import SandboxError
 
-from .. import agreement_files, scenarios
+from .. import agreement_files, faults, proof, scenarios
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -97,4 +99,25 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     except BaseException:
         done.undo()
         raise
+    try:
+        # Every scenario must fail every stub it may not pass, or it cannot tell a real build from a fake one.
+        record = proof.tried(ctx.services.sandboxes, given.holdouts, ctx.stage_dir() / "stubs",
+                             image=ctx.base_image, test_limit=ctx.lane.budgets.stage_minutes * 60,
+                             on_start=lambda role, name: ctx.event("sandbox_started", {"name": name, "role": role}))
+    except proof.Weak as exc:
+        done.undo()
+        (ctx.folder / proof.PROBLEMS).write_text("".join(f"{line}\n" for line in exc.lines), encoding="utf-8")
+        raise Fault("scenarios_weak", f"{len(exc.lines)} scenario(s) pass a stub they may not, or could not be "
+                    f"judged on one; they were put back; see {proof.PROBLEMS} in the run's folder") from None
+    except NoResults as exc:
+        done.undo()
+        raise Fault("holdouts_faulty", f"the stubs check left no report ({exc.kind}); they were put back; the "
+                    "harness's words are in harness.log in the stage's stubs folder") from None
+    except SandboxError as exc:
+        done.undo()
+        raise Fault("sandbox_failed", faults.whole(exc, "the stubs check failed")) from None
+    except BaseException:
+        done.undo()
+        raise
+    ctx.event(proof.EVENT, {**record, "ok": True})
     return "written", {"written": len(done.written), "removed": len(done.removed)}

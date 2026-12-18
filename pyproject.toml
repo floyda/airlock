@@ -28,5 +28,6 @@ markers = [
     "docker: builds and runs small local Docker images; run with -m docker",
     "browser: opens the replay page in a real browser (Playwright's Chromium); run with -m browser",
     "git: runs git as airlock does, so needs git 2.44 or newer; skipped with the reason on an older git",
+    "stubs_record: a ticket lane is refused without a passed stubs record, as outside the tests",
 ]
 addopts = "-m 'not sandbox and not real and not meter and not docker and not browser'"

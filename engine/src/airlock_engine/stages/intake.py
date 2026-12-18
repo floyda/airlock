@@ -11,6 +11,19 @@ from ..faults import Fault
 from ..graph import StageNode
 
 
+def _proved(ctx: Context) -> None:
+    """For the owner's report: what the latest passed stubs record for the hidden tests as they are now proved. Kept
+    as an event of its own, never in the stage's output."""
+    from .. import proof
+    try:
+        record = proof.latest(ctx.ledger, proof.holdouts_hash(ctx.lane.holdouts))
+    except OSError:
+        return
+    if record is not None:
+        ctx.event("stubs_record", {"holdouts_hash": record["holdouts_hash"], "proved": record.get("proved") or [],
+                                   "from_run": record["run"]})
+
+
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     try:
         ticket = ctx.ticket()
@@ -57,6 +70,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         return "refused", {"reason": f"the ticket's title or body holds \"{word}\", which this lane's plain pull "
                                      "request body may not; reword the ticket, for example by naming what to build "
                                      "rather than the criteria"}
+    _proved(ctx)
     return "accepted", {"id": ticket.id, "title": ticket.title, "gate": gate, "own": list(ticket.gate),
                         "carried": carried, "carried_from": sources, "left_out": left_out,
                         "because": ticket.because if left_out else None,

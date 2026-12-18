@@ -303,6 +303,10 @@ def gate_lines(summary: Summary) -> list[str]:
         lines.append(f"For a person to judge: {', '.join(summary.by_person)}.")
     if summary.result == "passed" and summary.without_ci:
         lines.append(WITHOUT_CI)
+    if summary.proved is not None and made is not None:
+        if unproved := [each for each in made["gate"] if each not in summary.proved]:
+            lines.append(f"Not proved by stubs: {', '.join(unproved)} (a stub may pass some of "
+                         f"{'its' if len(unproved) == 1 else 'their'} tests).")
     if (judged := judge_line(summary)) is not None:
         lines.append(judged)
     for each in summary.judges:

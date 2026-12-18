@@ -61,6 +61,7 @@ class Summary:
     without_ci: bool = False       # delivered without the project's own CI deciding the pass
     judged: dict | None = None     # a judge run: what it judged (base, run) and, once read, its verdicts
     judges: list[dict] = field(default_factory=list)   # an agreement run's judge runs after its scenarios
+    proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
 
 
 def _seconds(start: str, end: str) -> float:
@@ -167,6 +168,8 @@ def summarise(events: list[Event]) -> Summary:
             person = body.get("by_person")
             found.by_person = [each for each in person if isinstance(each, str) and NAME.fullmatch(each)] \
                 if found.result == "passed" and isinstance(person, list) else []
+        elif event.kind == "stubs_record":
+            found.proved = _ids(body.get("proved"))
         elif event.kind == "run_closed":
             found.closed = True
     found.cost_usd = sum(each.cost_usd for each in found.rows)

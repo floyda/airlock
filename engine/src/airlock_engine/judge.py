@@ -63,7 +63,7 @@ def start(config_path, name: str, run_id: str | None = None, *, services: Servic
     if name not in config.lanes:
         raise control.CannotStart("no_such_lane", [f"there is no ticket lane {name}; judge is for a ticket lane"])
     lane = config.lanes[name]
-    control._one_spec(config, name)
+    control._one_spec(config, name, proved=False)   # judging only reports: it needs no stubs record
     home = control.made_home(config)
     ledger = Ledger(home / "ledger.db")
     try:

@@ -217,6 +217,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             found += [f"lane {name}: {each}" for each in lanes.branch_problems(template, lane.repo.base, ids)]
     if not starting:
         found += coverage_problems(config)   # a ticket run asks about its own lane only (control.py)
+        found += stubs_problems(config)      # likewise
     found += _login_problems(config, forges or (lambda repo: forge.for_repo(repo, timeout=LOGIN_LIMIT)))
     found += _agreement_problems(config, meter if ask_meter else None, ask_meter)
     if not starting:
@@ -359,6 +360,18 @@ def _spec_now(spec: Path, named: str) -> bool:
         return implement.spec_hash(spec) == named
     except Exception:
         return False   # a folder that cannot be read is no spec
+
+
+def stubs_problems(config: lanes.Config, only: str | None = None) -> list[str]:
+    """Ticket lanes whose hidden tests, as they are now, have no passed stubs record in the ledger: a ticket would
+    be judged on tests no stub was tried against. For the lane named by `only`, or for every ticket lane."""
+    from . import proof
+    found = []
+    for name, lane in config.lanes.items():
+        if (only is None or name == only) and (lane.holdouts / "airlock.yaml").is_file():
+            if (said := proof.problem(config.dir / ".airlock" / "ledger.db", lane.holdouts, name)) is not None:
+                found.append(said)
+    return found
 
 
 def coverage_problems(config: lanes.Config, only: str | None = None) -> list[str]:

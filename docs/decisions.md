@@ -147,6 +147,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** the hidden tests judged a commit only at the moment a worker made it. After a spec change, or once the base branch moved, nothing said what now failed until the next paid ticket met it.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-judge-without-a-worker-design.md)
 
+## 21. New hidden tests are tried against stubs before a ticket is judged on them
+
+- **Chosen:** the agreement lane's `scenarios` stage runs `stubs` on what it wrote, in a test sandbox, and fails the run as `scenarios_weak` with the folder put back when a scenario passes a stub it may not. Each pass is recorded by the hidden tests' hash, and a ticket lane does not start without a record for its hidden tests as they are now; `airlock stubs` makes one after a hand edit.
+- **Turned down:** a note instead of a refusal, and keeping weak scenarios with a report (the owner chose to block, 16 and 18 December).
+- **Why:** stubs were run by hand, when someone remembered, and nothing said whether the tests a ticket was about to be judged on had ever been tried.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-stubs-for-new-hidden-tests-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

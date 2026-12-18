@@ -48,6 +48,15 @@ def owner_files_in_a_temporary_folder(request, monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def stubs_are_taken_as_passed(request, monkeypatch):
+    """A ticket lane is refused until stubs have passed on its hidden tests as they are now. Tests that write their own
+    hidden tests are not about that: they run as if stubs had passed, except those marked `stubs_record`."""
+    if not request.node.get_closest_marker("stubs_record"):
+        from airlock_engine import proof
+        monkeypatch.setattr(proof, "problem", lambda ledger_path, holdouts, lane: None)
+
+
+@pytest.fixture(autouse=True)
 def the_image_is_not_asked_about(request, monkeypatch):
     """No test asks Docker about the sandbox image, except those that use real sandboxes."""
     if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):

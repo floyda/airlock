@@ -184,11 +184,13 @@ def _checked(config_path: Path) -> lanes.Config:
     return lanes.load(config_path)
 
 
-def _one_spec(config: lanes.Config, lane: str) -> None:
+def _one_spec(config: lanes.Config, lane: str, *, proved: bool = True) -> None:
     """A ticket or joint lane is never judged on hidden tests written from two readings of the spec, nor on hidden
-    tests that leave a criterion untested."""
+    tests that leave a criterion untested; a ticket lane's, unless `proved` is False (a judge run, which only
+    reports), nor on hidden tests no stub was tried against."""
     if lane not in config.agree and (problems := checks.spec_problems(config, lane) +
-                                     checks.coverage_problems(config, lane)):
+                                     checks.coverage_problems(config, lane) +
+                                     (checks.stubs_problems(config, lane) if proved else [])):
         raise CannotStart("lane_file", problems)
 
 

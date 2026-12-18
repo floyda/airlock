@@ -54,6 +54,9 @@ def _parser() -> argparse.ArgumentParser:
     judge.add_argument("--lane", required=True)
     judge.add_argument("run", nargs="?", help="a passed run whose branch is judged merged into the base branch")
     judge.add_argument("--quiet", action="store_true", help="print only the result")
+    stubbed = commands.add_parser("stubs", parents=[common],
+                                  help="try a lane's hidden tests against stub programs and record a pass")
+    stubbed.add_argument("--lane", required=True)
     for name, text in (("status", "where a run is"), ("watch", "follow a run as it happens")):
         commands.add_parser(name, parents=[common], help=f"{text}; the latest run if none is named").add_argument("run", nargs="?")
     commands.add_parser("report", parents=[common], help="time, tokens and cost per stage").add_argument("run")
@@ -341,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     except (control.Busy, tickets.TicketError) as exc:
         return _fail(str(exc))
     except sqlite3.Error as exc:
-        if args.command in ("run", "resume", "feedback", "judge"):
+        if args.command in ("run", "resume", "feedback", "judge", "stubs"):
             return _fail(f"the ledger could not be used: {_plain(exc)}")
         return _fail(f"the ledger cannot be read ({type(exc).__name__})")
     except KeyboardInterrupt:
@@ -492,6 +495,10 @@ def _main(args: argparse.Namespace) -> int:
                                                      whole=args.whole)
         finally:
             finish()
+        return _ended(run_id, result, reason)
+    if args.command == "stubs":
+        from . import proof
+        run_id, result, reason = proof.start(config, args.lane, services=SERVICES)
         return _ended(run_id, result, reason)
     if args.command == "judge":
         from . import judge
