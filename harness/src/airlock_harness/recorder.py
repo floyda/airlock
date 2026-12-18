@@ -70,6 +70,7 @@ class Broker:
         self.refused_in_step = 0  # connections refused since the step began
         self.refused = 0          # and in every step
         self.unchecked = False    # the harness could not check a caller in this step
+        self._closing = False     # set when the scenario ends: the accept thread stops at its next connection
         # A socket's path is limited to about a hundred bytes, so it lives in a short folder of its own.
         self._folder = tempfile.mkdtemp(prefix="alk-", dir="/tmp")
         self.address = os.path.join(self._folder, "s")
@@ -84,6 +85,7 @@ class Broker:
 
     def __exit__(self, *exc_info: object) -> None:
         self.end_step()
+        self._stop_accepting()
         self._server.close()
         for name in ("s", ""):
             try:
@@ -137,12 +139,32 @@ class Broker:
         for proc in running:
             procs.kill_tree(proc)
 
+    def _stop_accepting(self) -> None:
+        """End the accept thread. Closing the socket alone does not wake a thread blocked in accept(), on Linux:
+        the thread would stay for the life of the harness, holding the socket open, one for every scenario run.
+        So it is told to stop and woken by one connection of the harness's own, and waited for."""
+        with self._lock:
+            self._closing = True
+        if not self._thread.is_alive():
+            return
+        with socket.socket(socket.AF_UNIX) as wake:
+            try:
+                wake.connect(self.address)
+            except OSError:
+                pass   # the backlog is full or the socket is gone: the thread is awake or ending all the same
+        self._thread.join(timeout=10)
+
     def _accept(self) -> None:
         while True:
             try:
                 conn, _ = self._server.accept()
             except OSError:
                 return   # closed
+            with self._lock:
+                closing = self._closing
+            if closing:
+                conn.close()
+                return
             try:
                 threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
             except RuntimeError:
