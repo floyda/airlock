@@ -442,3 +442,37 @@ def test_on_linux_the_harness_can_check_callers():
     """SO_PEERPIDFD and waitid work here (pidfd_open is not needed, and the sandbox refuses it); without them
     every step would be an error."""
     assert recorder._can_check() is True
+
+
+def test_a_broker_leaves_no_thread_behind_when_its_scenario_ends():
+    before = set(threading.enumerate())
+    for _ in range(50):
+        with recorder.Broker():
+            pass
+    assert [t for t in threading.enumerate() if t not in before and t.is_alive()] == []
+
+
+@pytest.mark.skipif(not LINUX, reason="open files are counted in /proc")
+def test_many_scenarios_in_a_row_leave_no_file_open():
+    # A run of more than 1,024 scenarios once used up the test sandbox's open files.
+    with recorder.Broker():
+        pass
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(1100):
+        with recorder.Broker():
+            pass
+    assert len(os.listdir("/proc/self/fd")) <= before
+    assert threading.active_count() < 50
+
+
+def test_a_broker_that_ends_while_a_caller_waits_still_ends(tmp_path, write_exec):
+    twin = write_exec(tmp_path / "twin", "#!/bin/sh\nsleep 30\n")
+    with broker(tmp_path) as held:
+        stand_in = held.install(tmp_path / "twins", "names", twin, {})
+        caller = subprocess.Popen([str(stand_in)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+        time.sleep(0.5)
+        started = time.monotonic()
+    assert time.monotonic() - started < 15
+    caller.wait(timeout=15)
+    assert not held._thread.is_alive()
