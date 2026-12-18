@@ -103,7 +103,8 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `export [RUN] [--html]` | To keep or show a run later: its story as JSON, or as a page that opens from disk |
 | `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
 | `notify --test --lane NAME` | To try the lane file's notification receiver with one made-up event |
-| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec` |
+| `judged --lane NAME CRITERION met\|not_met "LINE"` | To keep a person's verdict on a criterion listed under `by_person`; reports then say where each one stands |
+| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec` and `record-verdict` |
 | `meter ...` | The optional spend meter (below) |
 
 `run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.

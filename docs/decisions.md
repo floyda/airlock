@@ -182,6 +182,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** every ticket for a week was delivered, and nothing said whether the hidden tests could have caught a mistake. The owner agreed the prompt "as long as its only a report back and nothing is kept" (18 December).
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-saboteur-design.md)
 
+## 26. A person's verdict on a by-person criterion is kept in the ledger
+
+- **Chosen:** `airlock judged` records a verdict on a `by_person` criterion with its commit, who and when; reports give each one's latest verdict and say to judge it again once the base branch has moved. A shipped skill records the owner's words for them and reads back what it recorded.
+- **Turned down:** making such a criterion part of a gate, or letting a not-met verdict stop a run: it is the owner's finding, for them to turn into a ticket.
+- **Why:** verdicts given by playing the product lived only in a chat, so nothing said whether a criterion was ever met, on which commit, or how long ago.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-person-verdicts-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

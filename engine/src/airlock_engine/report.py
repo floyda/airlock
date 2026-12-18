@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Callable
 from datetime import date
 
-from . import agreement_files, control, lanes, tickets
+from . import agreement_files, control, lanes, person, tickets
 from .ledger import Event, Ledger, Run
 from .stages import explain, recheck
 from .summary import StageRow, Summary, clock, judge_line, sabotage_lines, summarise
@@ -299,7 +299,7 @@ def _closing(row: StageRow) -> list[str]:
 WITHOUT_CI = "Delivered without waiting for the project's own CI."
 
 
-def gate_lines(summary: Summary) -> list[str]:
+def gate_lines(summary: Summary, person: list[str] | None = None) -> list[str]:
     """What the run was judged on, when it carried or left out criteria; which carried criteria the last tested
     attempt broke, when the run did not pass; and on a pass, what a person is to judge and whether the project's own
     CI decided it."""
@@ -316,7 +316,10 @@ def gate_lines(summary: Summary) -> list[str]:
     if summary.result != "passed" and summary.broke:
         lines.append(f"Not met, though earlier tickets delivered {'it' if len(summary.broke) == 1 else 'them'}: "
                      f"{', '.join(summary.broke)}.")
-    if summary.by_person:
+    if summary.by_person and person:
+        # Each one's latest verdict, as the ledger keeps it (person.py), in place of the bare list.
+        lines += [f"For a person to judge: {one_line(each, LONG)}." for each in person]
+    elif summary.by_person:
         lines.append(f"For a person to judge: {', '.join(summary.by_person)}.")
     if summary.result == "passed" and summary.without_ci:
         lines.append(WITHOUT_CI)
@@ -337,9 +340,10 @@ def gate_lines(summary: Summary) -> list[str]:
 
 
 def report_text(run: Run, events: list[Event], *, running: bool = False,
-                meter_total: Callable[[str], float] | None = None) -> str:
+                meter_total: Callable[[str], float] | None = None, person: list[str] | None = None) -> str:
     """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold.
-    For a run on a `cap: meter` lane, the meter's total too, asked of `meter_total` when it is given."""
+    For a run on a `cap: meter` lane, the meter's total too, asked of `meter_total` when it is given. `person`, when
+    given, is where each by_person criterion stands (person.lines)."""
     summary = summarise(events)
     lines = [_heading(run, summary, running), HEAD]
     lines += [f"fault (no stage was running): {one_line(fault, FAULT)}" for fault in summary.faults]
@@ -361,7 +365,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
     notes += _agreement(run, summary)
-    notes += gate_lines(summary)
+    notes += gate_lines(summary, person)
     if summary.sabotage:
         notes.append("Sabotage: " + "; ".join(sabotage_lines(summary)) + ".")
         if any(each["result"] == "escaped" for each in summary.sabotage):
@@ -469,6 +473,7 @@ def list_text(config: lanes.Config, ledger: Ledger | None,
             lines.append(f"  judged  {state(summary, running)} ({latest.run_id})" + (f": {found}" if found else ""))
         if lane.sabotage is not None:
             lines += _sabotage_totals(ledger, [run for run in runs if run.lane == name])
+        lines += [f"  person  {one_line(each, LONG)}" for each in person.lines(config, ledger, name, forges)]
     for name, lane in config.joint.items():
         lines.append(name)
         mine = [run for run in runs if run.lane == name]
