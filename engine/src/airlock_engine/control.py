@@ -568,8 +568,9 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
         if run.lane in config.agree:
+            chunk = "" if run.ticket == "pool" else f" {run.ticket}"   # a pool's chunks: a plain run of the lane
             raise CannotStart("other", [f"run {run_id} is an agreement lane's and is not resumed; run its chunk again: "
-                                        f"airlock run --lane {run.lane} {run.ticket}"])
+                                        f"airlock run --lane {run.lane}{chunk}"])
         if _judged(ledger, run_id):
             raise CannotStart("other", [f"run {run_id} is a judge run and is not resumed; judge again: "
                                         f"airlock judge --lane {run.lane}"])

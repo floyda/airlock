@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import agreement_files, clarify, control, forge, lanes, notify
+from . import agreement_files, clarify, control, forge, lanes, notify, pool
 from .context import Context, Services
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
 from .ledger import Ledger, Run
@@ -31,16 +31,28 @@ from .summary import summarise
 
 
 def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck: bool = False,
-          judge: bool = False, relook: bool = False) -> tuple[Node, ...]:
+          judge: bool = False, relook: bool = False, pooled: tuple[str, ...] = (),
+          checked: tuple[str, ...] = ()) -> tuple[Node, ...]:
     """Each reader once, then the comparison. A round that does not agree fails the run as handed back. With
     `scenarios`, an agreed chunk's scenarios are then written into the hidden tests. With `explain`, a round that does
     not agree is explained first; the explainer has one signal, so the run is handed back whatever it did. With
     `recheck`, the checker runs first and the readers read only the cases it listed; on `whole` they read them all.
     With `judge` (and `scenarios`), the written scenarios then judge the base branch of each ticket lane that uses
     them; what that finds never changes the agreement run's result. With `relook`, a round that splits on a few
-    cases has them read again by fresh readers, once, before the chunk is handed back."""
+    cases has them read again by fresh readers, once, before the chunk is handed back.
+
+    In a pool (`pooled`, its chunks in name order), each chunk in `checked` has a checker of its own, recheck-<n>
+    for the chunk's place in the pool, and a pool that is handed back still writes the scenarios of the chunks that
+    agreed before it is explained."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
-    return (*((StageNode("recheck"),) if recheck else ()),
+    if pooled:
+        checks = tuple(StageNode(f"recheck-{place}", {"chunk": chunk})
+                       for place, chunk in enumerate(pooled, start=1) if chunk in checked)
+        recheck = bool(checks)
+    else:
+        checks = (StageNode("recheck"),) if recheck else ()
+    written = (StageNode("scenarios"),) if scenarios else ()
+    return (*checks,
             # With recheck, a sample of the carried cases that differs reads the rest of the chunk in another
             # iteration; with relook, the cases a round split on are read by fresh readers in another. A round that
             # did not agree reads nothing more.
@@ -48,46 +60,72 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
                  (*reads, StageNode("compare", repeat_on=(*(("sample_differs",) if recheck else ()),
                                                           *(("split",) if relook else ())))),
                  ("compare", "agreed")),
-            Choice("once", ((StageNode("scenarios"), *((StageNode("judge"),) if judge else ())) if scenarios else ()),
-                   (*((StageNode("explain"),) if explain else ()), Fail("not_agreed"))))
+            Choice("once", (*written, *((StageNode("judge"),) if judge and scenarios else ())),
+                   (*(written if pooled else ()), *((StageNode("explain"),) if explain else ()),
+                    Fail("not_agreed"))))
 
 
-def stages(readers: int) -> dict[str, Stage]:
+def stages(readers: int, pooled: int = 0) -> dict[str, Stage]:
     return {**STAGES, **{f"read-{number}": Stage(read.run) for number in range(1, readers + 1)},
             "compare": Stage(compare_answers.run), "scenarios": Stage(write_scenarios.run), "explain": Stage(explain.run),
-            "recheck": Stage(recheck.run), "judge": Stage(judge_bases.run)}
+            "recheck": Stage(recheck.run), "judge": Stage(judge_bases.run),
+            **{f"recheck-{place}": Stage(recheck.run) for place in range(1, pooled + 1)}}
 
 
-def specs(readers: int) -> dict[str, StageSpec]:
+def specs(readers: int, pooled: int = 0) -> dict[str, StageSpec]:
+    # Not a worker stage to the runner: every way the checker ends goes on to the readers.
+    checker = StageSpec(("touched", "whole"), continues=frozenset({"whole"}))
     return {**SPECS, **{f"read-{number}": StageSpec(("done",), worker=True) for number in range(1, readers + 1)},
             "compare": StageSpec(("agreed", "not_agreed", "sample_differs", "split")), "scenarios": StageSpec(("written",)),
             # Not a worker stage to the runner: its own cap is checked inside it, so a spent limit cannot turn a
             # handed-back run into a failed one.
             "explain": StageSpec(("done",)),
-            # Not a worker stage to the runner either, for the same reason: every way it ends goes on to the readers.
-            "recheck": StageSpec(("touched", "whole"), continues=frozenset({"whole"})),
+            "recheck": checker, **{f"recheck-{place}": checker for place in range(1, pooled + 1)},
             # Always judged: what the judge runs find is for the owner, and never decides the agreement run.
             "judge": StageSpec(("judged",))}
 
 
-def _passed(ledger: Ledger, name: str) -> set[str]:
-    """The chunks of the lane that have a passed run."""
-    return {run.ticket for run in ledger.runs()
-            if run.lane == name and summarise(ledger.events(run.run_id)).result == "passed"}
+def _chunk(lane: lanes.Agreement, name: str, wanted: str) -> str:
+    if wanted not in agreement_files.chunks(lane.agree.cases):
+        raise control.CannotStart("no_such_ticket", [f"there is no chunk {wanted} in {lane.agree.cases}"])
+    return wanted
 
 
-def _chunk(lane: lanes.Agreement, name: str, wanted: str | None, ledger: Ledger) -> str:
-    listed = agreement_files.chunks(lane.agree.cases)
-    if wanted is not None:
-        if wanted not in listed:
-            raise control.CannotStart("no_such_ticket", [f"there is no chunk {wanted} in {lane.agree.cases}"])
-        return wanted
-    done = _passed(ledger, name)
-    for chunk in listed:
-        if chunk not in done:
-            return chunk
-    raise control.CannotStart("no_ticket_waiting",
-                              [f"every chunk of lane {name} has passed; name a chunk to agree it again"])
+def waiting(lane: lanes.Agreement) -> list[str]:
+    """The chunks a run with no chunk named takes, in name order: every chunk never agreed, and every chunk agreed on
+    another specification than the folder holds now."""
+    try:
+        stale = set(stale_chunks(lane.agree, implement.spec_hash(lane.agree.spec)))
+    except implement._Unfit:
+        stale = set()   # the readers' stage says why
+    return [chunk for chunk in agreement_files.chunks(lane.agree.cases)
+            if chunk in stale or not (lane.agree.answers / chunk / "latest").is_file()]
+
+
+def _size(lane: lanes.Agreement, chunk: str) -> int:
+    """The bytes of the chunk's cases, read whole. A chunk whose cases cannot be listed counts as a pool of its own:
+    the readers' stage says why."""
+    limit = agreement_files.limits(lane.agree)
+    try:
+        return sum(path.stat().st_size for _, path in agreement_files.case_files(lane.agree.cases, chunk, limit))
+    except (agreement_files.CasesError, OSError):
+        return limit.chunk_bytes
+
+
+def pools(lane: lanes.Agreement, chunks: list[str]) -> list[tuple[str, ...]]:
+    """The chunks split into as few pools as fit the lane's chunk_kb, in name order, each chunk counted whole."""
+    limit = agreement_files.limits(lane.agree).chunk_bytes
+    found: list[tuple[str, ...]] = []
+    current: list[str] = []
+    size = 0
+    for chunk in chunks:
+        own = _size(lane, chunk)
+        if current and size + own > limit:
+            found.append(tuple(current))
+            current, size = [], 0
+        current.append(chunk)
+        size += own
+    return [*found, tuple(current)] if current else found
 
 
 def _budgets(lane: lanes.Agreement) -> dict:
@@ -95,21 +133,25 @@ def _budgets(lane: lanes.Agreement) -> dict:
 
 
 def context(config: lanes.Config, name: str, run_id: str, chunk: str, ledger: Ledger,
-            services: Services | None) -> Context:
+            services: Services | None, chunks: tuple[str, ...] = ()) -> Context:
+    """The run's context. A pool's ticket is `pool`, and its chunks are in ctx.chunks."""
     lane = config.agree[name]
     folder = control.home(config) / "runs" / run_id
     ctx = Context(run_id=run_id, lane=lane, ticket_path=lane.agree.cases / chunk, folder=folder, ledger=ledger,
                   services=services or Services(sandboxes=Real(config.base), forge=forge.Local()),
                   base_image=config.base)
     ctx.given = services
+    ctx.chunks = tuple(chunks)
     return ctx
 
 
 def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, spent: float = 0.0,
-       rounds: list[int] | None = None, meter_key: str | None = None, rechecked: bool = False) -> tuple[str, str]:
+       rounds: list[int] | None = None, meter_key: str | None = None, rechecked: bool = False,
+       checked: tuple[str, ...] = ()) -> tuple[str, str]:
     """Walk the lane's graph for the run in ctx, from the round's first iteration. The caller holds the run's lock.
-    With `rechecked`, the checker runs first. A feedback round never has it: the spec changed again, and every case
-    is read."""
+    With `rechecked`, the checker runs first; in a pool, the chunks in `checked` each have a checker of their own. A
+    feedback round never checks the chunk it was given feedback on: the spec changed again, and every case is
+    read."""
     lane = config.agree[name]
     ctx.rounds = rounds or [1]
     if lane.budgets.cap == "meter":
@@ -119,22 +161,26 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
         ctx.notifier = notify.Notifier(config, run_id=ctx.run_id, ticket=ctx.ticket_path.name, lane=name)
     keyed = {"meter_key": ctx.meter_key} if ctx.meter_key is not None else {}
     rounded = {"round": len(ctx.rounds)} if len(ctx.rounds) > 1 else {}
+    pooled = {"chunks": list(ctx.chunks), **({"checked": list(checked)} if checked else {})} if ctx.chunks else {}
     ctx.event("run_started", {"ticket": ctx.ticket_path.name, "lane": name, "graph_hash": config.agree_hash(name),
                               "budgets": _budgets(lane), "resumed": resumed,
                               "agree": {"readers": [each.model for each in lane.agree.readers],
-                                        **({"recheck": lane.agree.recheck.model} if rechecked else {})},
-                              **keyed, **rounded})
+                                        **({"recheck": lane.agree.recheck.model} if rechecked or checked else {})},
+                              **pooled, **keyed, **rounded})
     control._sweep(ctx)
     count = len(lane.agree.readers)
     made = graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None, rechecked,
-                 lane.agree.judge, lane.agree.relook is not None)
+                 lane.agree.judge, lane.agree.relook is not None, ctx.chunks, checked)
     ctx.config = config
-    return Runner(ctx, made, stages=stages(count), specs=specs(count), spent=spent).run()
+    places = len(ctx.chunks)
+    return Runner(ctx, made, stages=stages(count, places), specs=specs(count, places), spent=spent).run()
 
 
 def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,
           on_run: Callable[[str], None] | None = None, whole: bool = False) -> tuple[str, str, str]:
-    """Agree the named chunk, or the first with no passed run. Returns the run id, the result and its reason. A chunk
+    """Agree the named chunk; with none named, every chunk never agreed or agreed on another specification, as one
+    run, a pool, or as few pools as fit the lane's chunk_kb, one after another. One chunk alone runs as itself.
+    Returns the run id, the result and its reason: of the first pool that did not pass, or else the last. A chunk
     agreed on an older spec, on a lane with `recheck` set, is checked first and only its touched cases read again,
     unless `whole` says to read them all."""
     lane = config.agree[name]
@@ -142,18 +188,43 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
     home = control.made_home(config)
     ledger = Ledger(home / "ledger.db")
     try:
-        chosen = _chunk(lane, name, chunk, ledger)
-        # A run's answers go to answers/<chunk>/<run id>, which are never written over: an id already there, from
-        # another ledger or a copied folder, is passed over before anything is spent.
-        folder = lane.agree.answers / chosen
-        run_id = ledger.new_run(chosen, name, config.agree_hash(name), taken=lambda ident: (folder / ident).exists())
-        if on_run is not None:
-            on_run(run_id)
-        with control.locked(home / "runs" / run_id):
-            ctx = context(config, name, run_id, chosen, ledger, services)
-            return run_id, *go(config, name, ctx, rechecked=rechecks(lane, chosen, whole))
+        if chunk is not None:
+            return _one(config, name, ledger, (_chunk(lane, name, chunk),), services, on_run, whole)
+        found = waiting(lane)
+        if not found:
+            raise control.CannotStart("no_ticket_waiting", [
+                f"every chunk of lane {name} is agreed on the specification as it is now; name a chunk to agree it "
+                "again"])
+        ended = None
+        for each in pools(lane, found):
+            made = _one(config, name, ledger, each, services, on_run, whole)
+            if ended is None or ended[1] == "passed":
+                ended = made
+            if made[1] == "stopped":
+                break   # a pool stopped by a limit or a fault: the next waits for a person
+        return ended
     finally:
         ledger.close()
+
+
+def _one(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...], services: Services | None,
+         on_run: Callable[[str], None] | None, whole: bool) -> tuple[str, str, str]:
+    """One run of the chunks: the chunk itself when there is one, a pool when there are more."""
+    lane = config.agree[name]
+    ticket = chunks[0] if len(chunks) == 1 else pool.TICKET
+    # A run's answers go to answers/<chunk>/<run id>, which are never written over: an id already there, from another
+    # ledger or a copied folder, is passed over before anything is spent.
+    run_id = ledger.new_run(ticket, name, config.agree_hash(name),
+                            taken=lambda ident: any((lane.agree.answers / each / ident).exists() for each in chunks))
+    if on_run is not None:
+        on_run(run_id)
+    with control.locked(control.home(config) / "runs" / run_id):
+        if ticket != pool.TICKET:
+            ctx = context(config, name, run_id, ticket, ledger, services)
+            return run_id, *go(config, name, ctx, rechecked=rechecks(lane, ticket, whole))
+        ctx = context(config, name, run_id, ticket, ledger, services, chunks)
+        checked = tuple(each for each in chunks if rechecks(lane, each, whole))
+        return run_id, *go(config, name, ctx, checked=checked)
 
 
 def handed_back(events: list) -> bool:
@@ -173,7 +244,7 @@ def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> lis
     """Why the run cannot go on to a new round, or nothing when it can: only a handed-back run, with its cost limit
     not spent."""
     ended = summarise(events)
-    again = f"airlock run --lane {name} {run.ticket}"
+    again = f"airlock run --lane {name}" + ("" if run.ticket == pool.TICKET else f" {run.ticket}")
     if ended.result == "passed":
         return [f"run {run.run_id} passed; name its chunk to agree it again: {again}"]
     if not handed_back(events):
@@ -218,7 +289,9 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
             made = clarify.commit(lane.agree.spec, words, time.time())
         except clarify.Refused as exc:
             raise control.CannotStart("other", [str(exc)]) from None
-        ctx = context(config, name, run.run_id, run.ticket, ledger, services)
+        new_hash = implement.spec_hash(lane.agree.spec)
+        chunks, checked = _round_chunks(lane, run, events, new_hash)
+        ctx = context(config, name, run.run_id, run.ticket, ledger, services, chunks)
         ended = summarise(events)
         if not ended.closed:
             ctx.event("run_closed", control._clean_up(ctx))
@@ -227,18 +300,53 @@ def feedback(config: lanes.Config, run: Run, text: bytes, ledger: Ledger,
         kept.write_bytes(text)   # the very bytes that are hashed
         last = max((event.body["iteration"] for event in events
                     if event.kind in ("stage_started", "stage_finished")), default=0)
-        new_hash = implement.spec_hash(lane.agree.spec)
         ledger.add(run.run_id, "feedback", {"round": number, "file": kept.name,
                                             "hash": "sha256:" + hashlib.sha256(text).hexdigest(),
                                             "from_iteration": last + 1,
                                             "clarified": {"commit": made.commit, "before": made.before,
                                                           "files": list(made.files), "spec_hash": new_hash,
-                                                          "stale": stale_chunks(lane.agree, new_hash, run.ticket)}})
+                                                          "stale": stale_chunks(lane.agree, new_hash, run.ticket)},
+                                            **({"chunks": list(chunks)} if chunks else {})})
         events = ledger.events(run.run_id)
         # The kept note is checked against its hash; it is never handed to a reader as words of the owner's.
         rounds, ctx.feedback = control._rounds(events, folder)
         spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
-        return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key)
+        return go(config, name, ctx, spent=spent, rounds=rounds, meter_key=key, checked=checked)
+
+
+def handed_chunks(run: Run, events: list) -> list[str]:
+    """The chunks the run's latest round handed back: the chunk itself, or in a pool those whose comparison did not
+    agree."""
+    compared = [event.body.get("output") or {} for event in events
+                if event.kind == "stage_finished" and event.body.get("stage") == "compare"]
+    states = (compared[-1].get("chunks") if compared else None) or {}
+    if not states:
+        return [run.ticket]
+    return sorted(chunk for chunk, state in states.items() if state.get("signal") != "agreed")
+
+
+def _round_chunks(lane: lanes.Agreement, run: Run, events: list,
+                  spec_hash: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The chunks a feedback round reads, and those of them it checks first: the chunks handed back, read whole, and
+    with them every other chunk the edit made stale that fits the lane's chunk_kb, each checked first on a lane with
+    `recheck`. A chunk that agreed earlier in this run is left for a later run, since its answers under this run's id
+    are never written over. Nothing when only the run's own chunk is read, as before pools."""
+    handed = handed_chunks(run, events)
+    limit = agreement_files.limits(lane.agree).chunk_bytes
+    size = sum(_size(lane, chunk) for chunk in handed)
+    others = []
+    for chunk in stale_chunks(lane.agree, spec_hash):
+        if chunk in handed or (lane.agree.answers / chunk / run.run_id).exists():
+            continue
+        own = _size(lane, chunk)
+        if size + own > limit:
+            break   # the rest are left for a plain run of the lane, which takes every stale chunk
+        others.append(chunk)
+        size += own
+    if run.ticket != pool.TICKET and not others:
+        return (), ()
+    checked = tuple(chunk for chunk in others if lane.agree.recheck is not None)
+    return tuple(sorted({*handed, *others})), checked
 
 
 def _quotes_a_case(given: lanes.Agree, words: str) -> str | None:

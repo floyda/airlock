@@ -10,10 +10,10 @@ import unicodedata
 from collections.abc import Callable
 from datetime import date
 
-from . import agreement_files, control, lanes, person, tickets
+from . import agreement_files, control, lanes, person, pool, tickets
 from .ledger import Event, Ledger, Run
 from .stages import explain, recheck
-from .summary import StageRow, Summary, clock, judge_line, sabotage_lines, summarise
+from .summary import StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
 from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
@@ -85,10 +85,39 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
     said = summary.agreement
     if said is None:
         return []
+    if isinstance(said.get("chunks"), dict):
+        return _pool(summary, said)
     lines = [f"agreement: chunk {one_line(run.ticket, 64)}, round {_count(said.get('round'))}: "
              f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
              f"{_count(said.get('undecided'))} undecided"]
-    lines += _rechecked(summary.rechecked, said)
+    return lines + _compared(summary.rechecked, said) + _explained(summary.explained)
+
+
+STATES = {"agreed": "agreed", "not_agreed": "handed back"}
+
+
+def _pool(summary: Summary, said: dict) -> list[str]:
+    """A pool's latest comparison: its round and counts, then each chunk on its own, as a run of its own would show
+    it."""
+    states = said["chunks"]
+    lines = [f"agreement: pool of {len(states)} chunks, round {_count(said.get('round'))}: "
+             f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
+             f"{_count(said.get('undecided'))} undecided"]
+    explained = summary.explained or {}
+    each_explained = explained.get("chunks") if isinstance(explained.get("chunks"), dict) else {}
+    for chunk in sorted(states):
+        state = states[chunk] if isinstance(states[chunk], dict) else {}
+        word = STATES.get(state.get("signal"), "not finished")
+        lines.append(f"{one_line(chunk, 64)}: {word}, {_count(state.get('cases'))} cases, "
+                     f"{_count(state.get('disagreed'))} disagreed, {_count(state.get('undecided'))} undecided")
+        lines += ["  " + line for line in _compared(summary.checks.get(chunk), state)
+                  + _explained(each_explained.get(chunk))]
+    return lines
+
+
+def _compared(checked: dict | None, said: dict) -> list[str]:
+    """What the checker carried, the second look, and where the comparison wrote."""
+    lines = _rechecked(checked, said)
     relooked, again = said.get("relooked"), said.get("split_again")
     if isinstance(relooked, int) and isinstance(again, int) and relooked > 0:
         lines.append(f"second look: {relooked} cases split; on a second look {relooked - again} agreed and {again} "
@@ -97,7 +126,12 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
         lines.append(f"answers: {one_line(said['answers'], LONG)}")
     if said.get("report"):
         lines.append(f"report: {one_line(said['report'], LONG)}")
-    explained = summary.explained
+    return lines
+
+
+def _explained(explained: dict | None) -> list[str]:
+    """Where the explainer wrote, or why it did not."""
+    lines: list[str] = []
     if explained is not None:
         if explained.get("explained") and explained.get("file"):
             lines.append(f"explanation: {one_line(explained['file'], LONG)}")
@@ -204,8 +238,10 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     lines.append(f"time: {clock(summary.duration_s)}   cost so far: ${summary.cost_usd:.2f}   model calls: {calls}"
                  f"   tokens in: {tokens:,}")
     lines += _left(events)
-    again = (f"airlock run --lane {one_line(run.lane, 64)} {one_line(run.ticket, 64)}" if _agreed_run(events)
-             else f"airlock resume {run.run_id}")   # an agreement run is not resumed: its chunk is run again
+    # An agreement run is not resumed: its chunk is run again, and a pool's chunks by a plain run of the lane.
+    chunk = "" if run.ticket == pool.TICKET else f" {one_line(run.ticket, 64)}"
+    again = (f"airlock run --lane {one_line(run.lane, 64)}{chunk}" if _agreed_run(events)
+             else f"airlock resume {run.run_id}")
     if now == "stopped":
         lines.append(f"needs a person: {one_line(summary.reason, LONG)}. Then: {again}")
     elif now == "interrupted":
@@ -485,16 +521,20 @@ def list_text(config: lanes.Config, ledger: Ledger | None,
         lines.append(f"  {', '.join(lane.inputs)}  {state(summarise(ledger.events(latest.run_id)), running)} ({latest.run_id})")
     for name, lane in config.agree.items():
         lines.append(name)
+        ours = [run for run in runs if run.lane == name]
+        summaries = {run.run_id: summarise(ledger.events(run.run_id)) for run in ours}
         for chunk in agreement_files.chunks(lane.agree.cases):
-            mine = [run for run in runs if run.ticket == chunk and run.lane == name]
+            # A chunk's runs: its own, and each pool that read it.
+            mine = [run for run in ours if run.ticket == chunk or chunk in summaries[run.run_id].pooled]
             if not mine:
                 lines.append(f"  {chunk}  none")
                 continue
             latest = mine[-1]
             running = control.is_locked(control.home(config) / "runs" / latest.run_id)
-            summary = summarise(ledger.events(latest.run_id))
+            summary = summaries[latest.run_id]
             rounded = f", round {summary.round}" if summary.round > 1 else ""
-            lines.append(f"  {chunk}  {state(summary, running)} ({latest.run_id}{rounded})")
+            said = chunk_state(summary, chunk, running) if summary.pooled else state(summary, running)
+            lines.append(f"  {chunk}  {said} ({latest.run_id}{rounded})")
         if lane.agree.recheck is not None and (found := _sample_totals(ledger, [r for r in runs if r.lane == name])):
             lines.append(found)
     return "\n".join(lines) + "\n"

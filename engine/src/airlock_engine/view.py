@@ -404,7 +404,7 @@ def _finished(event: Event, sources: Sources) -> dict:
         fields.update(cases=_int(output.get("cases")), left_out=_int(output.get("left_out")),
                       explained=output.get("explained") if isinstance(output.get("explained"), bool) else None,
                       unexplained=reason if isinstance(reason, str) and reason in REASONS else None)
-    elif stage == "recheck":
+    elif stage is not None and re.fullmatch(r"recheck(-[1-9][0-9]*)?", stage):   # a pool's checkers: recheck-<n>
         from .stages.recheck import REASONS as WHOLE   # here: the stage's module is heavy
         reason = output.get("reason")
         fields.update(cases=_int(output.get("cases")), touched=_int(output.get("touched")),

@@ -21,8 +21,10 @@
 - to a reader of an agreement lane, and to no build worker: the specification and one chunk's case inputs, which the
   reader's sandbox holds (the case inputs are hidden-test material: inputs only, never an expected result; the owner
   agreed this by name with the agreement lane's design, 11 December 2026), the lane's answer format, the fixed reader
-  prompt (reader_prompt), and after the first round the fixed sentence SPEC_CHANGED_FOR_READERS. Never the owner's
-  feedback, another reader's answers, an earlier round's answers, or which cases disagreed;
+  prompt (reader_prompt), and after the first round the fixed sentence SPEC_CHANGED_FOR_READERS. In a pool, the case
+  inputs of each of its chunks, in a folder by chunk, and the fixed sentence POOLED_FOR_READERS (airlock-lab design
+  note 2026-12-18-airlock-pooled-reading-design.md, merged 18 December 2026). Never the owner's feedback, another
+  reader's answers, an earlier round's answers, or which cases disagreed;
 - to the explainer of a handed-back agreement run, and to no reader or build worker: the specification, the answer
   format, the inputs of at most EXPLAIN_MAX_CASES cases that did not agree, each reader's answer, undecided
   paragraph or refusal reason for those cases with the readers named by number and never by model, and the fixed
@@ -78,6 +80,8 @@ NOTHING_BEFORE = "Nothing is known about the last attempt."
 CARRIED = "Met by earlier work: keep it met."
 SPEC_CHANGED_FOR_READERS = ("The specification may have changed since it was last read. Read it afresh, and answer "
                             "every case again.")
+POOLED_FOR_READERS = ("The cases are in folders by chunk; answer every case in every folder, the case in "
+                      "/sandbox/cases/<chunk>/<case id> at /sandbox/answers/<chunk>/<case id>.json.")
 
 
 def whole(value: object) -> bool:
@@ -504,14 +508,15 @@ def first_prompt(ticket_body: str, build_command: str, contract: str = "") -> st
     return _fill("implement.md", ticket_body, build_command, contract=contract)
 
 
-def reader_prompt(round_: int) -> str:
-    """What a reader of an agreement lane is told: fixed words, the same for every reader and every case, and in a
-    round after the first one fixed sentence more. Nothing of the lane, the cases or the format is put in: the
-    reader reads them from its sandbox."""
+def reader_prompt(round_: int, pooled: bool = False) -> str:
+    """What a reader of an agreement lane is told: fixed words, the same for every reader and every case, in a round
+    after the first one fixed sentence more, and in a pool another. Nothing of the lane, the cases or the format is
+    put in: the reader reads them from its sandbox."""
     if type(round_) is not int or round_ < 1:
         raise ValueError("a round is a whole number from 1")
     changed = SPEC_CHANGED_FOR_READERS + "\n\n" if round_ > 1 else ""
-    return re.sub("@CHANGED@", lambda found: changed, (PROMPTS / "read.md").read_text(), count=1)
+    text = re.sub("@CHANGED@", lambda found: changed, (PROMPTS / "read.md").read_text(), count=1)
+    return text.rstrip("\n") + "\n\n" + POOLED_FOR_READERS + "\n" if pooled else text
 
 
 EXPLAIN_MAX_CASES = 50

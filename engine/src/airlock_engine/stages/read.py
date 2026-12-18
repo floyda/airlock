@@ -11,7 +11,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import ANSWERS
 
-from .. import agreement_files, compare, crossing, faults, prices, worker
+from .. import agreement_files, compare, crossing, faults, pool, prices, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -48,7 +48,8 @@ def _copy_cases(listed: list[tuple[str, Path]], dest: Path,
 
 def _given(ctx: Context, folder: Path) -> dict:
     """Put what the reader is handed in the stage's folder: the spec, the chunk's cases and the format, each read
-    from the host now. Returns their record."""
+    from the host now. In a pool, each chunk's cases go to cases/<chunk>/ and are named <chunk>/<case id>. Returns
+    their record."""
     given = ctx.lane.agree
     if inside(ctx.folder, given.spec):
         raise Fault("misconfigured", "the spec folder holds this run's records; nothing was handed to a reader")
@@ -60,41 +61,58 @@ def _given(ctx: Context, folder: Path) -> dict:
     (folder / "answer.schema.json").write_text(written)
     format_hash = "sha256:" + hashlib.sha256(written.encode()).hexdigest()
     try:
-        listed = agreement_files.case_files(given.cases, ctx.ticket_path.name, agreement_files.limits(given))
-    except agreement_files.CasesError as exc:
-        raise Fault("misconfigured", f"the cases cannot be handed to a reader: {exc.reason}") from None
-    try:
         spec_hash = implement._copy_spec(given.spec, folder / "spec")
     except implement._TooLarge as exc:
         raise Fault("misconfigured", f"the spec folder {given.spec} is too large to hand to a reader: {exc}") from None
     except implement._Unfit as exc:
         raise Fault("misconfigured", f"the spec folder {given.spec} cannot be handed to a reader: {exc}") from None
-    chosen = _chosen(ctx, [ident for ident, _ in listed])
-    if chosen is None:
-        chunk_hash = _copy_cases(listed, folder / "cases", agreement_files.limits(given))
-    else:
-        # Only the cases the checker listed are read again; the hash is still the whole chunk's, as compare and the
-        # scenarios stage hold every answer to it.
+    ids: list[str] = []
+    hashes: dict[str, str] = {}
+    handed = 0
+    (folder / "cases").mkdir(parents=True, exist_ok=True)
+    for chunk in pool.chunks(ctx):
         try:
-            chunk_hash = recheck.chunk_hash(listed)
-        except OSError:
-            raise Fault("misconfigured", "a case cannot be read") from None
-        listed = [(ident, path) for ident, path in listed if ident in chosen]
-        _copy_cases(listed, folder / "cases", agreement_files.limits(given))
-    handed = sum(path.stat().st_size for _, path in listed)
-    return {"ids": [ident for ident, _ in listed], "spec_hash": spec_hash, "format_hash": format_hash,
-            "spec_commit": implement.spec_commit(given.spec), "chunk_hash": chunk_hash,
-            "handed_bytes": handed}
+            listed = agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
+        except agreement_files.CasesError as exc:
+            raise Fault("misconfigured", f"the cases cannot be handed to a reader: {exc.reason}") from None
+        dest = folder / "cases" / chunk if pool.pooled(ctx) else folder / "cases"
+        chosen = _chosen(ctx, chunk, [ident for ident, _ in listed])
+        if chosen is None:
+            hashes[chunk] = _copy_cases(listed, dest, agreement_files.limits(given))
+        else:
+            # Only the cases the checker listed are read again; the hash is still the whole chunk's, as compare and
+            # the scenarios stage hold every answer to it.
+            try:
+                hashes[chunk] = recheck.chunk_hash(listed)
+            except OSError:
+                raise Fault("misconfigured", "a case cannot be read") from None
+            listed = [(ident, path) for ident, path in listed if ident in chosen]
+            if listed:
+                _copy_cases(listed, dest, agreement_files.limits(given))
+        handed += sum(path.stat().st_size for _, path in listed)
+        ids += [pool.case_id(ctx, chunk, ident) for ident, _ in listed]
+    return {"ids": ids, "spec_hash": spec_hash, "format_hash": format_hash,
+            "spec_commit": implement.spec_commit(given.spec), "chunk_hash": _joined(hashes),
+            **({"chunk_hashes": hashes} if pool.pooled(ctx) else {}), "handed_bytes": handed}
 
 
-def _chosen(ctx: Context, ids: list[str]) -> set[str] | None:
-    """The cases this iteration's readers read; None for every case. After a sample that differed, every case not yet
-    agreed in this run; after a split round, only the split cases, by fresh readers; after a round that did not
-    agree, none."""
-    before = ctx.signals.get(("compare", ctx.iteration - 1))
-    earlier = ctx.outputs.get(("compare", ctx.iteration - 1), {})
-    if before == "not_agreed":
-        return set()   # handed back already: nothing more is read
+def _joined(hashes: dict[str, str]) -> str:
+    """One chunk's hash as it is; in a pool, one hash over every chunk's, so that readers can be held to the same."""
+    if len(hashes) == 1:
+        return next(iter(hashes.values()))
+    digest = hashlib.sha256()
+    for chunk in sorted(hashes):
+        digest.update(chunk.encode() + b"\0" + hashes[chunk].encode() + b"\0")
+    return "sha256:" + digest.hexdigest()
+
+
+def _chosen(ctx: Context, chunk: str, ids: list[str]) -> set[str] | None:
+    """The chunk's cases this iteration's readers read; None for every case. After a sample that differed, every case
+    not yet agreed in this run; after a split round, only the split cases, by fresh readers; after a round that did
+    not agree, or (in a pool) one that agreed, none."""
+    before, earlier = pool.compared(ctx, chunk, ctx.iteration - 1)
+    if before == "not_agreed" or (before == "agreed" and pool.pooled(ctx)):
+        return set()   # handed back already, or agreed while another chunk of the pool reads on: nothing more is read
     try:
         if before == "sample_differs":
             # The sample showed the checker missed a case: every case not yet read is read now, in the same run.
@@ -106,21 +124,26 @@ def _chosen(ctx: Context, ids: list[str]) -> set[str] | None:
     except (OSError, ValueError, KeyError, TypeError, AssertionError):
         raise Fault("misconfigured", "what an earlier round of this run kept cannot be read from its folder; run "
                                      "the chunk again") from None
-    return touched(ctx)
+    return touched(ctx, chunk)
 
 
-def touched(ctx: Context) -> set[str] | None:
-    """The cases the run's checker listed, when it ran and gave a list; None when every case is read."""
-    if ctx.signals.get(("recheck", 0)) != "touched":
+def touched(ctx: Context, chunk: str | None = None) -> set[str] | None:
+    """The cases the chunk's checker listed, when it ran and gave a list; None when every case is read."""
+    signal, output = pool.rechecked(ctx, chunk or pool.chunks(ctx)[0])
+    if signal != "touched":
         return None
     try:
-        said = json.loads(Path(ctx.outputs[("recheck", 0)]["touched_file"]).read_text())
+        said = json.loads(Path(output["touched_file"]).read_text())
     except (OSError, ValueError, KeyError, TypeError):
         raise Fault("misconfigured", "the checker's list cannot be read from the run's folder; run the chunk again "
                                      "with --whole") from None
     if not isinstance(said, list) or not all(isinstance(each, str) for each in said):
         raise Fault("misconfigured", "the checker's list in the run's folder is not a list of case ids")
     return set(said)
+
+
+def _hashes(given: dict) -> dict:
+    return {"chunk_hashes": given["chunk_hashes"]} if "chunk_hashes" in given else {}
 
 
 def _open(ctx: Context, folder: Path) -> None:
@@ -162,7 +185,9 @@ def _take(ctx: Context, ids: list[str], dest: Path) -> tuple[dict[str, str], int
 def _take_one(ctx: Context, ident: str, dest: Path, name: str) -> str:
     """One answer out of the sandbox at name, kept on the host as <id>.json: taken, missing or too_large."""
     try:
-        ctx.session.pull_capped(f"{ANSWERS}/{name}", dest / f"{ident}.json", limit=compare.ANSWER_MAX_BYTES)
+        kept = dest / f"{ident}.json"
+        kept.parent.mkdir(parents=True, exist_ok=True)   # in a pool, answers/<chunk>/
+        ctx.session.pull_capped(f"{ANSWERS}/{name}", kept, limit=compare.ANSWER_MAX_BYTES)
         return "taken"
     except openshell.OverLimit:
         return "too_large"
@@ -186,7 +211,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         return "done", {"reader": number, "model": model, "cases": 0, "taken": 0, "missing": 0, "too_large": 0,
                         "spec_hash": given["spec_hash"], "spec_commit": given["spec_commit"],
                         "chunk_hash": given["chunk_hash"], "format_hash": given["format_hash"],
-                        "answers_dir": str((folder / "answers").relative_to(ctx.folder)),
+                        **_hashes(given), "answers_dir": str((folder / "answers").relative_to(ctx.folder)),
                         "taken_file": str((folder / "taken.json").relative_to(ctx.folder)), "cost_usd": 0.0}
     _open(ctx, folder)
     trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
@@ -199,7 +224,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
                            gateway=implement._meter(ctx) is not None)
-    argv = worker.command(crossing.reader_prompt(len(ctx.rounds)), model=model, web_search=False,
+    argv = worker.command(crossing.reader_prompt(len(ctx.rounds), pooled=pool.pooled(ctx)), model=model,
+                          web_search=False,
                           max_turns=turns(len(given["ids"]), given["handed_bytes"]))
     ctx.stage_searches = lambda: spend.searches
     try:
@@ -230,7 +256,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     counts = {word: sum(1 for each in taken.values() if each == word) for word in ("taken", "missing", "too_large")}
     output = {"reader": number, "model": model, "cases": len(given["ids"]), **counts,
               "spec_hash": given["spec_hash"], "spec_commit": given["spec_commit"], "chunk_hash": given["chunk_hash"],
-              "format_hash": given["format_hash"], "answers_dir": str((folder / "answers").relative_to(ctx.folder)),
+              "format_hash": given["format_hash"], **_hashes(given),
+              "answers_dir": str((folder / "answers").relative_to(ctx.folder)),
               "taken_file": str((folder / "taken.json").relative_to(ctx.folder)),
               "trajectory": str(trajectory), "summary": str(folder / "summary.md"), "exit": ran.exit_code,
               "bare_names": bare,   # answers taken at <case id>, the id already ending in .json

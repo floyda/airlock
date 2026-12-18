@@ -66,6 +66,8 @@ class Summary:
     sabotage: list[dict] | None = None   # each criterion a saboteur tried: caught, escaped or void, with counts
     suspect: dict[str, int] | None = None   # carried_suspect: each chunk whose carried tests alone failed, and how many
     proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
+    pooled: dict[str, str | None] = field(default_factory=dict)   # a pool's chunks, each with its latest comparison
+    checks: dict[str, dict] = field(default_factory=dict)   # a pool's checkers, by chunk: output and signal
 
 
 def _seconds(start: str, end: str) -> float:
@@ -92,6 +94,20 @@ def _gate(output: dict) -> dict | None:
             "because": because if isinstance(because, str) else None}
 
 
+def _chunks(body: dict) -> list[str]:
+    """The chunks a pool's start, or a feedback round, names."""
+    said = body.get("chunks")
+    return [each for each in said if isinstance(each, str)] if isinstance(said, list) else []
+
+
+def chunk_state(summary: Summary, chunk: str, running: bool) -> str:
+    """One chunk's state in a pool: passed when its comparison agreed, whatever became of the pool's other chunks;
+    otherwise the pool's own."""
+    if summary.pooled.get(chunk) == "agreed":
+        return "passed"
+    return summary.result or ("running" if running else "interrupted")
+
+
 def summarise(events: list[Event]) -> Summary:
     found = Summary()
     row: StageRow | None = None
@@ -106,6 +122,9 @@ def summarise(events: list[Event]) -> Summary:
             found.round_from = body.get("from_iteration", found.round_from)
             found.result, found.reason, found.closed = None, "", False
             found.agreement, found.explained, found.rechecked = None, None, None
+            found.checks = {}
+            for chunk in _chunks(body):
+                found.pooled[chunk] = None
         if event.kind == "stage_started":
             row = StageRow(seq=event.seq, stage=body["stage"], iteration=body["iteration"], at=event.at,
                            mode=body.get("mode"), trajectory=body.get("trajectory"))
@@ -137,6 +156,12 @@ def summarise(events: list[Event]) -> Summary:
                 found.explained = output
             if body.get("stage") == "recheck":
                 found.rechecked = {**output, "signal": body.get("signal")}
+            if str(body.get("stage")).startswith("recheck-") and isinstance(output.get("chunk"), str):
+                found.checks[output["chunk"]] = {**output, "signal": body.get("signal")}
+            if body.get("stage") == "compare" and isinstance(output.get("chunks"), dict):
+                for chunk, state in output["chunks"].items():
+                    if isinstance(chunk, str) and isinstance(state, dict):
+                        found.pooled[chunk] = state.get("signal") if isinstance(state.get("signal"), str) else None
             if body.get("stage") == "judgement" and isinstance(output.get("verdicts"), list):
                 found.judged = {**(found.judged or {}), "verdicts": [
                     each for each in output["verdicts"] if isinstance(each, dict) and isinstance(each.get("id"), str)
@@ -167,6 +192,8 @@ def summarise(events: list[Event]) -> Summary:
         elif event.kind == "run_started":
             found.result, found.reason, found.closed, found.suspect = None, "", False, None
             found.sabotage = None
+            for chunk in _chunks(body):
+                found.pooled.setdefault(chunk, None)
             if isinstance(body.get("judge"), dict):
                 found.judged = {"base": body["judge"].get("base"), "run": body["judge"].get("run")}   # an earlier ending no longer describes the run
         elif event.kind == "graph_result":

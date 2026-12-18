@@ -189,6 +189,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** verdicts given by playing the product lived only in a chat, so nothing said whether a criterion was ever met, on which commit, or how long ago.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-person-verdicts-design.md)
 
+## 27. After a spec edit, every stale chunk is read in one pool
+
+- **Chosen:** `airlock run --lane NAME` with no chunk named takes every stale and every never-agreed chunk as one run, and feedback reads the other chunks the edit made stale with the ones handed back. Each reader reads the specification once for all of them; each chunk is checked, compared, written and handed back on its own.
+- **Turned down:** a separate command to agree every stale chunk (the owner, 18 December: another command that gets forgotten).
+- **Why:** readers were 92% of a week's cost, and a reader's first job in every run is to read the whole specification, so a run that read two cases cost nearly as much as one that read twenty.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-pooled-reading-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

@@ -61,6 +61,7 @@ class Context:
         self.config = None              # an agreement run's lane file, for its judge stage, which starts judge runs
         self.given: Services | None = None   # the services the run was started with, if any, for those judge runs
         self.notifier = None            # notify.Notifier when the lane file names a receiver: told of each event
+        self.chunks: tuple[str, ...] = ()   # a pool's chunks, in name order; empty for a run of one chunk (pool.py)
 
     @property
     def run_key(self) -> str:

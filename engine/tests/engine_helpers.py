@@ -142,6 +142,7 @@ def answers(given: dict[str, bytes | str], **said):
     """A reader's round: it writes each answer to /sandbox/answers/<case id>.json, then prints what a worker does."""
     def act(root: Path, command: list[str]):
         for case, data in given.items():
+            (root / "answers" / f"{case}.json").parent.mkdir(parents=True, exist_ok=True)   # a pool: <chunk>/<case>
             (root / "answers" / f"{case}.json").write_bytes(data.encode() if isinstance(data, str) else data)
         return says(**said), Ran(0, b"", b"")
     return act
