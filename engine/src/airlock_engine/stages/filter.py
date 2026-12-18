@@ -14,6 +14,9 @@ from ..graph import StageNode
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     gate = ctx.out("intake")["gate"]
+    # Criteria earlier tickets delivered: judged as the rest of the gate, and marked so the worker knows why they are
+    # there. An intake from before carrying has none.
+    carried = set(ctx.out("intake").get("carried") or ())
     try:
         card = json.loads(Path(ctx.out("validate")["scorecard"]).read_text())
         criteria = card["criteria"]
@@ -40,7 +43,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         crossed = crossing.Verdicts(items, counts, failing_all)
     except ValueError:
         raise Fault("holdouts_faulty", "the scorecard has more checks than can be counted") from None
-    listed = [{"id": ident, "verdict": word, "failing": failing, "checks": checks}
+    listed = [{"id": ident, "verdict": word, "failing": failing, "checks": checks, "carried": ident in carried}
               for (ident, word), (failing, checks) in zip(crossed.items, counts)]
     if untestable:
         signal = "untestable"

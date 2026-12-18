@@ -279,6 +279,27 @@ def _closing(row: StageRow) -> list[str]:
             *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
 
 
+def gate_lines(summary: Summary) -> list[str]:
+    """What the run was judged on, when it carried or left out criteria; which carried criteria the last tested
+    attempt broke, when the run did not pass; and on a pass, what a person is to judge."""
+    lines: list[str] = []
+    made = summary.gate
+    if made is not None and (made["carried"] or made["left_out"]):
+        sources = made["carried_from"]
+        span = sources[0] if len(sources) == 1 else f"{sources[0]} to {sources[-1]}" if sources else "earlier tickets"
+        line = (f"Judged on {len(made['gate'])} criteria: {len(made['own'])} its own, {len(made['carried'])} carried "
+                f"from {span}")
+        if made["left_out"]:
+            line += f" (left out: {', '.join(made['left_out'])}, because {one_line(made['because'] or '', LONG)})"
+        lines.append(line + ".")
+    if summary.result != "passed" and summary.broke:
+        lines.append(f"Not met, though earlier tickets delivered {'it' if len(summary.broke) == 1 else 'them'}: "
+                     f"{', '.join(summary.broke)}.")
+    if summary.by_person:
+        lines.append(f"For a person to judge: {', '.join(summary.by_person)}.")
+    return lines
+
+
 def report_text(run: Run, events: list[Event], *, running: bool = False,
                 meter_total: Callable[[str], float] | None = None) -> str:
     """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold.
@@ -304,6 +325,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
     notes += _agreement(run, summary)
+    notes += gate_lines(summary)
     if summary.also_met:
         notes.append(f"Outside its gate, this work also meets {', '.join(summary.also_met)}.")
     if summary.pull_request is not None:

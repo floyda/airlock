@@ -8,7 +8,8 @@ from pathlib import Path
 import yaml
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-FIELDS = {"id", "title", "gate"}
+FIELDS = {"id", "title", "gate", "leave_out", "because"}
+MAX_BECAUSE = 300
 MAX_ENTRY_POINTS = 64
 MAX_ENTRY_PATH = 255
 ENTRY_PATH = re.compile(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*")
@@ -25,6 +26,8 @@ class Ticket:
     gate: tuple[str, ...]   # the criteria the ticket must meet; their wording lives in the spec
     body: str               # given to the worker as written
     path: Path
+    leave_out: tuple[str, ...] = ()   # criteria earlier tickets delivered that this one is not judged on
+    because: str | None = None        # why, in the owner's words; for the owner's report, never for a worker
 
 
 def load(path: Path) -> Ticket:
@@ -52,7 +55,23 @@ def load(path: Path) -> Ticket:
         raise TicketError("gate must be a list of at least one criterion id")
     if len(set(gate)) != len(gate):
         raise TicketError("gate names a criterion more than once")
-    return Ticket(ident, title.strip(), tuple(gate), parts[2].lstrip("\n"), path)
+    leave_out, because = header.get("leave_out", []), header.get("because")
+    if not isinstance(leave_out, list) or not all(isinstance(c, str) and NAME.fullmatch(c) for c in leave_out):
+        raise TicketError("leave_out must be a list of criterion ids")
+    if len(set(leave_out)) != len(leave_out):
+        raise TicketError("leave_out names a criterion more than once")
+    if both := sorted(set(leave_out) & set(gate)):
+        raise TicketError(f"{both[0]} is both in the gate and left out")
+    if leave_out and not (isinstance(because, str) and because.strip()):
+        raise TicketError("leave_out needs a because: one line saying why")
+    if because is not None:
+        if not leave_out:
+            raise TicketError("because goes with leave_out")
+        if not isinstance(because, str) or len(because) > MAX_BECAUSE or "\n" in because.strip() or \
+                not because.strip().isprintable():
+            raise TicketError(f"because is one line of plain text, at most {MAX_BECAUSE} characters")
+    return Ticket(ident, title.strip(), tuple(gate), parts[2].lstrip("\n"), path, tuple(leave_out),
+                  because.strip() if isinstance(because, str) else None)
 
 
 def load_all(folder: Path) -> list[Path]:
@@ -78,6 +97,52 @@ def criteria(holdouts: Path) -> set[str]:
     if not isinstance(found, list) or not all(isinstance(each, str) and each for each in found):
         raise TicketError(f"{manifest}: needs a criteria list of criterion ids")
     return set(found)
+
+
+@dataclass(frozen=True)
+class Standing:
+    """The manifest's criteria in its order, and the ones it sets aside: retired, and judged by a person."""
+    criteria: tuple[str, ...]
+    retired: frozenset[str]
+    by_person: frozenset[str]
+
+    def judged(self) -> tuple[str, ...]:
+        return tuple(each for each in self.criteria if each not in self.retired and each not in self.by_person)
+
+
+def standing(holdouts: Path) -> Standing:
+    """Every criterion in the manifest, in order, with its retired and by_person lists. Raises TicketError as
+    criteria() does; a list that is not a list of ids is refused in the same fixed words."""
+    criteria(holdouts)   # the same faults, in the same words
+    data = yaml.safe_load((holdouts / "airlock.yaml").read_text(encoding="utf-8"))
+    found = {}
+    for key in ("retired", "by_person"):
+        listed = data.get(key, [])
+        if not isinstance(listed, list) or not all(isinstance(each, str) and each for each in listed):
+            raise TicketError(f"{holdouts / 'airlock.yaml'}: {key} must be a list of criterion ids")
+        found[key] = frozenset(listed)
+    return Standing(tuple(dict.fromkeys(data["criteria"])), found["retired"], found["by_person"])
+
+
+def written_criteria(holdouts: Path) -> tuple[set[str], bool]:
+    """The criteria the written scenarios name, read from their files and running nothing, and whether the manifest
+    has generators, whose scenarios cannot be known without running them. A file that cannot be read names nothing:
+    the harness's own loader says what is wrong with it."""
+    named: set[str] = set()
+    for path in sorted((holdouts / "scenarios").glob("*.yaml")):
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
+            continue
+        listed = data.get("criteria") if isinstance(data, dict) else None
+        if isinstance(listed, list):
+            named.update(each for each in listed if isinstance(each, str))
+    try:
+        manifest = yaml.safe_load((holdouts / "airlock.yaml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        manifest = None
+    generated = isinstance(manifest, dict) and bool(manifest.get("generators"))
+    return named, generated
 
 
 def entry_points(holdouts: Path) -> tuple[tuple[str, str], ...]:

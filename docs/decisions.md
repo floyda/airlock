@@ -132,6 +132,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** feedback as a spec edit (14) makes edits frequent. The checker is told to list a case whenever unsure, so its mistakes fall on reading too much, and `--whole` is always there before a release.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-14-airlock-recheck-touched-cases-design.md)
 
+## 19. A ticket is judged on what earlier tickets delivered, too
+
+- **Chosen:** a run's gate is its ticket's own criteria and every criterion an earlier passed ticket of the same product was judged on, read from the ledger. Criteria that stop being judged are listed under `retired` in the manifest, and those a person judges under `by_person`; every other criterion must have hidden tests. A lane can turn it off with `carry: false`, and a ticket can leave carried criteria out for one run with a written reason.
+- **Turned down:** listing every earlier criterion in each ticket's gate by hand, which both worked examples did and which the game's second and third tickets did not; `criteria: all`-style judging on everything, which an early ticket of a split specification can never pass.
+- **Why:** without it a ticket that breaks earlier work still passes, and the hidden tests are not a regression suite. Andy agreed on 16 December 2026.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-carried-gate-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

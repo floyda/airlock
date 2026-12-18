@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import stat
 from collections.abc import Callable
 from pathlib import Path
 
 from airlock_sandbox import gitcheck, image, paths
 
-from . import agreement_files, clarify, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets, words
+from . import agreement_files, carry, clarify, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets, words
 from .stages import implement
+from .ledger import Ledger
 from .meter import client as meter_client
 from .specs import JOINT_STAGES, SPECS, setting_problems
 
@@ -182,6 +184,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             continue
         try:
             known = tickets.criteria(lane.holdouts)
+            stand = tickets.standing(lane.holdouts)
         except tickets.TicketError as exc:
             found.append(str(exc))
             continue
@@ -200,8 +203,14 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             ids.append(ticket.id)
             found += [f"{file.name}: gate names {each}, which has no hidden tests"
                       for each in ticket.gate if each not in known]
+            # A retired criterion in an old ticket's gate is allowed: the ticket ran before it was retired. One a
+            # person judges never belonged in a gate.
+            found += [f"{file.name}: gate names {each}, which a person judges (by_person); the hidden tests cannot "
+                      "judge it" for each in ticket.gate if each in stand.by_person]
         if template is not None:
             found += [f"lane {name}: {each}" for each in lanes.branch_problems(template, lane.repo.base, ids)]
+    if not starting:
+        found += coverage_problems(config)   # a ticket run asks about its own lane only (control.py)
     found += _login_problems(config, forges or (lambda repo: forge.for_repo(repo, timeout=LOGIN_LIMIT)))
     found += _agreement_problems(config, meter if ask_meter else None, ask_meter)
     if not starting:
@@ -344,6 +353,43 @@ def _spec_now(spec: Path, named: str) -> bool:
         return implement.spec_hash(spec) == named
     except Exception:
         return False   # a folder that cannot be read is no spec
+
+
+def coverage_problems(config: lanes.Config, only: str | None = None) -> list[str]:
+    """Criteria of a ticket or joint lane's hidden tests that nothing tests: neither retired nor judged by a person,
+    and named by no written scenario. When the manifest has generators, what they print cannot be known without
+    running them, so `notes` says it instead and `airlock-harness validate` decides. An agreement lane is never
+    asked: agreeing chunks is how the scenarios come to be. For the lane named by `only`, or for every lane."""
+    found: list[str] = []
+    uses = [(name, lane.holdouts) for name, lane in config.lanes.items()]
+    uses += [(name, joint.holdouts) for name, joint in config.joint.items()]
+    for name, holdouts in uses:
+        if (only is not None and name != only) or not (holdouts / "airlock.yaml").is_file():
+            continue
+        try:
+            stand = tickets.standing(holdouts)
+        except tickets.TicketError:
+            continue   # reported elsewhere
+        found += _set_aside_problems(name, stand)
+        named, generated = tickets.written_criteria(holdouts)
+        if generated:
+            continue
+        found += [f"lane {name}: {each} has no hidden tests; write some, or list it under by_person or retired in "
+                  "the hidden tests' manifest" for each in stand.judged() if each not in named]
+        found += [f"lane {name}: {each} is {'retired' if each in stand.retired else 'judged by a person'} but has "
+                  "hidden tests; take them out, or take it off the list"
+                  for each in stand.criteria if each in named and (each in stand.retired or each in stand.by_person)]
+    return found
+
+
+def _set_aside_problems(name: str, stand: tickets.Standing) -> list[str]:
+    known = set(stand.criteria)
+    found = [f"lane {name}: {each} is under {key} but not under criteria in the hidden tests' manifest"
+             for key, listed in (("retired", stand.retired), ("by_person", stand.by_person))
+             for each in sorted(listed) if each not in known]
+    found += [f"lane {name}: {each} is both retired and judged by a person (by_person)"
+              for each in sorted(stand.retired & stand.by_person)]
+    return found
 
 
 def spec_problems(config: lanes.Config, only: str | None = None) -> list[str]:
@@ -590,6 +636,48 @@ def _plain_body_notes(name: str, lane: lanes.Lane) -> list[str]:
     return [_plain_body_said(name, file, word) for file, word in _plain_body_tickets(lane, matcher)]
 
 
+def _carry_notes(config: lanes.Config, name: str, lane: lanes.Lane) -> list[str]:
+    """What the lane's next ticket would carry from earlier tickets, read from the ledger when there is one; that
+    carrying is off; and criteria whose hidden tests only generators may give."""
+    found: list[str] = []
+    if not lane.carry:
+        found.append(f"lane {name}: carry is false, so each ticket is judged on its own gate only; work that breaks "
+                     "what an earlier ticket delivered can pass")
+    holdouts, stand = lane.holdouts, None
+    if (holdouts / "airlock.yaml").is_file():
+        try:
+            stand = tickets.standing(holdouts)
+            named, generated = tickets.written_criteria(holdouts)
+        except tickets.TicketError:
+            stand, generated = None, False
+        if stand is not None and generated and (bare := [each for each in stand.judged() if each not in named]):
+            found.append(f"lane {name}: {', '.join(bare)} {'has' if len(bare) == 1 else 'have'} no written hidden "
+                         "test; a generator may give some: `airlock-harness validate` says")
+    db = config.dir / ".airlock" / "ledger.db"   # control.home, which imports this module
+    if not lane.carry or not db.is_file() or not lane.tickets.is_dir():
+        return found
+    ledger = Ledger(db, readonly=True)
+    try:
+        ran = {run.ticket for run in ledger.runs() if run.lane == name}
+        waiting = next((ticket for ticket in map(tickets.load, tickets.load_all(lane.tickets))
+                        if ticket.id not in ran), None)
+        if waiting is None or stand is None:
+            return found
+        delivered = {each: by for each, by in carry.delivered(ledger, carry.same_product(config, name),
+                                                                waiting.id).items()
+                     if each not in waiting.gate and each not in stand.retired and each not in stand.by_person}
+    except (tickets.TicketError, sqlite3.Error):
+        return found   # reported elsewhere, or no ledger to read
+    finally:
+        ledger.close()
+    sources = {ticket for each in delivered.values() for ticket in each}
+    if delivered:
+        found.append(f"lane {name}: the next ticket ({waiting.id}) carries {len(delivered)} "
+                     f"criteri{'on' if len(delivered) == 1 else 'a'} from {len(sources)} delivered "
+                     f"ticket{'' if len(sources) == 1 else 's'}")
+    return found
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
           forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded. `actions`
@@ -629,6 +717,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         if lane.repo.forge == "gitlab":
             found += _gitlab_notes(name, lane.repo, (forges or forge.for_repo)(lane.repo))
         found += _plain_body_notes(name, lane)
+        found += _carry_notes(config, name, lane)
         found += _open_credential(name, lane.credential)
         if lane.credential is not None and lane.web_search:
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.

@@ -56,6 +56,7 @@ class Context:
         # what the meter books between two stages lands in the second. None on a lane without the meter.
         self.meter_last: float | None = None
         self.meter_key: str | None = None   # a metered run's own random part of its key, kept in the ledger
+        self.product: tuple[str, ...] = ()   # the ticket lanes whose delivered criteria this run carries
         self.notifier = None            # notify.Notifier when the lane file names a receiver: told of each event
 
     @property

@@ -16,8 +16,9 @@ def test_version(capsys):
 
 def test_validate_accepts_a_good_folder(project, capsys):
     project.add("s1")
+    project.add("s2", criteria=["AC-02"])
     assert main(["validate", str(project.holdouts)]) == 0
-    assert "1 scenarios" in capsys.readouterr().out
+    assert "2 scenarios" in capsys.readouterr().out
 
 
 def test_validate_lists_every_problem_on_stderr(project, capsys):
@@ -231,3 +232,43 @@ def test_stubs_takes_no_good_build(project, capsys):
     with pytest.raises(SystemExit):
         stubs_cmd(project, "--good", str(project.build))
     assert "--good" in capsys.readouterr().err
+
+
+def test_validate_refuses_a_criterion_no_scenario_names_saying_to_write_some_or_set_it_aside(project, capsys):
+    project.add("s1")
+    assert main(["validate", str(project.holdouts)]) == 2
+    assert capsys.readouterr().err == "AC-02 has no hidden tests; write some, or list it under by_person or retired\n"
+
+
+def test_validate_accepts_a_retired_criterion_or_one_a_person_judges_with_no_scenarios(project, capsys):
+    project.add("s1")
+    project.manifest(criteria=["AC-01", "AC-02", "AC-03"], retired=["AC-02"], by_person=["AC-03"])
+    assert main(["validate", str(project.holdouts)]) == 0
+
+
+def test_validate_refuses_a_scenario_that_names_a_retired_criterion_or_one_a_person_judges(project, capsys):
+    project.add("s1")
+    project.add("s2", criteria=["AC-02"])
+    project.manifest(criteria=["AC-01", "AC-02"], retired=["AC-02"])
+    assert main(["validate", str(project.holdouts)]) == 2
+    assert "scenario s2: names AC-02, which is retired" in capsys.readouterr().err
+    project.manifest(criteria=["AC-01", "AC-02"], by_person=["AC-02"])
+    assert main(["validate", str(project.holdouts)]) == 2
+    assert "scenario s2: names AC-02, which a person judges (by_person)" in capsys.readouterr().err
+
+
+def test_validate_refuses_a_set_aside_criterion_that_is_not_under_criteria_or_is_set_aside_twice(project, capsys):
+    project.add("s1")
+    project.manifest(criteria=["AC-01", "AC-02"], retired=["AC-02", "AC-09"], by_person=["AC-02"])
+    assert main(["validate", str(project.holdouts)]) == 2
+    err = capsys.readouterr().err
+    assert "airlock.yaml: retired: AC-09 is not under criteria" in err
+    assert "airlock.yaml: AC-02 is both retired and by_person" in err
+
+
+def test_run_exits_0_when_every_criterion_the_tests_judge_is_met_with_a_retired_one_beside_them(project, tmp_path):
+    project.add("s1")
+    project.manifest(criteria=["AC-01", "AC-02"], retired=["AC-02"])
+    out = tmp_path / "card.json"
+    assert main(["run", "--holdouts", str(project.holdouts), "--build", str(project.build), "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["criteria"] == {"AC-01": "met", "AC-02": "not_tested"}

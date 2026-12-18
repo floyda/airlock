@@ -134,8 +134,8 @@ def test_filter_counts_the_failing_checks_under_each_criterion_and_the_distinct_
     card_with(ctx, tmp_path, {"AC-01": "not_met", "AC-02": "not_met", "AC-03": "not_met"}, scenarios)
     signal, output = run(ctx, "filter", iteration=1)
     assert signal == "not_passed"
-    assert output["verdicts"] == [{"id": "AC-01", "verdict": "not met", "failing": 1, "checks": 2},
-                                  {"id": "AC-02", "verdict": "not met", "failing": 2, "checks": 3}]
+    assert output["verdicts"] == [{"id": "AC-01", "verdict": "not met", "failing": 1, "checks": 2, "carried": False},
+                                  {"id": "AC-02", "verdict": "not met", "failing": 2, "checks": 3, "carried": False}]
     assert output["failing_all"] == 2
 
 

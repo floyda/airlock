@@ -48,6 +48,11 @@ def main(argv: list[str] | None = None) -> int:
         holdouts = loader.load(args.holdouts)
         if args.command == "validate":
             generated = generators.generate(holdouts, 0, twice=True)
+            if missing := loader.untested(holdouts.manifest, [*holdouts.scenarios, *generated]):
+                for each in missing:
+                    print(f"{each} has no hidden tests; write some, or list it under by_person or retired",
+                          file=sys.stderr)
+                return 2
             print(f"ok: {len(holdouts.scenarios)} scenarios, {len(generated)} generated (seed 0), "
                   f"{len(holdouts.manifest.criteria)} criteria")
             return 0
@@ -55,7 +60,8 @@ def main(argv: list[str] | None = None) -> int:
             card = scorecard.run_suite(holdouts, args.build, build_label=args.build_label, seed=args.seed,
                                        seal=True if args.seal else None)
             args.out.write_text(card.model_dump_json(indent=2) + "\n", encoding="utf-8")
-            statuses = set(card.criteria.values())
+            judged = set(holdouts.manifest.judged())
+            statuses = {status for criterion, status in card.criteria.items() if criterion in judged}
             return 2 if "error" in statuses else 0 if statuses == {"met"} else 1
         if args.command == "stubs":
             report = stubs.check(holdouts, args.seed, seal=True if args.seal else None)

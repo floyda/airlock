@@ -8,6 +8,9 @@ from engine_helpers import LANES, TICKET, git
 MACHINE_HOME = Path.home()
 
 
+FIXTURE_SCENARIO = "fixture.yaml"   # the project fixture's own hidden test, beside any a test writes
+
+
 @pytest.fixture
 def project(tmp_path) -> Path:
     """A project folder: lanes.yaml, one ticket, a hidden-tests manifest, a spec, and a bare origin with a main branch."""
@@ -20,6 +23,9 @@ def project(tmp_path) -> Path:
     (root / "tickets" / "T-001.md").write_text(TICKET)
     (root / "holdouts" / "airlock.yaml").write_text(
         "project: thing\ncriteria: [AC-01, AC-02, AC-03]\nentry_points:\n  thing: bin/thing\n")
+    (root / "holdouts" / "scenarios").mkdir()
+    (root / "holdouts" / "scenarios" / FIXTURE_SCENARIO).write_text(
+        "# hand-written: the fixture's one test, so that every criterion has hidden tests\nid: runs\ncriteria: [AC-01, AC-02, AC-03]\nsteps:\n  - run: thing\n    expect: {exit: 0}\n")
     seed = tmp_path / "seed"
     (seed / "spec").mkdir(parents=True)
     (seed / "spec" / "SPEC.md").write_text("# The thing\n")

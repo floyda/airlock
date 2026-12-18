@@ -67,6 +67,8 @@ class MayPass(Strict):
 class Manifest(Strict):
     project: Ident
     criteria: list[Ident] = Field(min_length=1)
+    retired: list[Ident] = []      # still known, so old tickets read; never judged and never given hidden tests
+    by_person: list[Ident] = []    # judged by a person, not by the hidden tests; never given hidden tests
     entry_points: dict[Ident, RelPath] = Field(min_length=1)
     twins: dict[Ident, RelPath] = {}
     checkers: dict[Ident, RelPath] = {}
@@ -74,6 +76,11 @@ class Manifest(Strict):
     broken_builds: list[BrokenBuild] = []
     stubs: list[Stub] = []
     may_pass: list[MayPass] = []
+
+    def judged(self) -> list[str]:
+        """The criteria the hidden tests judge: every one but the retired and those a person judges."""
+        set_aside = {*self.retired, *self.by_person}
+        return [each for each in self.criteria if each not in set_aside]
 
 
 KINDS = ("exact", "json", "json_has", "file", "not_empty", "check")

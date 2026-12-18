@@ -85,6 +85,14 @@ def check_manifest(manifest: Manifest, root: Path) -> list[str]:
     errors: list[str] = []
     if len(set(manifest.criteria)) != len(manifest.criteria):
         errors.append("airlock.yaml: criteria ids repeat")
+    for key, listed in (("retired", manifest.retired), ("by_person", manifest.by_person)):
+        if len(set(listed)) != len(listed):
+            errors.append(f"airlock.yaml: {key} ids repeat")
+        for criterion in listed:
+            if criterion not in manifest.criteria:
+                errors.append(f"airlock.yaml: {key}: {criterion} is not under criteria")
+    for criterion in sorted(set(manifest.retired) & set(manifest.by_person)):
+        errors.append(f"airlock.yaml: {criterion} is both retired and by_person")
     for kind, paths in (("twin", manifest.twins.values()), ("checker", manifest.checkers.values()),
                         ("generator", manifest.generators)):
         for rel in paths:
@@ -109,6 +117,12 @@ def check_manifest(manifest: Manifest, root: Path) -> list[str]:
         if not (root / stub.path).is_dir():
             errors.append(f"airlock.yaml: stub {stub.name}: folder {stub.path} is missing")
     return errors
+
+
+def untested(manifest: Manifest, scenarios: list[Scenario]) -> list[str]:
+    """Each criterion the hidden tests should judge that no scenario names, in the manifest's order."""
+    named = {criterion for scenario in scenarios for criterion in scenario.criteria}
+    return [each for each in manifest.judged() if each not in named]
 
 
 def check_may_pass(manifest: Manifest, scenarios: list[Scenario]) -> list[str]:
@@ -140,6 +154,10 @@ def check_scenarios(manifest: Manifest, scenarios: list[Scenario], fixtures: dic
         for criterion in scenario.criteria:
             if criterion not in manifest.criteria:
                 errors.append(f"{where}: unknown criterion {criterion}")
+            elif criterion in manifest.retired:
+                errors.append(f"{where}: names {criterion}, which is retired")
+            elif criterion in manifest.by_person:
+                errors.append(f"{where}: names {criterion}, which a person judges (by_person)")
         twins = set(scenario.twin_env)
         needed: list[str] = []
         checkers: set[str] = set()

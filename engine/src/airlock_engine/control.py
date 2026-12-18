@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import checks, crossing, forge, gitio, graph, lanes, notify, prices, tickets, view, watch, worker
+from . import carry, checks, crossing, forge, gitio, graph, lanes, notify, prices, tickets, view, watch, worker
 from .context import Context, Services
 from .faults import Fault
 from .ledger import Event, Ledger, Run
@@ -185,8 +185,10 @@ def _checked(config_path: Path) -> lanes.Config:
 
 
 def _one_spec(config: lanes.Config, lane: str) -> None:
-    """A ticket or joint lane is never judged on hidden tests written from two readings of the spec."""
-    if lane not in config.agree and (problems := checks.spec_problems(config, lane)):
+    """A ticket or joint lane is never judged on hidden tests written from two readings of the spec, nor on hidden
+    tests that leave a criterion untested."""
+    if lane not in config.agree and (problems := checks.spec_problems(config, lane) +
+                                     checks.coverage_problems(config, lane)):
         raise CannotStart("lane_file", problems)
 
 
@@ -243,6 +245,7 @@ def _context(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledg
     ctx = Context(run_id=run_id, lane=lane, ticket_path=file, folder=home(config) / "runs" / run_id, ledger=ledger,
                   services=services or Services(sandboxes=Real(config.base), forge=forge.for_repo(lane.repo)),
                   base_image=config.base)
+    ctx.product = carry.same_product(config, lane_name) if lane.carry else ()
     if config.notify is not None:
         ticket = ledger.run(run_id)
         ctx.notifier = notify.Notifier(config, run_id=run_id, ticket=ticket.ticket if ticket else file.stem,

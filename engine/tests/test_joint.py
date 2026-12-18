@@ -42,6 +42,9 @@ def pair(project, tmp_path, monkeypatch):
     (project / "together").mkdir()
     (project / "together" / "airlock.yaml").write_text(
         "project: together\ncriteria: [AC-01, AC-02]\nentry_points:\n  one: first/bin/one\n  two: second/bin/two\n")
+    (project / "together" / "scenarios").mkdir()
+    (project / "together" / "scenarios" / "both.yaml").write_text(
+        "id: both\ncriteria: [AC-01, AC-02]\nsteps:\n  - run: one\n    expect: {exit: 0}\n")
     (project / "lanes.yaml").write_text(LANES.replace("graphs:\n", JOINT + "graphs:\n", 1))
     monkeypatch.setattr(lane_images.layers, "tag", lambda text, base=None: "airlock-layer:dev" if "echo dev" in text else "airlock-layer:run")
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
@@ -158,3 +161,20 @@ def test_check_says_once_that_a_joint_lane_s_manifest_cannot_be_read(pair):
     assert found == ["lane together: the hidden tests' manifest cannot be read, or an entry point in it is not a "
                      "plain name and path"]
     assert "[" not in found[0]
+
+
+def test_a_joint_lane_s_verdict_leaves_retired_criteria_and_those_a_person_judges_out(pair, tmp_path):
+    from airlock_engine import lanes
+    from airlock_engine.stages import verdict
+    (pair / "together" / "airlock.yaml").write_text(
+        "project: together\ncriteria: [AC-01, AC-02, AC-03]\nretired: [AC-02]\nby_person: [AC-03]\n"
+        "entry_points:\n  one: first/bin/one\n  two: second/bin/two\n")
+    card = tmp_path / "card.json"
+    card.write_text('{"criteria": {"AC-01": "met", "AC-02": "not_tested", "AC-03": "not_tested"}}')
+
+    class Ctx:
+        lane = lanes.load(pair / "lanes.yaml").joint["together"]
+
+        def out(self, stage):
+            return {"scorecard": str(card)}
+    assert verdict.run(Ctx(), None) == ("passed", {"verdicts": [{"id": "AC-01", "verdict": "met"}], "untestable": []})

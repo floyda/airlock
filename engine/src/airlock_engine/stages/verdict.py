@@ -12,7 +12,8 @@ from ..graph import StageNode
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     try:
-        gate = sorted(tickets.criteria(ctx.lane.holdouts))
+        # A retired criterion and one a person judges have no hidden tests, so they are never judged here.
+        gate = sorted(tickets.standing(ctx.lane.holdouts).judged())
     except tickets.TicketError:
         raise Fault("holdouts_faulty", "the hidden tests' manifest cannot be read") from None
     try:

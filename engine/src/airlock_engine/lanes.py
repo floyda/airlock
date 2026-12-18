@@ -293,6 +293,7 @@ class Lane(_Strict):
     review: Review | None = None      # none: the body gives the change's size and notes no review size
     footprint: Footprint | None = None   # none: the tool's name, terms and files are where they always were
     protected: tuple[str, ...] = ()   # paths in the repo a worker's commit may not change: the project's own checks
+    carry: bool = True                # a ticket is judged on the criteria earlier tickets delivered, too
 
     @field_validator("protected")
     @classmethod

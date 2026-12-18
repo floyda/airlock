@@ -109,7 +109,7 @@ def test_an_export_tells_a_run_that_repairs_twice_and_meets_a_red_pipeline():
     assert made["run"]["pull_request"] == {"url": "https://gitlab.example.com/g/p/-/merge_requests/4", "draft": False}
     tested = [each for each in made["items"] if each["kind"] == "stage_finished" and each["stage"] == "filter"]
     assert [each["failing_all"] for each in tested] == [5, 0, 0]
-    assert tested[0]["verdicts"][1] == {"criterion": "AC-02", "met": False, "failing": 3, "checks": 5}
+    assert tested[0]["verdicts"][1] == {"criterion": "AC-02", "met": False, "failing": 3, "checks": 5, "carried": False}
     red = next(each for each in made["items"] if each.get("stage") == "pipeline" and each["signal"] == "failed")
     assert red["pipeline"] == 1182 and red["jobs"] == [{"name": "lint", "stage": "check"}]
     assert red["url"] == "https://gitlab.example.com/g/p/-/pipelines/1182"

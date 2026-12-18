@@ -54,6 +54,9 @@ class Summary:
     explained: dict | None = None  # a handed-back agreement run's latest explainer: its output, never its report
     rechecked: dict | None = None  # an agreement run's checker: its output, counts and a reason, never a case
     also_met: list[str] = field(default_factory=list)  # a passed run's criteria outside its gate that it also meets
+    by_person: list[str] = field(default_factory=list)  # a passed run's criteria for a person to judge
+    gate: dict | None = None       # the latest intake's gate: own, carried, carried_from, left_out and because
+    broke: list[str] = field(default_factory=list)     # carried criteria the latest tested attempt did not meet
 
 
 def _seconds(start: str, end: str) -> float:
@@ -63,6 +66,21 @@ def _seconds(start: str, end: str) -> float:
 def clock(seconds: float) -> str:
     whole = round(seconds)
     return f"{whole} s" if whole <= 60 else f"{whole // 60} min {whole % 60:02d} s"
+
+
+def _ids(value: object) -> list[str]:
+    return [each for each in value if isinstance(each, str) and NAME.fullmatch(each)] if isinstance(value, list) else []
+
+
+def _gate(output: dict) -> dict | None:
+    """What an intake recorded of the gate's makeup, ids only, and the owner's reason for leaving any out. An intake
+    from before carrying recorded only the gate."""
+    if not isinstance(output.get("gate"), list) or "own" not in output:
+        return None
+    because = output.get("because")
+    return {"gate": _ids(output.get("gate")), "own": _ids(output.get("own")), "carried": _ids(output.get("carried")),
+            "carried_from": _ids(output.get("carried_from")), "left_out": _ids(output.get("left_out")),
+            "because": because if isinstance(because, str) else None}
 
 
 def summarise(events: list[Event]) -> Summary:
@@ -110,6 +128,12 @@ def summarise(events: list[Event]) -> Summary:
                 found.explained = output
             if body.get("stage") == "recheck":
                 found.rechecked = {**output, "signal": body.get("signal")}
+            if body.get("stage") == "intake" and body.get("signal") == "accepted":
+                found.gate = _gate(output)
+            if body.get("stage") == "filter" and isinstance(output.get("verdicts"), list):
+                found.broke = [each["id"] for each in output["verdicts"] if isinstance(each, dict)
+                               and each.get("carried") is True and each.get("verdict") != "met"
+                               and isinstance(each.get("id"), str) and NAME.fullmatch(each["id"])]
         elif event.kind == "fault":
             detail = (str(body["detail"]).strip().splitlines() or [""])[0]
             detail = detail if len(detail) <= DETAIL else detail[:DETAIL - 3] + "..."   # cut before the response is joined on
@@ -124,6 +148,9 @@ def summarise(events: list[Event]) -> Summary:
             also = body.get("also_met")
             found.also_met = [each for each in also if isinstance(each, str) and NAME.fullmatch(each)] \
                 if found.result == "passed" and isinstance(also, list) else []
+            person = body.get("by_person")
+            found.by_person = [each for each in person if isinstance(each, str) and NAME.fullmatch(each)] \
+                if found.result == "passed" and isinstance(person, list) else []
         elif event.kind == "run_closed":
             found.closed = True
     found.cost_usd = sum(each.cost_usd for each in found.rows)
