@@ -57,6 +57,7 @@ class Summary:
     by_person: list[str] = field(default_factory=list)  # a passed run's criteria for a person to judge
     gate: dict | None = None       # the latest intake's gate: own, carried, carried_from, left_out and because
     broke: list[str] = field(default_factory=list)     # carried criteria the latest tested attempt did not meet
+    without_ci: bool = False       # delivered without the project's own CI deciding the pass
 
 
 def _seconds(start: str, end: str) -> float:
@@ -128,6 +129,8 @@ def summarise(events: list[Event]) -> Summary:
                 found.explained = output
             if body.get("stage") == "recheck":
                 found.rechecked = {**output, "signal": body.get("signal")}
+            if body.get("stage") == "deliver":
+                found.without_ci = output.get("waited_for_ci") is False
             if body.get("stage") == "intake" and body.get("signal") == "accepted":
                 found.gate = _gate(output)
             if body.get("stage") == "filter" and isinstance(output.get("verdicts"), list):

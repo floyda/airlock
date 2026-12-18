@@ -279,9 +279,13 @@ def _closing(row: StageRow) -> list[str]:
             *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
 
 
+WITHOUT_CI = "Delivered without waiting for the project's own CI."
+
+
 def gate_lines(summary: Summary) -> list[str]:
     """What the run was judged on, when it carried or left out criteria; which carried criteria the last tested
-    attempt broke, when the run did not pass; and on a pass, what a person is to judge."""
+    attempt broke, when the run did not pass; and on a pass, what a person is to judge and whether the project's own
+    CI decided it."""
     lines: list[str] = []
     made = summary.gate
     if made is not None and (made["carried"] or made["left_out"]):
@@ -297,6 +301,8 @@ def gate_lines(summary: Summary) -> list[str]:
                      f"{', '.join(summary.broke)}.")
     if summary.by_person:
         lines.append(f"For a person to judge: {', '.join(summary.by_person)}.")
+    if summary.result == "passed" and summary.without_ci:
+        lines.append(WITHOUT_CI)
     return lines
 
 

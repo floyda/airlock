@@ -229,7 +229,7 @@ def test_a_gitlab_project_is_named_by_its_full_path_and_kept_as_written(project,
     repo = with_repo(project, f"{{forge: gitlab, name: {name}, base: main}}").lanes["toy"].repo
     assert repo.forge == "gitlab" and repo.name == name
     assert repo.host is None and repo.gitlab_host == "gitlab.com"
-    assert repo.pipelines is None and repo.pipeline_rule == "on_pass"
+    assert repo.pipelines == "gate" and repo.pipeline_rule == "gate"   # the project's own CI decides, unless told
 
 
 def test_a_gitlab_repo_may_name_its_own_host_and_pipeline_rule(project):
@@ -491,11 +491,11 @@ def test_gate_is_a_pipelines_value_for_gitlab_and_github_but_not_for_a_local_rep
 
 
 @pytest.mark.parametrize("rule", ["on_pass", "skip", "run"])
-def test_gate_is_the_only_pipelines_value_for_a_github_repo(project, rule):
-    # GitHub cannot skip a push's workflows, so only the gate, which judges the runs a push started, has a meaning.
+def test_gate_and_ignore_are_the_only_pipelines_values_for_a_github_repo(project, rule):
+    # GitHub cannot skip a push's workflows, so the gate either judges the runs a push started or reads none.
     with pytest.raises(lanes.LaneError) as caught:
         with_gate(project, f"{{forge: github, name: o/r, base: main, pipelines: {rule}}}")
-    assert any("on a github repo, pipelines takes only gate" in p for p in caught.value.problems), \
+    assert any("on a github repo, pipelines takes gate or ignore" in p for p in caught.value.problems), \
         caught.value.problems
 
 
@@ -539,8 +539,8 @@ def test_a_pipeline_log_cap_outside_its_bounds_is_refused(project, cap):
 
 
 @pytest.mark.parametrize("repo", ["{forge: local, name: origin.git, base: main}",
-                                  "{forge: github, name: o/r, base: main}",
-                                  "{forge: gitlab, name: g/p, base: main}",
+                                  "{forge: github, name: o/r, base: main, pipelines: ignore}",
+                                  "{forge: gitlab, name: g/p, base: main, pipelines: on_pass}",
                                   "{forge: gitlab, name: g/p, base: main, pipelines: run}"])
 @pytest.mark.parametrize("budgets, lane, setting", [
     (", pipeline_minutes: 40", "", "pipeline_minutes"),

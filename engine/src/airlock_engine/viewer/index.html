@@ -425,6 +425,9 @@ a{color:var(--teal)}
     if (Array.isArray(run.by_person) && run.by_person.length) {
       add(crit, el("p", "note by-person", "For a person to judge: " + run.by_person.join(", ") + "."));
     }
+    if (run.without_ci === true) {
+      add(crit, el("p", "note without-ci", "Delivered without waiting for the project's own CI."));
+    }
     if (Array.isArray(run.also_met) && run.also_met.length) {
       add(crit, el("p", "note also-met", "Outside its gate, this work also meets " + run.also_met.join(", ") + "."));
     }

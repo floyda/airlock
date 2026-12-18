@@ -244,4 +244,6 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
     ctx.services.forge.push(clone, repo.name, branch)
     # After feedback the pull request is the one the run opened before: made ready, under its plain title.
-    return "delivered", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
+    # Whether the project's own CI decided the pass: the report says when it did not. A local repo has no CI.
+    waited = {} if repo.forge == "local" else {"waited_for_ci": repo.pipelines == "gate"}
+    return "delivered", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False, **waited}

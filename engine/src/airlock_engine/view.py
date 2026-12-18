@@ -227,7 +227,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
                       "stage", "signal", "fail", "readers", "models", "also_met", "carried", "carried_from",
-                      "left_out", "by_person"}),
+                      "left_out", "by_person", "without_ci"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
     "feedback": _ITEM | {"round", "text"},
@@ -610,12 +610,16 @@ def _ids(value: object) -> list[str] | None:
 
 def _gate_made(events: list[Event], *, passed: bool) -> dict:
     """What the run's gate carried from earlier tickets and left out, as plain ids (never the owner's reason for
-    leaving any out), and on a pass the criteria for a person to judge. None for what a run did not record."""
+    leaving any out), and on a pass the criteria for a person to judge and whether it was delivered without the
+    project's own CI deciding it. None for what a run did not record."""
     intake = next((each.body.get("output") or {} for each in reversed(events) if each.kind == "stage_finished"
                    and each.body.get("stage") == "intake" and each.body.get("signal") == "accepted"), {})
     result = next((each.body for each in reversed(events) if each.kind == "graph_result"), {})
+    delivered = next((each.body.get("output") or {} for each in reversed(events) if each.kind == "stage_finished"
+                      and each.body.get("stage") == "deliver"), {})
     return {"carried": _ids(intake.get("carried")), "carried_from": _ids(intake.get("carried_from")),
-            "left_out": _ids(intake.get("left_out")), "by_person": _ids(result.get("by_person")) if passed else None}
+            "left_out": _ids(intake.get("left_out")), "by_person": _ids(result.get("by_person")) if passed else None,
+            "without_ci": delivered.get("waited_for_ci") is False if passed else None}
 
 
 def _also_met(events: list[Event]) -> list[str] | None:

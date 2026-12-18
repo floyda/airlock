@@ -110,6 +110,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Instead of:** running the project's CI once, on a pass, without reading its result, which is still GitLab's default (`on_pass`). **Turned down:** a list of workflows in the lane file. Check runs from other apps are left out for now.
 - **Why:** a change could meet every hidden criterion and still fail the project's linter, type checker or own tests, and the owner then copied each failure into feedback by hand: a round and a person for a mechanical repair. A CI log may cross because the hidden tests never leave the host, so nothing of them can be in it. The owner chose what crosses, on 11 December for GitLab and 12 December for GitHub.
 - [The pipeline gate design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-pipeline-gate-design.md), [the GitHub gate design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-github-pipeline-gate-design.md#decided)
+- **Changed on 18 December 2026:** `gate` is the default for a GitHub or GitLab lane that leaves `pipelines` out, and `airlock init` writes it; a repository with no CI says `ignore` on GitHub, or a GitLab value. The owner chose this on 16 December: both worked examples were covered only because their owner knew to choose `gate`. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-project-ci-by-default-design.md)
 
 ## 16. What leaves the host about a run is a fixed list of fields, built in one module
 

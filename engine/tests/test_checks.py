@@ -91,7 +91,9 @@ def test_a_priced_model_and_a_stage_with_nothing_to_price_are_not_reported(proje
 MODE = ("lane toy: the engine's own count; a second Claude Code in the sandbox is not counted, "
         "and request bodies are not checked; past ticket_usd a ticket can go over by the calls in flight when the "
         "watchdog trips, up to about $5.60 each for test-model (it has no price: the dearest row's)")
-GITHUB = LANES.replace("{forge: local, name: origin.git, base: main}", "{forge: github, name: o/r, base: main%s}")
+GITHUB = LANES.replace("{forge: local, name: origin.git, base: main}",
+                       "{forge: github, name: o/r, base: main, pipelines: ignore%s}")
+NO_GATE = f"lane toy: {checks.NO_GATE_NOTE}"
 
 
 EXISTING = ("lane toy: Actions is on for o/r; workflows already on the base branch run the worker's build and test "
@@ -105,9 +107,9 @@ def test_every_github_lane_with_actions_on_is_told_that_existing_workflows_run_t
         return lambda name: asked.append(name) or answer
 
     (project / "lanes.yaml").write_text(GITHUB % "")
-    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [MODE, EXISTING]
-    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE]
-    (_, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
+    assert checks.notes(project / "lanes.yaml", actions=actions(True)) == [MODE, NO_GATE, EXISTING]
+    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE, NO_GATE]
+    (_, _, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
     assert unknown.startswith("lane toy: whether Actions is on for o/r could not be asked; if it is, workflows already")
     assert asked == ["o/r"] * 3
     (project / "lanes.yaml").write_text(LANES)                     # a local forge: nothing to ask
@@ -121,9 +123,9 @@ def test_a_lane_that_allows_workflows_is_noted_unless_actions_is_known_to_be_off
         return lambda name: asked.append(name) or answer
 
     (project / "lanes.yaml").write_text(GITHUB % ", allow_workflows: true")
-    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE]
-    (_, existing, on) = checks.notes(project / "lanes.yaml", actions=actions(True))
-    (_, _, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
+    assert checks.notes(project / "lanes.yaml", actions=actions(False)) == [MODE, NO_GATE]
+    (_, _, existing, on) = checks.notes(project / "lanes.yaml", actions=actions(True))
+    (_, _, _, unknown) = checks.notes(project / "lanes.yaml", actions=actions(None))
     assert existing == EXISTING and "lane toy" in on and "Actions is on" in on and "o/r" in on
     assert "a workflow a worker commits would run outside any sandbox" in on
     assert "could not be asked" in unknown and asked == ["o/r"] * 3
@@ -368,7 +370,7 @@ def gitlab_notes(project, extra="", **lab) -> list[str]:
     (project / "lanes.yaml").write_text(GITLAB % extra)
     found = checks.notes(project / "lanes.yaml", forges=Lab(**lab))
     assert found[0] == MODE
-    return found[1:]
+    return [each for each in found[1:] if each != NO_GATE]   # a lane not under gate has that note first
 
 
 def test_a_gitlab_lane_is_told_whether_pipelines_are_on_and_where_their_configuration_lives(project):
@@ -387,7 +389,7 @@ def test_a_gitlab_lane_whose_configuration_path_could_not_be_asked_is_told_so_an
 
 @pytest.mark.parametrize("rule", ["on_pass", "skip", "run"])
 def test_a_gitlab_lane_is_told_what_its_pipeline_rule_lets_run(project, rule):
-    extra = "" if rule == "on_pass" else f", pipelines: {rule}"
+    extra = f", pipelines: {rule}"
     assert gitlab_notes(project, extra)[1:] == [f"lane toy: {checks.PIPELINE_NOTES[rule]}",
                                                 f"lane toy: {checks.PIPELINE_LIMITS}"]
 
@@ -414,10 +416,10 @@ def test_a_configuration_outside_the_repository_is_noted_even_when_whether_pipel
 
 
 def test_a_gitlab_lane_that_allows_workflows_is_told_a_committed_configuration_runs_outside_any_sandbox(project):
-    said = gitlab_notes(project, ", allow_workflows: true")
+    said = gitlab_notes(project, ", pipelines: on_pass, allow_workflows: true")
     assert said[-1] == ("lane toy: workflows are allowed for g/sub/p; a CI configuration a worker commits would run "
                         "outside any sandbox")
-    assert gitlab_notes(project, ", allow_workflows: true", enabled=False) == [
+    assert gitlab_notes(project, ", pipelines: on_pass, allow_workflows: true", enabled=False) == [
         "lane toy: pipelines are off for g/sub/p on gitlab.example.com"]
 
 
@@ -431,7 +433,7 @@ def test_a_gitlab_configuration_in_another_project_or_at_an_address_is_said_to_b
 def test_a_github_lane_s_notes_never_ask_a_gitlab_forge(project):
     lab = Lab()
     (project / "lanes.yaml").write_text(GITHUB % "")
-    assert checks.notes(project / "lanes.yaml", actions=lambda name: True, forges=lab) == [MODE, EXISTING]
+    assert checks.notes(project / "lanes.yaml", actions=lambda name: True, forges=lab) == [MODE, NO_GATE, EXISTING]
     assert lab.asked == []
 
 
@@ -560,7 +562,7 @@ def test_check_refuses_a_gate_loop_that_does_not_end_with_a_passing_filter_then_
             "pipeline") in checks.problems(project / "lanes.yaml", forges=Lab())
 
 
-@pytest.mark.parametrize("rule", ["", ", pipelines: on_pass", ", pipelines: skip", ", pipelines: run"])
+@pytest.mark.parametrize("rule", [", pipelines: on_pass", ", pipelines: skip", ", pipelines: run"])
 def test_check_refuses_a_pipeline_stage_on_a_lane_that_is_not_gate(project, rule):
     (project / "lanes.yaml").write_text(GATE.replace(", pipelines: gate", rule))
     assert ("lane toy: its graph has a pipeline stage, which is only for a lane with pipelines: gate"
@@ -584,7 +586,7 @@ def test_check_notes_that_a_gate_lane_runs_the_workers_scripts_on_the_projects_r
 
 
 def test_a_github_pipeline_stage_on_a_lane_that_is_not_gate_is_refused(project):
-    (project / "lanes.yaml").write_text(GITHUB_GATE.replace(", pipelines: gate", ""))
+    (project / "lanes.yaml").write_text(GITHUB_GATE.replace(", pipelines: gate", ", pipelines: ignore"))
     assert ("lane toy: its graph has a pipeline stage, which is only for a lane with pipelines: gate"
             in checks.problems(project / "lanes.yaml", forges=Lab()))
 

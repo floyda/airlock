@@ -45,6 +45,9 @@ GITHUB_GATE_NOTE = ("pipelines: gate; the repository's own push workflows run th
                     "them, starting none; a red run sends the worker round again with the failed jobs' names, "
                     "workflows, failed steps and log tails; jobs that run only on pull requests do not run before "
                     "delivery; a commit whose message skips CI stops the run for a person")
+# Said by `check` for a GitHub or GitLab lane that has chosen not to have its project's own CI decide a pass.
+NO_GATE_NOTE = ("the project's own CI does not decide whether a run passes: a run whose CI is red is delivered as a "
+                "ready pull request")
 PIPELINE_LIMITS = ("a pipeline a person starts runs the worker's build and test scripts too; airlock guards the CI "
                    "configuration files, not the scripts they call, and does not check a configuration brought in "
                    "from another project or an address")
@@ -696,6 +699,8 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         if lane.packages and lane.lock is None:
             found.append(f"lane {name}: package hosts are open and the lane names no lock file; a pull request "
                          "cannot then say whether the dependencies changed (docs/project-contract.md)")
+        if lane.repo.forge in ("github", "gitlab") and lane.repo.pipelines != "gate":
+            found.append(f"lane {name}: {NO_GATE_NOTE}")
         if lane.repo.forge == "github":
             enabled = (actions or forge.GitHub().actions_enabled)(lane.repo.name)
             if enabled is not False:
