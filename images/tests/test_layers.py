@@ -248,3 +248,25 @@ def test_the_build_passes_the_base_image_under_the_lanes_base_arg(monkeypatch):
     monkeypatch.setattr(layers.subprocess, "run", run)
     layers.build(neutral, None, "BASE_IMAGE")
     assert calls[0][0][4:] == ["--build-arg", "BASE_IMAGE=airlock-base:dev", "-"]
+
+
+def test_the_reader_layer_definition_starts_from_the_base_pins_a_json_schema_library_and_copies_nothing():
+    text = layers.reader_text()
+    assert layers.problems(text) == []
+    assert "jsonschema==" in text and "--only-binary :all:" in text
+    assert "/opt/airlock" not in text   # the harness is left as the base has it
+
+
+def test_the_reader_layer_is_named_apart_from_a_lanes_layers_and_follows_the_base_it_is_built_on(monkeypatch):
+    reader = layers.reader_tag()
+    assert reader.startswith("airlock-reader:") and reader.split(":")[1] == layers.tag(layers.reader_text()).split(":")[1]
+    monkeypatch.setattr(image, "inspect", lambda name=None: {**BASE, "id": "sha256:bbbb"})
+    assert layers.reader_tag() != reader
+
+
+def test_build_reader_builds_the_shipped_definition_on_the_base_under_the_reader_name(monkeypatch):
+    seen: list[tuple] = []
+    monkeypatch.setattr(layers, "build", lambda text, base=None, arg=layers.BASE_ARG, repo=layers.REPO:
+                        seen.append((text, base, arg, repo)) or f"{repo}:x")
+    assert layers.build_reader("mine:1") == "airlock-reader:x"
+    assert seen == [(layers.reader_text(), "mine:1", layers.BASE_ARG, layers.READER_REPO)]

@@ -37,4 +37,6 @@ def test_spend_adds_each_lane_s_stages_by_day_over_the_last_7_days_and_in_all(pr
 
 def test_spend_with_no_runs_says_nothing_was_spent(project, capsys):
     assert cli.main(["spend", "--lanes", str(project / "lanes.yaml")]) == 0
-    assert capsys.readouterr().out.splitlines()[-1].split() == ["total", "$0.00", "$0.00", "$0.00"]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-3].split() == ["total", "$0.00", "$0.00", "$0.00"]
+    assert lines[-1] == "by stage and model, last 7 days: no model calls"

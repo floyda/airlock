@@ -44,7 +44,8 @@ def test_each_stage_gets_a_row_with_its_calls_added_up():
     first, collect, second = summary.rows
     assert (first.stage, first.iteration, first.mode, first.signal, first.duration_s) == ("implement", 1, "fresh", "done", 62.0)
     assert (first.calls, first.input, first.cache_read, first.cache_write, first.cache_write_1h) == (2, 4, 5000, 5300, 5300)
-    assert (first.turns, first.tool_calls, first.output, first.cost_usd) == (9, 7, 530, 0.10)
+    # The turns shown are the tool calls counted, not the closing line's num_turns (9).
+    assert (first.turns, first.tool_calls, first.output, first.cost_usd) == (7, 7, 530, 0.10)
     assert first.trajectory == "trajectory-2.jsonl" and first.summary == "/x/summary.md" and first.seq == 2
     assert (collect.stage, collect.signal, collect.cost_usd, collect.calls) == ("collect", "new_commit", 0.0, 0)
     assert collect.faults == ["forge_unreachable: push: no route; stop"]

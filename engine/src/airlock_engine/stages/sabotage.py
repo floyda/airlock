@@ -70,9 +70,10 @@ def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float) -> float
                                  **{key: implement._clean(ctx, value) for key, value in call.items()}})
 
     reader = worker.Reader(folder / "trajectory.jsonl", on_call, spend.printed, spend.search_call,
-                           gateway=implement._meter(ctx) is not None)
+                           gateway=implement._meter(ctx) is not None, stage="sabotage")
     argv = worker.command(crossing.sabotage_prompt(criterion, ctx.lane.build.command), program=["claude"],
                           model=setting.model, max_turns=setting.max_turns, resume=None, web_search=False,
+                          cache=ctx.lane.cache,
                           attribution=getattr(ctx.lane, "footprint", None) is None)
     try:
         ran, _ = implement._work(ctx, argv, reader, spend, limit_usd=limit)

@@ -248,7 +248,7 @@ def test_what_a_worker_stage_records(ctx, box):
     started = next(e for e in events if e.kind == "stage_started" and e.body["stage"] == "implement")
     assert started.body["mode"] == "fresh" and started.body["trajectory"] == "trajectory-5.jsonl"
     assert started.body["prompt_hash"].startswith("sha256:") and started.seq == 5
-    assert kinds(ctx)[4:] == ["stage_started", "sandbox_started", "model_call", "stage_finished"]
+    assert kinds(ctx)[4:] == ["stage_started", "sandbox_started", "model_call", "session_finished", "stage_finished"]
     call = next(e for e in events if e.kind == "model_call")
     assert (call.body["stage"], call.body["iteration"], call.body["session"], call.body["cache_write"]) == ("implement", 1, "s-1", 5000)
     assert next(e for e in events if e.kind == "sandbox_started").body == {"name": "airlock-worker-0", "role": "worker"}
@@ -328,7 +328,7 @@ def test_collect_pushes_the_new_commit_from_the_hosts_own_clone(ctx, box, projec
     assert git(project / "origin.git", "rev-parse", "ticket/T-001-1") == output["after"]
     assert git(project / "origin.git", "rev-parse", "main") == base
     # One file came out of the sandbox: the bundle. Nothing of the worker's repository is on the host.
-    assert [p.name for p in (ctx.folder / "stage-9").iterdir()] == ["commits.bundle"]
+    assert [p.name for p in (ctx.folder / "stage-10").iterdir()] == ["commits.bundle"]
 
 
 @pytest.mark.parametrize("act", [
@@ -387,7 +387,7 @@ def test_validate_is_given_exactly_the_collected_commit_without_its_git_data(ctx
     drive(ctx, "implement", 1, **IMPLEMENT)
     collected = drive(ctx, "collect", 1)[1]
     signal, output = drive(ctx, "validate", 1)
-    folder = ctx.folder / "stage-11"
+    folder = ctx.folder / "stage-12"
     assert signal == "scored" and output == {
         "commit": collected["after"], "build_log": str(folder / "validation" / "build.log"),
         "scorecard": str(folder / "validation" / "scorecard.json"), "harness_exit": 1}
@@ -1372,10 +1372,11 @@ def test_a_worker_on_a_lane_with_a_footprint_is_told_to_add_no_attribution_to_it
     assert given["attribution"] == {"commit": "", "pr": ""} and given["includeCoAuthoredBy"] is False
 
 
-def test_a_worker_on_a_lane_with_no_footprint_is_given_no_settings(ctx, box):
+def test_a_worker_on_a_lane_with_no_footprint_is_given_only_the_cache_s_life(ctx, box):
     box.rounds.append(commits("a.txt"))
     drive(ctx, "implement", 1, **IMPLEMENT)
-    assert "--settings" not in box.commands[0]
+    command = box.commands[0]
+    assert json.loads(command[command.index("--settings") + 1]) == {"promptCacheTtl": "5m"}
 
 
 def protecting(ctx, *patterns):

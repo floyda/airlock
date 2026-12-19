@@ -41,6 +41,7 @@ REASONS = {
     "cases_changed": "the chunk's cases have changed since the readers read them",
     "unreadable": "what the readers wrote could not be read from the run's folder",
     "sandbox_failed": "the explainer's sandbox could not be started",
+    "no_image": "the readers' image is not built; airlock check says how to build it",
     "misconfigured": "the lane's credential could not be read for the explainer",
     "error": "the explainer stopped on an error in airlock",
     "meter_unreachable": "the meter did not answer",
@@ -139,10 +140,14 @@ def _open(ctx: Context, folder: Path) -> None:
             meter.beat(name, ctx.run_key)
 
     try:
+        reader_image = ctx.services.sandboxes.reader_image(ctx.lane)
+    except Fault:
+        raise _No("no_image") from None
+    try:
         ctx.session = ctx.services.sandboxes.open_explainer(
             spec=folder / "spec", disagreements=folder / "disagreements",
             answer_format=folder / "answer.schema.json", credential=ctx.lane.credential, on_start=named,
-            image=ctx.base_image,
+            image=reader_image,
             meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
             if meter is not None else None)
     except meter_client.MeterDown:
@@ -163,8 +168,9 @@ def _work(ctx: Context, folder: Path, cap: float, model: str, handed: int = 0) -
                                  **{key: implement._clean(ctx, value) for key, value in call.items()}})
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
-                           gateway=implement._meter(ctx) is not None)
-    argv = worker.command(crossing.explainer_prompt(), model=model, web_search=False, max_turns=turns(handed))
+                           gateway=implement._meter(ctx) is not None, stage="explain")
+    argv = worker.command(crossing.explainer_prompt(), model=model, web_search=False, max_turns=turns(handed),
+                          cache=ctx.lane.cache, tools=worker.READER_TOOLS)
     ctx.stage_searches = lambda: spend.searches
     try:
         ran, _ = implement._work(ctx, argv, reader, spend, limit_usd=cap)

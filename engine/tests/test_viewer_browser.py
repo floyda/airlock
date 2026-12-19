@@ -352,6 +352,22 @@ def test_the_first_screen_lists_the_runs_on_this_machine(browser, project, serve
     assert all(url.startswith(base) for url in asked)
 
 
+def test_the_first_screen_shows_spend_by_stage_and_model_under_the_runs(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    run = Writing(project)
+    run.implement(1)
+    run.add("model_call", {"stage": "implement", "iteration": 1, "session": "s-1", "model": "claude-sonnet-5-5",
+                           "input": 0, "cache_read": 3_000_000, "cache_write": 1_000_000, "cache_write_1h": 1_000_000})
+    run.add("session_finished", {"stage": "implement", "iteration": 1, "session": "s-1", "output": 100_000,
+                                 "tool_calls": 12, "tool_errors": {"Bash": 2}, "unknown_tools": 1})
+    run.finish()
+    page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".spendtable tbody tr")).to_have_count(1, timeout=10_000)
+    cells = [each.strip() for each in page.locator(".spendtable tbody td").all_inner_texts()]
+    assert cells == ["implement", "claude-sonnet-5-5", "1", "$5.30", "75%", "75%", "100%", "100,000", "12", "2", "1"]
+    assert all(url.startswith(base) for url in asked)
+
+
 def test_a_run_being_written_appears_and_moves_on_screen_with_no_replay_controls_until_it_ends(browser, project, served):
     sync = pytest.importorskip("playwright.sync_api")
     run = Writing(project)

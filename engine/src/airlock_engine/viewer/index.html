@@ -108,6 +108,9 @@ button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);borde
 .runs{display:flex;flex-direction:column;gap:8px}
 .runrow{display:grid;grid-template-columns:14px minmax(90px,140px) minmax(0,1fr) 110px 80px 90px;gap:12px;align-items:center;text-align:left;width:100%;min-height:48px}
 .runrow .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.spendtable{overflow-x:auto}.spendtable table{border-collapse:collapse;font-size:13px;width:100%}
+.spendtable th,.spendtable td{padding:4px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+.spendtable th:nth-child(-n+2),.spendtable td:nth-child(-n+2){text-align:left}
 .fold{border-top:1px solid var(--line);padding-top:12px;white-space:pre-line;max-width:860px;font-size:14px}
 .fold .md{white-space:normal;margin-top:8px}
 .banner{background:var(--orangebg);color:var(--orange);font-weight:600;padding:10px 14px;border-radius:8px}
@@ -1018,10 +1021,29 @@ a{color:var(--teal)}
     document.getElementById("status").hidden = true;
     document.getElementById("live").hidden = true;
     fetch("/runs", SAME).then((answer) => answer.ok ? answer.json() : Promise.reject(new Error(String(answer.status))))
-      .then(drawList, () => app.replaceChildren(note("The list of runs could not be read. Is airlock serve still running?")))
+      .then((made) => fetch("/spend", SAME).then((answer) => answer.ok ? answer.json() : null, () => null)
+        .then((spent) => drawList(made, spent)),
+        () => app.replaceChildren(note("The list of runs could not be read. Is airlock serve still running?")))
       .finally(() => { if (openId === null && location.hash.length <= 1) listTimer = setTimeout(showList, 5000); });
   }
-  function drawList(made) {
+  function share(value) { return typeof value === "number" && isFinite(value) ? Math.round(value * 100) + "%" : "-"; }
+  // Where the last 7 days' model spend went, one row for each stage and model, as airlock spend prints it.
+  function spendCard(spent) {
+    const rows = spent && Array.isArray(spent.rows) ? spent.rows.filter((each) => each && typeof each === "object") : [];
+    if (!rows.length) return null;
+    const heads = ["Stage", "Model", "Sessions", "Cost", "Cache hit", "Cache writes", "Written for 1h", "Output", "Tool calls", "Failed", "Unknown tool"];
+    const top = el("tr"), body = el("tbody");
+    heads.forEach((each) => add(top, el("th", null, each)));
+    rows.forEach((each) => add(body, add(el("tr"), el("td", "mono", String(each.stage)), el("td", "mono", String(each.model)),
+      el("td", null, String(Number(each.sessions) || 0)), el("td", null, money(each.cost_usd)), el("td", null, share(each.hit)),
+      el("td", null, share(each.writes_share)), el("td", null, share(each.hour_share)),
+      el("td", null, (Number(each.output) || 0).toLocaleString()), el("td", null, String(Number(each.tool_calls) || 0)),
+      el("td", null, String(Number(each.failed) || 0)), el("td", null, String(Number(each.unknown) || 0)))));
+    return add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Spend by stage and model"),
+      el("span", "note", "last " + (Number(spent.days) || 7) + " days, at list prices")),
+      add(el("div", "spendtable"), add(el("table"), add(el("thead"), top), body)));
+  }
+  function drawList(made, spent) {
     if (openId !== null) return;
     const runs = made && Array.isArray(made.runs) ? made.runs : [];
     if (!runs.length) { app.replaceChildren(note("No run has been recorded yet.")); return; }
@@ -1046,6 +1068,8 @@ a{color:var(--teal)}
       });
       parts.push(card);
     });
+    const spending = spendCard(spent);
+    if (spending) parts.push(spending);
     app.replaceChildren(...parts);
   }
 
