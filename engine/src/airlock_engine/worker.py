@@ -42,23 +42,44 @@ NO_FETCH = ("--disallowedTools", "WebFetch", *IDLE)
 NO_WEB = ("--disallowedTools", "WebSearch", "WebFetch", *IDLE)
 # Claude Code's own settings for no attribution: `attribution` with empty strings, and the older
 # `includeCoAuthoredBy`, which earlier versions read instead.
-NO_ATTRIBUTION = json.dumps({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False},
-                            separators=(",", ":"))
+NO_ATTRIBUTION = {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
+# How long what a session writes to the prompt cache lives. Claude Code asks for an hour on its own on a subscription,
+# at 1.6 times the price of five minutes; no reader, checker or explainer pauses for more than a few minutes between
+# calls, so the hour buys nothing. A lane may keep the hour with `cache: 1h`. Claude Code 2.1.242 or newer reads it.
+CACHE_LIVES = ("5m", "1h")
+# The only tools a reader, a checker or an explainer is offered: their job is fixed and narrow, and a tool a new
+# Claude Code adds stays out of their sessions until airlock names it. A ticket worker keeps the full set, less
+# the tools above, because a ticket may need a tool no one foresaw.
+READER_TOOLS = ("Bash", "Read", "Write", "Edit", "Glob", "Grep")
+
+
+def settings(*, cache: str = "5m", attribution: bool = True) -> str:
+    """What goes to Claude Code's --settings: the cache's life, and with attribution off no line of its own."""
+    if cache not in CACHE_LIVES:
+        raise ValueError(f"cache is 5m or 1h, not {cache!r}")
+    said: dict = {"promptCacheTtl": cache}
+    if not attribution:
+        said.update(NO_ATTRIBUTION)
+    return json.dumps(said, separators=(",", ":"))
 
 
 def command(prompt: str, *, program: Sequence[str] = ("claude",), model: str | None = None, max_turns: int = 60,
-            resume: str | None = None, web_search: bool = True, attribution: bool = True) -> list[str]:
+            resume: str | None = None, web_search: bool = True, attribution: bool = True, cache: str = "5m",
+            tools: Sequence[str] | None = None) -> list[str]:
     """The command line for one run of the worker. The model's name is passed as written. With attribution off (a
     lane with a footprint), Claude Code is told to add no Co-Authored-By trailer or other line of its own to a
-    commit or pull request."""
+    commit or pull request. `cache` is the prompt cache's life, 5m or 1h. `tools`, when given, is the only set of
+    Claude Code's tools the session is offered (a reader's); none: its full set, less those turned off below."""
     argv = [*program, "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--dangerously-skip-permissions", "--max-turns", str(max_turns)]
     if model:
         argv += ["--model", model]
     if resume:
         argv += ["--resume", resume]
-    if not attribution:
-        argv += ["--settings", NO_ATTRIBUTION]
+    argv += ["--settings", settings(cache=cache, attribution=attribution)]
+    if tools is not None:
+        # One argument, the names joined by commas, so the list cannot run on into the arguments after it.
+        argv += ["--tools", ",".join(tools)]
     # Last: the flag takes a list, and nothing after it can be taken for part of that list.
     return [*argv, *(NO_FETCH if web_search else NO_WEB)]
 
@@ -84,17 +105,25 @@ def _number(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+# The tools that set a reminder for later: a session that calls one may stay open after its work is done (#55).
+REMINDERS = ("ScheduleWakeup", "CronCreate")
+TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")   # what a tool's name looks like; any other is "other"
+MAX_TOOL_NAMES = 64   # the most tool names a session's counts keep; the rest are counted under "other"
+
+
 class Reader:
     """Takes the worker's output a line at a time: keeps every line, and picks out what the engine needs."""
 
     def __init__(self, trajectory: Path, on_call: Callable[[dict], None],
                  on_printed: Callable[[str | None, int], None] | None = None,
-                 on_search: Callable[[], None] | None = None, *, gateway: bool = False) -> None:
+                 on_search: Callable[[], None] | None = None, *, gateway: bool = False,
+                 stage: str | None = None) -> None:
         trajectory.parent.mkdir(parents=True, exist_ok=True)
         self._file = open(trajectory, "ab")
         self._on_call = on_call
         self._on_printed = on_printed
         self._on_search = on_search
+        self.stage = stage      # the stage whose worker this is, for the session_finished event
         self._gateway = gateway   # a middleware at the gateway may refuse this worker's calls: a lane with cap: meter
         self._seen: set[str] = set()
         self._errors: set[str] = set()
@@ -102,6 +131,13 @@ class Reader:
         self.calls = 0          # model calls, counted by message id
         self.answered = 0       # of those, the ones the model answered: not an error Claude Code wrote itself
         self.tool_calls = 0
+        self.tools: dict[str, int] = {}         # tool calls, by the tool's name
+        self.tool_errors: dict[str, int] = {}   # tool calls whose result came back marked as an error, by name
+        self.unknown_tools = 0  # calls to a tool the session was not offered, such as `bash` in lower case
+        self.reminder = False   # the session called a tool that sets a reminder
+        self.output = 0         # output tokens, as each call's first line gives them: an early count
+        self._offered: set[str] | None = None   # the tools the session's opening line lists, if it lists them
+        self._called: dict[str, str] = {}       # a tool call's id -> the tool's name, until its result comes
         self.unreadable = 0     # lines that were not a JSON object
         self.result: dict | None = None   # the closing line; None when the worker ended without one
         self.denied = False       # the gateway's middleware refused a call
@@ -137,8 +173,56 @@ class Reader:
             self.session_id = obj["session_id"]
         if obj.get("type") == "assistant":
             self._assistant(obj, len(line))
+        elif obj.get("type") == "user":
+            self._results(obj)
+        elif obj.get("type") == "system" and obj.get("subtype") == "init" and isinstance(obj.get("tools"), list):
+            self._offered = {each for each in obj["tools"] if isinstance(each, str)}
         elif obj.get("type") == "result":
             self.result = obj
+
+    def _name(self, name: object) -> str:
+        """A tool's name as it is counted: its own when it looks like one and there is room, else "other"."""
+        if isinstance(name, str) and TOOL_NAME.fullmatch(name) and (name in self.tools
+                                                                    or len(self.tools) < MAX_TOOL_NAMES):
+            return name
+        return "other"
+
+    def _tool_call(self, block: dict) -> None:
+        name = self._name(block.get("name"))
+        self.tools[name] = self.tools.get(name, 0) + 1
+        if isinstance(block.get("id"), str) and len(self._called) < 100_000:
+            self._called[block["id"]] = name
+        if self._offered is not None and block.get("name") not in self._offered:
+            self.unknown_tools += 1
+        if block.get("name") in REMINDERS:
+            self.reminder = True
+
+    def _results(self, obj: dict) -> None:
+        """A tool call's result, read for one field only: whether it came back marked as an error."""
+        message = obj.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else []:
+            if not (isinstance(block, dict) and block.get("type") == "tool_result"):
+                continue
+            name = self._called.pop(block.get("tool_use_id"), None) if isinstance(block.get("tool_use_id"), str) else None
+            if block.get("is_error") is True:
+                name = name or "other"
+                self.tool_errors[name] = self.tool_errors.get(name, 0) + 1
+
+    def finished(self) -> dict:
+        """What the session_finished event keeps: the closing line's turns, API time, cost and output tokens, and the
+        counts made as the lines went by. Numbers and tool names only; nothing the worker wrote."""
+        result = self.result or {}
+        usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        cost = result.get("total_cost_usd")
+        return {"session": self.session_id, "result": self.result is not None,
+                "num_turns": _number(result.get("num_turns")) if "num_turns" in result else None,
+                "api_ms": _number(result.get("duration_api_ms")) if "duration_api_ms" in result else None,
+                "cost_usd": float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None,
+                "output": _number(usage.get("output_tokens")) if "output_tokens" in usage else self.output,
+                "calls": self.calls, "tool_calls": self.tool_calls, "tools": dict(sorted(self.tools.items())),
+                "tool_errors": dict(sorted(self.tool_errors.items())), "unknown_tools": self.unknown_tools,
+                "reminder": self.reminder}
 
     def _assistant(self, obj: dict, size: int) -> None:
         if isinstance(obj.get("error"), str):
@@ -155,6 +239,7 @@ class Reader:
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 self.tool_calls += 1
+                self._tool_call(block)
                 if block.get("name") == "WebSearch" and self._on_search is not None:
                     self._on_search()
         ident = message.get("id")
@@ -170,12 +255,16 @@ class Reader:
         usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
         creation = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
         server = usage.get("server_tool_use") if isinstance(usage.get("server_tool_use"), dict) else {}
+        self.output += _number(usage.get("output_tokens"))
         self._on_call({
             "session": self.session_id, "message": ident, "model": model,
             "input": _number(usage.get("input_tokens")), "cache_read": _number(usage.get("cache_read_input_tokens")),
             "cache_write": _number(usage.get("cache_creation_input_tokens")),
             "cache_write_1h": _number(creation.get("ephemeral_1h_input_tokens")),
             "searches": _number(server.get("web_search_requests")),
+            # As the call's first line gives it: the stream's count is an early one, and the closing line's total,
+            # kept in session_finished, is the one to go by.
+            "output": _number(usage.get("output_tokens")),
         })
 
     def fault(self) -> str | None:

@@ -154,10 +154,12 @@ def _open(ctx: Context, folder: Path) -> None:
         if meter is not None:
             meter.beat(name, ctx.run_key)   # the meter refuses a sandbox nobody named
 
+    # Worked out as the sandbox starts, never recorded: a lane whose readers' image is not built stops here.
+    reader_image = ctx.services.sandboxes.reader_image(ctx.lane)
     try:
         ctx.session = ctx.services.sandboxes.open_reader(
             spec=folder / "spec", cases=folder / "cases", answer_format=folder / "answer.schema.json",
-            credential=ctx.lane.credential, on_start=named, image=ctx.base_image,
+            credential=ctx.lane.credential, on_start=named, image=reader_image,
             meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
             if meter is not None else None)
     except meter_client.MeterDown:
@@ -223,9 +225,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                                  **{key: implement._clean(ctx, value) for key, value in call.items()}})
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
-                           gateway=implement._meter(ctx) is not None)
+                           gateway=implement._meter(ctx) is not None, stage=node.stage)
     argv = worker.command(crossing.reader_prompt(len(ctx.rounds), pooled=pool.pooled(ctx)), model=model,
-                          web_search=False,
+                          web_search=False, cache=ctx.lane.cache, tools=worker.READER_TOOLS,
                           max_turns=turns(len(given["ids"]), given["handed_bytes"]))
     ctx.stage_searches = lambda: spend.searches
     try:

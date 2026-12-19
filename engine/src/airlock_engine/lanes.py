@@ -316,6 +316,7 @@ class Lane(_Strict):
     protected: tuple[str, ...] = ()   # paths in the repo a worker's commit may not change: the project's own checks
     carry: bool = True                # a ticket is judged on the criteria earlier tickets delivered, too
     sabotage: Sabotage | None = None  # set: before delivery, saboteurs try to break criteria the hidden tests must catch
+    cache: Literal["5m", "1h"] = "5m"   # how long what a worker writes to the prompt cache lives
 
     @field_validator("protected")
     @classmethod
@@ -465,6 +466,9 @@ class Agree(_Strict):
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
     recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
     relook: Relook | None = None         # set: split cases are read again by fresh readers before a hand-back
+    # A definition kept on the host, beside the lane file: a layer on airlock's reader layer that the readers,
+    # checkers and explainers start from. None: they start from airlock's reader layer.
+    image: Path | None = None
     # With scenarios: after they are written, judge the base branch of each ticket lane using the same hidden tests.
     judge: bool = True
     quote_min: int = Field(default=6, ge=4, le=64)   # the shortest piece of a case input feedback may not quote
@@ -503,6 +507,7 @@ class Agreement(_Strict):
     agree: Agree
     credential: Credential
     budgets: AgreeBudgets
+    cache: Literal["5m", "1h"] = "5m"   # how long what a reader writes to the prompt cache lives
 
     @property
     def web_search(self) -> bool:
@@ -657,6 +662,8 @@ def load(path: Path) -> Config:
             paths_["scenarios"] = lane.agree.scenarios.model_copy(update={
                 key: beside(getattr(lane.agree.scenarios, key), f"{where}.scenarios.{key}")
                 for key in ("template", "holdouts")})
+        if lane.agree.image is not None:
+            paths_["image"] = beside(lane.agree.image, f"{where}.image")
         credential = lane.credential
         if credential.file is not None:
             credential = credential.model_copy(update={"file": beside(credential.file, f"lanes.{name}.credential.file")})
@@ -845,6 +852,14 @@ def problems(config: Config, *, starting: bool = False) -> list[str]:
                 found.append(f"lane {name}: {key} is not a folder: {getattr(given, key)}")
         if not given.format.is_file():
             found.append(f"lane {name}: format is not a file: {given.format}")
+        if given.image is not None:
+            if not given.image.is_file():
+                found.append(f"lane {name}: agree.image is not a file: {given.image}")
+            for key in ("spec", "cases", "answers"):
+                if inside(given.image.parent, getattr(given, key)):
+                    found.append(f"lane {name}: agree.image is inside the lane's {key} folder")
+            if any(inside(given.image.parent, each) for each in hidden_tests(config)):
+                found.append(f"lane {name}: agree.image is inside hidden tests")
         if given.scenarios is not None:
             if not given.scenarios.template.is_file():
                 found.append(f"lane {name}: scenarios.template is not a file: {given.scenarios.template}")

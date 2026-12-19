@@ -25,13 +25,13 @@ def test_the_page_s_script_never_turns_text_into_html_or_code():
         assert banned not in SCRIPT, banned
 
 
-def test_the_page_names_no_address_and_asks_its_own_server_only_for_runs():
+def test_the_page_names_no_address_and_asks_its_own_server_only_for_runs_and_spend():
     for banned in ("XMLHttpRequest", "WebSocket", "sendBeacon", "import(", "http://", "https://", "<link",
                    "@import", "url(", "navigator.", "window.open", "postMessage", "localStorage", "document.cookie"):
         assert banned not in TEXT, banned
     asks = re.findall(r"(?:fetch|EventSource)\((.{0,8})", SCRIPT)
-    assert asks and all(each.startswith('"/runs') for each in asks), asks
-    assert SCRIPT.count("fetch(") == len(re.findall(r'fetch\("/runs', SCRIPT))
+    assert asks and all(each.startswith(('"/runs', '"/spend"')) for each in asks), asks
+    assert SCRIPT.count("fetch(") == len(re.findall(r'fetch\("/(runs|spend")', SCRIPT))
     assert SCRIPT.count("EventSource(") == len(re.findall(r'EventSource\("/runs', SCRIPT)) == 1
 
 

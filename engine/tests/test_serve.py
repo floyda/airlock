@@ -421,3 +421,16 @@ def test_a_lane_file_that_no_longer_loads_is_kept_as_it_was_last_read(project, b
     port = started(project / "lanes.yaml")
     (project / "lanes.yaml").write_text("lanes: [not, a, lane, file\n")
     assert [each["id"] for each in json.loads(ask(port, "/runs")[2])["runs"]] == ["T-001-1"]
+
+
+def test_spend_gives_the_last_7_days_by_stage_and_model_as_airlock_spend_prints_it(project, box, started):
+    a_run_that_repairs_once(project, box)
+    port = started(project / "lanes.yaml")
+    status, headers, data = ask(port, "/spend")
+    assert status == 200 and headers["Content-Type"].startswith("application/json")
+    said = json.loads(data)
+    (row,) = said["rows"]
+    assert said["days"] == 7 and (row["stage"], row["model"], row["sessions"]) == ("implement", "test-model", 1)
+    assert set(row) == {"stage", "model", "sessions", "cost_usd", "hit", "writes_share", "hour_share", "output",
+                        "tool_calls", "failed", "unknown", "reminders"}
+    assert row["output"] == 400 and row["tool_calls"] == 2

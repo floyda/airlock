@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Callable
 from datetime import date
 
-from . import agreement_files, control, lanes, person, pool, tickets
+from . import agreement_files, control, lanes, person, pool, prices, tickets
 from .ledger import Event, Ledger, Run
 from .stages import explain, recheck
 from .summary import StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
@@ -600,4 +600,112 @@ def spend_text(config: lanes.Config, ledger: Ledger | None, *, today: date | Non
         totals = [a + b for a, b in zip(totals, row)]
         lines.append(f"{one_line(name, 40):<{width}}  {f'${row[0]:.2f}':>9}  {f'${row[1]:.2f}':>11}  {f'${row[2]:.2f}':>9}")
     lines.append(f"{'total':<{width}}  {f'${totals[0]:.2f}':>9}  {f'${totals[1]:.2f}':>11}  {f'${totals[2]:.2f}':>9}")
+    lines += ["", *breakdown_text(breakdown(ledger, today=today))]
     return "\n".join(lines) + "\n"
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def breakdown(ledger: Ledger | None, *, today: date | None = None, days: int = 7) -> list[dict]:
+    """Where the last `days` days' model spend went, one row for each stage and model, from the ledger's model calls
+    and the sessions' closing lines: sessions, cost at list prices, cache hit rate, the share of cost that was cache
+    writes and how much of those were written for an hour, output tokens, failed tool calls and calls to a tool that
+    does not exist. A call is counted on the local day it was recorded.
+
+    A session's output tokens are its closing line's (session_finished); a stage recorded before that event existed
+    gives its own output_tokens. The figure in a model call is the stream's early count, used only when neither is
+    there."""
+    from datetime import datetime, timedelta
+    today = today or datetime.now().astimezone().date()
+    first = today - timedelta(days=days - 1)
+    rows: dict[tuple[str, str], dict] = {}
+
+    def row(stage: object, model: object) -> dict:
+        key = (one_line(stage, 24) if stage else "?", one_line(model, 40) if model else "?")
+        return rows.setdefault(key, {"stage": key[0], "model": key[1], "sessions": set(), "input": 0, "cache_read": 0,
+                                     "cache_write": 0, "cache_write_1h": 0, "output": 0,
+                                     "tool_calls": 0, "failed": 0, "unknown": 0, "reminders": 0})
+
+    def recent(event: Event) -> bool:
+        try:
+            return first <= datetime.fromisoformat(event.at).astimezone().date() <= today
+        except ValueError:
+            return False
+
+    for run in ledger.runs() if ledger is not None else []:
+        models: dict[object, str] = {}   # a session -> the model of its first call: the model its closing line counts for
+        stage: dict | None = None        # the row of the stage being walked, and whether its closing line was seen
+        for event in ledger.events(run.run_id):
+            body = event.body
+            if event.kind == "stage_started":
+                stage = {"row": None, "closed": False, "early": 0}
+            elif event.kind == "model_call" and recent(event):
+                mine = row(body.get("stage"), body.get("model"))
+                session = body.get("session")
+                models.setdefault(session, body.get("model"))
+                mine["sessions"].add((run.run_id, session))
+                for key in ("input", "cache_read", "cache_write", "cache_write_1h"):
+                    mine[key] += _count(body.get(key))
+                if stage is not None:
+                    stage["early"] += _count(body.get("output"))
+                    stage["row"] = stage["row"] or mine
+            elif event.kind == "session_finished" and recent(event):
+                session = body.get("session")
+                mine = row(body.get("stage"), models.get(session) or (stage["row"]["model"] if stage and stage["row"]
+                                                                       else None))
+                mine["sessions"].add((run.run_id, session))
+                mine["output"] += _count(body.get("output"))
+                mine["tool_calls"] += _count(body.get("tool_calls"))
+                errors = body.get("tool_errors")
+                mine["failed"] += sum(_count(each) for each in errors.values()) if isinstance(errors, dict) else 0
+                mine["unknown"] += _count(body.get("unknown_tools"))
+                mine["reminders"] += 1 if body.get("reminder") is True else 0
+                if stage is not None:
+                    stage["closed"] = True
+            elif event.kind == "stage_finished" and recent(event) and stage is not None:
+                output = body.get("output") if isinstance(body.get("output"), dict) else {}
+                if stage["row"] is not None and not stage["closed"]:
+                    stage["row"]["output"] += (_count(output.get("output_tokens")) if "output_tokens" in output
+                                               else stage["early"])
+                stage = None
+    found: list[dict] = []
+    for each in rows.values():
+        output = each["output"]
+        price = dict(input=each["input"], cache_read=each["cache_read"], cache_write=each["cache_write"],
+                     cache_write_1h=each["cache_write_1h"])
+        cost = prices.cost(each["model"], output=output, **price)
+        writes = prices.cost(each["model"], cache_write=each["cache_write"], cache_write_1h=each["cache_write_1h"])
+        sent = each["input"] + each["cache_read"] + each["cache_write"]
+        found.append({"stage": each["stage"], "model": each["model"], "sessions": len(each["sessions"]),
+                      "cost_usd": round(cost, 4), "hit": each["cache_read"] / sent if sent else None,
+                      "writes_share": writes / cost if cost else None,
+                      "hour_share": each["cache_write_1h"] / each["cache_write"] if each["cache_write"] else None,
+                      "output": output, "tool_calls": each["tool_calls"], "failed": each["failed"],
+                      "unknown": each["unknown"], "reminders": each["reminders"]})
+    return sorted(found, key=lambda each: (-each["cost_usd"], each["stage"], each["model"]))
+
+
+def _share(value: object) -> str:
+    return f"{round(value * 100)}%" if isinstance(value, float) else "-"
+
+
+def breakdown_text(rows: list[dict], days: int = 7) -> list[str]:
+    """The breakdown as lines under spend's table: one for each stage and model."""
+    if not rows:
+        return [f"by stage and model, last {days} days: no model calls"]
+    stage_w = max(len("stage"), *(len(each["stage"]) for each in rows))
+    model_w = max(len("model"), *(len(each["model"]) for each in rows))
+    lines = [f"by stage and model, last {days} days, at list prices; writes: the share of cost that was cache writes, "
+             "1h: the share of those written for an hour",
+             f"{'stage':<{stage_w}}  {'model':<{model_w}}  {'sessions':>8}  {'cost':>9}  {'hit':>4}  {'writes':>6}  "
+             f"{'1h':>4}  {'output':>10}  {'tools':>6}  {'failed':>6}  {'unknown':>7}"]
+    for each in rows:
+        lines.append(f"{each['stage']:<{stage_w}}  {each['model']:<{model_w}}  {each['sessions']:>8}  "
+                     f"{'$' + format(each['cost_usd'], '.2f'):>9}  {_share(each['hit']):>4}  "
+                     f"{_share(each['writes_share']):>6}  {_share(each['hour_share']):>4}  {each['output']:>10,}  "
+                     f"{each['tool_calls']:>6}  {each['failed']:>6}  {each['unknown']:>7}")
+    if reminded := sum(each["reminders"] for each in rows):
+        lines.append(f"{reminded} session{'s' if reminded != 1 else ''} set a reminder for later")
+    return lines

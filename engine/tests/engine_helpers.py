@@ -340,6 +340,15 @@ class FakeSandboxes:
     def image(self) -> dict:
         return {"name": "airlock-base:test", "id": "sha256:feed", "harness_hash": "sha256:cafe"}
 
+    reader_layer = "airlock-reader:test"   # what the readers start from; None: it is not built
+
+    def reader_image(self, lane):
+        """As the real one: the lane's own layer when it names a definition, else airlock's reader layer."""
+        from airlock_engine.faults import Fault
+        if self.reader_layer is None:
+            raise Fault("misconfigured", "the lane: airlock's reader layer: the image is not built")
+        return "airlock-layer:readers" if lane.agree.image is not None else self.reader_layer
+
     def open_worker(self, *, bundle, branch, identity, spec, credential, on_start, meter=None, image=None, packages=()):
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")

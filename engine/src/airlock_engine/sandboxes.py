@@ -7,7 +7,7 @@ from pathlib import Path
 
 from airlock_sandbox import guard, image, launcher, openshell, owners, paths, policies, session
 
-from . import lanes
+from . import lane_images, lanes
 from .faults import Fault
 
 
@@ -134,6 +134,11 @@ class Real:
     def image(self) -> dict:
         """The image sandboxes start from: its name, its id, and the harness hash it is labelled with."""
         return image.inspect(self.base)
+
+    def reader_image(self, lane: lanes.Agreement) -> str:
+        """The image an agreement lane's readers, checkers and explainers start from: airlock's reader layer on the
+        base, or the lane's own layer on that. Raises Fault (misconfigured) when it is not built."""
+        return lane_images.for_readers(lane, self.base)
 
     def names(self, *, timeout: int = 300) -> set[str]:
         return openshell.names(timeout=timeout)

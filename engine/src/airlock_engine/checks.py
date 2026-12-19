@@ -263,6 +263,9 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             for key, each in lane.inputs.items():
                 found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo),
                                               config.base)[1]
+        # An agreement lane's readers start from airlock's reader layer, or the lane's own layer on it.
+        for name, lane in config.agree.items():
+            found += lane_images.readers(f"lane {name}", lane.agree.image, config.base)[1]
     if stale:
         found.append(stale)
     return found

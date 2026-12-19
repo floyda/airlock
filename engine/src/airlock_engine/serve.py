@@ -19,7 +19,7 @@ from pathlib import Path
 
 from airlock_sandbox import guard
 
-from . import agreement_files, control, lanes, replay, sandboxes, view
+from . import agreement_files, control, lanes, replay, report, sandboxes, view
 from .faults import Fault
 from .ledger import Ledger, Run
 
@@ -218,6 +218,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, page(), "text/html; charset=utf-8")
             elif path == "/runs":
                 self._runs()
+            elif path == "/spend":
+                self._spend()
             elif (found := re.fullmatch(r"/runs/([^/]+)", path)) is not None:
                 self._run(found.group(1))
             elif (found := re.fullmatch(r"/runs/([^/]+)/items", path)) is not None:
@@ -245,6 +247,27 @@ class Handler(BaseHTTPRequestHandler):
             self._plain(500, "A lane's credential could not be read to check this answer for it, so it was withheld.")
             return
         self._json({"runs": listed}, secrets)
+
+    def _spend(self) -> None:
+        """Where the last 7 days' model spend went, by stage and model, as airlock spend prints it: one table for each
+        ledger, in the order the lane files were given."""
+        site = self.server.site
+        tables, secrets = [], set()
+        try:
+            for home, configs in site.ledgers():
+                secrets |= {site.secret(config, name) for config in configs for name in (*config.lanes, *config.agree)}
+                path = home / "ledger.db"
+                if not path.is_file():
+                    continue
+                ledger = Ledger(path, readonly=True)
+                try:
+                    tables.append(report.breakdown(ledger))
+                finally:
+                    ledger.close()
+        except Fault:
+            self._plain(500, "A lane's credential could not be read to check this answer for it, so it was withheld.")
+            return
+        self._json({"days": 7, "rows": [row for table in tables for row in table]}, secrets - {""})
 
     def _open(self, run_id: str) -> tuple[lanes.Config, Ledger, Run, str] | None:
         opened = self.server.site.open(run_id)

@@ -6,14 +6,14 @@ import signal
 import sys
 from pathlib import Path
 
-from . import image, launcher, paths
+from . import image, launcher, layers, paths
 from .openshell import SandboxError
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airlock-sandbox")
     commands = parser.add_subparsers(dest="command", required=True)
-    build = commands.add_parser("build-image", help="build the sandbox image")
+    build = commands.add_parser("build-image", help="build the sandbox image, then airlock's reader layer on it")
     build.add_argument("--name", default=None, help="the image to build (default: the configured base image)")
     build.add_argument("--build-arg", dest="build_args", action="append", default=[], metavar="KEY=VALUE",
                        help="passed to docker build as it is; may be given more than once")
@@ -58,7 +58,9 @@ def _run(argv: list[str] | None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "build-image":
-            print(launcher.build_image(args.name, args.build_args))
+            base = launcher.build_image(args.name, args.build_args)
+            print(base, flush=True)
+            print(launcher.build_reader(base))
             return 0
         if args.command == "check-image":
             if why := image.check(args.name):
@@ -84,6 +86,9 @@ def _run(argv: list[str] | None) -> int:
         if result.withheld is not None:
             print(f"repo not delivered: {result.withheld}", file=sys.stderr)
         return result.exit_code
+    except layers.LayerError as exc:
+        print(f"reader layer not built: {_one_line(exc)}", file=sys.stderr)
+        return 3
     except launcher.BuildFailed as exc:
         print(f"build failed: {exc}", file=sys.stderr)
         return 3

@@ -41,7 +41,8 @@ def read(tmp_path, lines):
 def test_the_command_line_for_a_first_run_and_a_resumed_one():
     assert worker.command("do it", model="m-1", max_turns=7) == [
         "claude", "-p", "do it", "--output-format", "stream-json", "--verbose",
-        "--dangerously-skip-permissions", "--max-turns", "7", "--model", "m-1", *worker.NO_FETCH]
+        "--dangerously-skip-permissions", "--max-turns", "7", "--model", "m-1", "--settings", '{"promptCacheTtl":"5m"}',
+        *worker.NO_FETCH]
     resumed = worker.command("again", program=["python3", "w.py"], resume=SID)
     assert resumed[:4] == ["python3", "w.py", "-p", "again"] and resumed[resumed.index("--resume") + 1] == SID
     assert "--model" not in resumed and resumed[resumed.index("--max-turns") + 1] == "60"
@@ -55,9 +56,9 @@ def test_a_model_call_printed_as_several_lines_is_counted_once(tmp_path):
     assert reader.calls == 2 and reader.tool_calls == 3 and reader.session_id == SID
     assert calls == [
         {"session": SID, "message": "msg_1", "model": "claude-sonnet-5-5", "input": 2, "cache_read": 11382,
-         "cache_write": 5682, "cache_write_1h": 5682, "searches": 0},
+         "cache_write": 5682, "cache_write_1h": 5682, "searches": 0, "output": 16},
         {"session": SID, "message": "msg_2", "model": "claude-sonnet-5-5", "input": 2, "cache_read": 17064,
-         "cache_write": 297, "cache_write_1h": 297, "searches": 0},
+         "cache_write": 297, "cache_write_1h": 297, "searches": 0, "output": 16},
     ]
     assert reader.result["num_turns"] == 6 and reader.result["total_cost_usd"] == 0.0369
 
@@ -296,7 +297,7 @@ def test_every_reason_code_the_meter_can_give_is_named_in_the_engines_table():
 def test_with_attribution_off_the_command_carries_settings_that_turn_claude_code_s_attribution_off():
     argv = worker.command("do it", attribution=False, web_search=False)
     given = json.loads(argv[argv.index("--settings") + 1])
-    assert given == {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
+    assert given == {"promptCacheTtl": "5m", "attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
     assert tuple(argv[-len(worker.NO_WEB):]) == worker.NO_WEB
 
 

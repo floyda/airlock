@@ -100,20 +100,38 @@ def test_sigterm_runs_cleanup_before_exiting(monkeypatch):
 def test_build_image_passes_its_name_and_every_build_argument_through(monkeypatch, capsys):
     seen = []
     monkeypatch.setattr(launcher.image, "build", lambda name, args: seen.append((name, list(args))) or name or "default:1")
+    monkeypatch.setattr(launcher.layers, "build_reader", lambda base: f"airlock-reader:on-{base.replace('/', '-').replace(':', '-')}")
     assert cli.main(["build-image", "--name", "mine/airlock-base:3", "--build-arg", "A=1", "--build-arg", "B=x y"]) == 0
     assert cli.main(["build-image"]) == 0
     assert seen == [("mine/airlock-base:3", ["A=1", "B=x y"]), (None, [])]
-    assert capsys.readouterr().out.splitlines() == ["mine/airlock-base:3", "default:1"]
+    assert capsys.readouterr().out.splitlines() == ["mine/airlock-base:3", "airlock-reader:on-mine-airlock-base-3",
+                                                    "default:1", "airlock-reader:on-default-1"]
+
+
+def test_build_image_builds_the_reader_layer_on_the_base_it_has_just_built_and_says_when_that_fails(monkeypatch, capsys):
+    built: list[str] = []
+    monkeypatch.setattr(launcher.image, "build", lambda name, args: built.append("base") or "airlock-base:dev")
+
+    def reader(base):
+        built.append(f"reader on {base}")
+        raise launcher.layers.LayerError("docker build ended with exit status 1")
+    monkeypatch.setattr(launcher.layers, "build_reader", reader)
+    assert cli.main(["build-image"]) == 3
+    assert built == ["base", "reader on airlock-base:dev"]
+    said = capsys.readouterr()
+    assert said.out == "airlock-base:dev\n"
+    assert said.err == "reader layer not built: docker build ended with exit status 1\n"
 
 
 def test_with_no_lane_file_build_image_with_no_name_goes_by_airlock_image(monkeypatch, capsys):
     import subprocess
     seen: list[list[str]] = []
     monkeypatch.setattr(launcher.image.subprocess, "run", lambda argv, **kwargs: seen.append(argv) or subprocess.CompletedProcess(argv, 0))
+    monkeypatch.setattr(launcher.layers, "build_reader", lambda base: "airlock-reader:x")
     monkeypatch.setenv("AIRLOCK_IMAGE", "registry.example.com/owner/airlock-base:2")
     assert cli.main(["build-image"]) == 0
     assert seen[0][seen[0].index("-t") + 1] == "registry.example.com/owner/airlock-base:2"
-    assert capsys.readouterr().out == "registry.example.com/owner/airlock-base:2\n"
+    assert capsys.readouterr().out == "registry.example.com/owner/airlock-base:2\nairlock-reader:x\n"
 
 
 def test_build_image_with_a_bad_build_argument_is_a_usage_error(monkeypatch, capsys):

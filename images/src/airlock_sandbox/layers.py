@@ -13,6 +13,12 @@ from . import image, paths
 REPO = "airlock-layer"
 BASE_ARG = "AIRLOCK_BASE"
 DIRECTIVE = re.compile(r"^#\s*[A-Za-z_]+\s*=")
+# airlock's own reader layer: the base and a JSON Schema library, for the sandboxes of readers, checkers and
+# explainers. Built whenever the base is; named, as a lane's layer is, after its definition, the base and the harness.
+READER_REPO = "airlock-reader"
+READER = paths.HERE / "reader.Dockerfile"
+
+
 class LayerError(Exception):
     """The image cannot be built, or was built and may not be used."""
 
@@ -83,9 +89,9 @@ def problems(text: str, arg: str = BASE_ARG) -> list[str]:
     return found
 
 
-def tag(text: str, base: str | None = None) -> str:
+def tag(text: str, base: str | None = None, repo: str = REPO) -> str:
     """The image's name: it changes with the definition, with the base image, and with the harness. `base` is a
-    lane file's base_image, if it names one."""
+    lane file's base_image, if it names one, or the layer this one is built on."""
     base = image.inspect(paths.base(base))["id"]
     if base is None:
         raise LayerError("the base image cannot be asked about, so the layer has no name; "
@@ -93,7 +99,7 @@ def tag(text: str, base: str | None = None) -> str:
     digest = hashlib.sha256()
     for part in (text, base, image.harness_hash()):
         digest.update(part.encode() + b"\0")
-    return f"{REPO}:{digest.hexdigest()[:20]}"
+    return f"{repo}:{digest.hexdigest()[:20]}"
 
 
 def missing(name: str) -> str | None:
@@ -125,7 +131,7 @@ def _discard(image_id: str) -> None:
         subprocess.run(["docker", "image", "rm", image_id], capture_output=True, stdin=subprocess.DEVNULL)
 
 
-def build(text: str, base: str | None = None, arg: str = BASE_ARG) -> str:
+def build(text: str, base: str | None = None, arg: str = BASE_ARG, repo: str = REPO) -> str:
     """Build the image for this definition and return its name. The definition goes in on standard input, so
     there is no build context. The harness inside the result must be the one this checkout ships. The image has
     no name until that is checked, so the name never holds an image that changed it. `base` is a lane file's
@@ -135,7 +141,7 @@ def build(text: str, base: str | None = None, arg: str = BASE_ARG) -> str:
         raise LayerError("; ".join(found))
     if why := image.stale(base):
         raise LayerError(why)
-    name = tag(text, base)
+    name = tag(text, base, repo)
     with tempfile.TemporaryDirectory() as tmp:
         iidfile = Path(tmp) / "id"
         built = subprocess.run(["docker", "build", "--iidfile", str(iidfile), "--build-arg",
@@ -154,3 +160,18 @@ def build(text: str, base: str | None = None, arg: str = BASE_ARG) -> str:
         _discard(built_id)
         raise
     return name
+
+
+def reader_text() -> str:
+    """airlock's reader layer's definition, as this checkout ships it."""
+    return READER.read_text(encoding="utf-8")
+
+
+def reader_tag(base: str | None = None) -> str:
+    """The name of airlock's reader layer on `base` (the configured base image when none is given)."""
+    return tag(reader_text(), base, READER_REPO)
+
+
+def build_reader(base: str | None = None) -> str:
+    """Build airlock's reader layer on `base` and return its name."""
+    return build(reader_text(), base, repo=READER_REPO)

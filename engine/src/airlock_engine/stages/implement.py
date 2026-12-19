@@ -299,6 +299,10 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         lost = exc
     finally:
         reader.close()
+        # Whatever ended the worker, what its output said of the session is kept: airlock spend reads it.
+        ctx.event("session_finished", {"stage": reader.stage, "iteration": ctx.iteration,
+                                       **{key: session.redact(value.encode()).decode() if isinstance(value, str)
+                                          else value for key, value in reader.finished().items()}})
     answered = True
     if meter is not None:
         try:
@@ -344,10 +348,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         ctx.event("model_call", {"stage": "implement", "iteration": ctx.iteration,
                                  **{key: _clean(ctx, value) for key, value in call.items()}})
 
-    reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call, gateway=_meter(ctx) is not None)
+    reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call, gateway=_meter(ctx) is not None,
+                           stage="implement")
     argv = worker.command(plan["text"], program=settings.get("program", ["claude"]), model=settings.get("model"),
                           max_turns=settings.get("max_turns", 60), resume=None if plan["fresh"] else ctx.session_id,
-                          web_search=ctx.lane.web_search,
+                          web_search=ctx.lane.web_search, cache=ctx.lane.cache,
                           attribution=getattr(ctx.lane, "footprint", None) is None)
     if any("\0" in arg for arg in argv):
         # Nothing that crosses can hold one; this is the belt to those braces. No command line can carry it.

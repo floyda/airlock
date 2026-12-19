@@ -18,13 +18,13 @@ def test_the_report_has_a_row_for_every_stage_with_its_cache_hit_rate_and_marks_
     assert lines[0] == "T-001-1  toy  passed"
     assert lines[1].split() == ["time", "signal", "turns", "in", "out", "cache", "r", "cache", "w", "hit", "cost"]
     assert lines[2] == "iteration 1"
-    assert lines[3].split() == ["implement", "(fresh)", "1", "min", "02", "s", "done", "9", "4", "530", "5,000", "5,300", "48%", "$0.10"]
+    assert lines[3].split() == ["implement", "(fresh)", "1", "min", "02", "s", "done", "7", "4", "530", "5,000", "5,300", "48%", "$0.10"]
     assert lines[4].split() == ["collect", "3", "s", "new_commit"]
     assert lines[5] == "    fault: forge_unreachable: push: no route; stop"
     assert lines[6] == "iteration 2"
-    assert lines[7].split() == ["implement", "(resumed)", "20", "s", "done", "5", "4", "161", "6,200", "6,050", "50%", "$0.14",
+    assert lines[7].split() == ["implement", "(resumed)", "20", "s", "done", "2", "4", "161", "6,200", "6,050", "50%", "$0.14",
                                 "cold", "after", "8", "min", "40", "s"]
-    assert lines[8].split() == ["total", "9", "min", "22", "s", "14", "49%", "$0.24"]
+    assert lines[8].split() == ["total", "9", "min", "22", "s", "9", "49%", "$0.24"]
     assert "Cache written with a one-hour life." in text
     assert "Cache hit rate: 49% of input tokens were read from the cache (11,200 of 22,558)." in text
     assert "Worker's closing summary (iteration 2):\n> Fixed the rounding.\n> The spec does not say what happens at zero." in text
