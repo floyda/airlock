@@ -143,7 +143,8 @@ def test_web_fetch_is_off_for_every_worker_and_web_search_only_where_the_lane_sw
     resumed = worker.command("do it", resume="s-1", program=["python3", "stand_in.py"], web_search=False)
     assert tuple(fresh[-len(worker.NO_FETCH):]) == worker.NO_FETCH and "WebSearch" not in fresh
     assert tuple(resumed[-len(worker.NO_WEB):]) == worker.NO_WEB
-    assert worker.NO_FETCH[1:] == ("WebFetch",) and set(worker.NO_WEB[1:]) == {"WebSearch", "WebFetch"}
+    assert worker.NO_FETCH[1:] == ("WebFetch", *worker.IDLE)
+    assert set(worker.NO_WEB[1:]) == {"WebSearch", "WebFetch", *worker.IDLE}
     assert worker.NO_FETCH[0] == worker.NO_WEB[0] and worker.NO_WEB[0].startswith("--")   # Task 1's spelling
     assert resumed[resumed.index("--resume") + 1] == "s-1"          # the flag's values did not swallow anything
 
@@ -296,7 +297,7 @@ def test_with_attribution_off_the_command_carries_settings_that_turn_claude_code
     argv = worker.command("do it", attribution=False, web_search=False)
     given = json.loads(argv[argv.index("--settings") + 1])
     assert given == {"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False}
-    assert argv[-3:] == ["--disallowedTools", "WebSearch", "WebFetch"]
+    assert tuple(argv[-len(worker.NO_WEB):]) == worker.NO_WEB
 
 
 def test_a_message_claude_code_made_up_after_a_call_failed_is_a_call_but_not_an_answered_one(tmp_path):
@@ -309,3 +310,11 @@ def test_a_message_claude_code_made_up_after_a_call_failed_is_a_call_but_not_an_
     marked = line({"type": "assistant", "session_id": SID, "error": "unknown",
                    "message": {"id": "x", "model": "claude-sonnet-5-5", "content": [TEXT]}})
     assert read(tmp_path / "c", [marked, RESULT])[0].answered == 0
+
+
+@pytest.mark.parametrize("search", [True, False])
+def test_a_worker_is_started_with_the_scheduling_and_messaging_tools_disallowed(search):
+    argv = worker.command("do it", web_search=search)
+    off = argv[argv.index("--disallowedTools") + 1:]
+    assert {"ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "RemoteTrigger", "PushNotification",
+            "SendMessage", "SendToProject", "SendToProjectContext"} <= set(off)

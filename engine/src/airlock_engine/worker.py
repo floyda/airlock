@@ -33,8 +33,13 @@ MAX_TRAJECTORY_BYTES = 256 * 1024 * 1024
 # Web fetch connects from inside the sandbox, which can reach only the model's host, so it could never work:
 # it is off for every worker. Web search runs on the provider's side, inside the call to the model, and is
 # the lane's choice (web_search, on by default). With it on, what a worker can read may go into its queries.
-NO_FETCH = ("--disallowedTools", "WebFetch")
-NO_WEB = ("--disallowedTools", "WebSearch", "WebFetch")
+# A sealed sandbox has no use for Claude Code's tools that schedule, remind or message, and a reminder keeps a
+# session open after its work is done, holding the run and every run behind it. They are off for every worker.
+# Taking a tool away gives the worker nothing new.
+IDLE = ("ScheduleWakeup", "CronCreate", "CronDelete", "CronList", "RemoteTrigger", "PushNotification",
+        "SendMessage", "SendToProject", "SendToProjectContext")
+NO_FETCH = ("--disallowedTools", "WebFetch", *IDLE)
+NO_WEB = ("--disallowedTools", "WebSearch", "WebFetch", *IDLE)
 # Claude Code's own settings for no attribution: `attribution` with empty strings, and the older
 # `includeCoAuthoredBy`, which earlier versions read instead.
 NO_ATTRIBUTION = json.dumps({"attribution": {"commit": "", "pr": ""}, "includeCoAuthoredBy": False},
