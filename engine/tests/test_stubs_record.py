@@ -82,7 +82,7 @@ def test_the_stubs_command_records_the_same_event_for_a_lane_s_hidden_tests(proj
 
 @pytest.mark.stubs_record
 def test_check_refuses_a_ticket_lane_whose_hidden_tests_have_no_passed_stubs_record_for_their_hash(project, box):
-    says = "lane toy: the hidden tests have changed since stubs last passed on them; run `airlock stubs --lane toy`"
+    says = "lane toy: no stubs run has passed on the hidden tests as they are now; run `airlock stubs --lane toy`"
     assert says in checks.problems(project / "lanes.yaml")
     proof.start(lanes.load(project / "lanes.yaml"), "toy", services=services(box))
     assert says not in checks.problems(project / "lanes.yaml")
@@ -93,7 +93,7 @@ def test_a_ticket_run_refuses_to_start_when_the_hidden_tests_changed_after_the_l
     proof.start(lanes.load(project / "lanes.yaml"), "toy", services=services(box))
     (project / "holdouts" / "scenarios" / "fixture.yaml").write_text(
         (project / "holdouts" / "scenarios" / "fixture.yaml").read_text() + "# changed by hand\n")
-    with pytest.raises(control.CannotStart, match="the hidden tests have changed since stubs last passed on them"):
+    with pytest.raises(control.CannotStart, match="no stubs run has passed on the hidden tests as they are now"):
         control.start(project / "lanes.yaml", "toy", services=services(box))
     assert box.opened == []
 
