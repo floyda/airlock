@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 846 840" width="846" height="840" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-  <title id="title">One ticket's path: intake, prepare, then the repair loop of implement, collect, validate and filter, which goes round again on no commit, a failed build or a gate not passed; under pipelines: gate, an attempt that meets every criterion is tried on the project's own CI, and a red pipeline goes round again too; a pass is delivered as a pull request, a loop that runs out or is stuck is handed back as a draft, and a refused ticket or an untestable gate stops the run for a person.</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 846 940" width="846" height="940" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+  <title id="title">One ticket's path: intake, prepare, then the repair loop of implement, collect, validate and filter, which goes round again on no commit, a failed build or a gate not passed; under pipelines: gate, an attempt that meets every criterion is tried on the project's own CI, and a red pipeline goes round again too; with sabotage set, saboteurs then try to break the passed attempt and report what the hidden tests caught; a pass is delivered as a pull request, a loop that runs out or is stuck is handed back as a draft, and a refused ticket, an untestable gate, or an attempt that failed only hidden tests recheck carried stops the run for a person.</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198a1"/></marker>
     <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
@@ -17,6 +17,7 @@
   <polyline points="340,504 340,544" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,604 340,644" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,704 340,764" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="340,824 340,864" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="490,424 630,424" fill="none" stroke="#d29922" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#w)"/>
   <polyline points="470,46 650,46" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="470,574 820,574 820,76" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
@@ -42,8 +43,11 @@
   <text x="340" y="670" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">pipeline</text>
   <text x="340" y="687" fill="#9198a1" font-size="13" text-anchor="middle">the project's CI; gate only</text>
   <rect x="210" y="764" width="260" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
-  <text x="340" y="790" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">deliver</text>
-  <text x="340" y="807" fill="#9198a1" font-size="13" text-anchor="middle">a pull request</text>
+  <text x="340" y="790" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">sabotage (if set)</text>
+  <text x="340" y="807" fill="#9198a1" font-size="13" text-anchor="middle">try to break it; report only</text>
+  <rect x="210" y="864" width="260" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="340" y="890" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">deliver</text>
+  <text x="340" y="907" fill="#9198a1" font-size="13" text-anchor="middle">a pull request</text>
   <rect x="630" y="394" width="176" height="60" rx="6" fill="#211f18" stroke="#d29922" stroke-width="1.5"/>
   <text x="718" y="420" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">hand back</text>
   <text x="718" y="437" fill="#9198a1" font-size="13" text-anchor="middle">a draft pull request</text>
@@ -62,5 +66,6 @@
   <text x="560" y="390" fill="#d29922" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">or no commit</text>
   <text x="560" y="407" fill="#d29922" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">twice running</text>
   <text x="560" y="38" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">refused</text>
-  <text x="645" y="566" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">untestable</text>
+  <text x="645" y="549" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">untestable, or only</text>
+  <text x="645" y="566" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">carried tests fail</text>
 </svg>

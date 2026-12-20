@@ -74,7 +74,7 @@ def problem(ledger_path: Path, holdouts: Path, lane: str) -> str | None:
         finally:
             ledger.close()
     if record is None:
-        return (f"lane {lane}: the hidden tests have changed since stubs last passed on them; run "
+        return (f"lane {lane}: no stubs run has passed on the hidden tests as they are now; run "
                 f"`airlock stubs --lane {lane}`")
     return None
 

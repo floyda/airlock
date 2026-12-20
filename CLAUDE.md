@@ -34,7 +34,7 @@ One pull request bumps the version in the four `pyproject.toml` files, `uv.lock`
 ## Rules you must not break
 
 - Never read the credential file (`~/.config/airlock/claude-token`, or the file a lane's `credential` names), and never print, log or commit a token.
-- Never run tests marked `sandbox`, `meter`, `real` or `docker` unless asked: they start sandboxes, stop the installed meter, spend money, open pull requests or build Docker images. Never run `airlock run`, `airlock meter install` or `airlock-sandbox build-image` unasked either.
+- Never run tests marked `sandbox`, `meter`, `real` or `docker` unless asked: they start sandboxes, stop the installed meter, spend money, open pull requests or build Docker images. Never run `airlock run`, `airlock stubs`, `airlock judge`, `airlock images`, `airlock meter install` or `airlock-sandbox build-image` unasked either: they start sandboxes or build images.
 - Never put a word of the worked example, or a product's name, in airlock: `check_generic` must stay clean. Say "the worked example".
 - Never widen what crosses to a worker (`crossing.py`, `stages/filter.py`) without a design note the owner has agreed.
 - Never make the host run, build or unpack what a worker wrote.

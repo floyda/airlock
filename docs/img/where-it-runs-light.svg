@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 992 532" width="992" height="532" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-  <title id="title">What runs where: on the Mac, the airlock engine writes the ledger, which airlock serve only reads for a browser on the same machine; the engine builds images with Docker, hands a run's fixed fields to the owner's notify program, and reaches GitHub or GitLab only through gh or glab; OpenShell's gateway starts every sandbox and holds the model token, asks the optional spend meter about each call, and is the only way out for the worker, reader, explainer and build sandboxes; the test sandbox has no network.</title>
+  <title id="title">What runs where: on the Mac, the airlock engine writes the ledger, which airlock serve only reads for a browser on the same machine; the engine builds images with Docker, hands a run's fixed fields to the owner's notify program, and reaches GitHub or GitLab only through gh or glab; OpenShell's gateway starts every sandbox and holds the model token, asks the optional spend meter about each call, and is the only way out for the worker (or saboteur), reader (or checker), explainer and build sandboxes; the test sandbox has no network.</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#59636e"/></marker>
     <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a6700"/></marker>
@@ -56,10 +56,10 @@
   <text x="906" y="351" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">package hosts</text>
   <rect x="36" y="426" width="128" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
   <text x="100" y="452" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Worker</text>
-  <text x="100" y="469" fill="#59636e" font-size="13" text-anchor="middle">codes a ticket</text>
+  <text x="100" y="469" fill="#59636e" font-size="13" text-anchor="middle">or a saboteur</text>
   <rect x="180" y="426" width="128" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
   <text x="244" y="452" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Reader</text>
-  <text x="244" y="469" fill="#59636e" font-size="13" text-anchor="middle">answers cases</text>
+  <text x="244" y="469" fill="#59636e" font-size="13" text-anchor="middle">or a checker</text>
   <rect x="324" y="426" width="128" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
   <text x="388" y="452" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">Explainer</text>
   <text x="388" y="469" fill="#59636e" font-size="13" text-anchor="middle">on a hand-back</text>
