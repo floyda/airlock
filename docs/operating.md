@@ -26,6 +26,9 @@ lanes:
     # optional: images, packages and lock (see the project contract); web_search: false
     # review:   {max_added_lines: 1500}      # optional: a note in the pull request when a change adds more lines
     # protected: [build.sh]                  # optional: paths a worker's commit may not change
+    # carry:    false                         # optional: judge each ticket on its own gate alone (default true)
+    # sabotage: {model: claude-sonnet-5-5, usd: 0.40, sample: 2}   # optional: try to break a passed attempt
+    # cache:    1h                            # optional: Claude Code's one-hour prompt cache (default 5m)
 ```
 
 Paths are relative to the lane file. A credential `command` is run with no shell each time a worker starts, and what it prints is the secret; `check` only looks its program up on `PATH` and never runs it ([a lane file](interfaces.md#a-lane-file)). `images`, `packages` and `lock` are explained in [the project contract](project-contract.md).
@@ -65,11 +68,13 @@ additional_ca_bundle = "~/.config/openshell/<bundle>.pem"
 
 On a network that intercepts TLS, that bundle must hold the authority that signs the intercepted chain for the model host. An authority in `images/extra-ca/` but not in this bundle does not help: the connection fails in the supervisor, before the sandbox sees it. Put the setting in the file the gateway actually loads, which may not be the one you expect: the gateway names it in its log at start-up, on the line `Gateway configuration loaded from base file and drop-in configs files=[...]`. Then restart the gateway (`brew services restart openshell` for a Homebrew service). Its log then says `Network supervisor additional destination trust configured` with one more certificate than before. To check the bundle from the host, `openssl s_client -connect api.anthropic.com:443 -CAfile <the bundle>` must end with `Verify return code: 0 (ok)`. Without it, sandboxes start, but every model call fails, and a stage can end with `$0.00` spent. The gateway's configuration is a setting on that machine, and airlock does not make it.
 
-**A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it must meet), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane.
+**A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it adds), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane. A run is judged on its ticket's `gate` and on every criterion an earlier passed ticket of the same product delivered, so the hidden tests are a regression suite; `leave_out: [AC-07]` with `because: <one line>` in a ticket's header sets carried criteria aside for that one run, and `carry: false` on the lane turns carrying off ([A ticket](interfaces.md#a-ticket)).
+
+**Before a ticket lane's first run, and after any change to its hidden tests**, the stubs must have passed on them as they are now: `check` and `run` refuse otherwise. An agreement lane's `scenarios` stage does it for the scenarios it writes; after writing or changing hidden tests by hand, run `airlock stubs --lane NAME`, which tries them in a test sandbox with no network ([Stubs before a ticket is judged](interfaces.md#stubs-before-a-ticket-is-judged)).
 
 **A graph** is the fixed path a ticket takes ([A graph](interfaces.md#a-graph)). Use the one `airlock init` writes: its `hand_back` stage opens a draft pull request when a run does not pass. The toy's graph has none, so a failed toy run opens nothing. The model is chosen in the graph, by the `implement` stage's `model` setting (`claude-sonnet-5-5` in both).
 
-**An agreement lane** works out the hidden tests' expected results, with no repository and no tickets ([what it is for](how-it-works.md#an-agreement-lanes-round)). It takes only `agree`, `credential` and `budgets`. The toy's, `agree-tests` in `examples/toy/lanes.yaml`:
+**An agreement lane** works out the hidden tests' expected results, with no repository and no tickets ([what it is for](how-it-works.md#an-agreement-lanes-round)). It takes only `agree`, `credential`, `budgets` and `cache`. The toy's, `agree-tests` in `examples/toy/lanes.yaml`:
 
 ```yaml
   agree-tests:
@@ -84,11 +89,12 @@ On a network that intercepts TLS, that bundle must hold the authority that signs
       # recheck: {model: claude-sonnet-5-5, usd: 0.30}                  # after a spec edit, read only touched cases
       # relook: {max: 10}                                               # fresh readers read split cases once more
       # image: agree/readers.Dockerfile                                 # tools of your own on airlock's reader layer
+      # judge: false                                                    # with scenarios: do not judge the ticket lanes after
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}
     budgets:    {ticket_usd: 2.00, stage_minutes: 30}
 ```
 
-`airlock run --lane agree-tests` takes every chunk not yet agreed, and every chunk agreed on an older spec, as one run, a pool, so each reader reads the specification once for all of them; name a chunk to run that one alone. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case. Any spec edit leaves the other chunks' answers from another spec, and `check` lists them to agree again; the feedback round reads them too, and a plain `airlock run --lane agree-tests` takes any left. With `recheck` set, `airlock run --lane agree-tests CHUNK` on such a chunk first asks one checker which cases the change could alter, reads only those again with a 10% sample of the rest, and carries the rest unless the sample differs; `--whole` reads every case, as you should before a release. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
+`airlock run --lane agree-tests` takes every chunk not yet agreed, and every chunk agreed on an older spec, as one run, a pool, so each reader reads the specification once for all of them; name a chunk to run that one alone. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case of the chunks handed back. Any spec edit leaves the other chunks' answers from another spec, and `check` lists them to agree again; the feedback round reads them too, and a plain `airlock run --lane agree-tests` takes any left. With `scenarios` set, an agreed chunk's scenarios are tried against the stubs at once, and then, unless the lane says `judge: false`, the base branch of every ticket lane using those hidden tests is judged with them, so you learn what a spec change broke. With `relook` set, a round that splits on a few cases has fresh readers read only those before the chunk is handed back. With `recheck` set, a run that takes such a chunk, named or in a pool, first asks one checker which cases the change could alter, reads only those again with a 10% sample of the rest, and carries the rest unless the sample differs; `--whole` reads every case, as you should before a release. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
 
 ## The commands
 
@@ -109,6 +115,8 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `resume RUN` | After a stop is dealt with, or a run was cut short (Ctrl-C, a closed terminal, a crash) |
 | `feedback RUN FILE` | To answer a run that ended with a pull request, or a handed-back agreement run; it carries on in a new round |
 | `spend` | What each lane spent, today, over the last 7 days and in all, from the ledger |
+| `stubs --lane NAME` | After writing or changing a ticket lane's hidden tests by hand: tries them against stub programs in a test sandbox and records the pass that `run` needs |
+| `judge --lane NAME [RUN]` | To see what the hidden tests say of the base branch now, or of a passed run's branch merged into it, with no worker and no model; `list` says when a passed run needs it |
 | `explain RUN` | To run a handed-back agreement run's explainer again, for example on another model |
 | `export [RUN] [--html]` | To keep or show a run later: its story as JSON, or as a page that opens from disk |
 | `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
@@ -117,9 +125,23 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec` and `record-verdict` |
 | `meter ...` | The optional spend meter (below) |
 
-`run` and `resume` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.
+`run`, `resume`, `judge` and `stubs` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.
 
 A lane waits for review: `run` starts nothing while another of its tickets has a passed or handed-back run with an open pull request, since the next ticket builds on reviewed work.
+
+## After updating airlock
+
+After `git pull` in the clone, with no run going:
+
+1. `uv sync`, so the commands run the new code.
+2. `uv run airlock check --lanes FILE` for each lane file. It says what else the new code needs, one line each, and `run` starts nothing until those lines are gone. The usual ones:
+   - the base image holds another harness: `uv run airlock-sandbox build-image` (with `--name` if the lane file names a `base_image`). It builds airlock's reader layer on it too. Then `airlock images --lane NAME` for each lane with `images`, and for each agreement lane with `agree.image`, since those layers are built on the base;
+   - a ticket lane's hidden tests have no passed stubs record: `airlock stubs --lane NAME`;
+   - a GitHub or GitLab lane that leaves `pipelines` out is a `gate` lane, and needs a graph with a `pipeline` stage: use the `gate` graph, or say `pipelines: ignore` (GitHub) or `on_pass` (GitLab) if the project's CI should not decide.
+3. `uv run airlock skills list`: install any skill it says is missing or not current with `airlock skills install`.
+4. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)).
+
+What changed in each release is in [the changelog](../CHANGELOG.md).
 
 ## Budgets and the meter
 
@@ -208,5 +230,7 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `meter_unreachable` | Stop | Start the meter; resume |
 | `daily_limit` | Stop | Resume tomorrow, or raise the limit |
 | `meter_fault` | Stop | Restart the meter; resume |
+| `carried_suspect` | Stop | Every hidden test the attempt failed was written from an answer `recheck` carried. Agree the chunks the report names whole (`airlock run --lane AGREE CHUNK --whole`), then run the ticket again |
+| `scenarios_invalid`, `scenarios_weak` | Fail (an agreement run) | The hidden tests are as they were. Read `scenarios-problems.txt` or `stubs-problems.txt` in the run's folder; fix the template, the cases or the spec; run the chunk again |
 
 A worker whose heartbeat went quiet, most often because the laptop slept, gets five fresh workers of its own a ticket before the run stops; it never fails the ticket. Sandboxes left by an engine killed outright are deleted by the next `run` or `resume`.
