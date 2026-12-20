@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from airlock_engine import cli, forge, lanes, replay, serve
+from airlock_engine import cli, forge, lanes, person, replay, serve
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from engine_helpers import LANES, FakeSandboxes, commits
@@ -144,7 +144,7 @@ def test_runs_lists_the_runs_of_two_lane_files(project, box, started, tmp_path):
                                                               ("T-001-2", "stopped")]
     first = runs[0]
     assert set(first) == {"id", "ticket", "title", "lane", "state", "stage", "cost_usd", "pull_request", "started",
-                          "running"}
+                          "running", "kind", "judged"}
     assert first["title"] == "Write the thing" and first["running"] is False and first["stage"] == "deliver"
 
 
@@ -434,3 +434,23 @@ def test_spend_gives_the_last_7_days_by_stage_and_model_as_airlock_spend_prints_
     assert set(row) == {"stage", "model", "sessions", "cost_usd", "hit", "writes_share", "hour_share", "output",
                         "tool_calls", "failed", "unknown", "reminders"}
     assert row["output"] == 400 and row["tool_calls"] == 2
+
+
+def test_runs_gives_each_by_person_criterion_s_latest_verdict_and_whether_the_base_branch_moved_since(
+        project, box, started):
+    from test_person_verdicts import OLDER, by_person
+    config = by_person(project)
+    a_run_that_repairs_once(project, box)
+    person.record(config, "toy", "AC-04", "met", "seems to  play\nalright", commit=OLDER, identity=lambda: "Andy")
+    port = started(project / "lanes.yaml")
+    people = json.loads(ask(port, "/runs")[2])["people"]
+    assert [(each["criterion"], each["verdict"]) for each in people] == [("AC-04", "met"), ("AC-05", None)]
+    judged = people[0]
+    assert judged["commit"] == OLDER[:12] and judged["by"] == "Andy" and judged["line"] == "seems to play alright"
+    assert judged["moved"] is True and judged["lane"] == "toy"
+
+
+def test_runs_gives_no_people_for_a_lane_whose_hidden_tests_list_none_by_person(project, box, started):
+    a_run_that_repairs_once(project, box)
+    port = started(project / "lanes.yaml")
+    assert json.loads(ask(port, "/runs")[2])["people"] == []

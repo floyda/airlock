@@ -232,7 +232,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
                       "stage", "signal", "fail", "readers", "models", "also_met", "carried", "carried_from",
-                      "left_out", "by_person", "without_ci", "judged"}),
+                      "left_out", "by_person", "without_ci", "judged", "kind", "unproved", "suspect"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
     "feedback": _ITEM | {"round", "text"},
@@ -255,7 +255,13 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                "explained", "left_out", "unexplained",
                                # the checker's: how many cases it listed and carried, or why every case was read, in
                                # one fixed word. Never a case or the change.
-                               "touched", "carried", "whole"},
+                               "touched", "carried", "whole",
+                               # the comparison's recheck sample and second look, as counts, and in a pool each
+                               # chunk's own counts by the chunk's name; a pool's checker names its chunk.
+                               "sampled", "differed", "relooked", "split_again", "chunks", "chunk",
+                               # the sabotage stage's: each criterion tried, caught, escaped or void, with counts.
+                               # Never a diff, a hidden test's name or what a saboteur said.
+                               "tried"},
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
@@ -270,7 +276,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "size": _ITEM | {"text"},
 }
 _BUDGETS = ("iterations", "ticket_usd", "hard_usd", "stage_minutes", "pipeline_minutes")
-_ROLES = ("worker", "build", "test", "reader", "explainer")
+_ROLES = ("worker", "build", "test", "reader", "checker", "explainer", "saboteur")
 
 
 @dataclass(frozen=True)
@@ -336,6 +342,30 @@ def _verdicts(output: dict) -> list[dict] | None:
             for each in verdicts if isinstance(each, dict)]
 
 
+def _chunks(output: dict) -> dict[str, dict] | None:
+    """A pool's comparison, chunk by chunk: each chunk's signal and counts, by the chunk's own name. Never a case."""
+    chunks = output.get("chunks")
+    if not isinstance(chunks, dict):
+        return None
+    return {name: {"signal": _plain_name(state.get("signal")), "cases": _int(state.get("cases")),
+                   "disagreed": _int(state.get("disagreed")), "undecided": _int(state.get("undecided")),
+                   "relooked": _int(state.get("relooked")), "split_again": _int(state.get("split_again"))}
+            for name, state in sorted(chunks.items()) if _plain_name(name) == name and isinstance(state, dict)}
+
+
+def _tried(output: dict) -> list[dict] | None:
+    """Each criterion a saboteur tried: its id, caught, escaped or void, how many of its hidden tests failed of how
+    many, and for a void one why, in one fixed word."""
+    tried = output.get("tried")
+    if not isinstance(tried, list):
+        return None
+    return [{"criterion": _plain_name(each.get("id")),
+             "result": each.get("result") if each.get("result") in ("caught", "escaped", "void") else None,
+             "failing": _int(each.get("failing")), "checks": _int(each.get("checks")),
+             "reason": _plain_name(each.get("reason"))}
+            for each in tried if isinstance(each, dict)]
+
+
 def _jobs(output: dict) -> list[dict] | None:
     jobs = output.get("jobs")
     if not isinstance(jobs, list):
@@ -395,7 +425,11 @@ def _finished(event: Event, sources: Sources) -> dict:
                       missing=_int(output.get("missing")))
     elif stage == "compare":
         fields.update(cases=_int(output.get("cases")), disagreed=_int(output.get("disagreed")),
-                      undecided=_int(output.get("undecided")))
+                      undecided=_int(output.get("undecided")), sampled=_int(output.get("sampled")),
+                      differed=_int(output.get("differed")), relooked=_int(output.get("relooked")),
+                      split_again=_int(output.get("split_again")), chunks=_chunks(output))
+    elif stage == "sabotage":
+        fields.update(tried=_tried(output))
     elif stage == "scenarios":
         fields.update(written=_int(output.get("written")), removed=_int(output.get("removed")))
     elif stage == "explain":
@@ -408,7 +442,7 @@ def _finished(event: Event, sources: Sources) -> dict:
         from .stages.recheck import REASONS as WHOLE   # here: the stage's module is heavy
         reason = output.get("reason")
         fields.update(cases=_int(output.get("cases")), touched=_int(output.get("touched")),
-                      carried=_int(output.get("carried")),
+                      carried=_int(output.get("carried")), chunk=_plain_name(output.get("chunk")),
                       whole=reason if isinstance(reason, str) and reason in WHOLE else None)
     elif stage in ("deliver", "hand_back") and isinstance(output.get("url"), str):
         draft = output.get("draft")
@@ -599,7 +633,8 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
                 "readers": _readers(named, events) if agreement else None,
                 "models": [_plain_name(each) for each in named] if agreement and named is not None else None,
                 "also_met": _also_met(events) if ended and ended["result"] == "passed" else None,
-                **_gate_made(events, passed=bool(ended and ended["result"] == "passed"))}
+                **_gate_made(events, passed=bool(ended and ended["result"] == "passed")),
+                "kind": run_kind(run.ticket, agreement), **_checked(events)}
     totals = {"wall_s": round(wall, 1) if wall is not None else None,
               "cost_usd": round(sum(each["cost_usd"] or 0 for each in finished), 6),
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),
@@ -628,6 +663,38 @@ def _gate_made(events: list[Event], *, passed: bool) -> dict:
             "judged": judge_line(summarise(events)) if any(each.kind == "run_started"
                                                          and isinstance(each.body.get("judge"), dict)
                                                          for each in events) else None}
+
+
+def run_kind(ticket: str, agreement: bool) -> str:
+    """What kind of run this is, in the words the dashboard's key explains: ticket (a worker builds a ticket),
+    agreement (readers agree one chunk), pool (readers agree several chunks at once), judge (the hidden tests judge
+    a branch with no worker), stubs (the hidden tests are tried against stub programs) or verdict (a person's
+    verdict, recorded). Told apart by the ticket the run is named after, as the commands name them."""
+    if agreement:
+        return "pool" if ticket == "pool" else "agreement"
+    return ticket if ticket in ("judge", "stubs", "verdict") else "ticket"
+
+
+def _checked(events: list[Event]) -> dict:
+    """The gate's criteria that the stubs record the run started on did not prove, as plain ids, and when the run
+    stopped as carried_suspect each chunk to agree whole with how many of its tests failed. None for what a run did
+    not record. Read from the events directly, so that a body of an odd shape is left out rather than raising."""
+    gate = proved = suspect = None
+    for event in events:
+        body = event.body if isinstance(event.body, dict) else {}
+        output = body.get("output") if isinstance(body.get("output"), dict) else {}
+        if event.kind == "stage_finished" and body.get("stage") == "intake" and body.get("signal") == "accepted" \
+                and isinstance(output.get("gate"), list):
+            gate = _ids(output["gate"])
+        elif event.kind == "stubs_record":
+            proved = _ids(body.get("proved"))
+        elif event.kind == "run_started":
+            suspect = None
+        elif event.kind == "carried_suspect" and isinstance(body.get("chunks"), dict):
+            suspect = {name: count for name, count in body["chunks"].items() if isinstance(name, str)
+                       and _plain_name(name) == name and _int(count) is not None}
+    unproved = [each for each in gate if each not in proved] if gate is not None and proved is not None else None
+    return {"unproved": unproved, "suspect": suspect or None}
 
 
 def _also_met(events: list[Event]) -> list[str] | None:

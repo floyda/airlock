@@ -56,6 +56,9 @@ main{padding:22px 28px 40px}
 .progress span.p.done{background:var(--tealbg);color:var(--teal)}.progress span.p.on{background:var(--amber);color:#1A2029}
 .big{font-size:22px;font-weight:700}
 .note{font-size:12px;color:var(--mute);margin:0}
+.key{font-size:13px}.key summary{cursor:pointer;font-weight:600}.key dl{display:grid;grid-template-columns:minmax(110px,max-content) 1fr;gap:4px 14px;margin:8px 0 0}.key dt{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}.key dd{margin:0;color:var(--mute)}
+.subhead{font-size:12px;font-weight:600;color:var(--mute);margin:10px 0 2px}
+.crit.nested .id{padding-left:12px}
 .chart{overflow-x:auto;max-width:100%}
 .bars{display:flex;align-items:flex-end;gap:10px;height:130px;width:max-content;min-width:100%;box-sizing:border-box;border-bottom:1px solid var(--line);padding:0 4px}
 .bar{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:100%;width:54px;font-size:12px;font-weight:600;text-align:center}
@@ -143,6 +146,24 @@ a{color:var(--teal)}
 (function () {
   const SCHEMA = 1;
   const app = document.getElementById("app");
+  // What each name on these screens means, in plain words: shown folded on the list and under every run.
+  const KEY = [
+    ["ticket", "A run in which a worker, a model in a sandbox, builds one ticket and the hidden tests judge it."],
+    ["agreement", "A run in which two or more readers each work out the expected answers of one chunk of cases from the specification alone; the host compares them."],
+    ["pool", "An agreement run that takes several chunks at once, so each reader reads the specification once for all of them. Each chunk is still agreed or handed back on its own."],
+    ["judge", "A run with no worker and no model: the hidden tests judge the base branch, or a passed run's branch merged into it, as they are now."],
+    ["stubs", "A run that tries the hidden tests against trivial stub programs (one that prints nothing, one that echoes, ...). Every test must fail on them, or a ticket lane will not start."],
+    ["verdict", "A person's verdict on a criterion that a person judges, recorded with airlock judged."],
+    ["reader", "A model in its own sandbox that answers an agreement run's cases from the specification."],
+    ["checker", "On an agreement lane with recheck: a model that reads a change to the specification and lists the cases it could alter, so only those are read again. (A hidden checker, inside the tests, is something else: a program of the project's that judges an output.)"],
+    ["sample", "With recheck: a share of the cases the checker did not list, read again anyway. If one differs, the whole chunk is read."],
+    ["second look", "With relook: when readers split on a few cases, fresh readers read only those once more before the chunk is handed back."],
+    ["explainer", "A model that writes the owner a short account of why readers disagreed, without saying which is right."],
+    ["carried", "A criterion an earlier passed ticket delivered. Every later ticket is judged on it too, so the hidden tests are a regression suite."],
+    ["saboteur", "A model asked to break one criterion of a passed attempt in the smallest way. Caught: the hidden tests noticed. Escaped: they did not, so a test is weak. Void: it could not be tried. Nothing a saboteur writes is kept."],
+    ["proved by stubs", "A criterion where every hidden test failed on every stub. One not proved has a test a stub can pass."],
+  ];
+  const CHECKS = { judge: "judge", stubs: "stubs", verdict: "verdict" };
 
   function el(tag, cls, text) {
     const made = document.createElement(tag);
@@ -373,8 +394,18 @@ a{color:var(--teal)}
         add(el("span", "big", cases !== null && split !== null ? String(cases - split) : "–"),
           el("span", "note", cases !== null ? " of " + cases + " cases" + (compared ? "" : " · compared when every reader is done") :
             " of ? cases · counted when the first reader is done"))));
+      const isCheck = (stage) => typeof stage === "string" && /^recheck(-[0-9]+)?$/.test(stage);
+      const checkers = round.filter((each) => each.kind === "stage_finished" && isCheck(each.stage) && /^recheck-/.test(each.stage));
       const checked = last(round, (each) => each.kind === "stage_finished" && each.stage === "recheck");
-      const checking = !checked && last(round, (each) => each.kind === "stage_started" && each.stage === "recheck");
+      const checking = !checked && last(round, (each) => each.kind === "stage_started" && isCheck(each.stage) &&
+        !round.some((done) => done.kind === "stage_finished" && done.stage === each.stage && done.seq > each.seq));
+      checkers.forEach((each) => {
+        const listed = each.signal === "touched";
+        add(crit, add(el("div", "crit " + (listed ? "met" : "notmet")), el("span", "id mono", "recheck " + (each.chunk || each.stage)),
+          el("span", "v", listed ? "checked" : "every case"),
+          el("span", null, listed ? (known(each.touched) ? each.touched + " read again" : "") + (known(each.carried) ? ", " + each.carried + " carried" : "") :
+            "every case is read again" + (each.whole ? " (" + each.whole.replace(/_/g, " ") + ")" : ""))));
+      });
       if (checked || checking) {
         const listed = checked && checked.signal === "touched";
         add(crit, add(el("div", "crit " + (checking ? "untested" : listed ? "met" : "notmet")), el("span", "id mono", "recheck"),
@@ -393,6 +424,31 @@ a{color:var(--teal)}
         add(crit, add(el("div", "crit " + (split ? "notmet" : "met")), el("span", "id mono", "compare"),
           el("span", "v", split ? "not agreed" : "agreed"),
           el("span", null, (split !== null ? split + " disagree" : "") + (known(compared.undecided) && compared.undecided ? ", " + compared.undecided + " undecided" : ""))));
+        if (known(compared.sampled) && compared.sampled > 0) {
+          const differed = known(compared.differed) ? compared.differed : 0;
+          add(crit, add(el("div", "crit " + (differed ? "notmet" : "met")), el("span", "id mono", "sample"),
+            el("span", "v", differed ? "differed" : "matched"),
+            el("span", null, compared.sampled + " carried cases read again" + (differed ? ", " + differed + " differed, so every case was read" : ", none differed"))));
+        }
+        if (known(compared.relooked) && compared.relooked > 0) {
+          const again = known(compared.split_again) ? compared.split_again : 0;
+          add(crit, add(el("div", "crit " + (again ? "notmet" : "met")), el("span", "id mono", "second look"),
+            el("span", "v", again ? "split again" : "agreed"),
+            el("span", null, compared.relooked + " cases split; on a second look " + (compared.relooked - again) + " agreed and " + again + " split again")));
+        }
+        if (compared.chunks && typeof compared.chunks === "object") {
+          const names = Object.keys(compared.chunks).sort();
+          if (names.length) add(crit, el("p", "subhead", "Each chunk in this pool"));
+          names.forEach((name) => {
+            const one = compared.chunks[name] || {};
+            const agreed = one.signal === "agreed";
+            add(crit, add(el("div", "crit nested " + (agreed ? "met" : one.signal ? "notmet" : "untested")), el("span", "id mono", name),
+              el("span", "v", agreed ? "agreed" : one.signal === "not_agreed" ? "handed back" : one.signal ? one.signal.replace(/_/g, " ") : "?"),
+              el("span", null, (known(one.cases) ? one.cases + " cases" : "") + (known(one.disagreed) && one.disagreed ? ", " + one.disagreed + " disagree" : "") +
+                (known(one.undecided) && one.undecided ? ", " + one.undecided + " undecided" : "") +
+                (known(one.relooked) && one.relooked ? "; second look on " + one.relooked + (known(one.split_again) ? ", " + one.split_again + " split again" : "") : ""))));
+          });
+        }
       }
       const explained = last(round, (each) => each.kind === "stage_finished" && each.stage === "explain");
       const explaining = !explained && last(round, (each) => each.kind === "stage_started" && each.stage === "explain");
@@ -424,6 +480,32 @@ a{color:var(--teal)}
         (run.carried_from.length === 1 ? run.carried_from[0] : run.carried_from[0] + " to " + run.carried_from[run.carried_from.length - 1]) : "earlier tickets";
       add(crit, el("p", "note carried-line", run.carried.length + " carried from " + from +
         (Array.isArray(run.left_out) && run.left_out.length ? "; left out: " + run.left_out.join(", ") : "") + "."));
+    }
+    const sabotaged = last(seen, (each) => each.kind === "stage_finished" && each.stage === "sabotage");
+    const sabotaging = !sabotaged && last(seen, (each) => each.kind === "stage_started" && each.stage === "sabotage");
+    if (sabotaging) {
+      add(crit, add(el("div", "crit untested"), el("span", "id mono", "sabotage"), el("span", "v", "at work"),
+        el("span", null, "saboteurs try to break a few criteria of this attempt")));
+    }
+    if (sabotaged && Array.isArray(sabotaged.tried)) {
+      add(crit, el("p", "subhead", "Sabotage: could the hidden tests catch a break?"));
+      sabotaged.tried.forEach((each) => {
+        const counted = known(each.failing) && known(each.checks);
+        add(crit, add(el("div", "crit nested " + (each.result === "caught" ? "met" : each.result === "escaped" ? "notmet" : "untested")),
+          el("span", "id mono", each.criterion || "?"),
+          el("span", "v", each.result === "escaped" ? "ESCAPED" : each.result || "?"),
+          el("span", null, each.result === "caught" ? (counted ? each.failing + " of " + each.checks + " hidden tests failed" : "the hidden tests failed") :
+            each.result === "escaped" ? "no hidden test failed: a weak test" : "not tried" + (each.reason ? " (" + each.reason.replace(/_/g, " ") + ")" : ""))));
+      });
+    }
+    if (run.suspect && typeof run.suspect === "object" && Object.keys(run.suspect).length) {
+      add(crit, el("p", "note suspect", "Every failing hidden test was carried by recheck, not read again. Agree these chunks whole: " +
+        Object.keys(run.suspect).sort().map((name) => name + " (" + run.suspect[name] + (run.suspect[name] === 1 ? " test)" : " tests)")).join(", ") +
+        ". Then run the ticket again."));
+    }
+    if (Array.isArray(run.unproved) && run.unproved.length) {
+      add(crit, el("p", "note unproved", "Not proved by stubs: " + run.unproved.join(", ") + " (a stub may pass some of " +
+        (run.unproved.length === 1 ? "its" : "their") + " tests)."));
     }
     if (Array.isArray(run.by_person) && run.by_person.length) {
       add(crit, el("p", "note by-person", "For a person to judge: " + run.by_person.join(", ") + "."));
@@ -573,6 +655,7 @@ a{color:var(--teal)}
         add(el("div", "fold"), el("b", null, open[1]), el("br"), document.createTextNode(open[2])));
       parts.push(card);
     }
+    parts.push(keyCard(false));
     app.replaceChildren(...parts);
     placeFeed();
   }
@@ -631,7 +714,7 @@ a{color:var(--teal)}
         "started · " + run.readers + " readers" + (Array.isArray(run.models) ? " (" + run.models.map((m) => m || "?").join(", ") + ")" : "")]);
       else if (each.kind === "feedback") lines.push([each.at, "the owner's feedback for round " + (each.round || "?") + " is kept on the host"]);
       else if (each.kind === "stage_started" && who) { calls[each.stage] = 0; lines.push([each.at, who + (modelOf(number) ? " (" + modelOf(number) + ")" : "") + " begins"]); }
-      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" ? " for the reader" : each.role === "explainer" ? " for the explainer" : "")]);
+      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" || each.role === "checker" || each.role === "explainer" ? " for the " + each.role : "")]);
       else if (each.kind === "model_call" && who) {
         calls[each.stage] = (calls[each.stage] || 0) + 1;
         const count = calls[each.stage];
@@ -1010,6 +1093,13 @@ a{color:var(--teal)}
   }
   const LAMPS = { passed: "#2BB39B", failed: "#C86A00", stopped: "#9AA3AF", running: "#F2A900" };
 
+  function keyCard(open) {
+    const list = el("dl");
+    KEY.forEach(([name, words]) => add(list, el("dt", null, name), el("dd", null, words)));
+    const panel = add(el("details", "key"), el("summary", null, "What the names mean"), list);
+    panel.open = open === true;
+    return add(el("section", "card"), panel);
+  }
   function showList() {
     quiet();
     document.getElementById("kind").textContent = "airlock · live";
@@ -1046,6 +1136,7 @@ a{color:var(--teal)}
   function drawList(made, spent) {
     if (openId !== null) return;
     const runs = made && Array.isArray(made.runs) ? made.runs : [];
+    const people = made && Array.isArray(made.people) ? made.people.filter((each) => each && typeof each === "object") : [];
     if (!runs.length) { app.replaceChildren(note("No run has been recorded yet.")); return; }
     const lanes = new Map();
     runs.forEach((each) => { const key = String(each.lane); if (!lanes.has(key)) lanes.set(key, []); lanes.get(key).push(each); });
@@ -1055,21 +1146,43 @@ a{color:var(--teal)}
       const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Lane " + lane),
         el("span", "note", list.length + (list.length === 1 ? " run" : " runs"))));
       const rows = add(card, el("div", "runs"));
-      list.forEach((each) => {
+      const work = list.filter((each) => !CHECKS[each.kind]), checks = list.filter((each) => CHECKS[each.kind]);
+      const draw = (each) => {
         const row = el("button", "runrow");
         row.type = "button";
         const lamp = el("span", "lamp");
         lamp.style.background = LAMPS[each.running ? "running" : each.state] || "#9AA3AF";
-        add(row, lamp, el("span", "mono x", each.id), el("span", "x", each.title || each.ticket || ""),
+        const kind = typeof each.kind === "string" ? each.kind : "ticket";
+        const what = kind === "judge" ? (each.judged || "judge run") : kind === "stubs" ? "stubs tried on the hidden tests" :
+          kind === "verdict" ? "a person's verdict, recorded" : (each.title || each.ticket || "");
+        add(row, lamp, el("span", "mono x", each.id), el("span", "x", (kind === "ticket" ? "" : kind + " · ") + what),
           el("span", "x", each.running ? "running · " + (each.stage || "starting") : (each.state || "")),
           el("span", null, money(each.cost_usd)), el("span", "note", age(each.started)));
         row.addEventListener("click", () => { location.hash = "#" + encodeURIComponent(String(each.id)); });
         add(rows, row);
-      });
+      };
+      work.forEach(draw);
+      if (checks.length) {
+        add(rows, el("p", "subhead", "Checks: judge, stubs and verdict runs"));
+        checks.forEach(draw);
+      }
+      const judged = people.filter((each) => each.lane === lane);
+      if (judged.length) {
+        add(card, el("p", "subhead", "Judged by a person"));
+        judged.forEach((each) => {
+          const kind = each.verdict === "met" ? (each.moved ? "untested" : "met") : each.verdict === "not_met" ? "notmet" : "untested";
+          const word = each.verdict === "met" ? "met" : each.verdict === "not_met" ? "not met" : "never judged";
+          const said = each.verdict ? "on " + (each.commit || "?") + ", " + age(each.at) + (each.by ? ", by " + each.by : "") +
+            (each.line ? ": “" + each.line + "”" : "") +
+            (each.moved ? " · the base branch has moved since: judge it again" : "") : "no verdict recorded yet";
+          add(card, add(el("div", "crit " + kind), el("span", "id mono", String(each.criterion)), el("span", "v", word), el("span", null, said)));
+        });
+      }
       parts.push(card);
     });
     const spending = spendCard(spent);
     if (spending) parts.push(spending);
+    parts.push(keyCard(false));
     app.replaceChildren(...parts);
   }
 

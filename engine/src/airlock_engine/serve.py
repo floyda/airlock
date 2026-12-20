@@ -19,7 +19,7 @@ from pathlib import Path
 
 from airlock_sandbox import guard
 
-from . import agreement_files, control, lanes, replay, report, sandboxes, view
+from . import agreement_files, control, lanes, person, replay, report, sandboxes, tickets, view
 from .faults import Fault
 from .ledger import Ledger, Run
 
@@ -122,6 +122,44 @@ class Site:
                 ledger.close()
         return made
 
+    def people(self) -> list[dict]:
+        """Each ticket lane's criteria a person judges, with the latest verdict on each, as `airlock report` and
+        `list` give them: met or not met, on which commit, when and by whom, and whether a later run of the lane
+        saw the base branch at another commit, so it may need judging again. The forge is never asked: the base
+        branch's latest commit is the latest one this ledger recorded."""
+        made = []
+        for home, configs in self.ledgers():
+            path = home / "ledger.db"
+            ledger = Ledger(path, readonly=True) if path.is_file() else None
+            try:
+                for config in configs:
+                    for name, lane in config.lanes.items():
+                        try:
+                            stand = tickets.standing(lane.holdouts)
+                        except (tickets.TicketError, OSError):
+                            continue
+                        listed = [each for each in stand.criteria if each in stand.by_person]
+                        if not listed:
+                            continue
+                        kept = person.latest(ledger, name)
+                        base = _base_seen(ledger, name) if ledger is not None else None
+                        for criterion in listed:
+                            if criterion not in kept:
+                                made.append({"lane": name, "criterion": criterion, "verdict": None})
+                                continue
+                            event, body = kept[criterion]
+                            commit = body.get("commit") if isinstance(body.get("commit"), str) else None
+                            made.append({"lane": name, "criterion": criterion, "verdict": body.get("verdict"),
+                                         "commit": commit[:12] if commit else None, "at": event.at,
+                                         "by": view.plain_title(body.get("by")),
+                                         "line": view.plain_title(body.get("line")),
+                                         "moved": bool(base and commit and not base.startswith(commit)
+                                                       and not commit.startswith(base))})
+            finally:
+                if ledger is not None:
+                    ledger.close()
+        return made
+
     def secret(self, config: lanes.Config, lane_name: str) -> str:
         """The lane's credential, asked once; "" for a lane with none. Raises Fault when it cannot be read."""
         key = (id(config), lane_name)
@@ -131,6 +169,21 @@ class Site:
                 credential = getattr(lane, "credential", None)
                 self._secrets[key] = sandboxes.secret(credential) if credential is not None else ""
             return self._secrets[key]
+
+
+def _base_seen(ledger: Ledger, lane: str) -> str | None:
+    """The base branch's commit as the lane's latest run that read it recorded it: a ticket run's prepare, or a
+    judge run's take."""
+    seen = None
+    for run in ledger.runs():
+        if run.lane != lane:
+            continue
+        for event in ledger.events(run.run_id):
+            output = event.body.get("output") if event.kind == "stage_finished" else None
+            if event.body.get("stage") in ("prepare", "take") and isinstance(output, dict) \
+                    and isinstance(output.get("base_commit"), str):
+                seen = output["base_commit"]
+    return seen
 
 
 def holds(data: bytes, made: object, secret: str) -> bool:
@@ -246,7 +299,11 @@ class Handler(BaseHTTPRequestHandler):
         except Fault:
             self._plain(500, "A lane's credential could not be read to check this answer for it, so it was withheld.")
             return
-        self._json({"runs": listed}, secrets)
+        try:
+            people = site.people()
+        except (OSError, ValueError):
+            people = []   # the list of runs never waits on, or fails for, the verdicts
+        self._json({"runs": listed, "people": people}, secrets)
 
     def _spend(self) -> None:
         """Where the last 7 days' model spend went, by stage and model, as airlock spend prints it: one table for each
