@@ -112,6 +112,7 @@ class Forge:
     def _url(self, name: str) -> str: raise NotImplementedError
     def _git_options(self) -> list[str]: return []
     def _login_ok(self) -> bool: return True
+    def _host(self) -> str | None: return None   # the forge's host, to see whether it can be reached at all
     def _find(self, name: str, branch: str) -> dict | None: raise NotImplementedError
     def _open(self, name: str, branch: str, base: str, title: str, body: str, draft: bool) -> dict:
         raise NotImplementedError
@@ -142,17 +143,30 @@ class Forge:
     def pr_state(self, name: str, branch: str) -> str | None: raise NotImplementedError
 
     def _retry(self, what: str, call: Callable[[], T]) -> T:
-        """Make the call; retry only it, not the stage. git cannot tell a rejected login from no network, so ask."""
+        """Make the call; retry only it, not the stage. git cannot tell a rejected login from no network, so ask. With
+        no network, the login check fails too: a forge whose host cannot be reached at all has not rejected anything,
+        and the call is retried as one that could not reach it."""
         for delay in (*DELAYS, None):
             try:
                 return call()
             except Unreachable as exc:
-                if not self._login_ok():
+                if self._reachable() and not self._login_ok():
                     raise Fault("login_rejected", f"{what}: the forge rejected the login") from None
                 if delay is None:
                     raise Fault("forge_unreachable", f"{what}: {exc}") from None
                 self._sleep(delay)
         raise AssertionError("unreachable")
+
+    def _reachable(self) -> bool:
+        """Whether the forge's host answers a plain connection now. True for a forge with no host. Never raises."""
+        host = self._host()
+        if host is None:
+            return True
+        from . import network
+        try:
+            return network.reachable(host)
+        except Exception:
+            return True
 
     def _limit(self) -> dict:
         # Only a limit that differs from git's own default is passed on.
@@ -218,6 +232,9 @@ class GitHub(Forge):
 
     def _url(self, name: str) -> str:
         return f"https://github.com/{name}.git"
+
+    def _host(self) -> str | None:
+        return "github.com"
 
     def _git_options(self) -> list[str]:
         return ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
@@ -564,6 +581,9 @@ class GitLab(Forge):
 
     def _url(self, name: str) -> str:
         return f"https://{self.host}/{name}.git"
+
+    def _host(self) -> str | None:
+        return self.host
 
     def _git_options(self) -> list[str]:
         return ["-c", "credential.helper=", "-c", "credential.helper=!glab auth git-credential"]

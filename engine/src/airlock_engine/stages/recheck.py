@@ -24,7 +24,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import TOUCHED
 
-from .. import agreement_files, crossing, gitio, pool, prices, worker
+from .. import agreement_files, crossing, gitio, network, pool, prices, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -60,6 +60,7 @@ REASONS = {
     "denied": "the gateway refused the checker",
     "timed_out": "the checker ran out of time",
     "nothing_written": "the checker wrote no list",
+    "connection_lost": "the connection was lost while the checker worked",
     "list_too_large": "the checker's list was over 256 KB",
     "not_a_list": "the checker's list is not a JSON array of case ids",
     "unknown_case": "the checker's list names a case the chunk does not have",
@@ -252,6 +253,8 @@ def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str,
         raise Whole("denied" if reader.denied else kind if kind in REASONS else "worker_crashed")
     if ran.timed_out:
         raise Whole("timed_out")
+    if network.lost(ctx, reader):
+        raise Whole("connection_lost")
     taken = folder / "touched-as-written.json"
     try:
         ctx.session.pull_capped(TOUCHED, taken, limit=TOUCHED_MAX_BYTES)
@@ -268,6 +271,31 @@ def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str,
     return listed, {"trajectory": str(trajectory), "exit": ran.exit_code,
                     "turns": implement._whole(result.get("num_turns")), "tool_calls": reader.tool_calls,
                     "output_tokens": implement._whole(usage.get("output_tokens")) or 0}
+
+
+def _checked(ctx: Context, folder: Path, ids: list[str], handed: int) -> tuple[list[str], dict]:
+    """The checker, run once more when the connection dropped and came back (network.again), before the chunk is
+    read whole. What the first one spent stays in the stage's cost."""
+    setting = ctx.lane.agree.recheck
+    first = 0.0
+    for attempt in (1, 2):
+        if attempt == 2 and ctx.lane.budgets.ticket_usd - ctx.spent - first < setting.usd:
+            raise Whole("budget")
+        _open(ctx, folder)
+        try:
+            return _work(ctx, folder, ids, setting.usd, setting.model, handed)
+        except Whole as whole:
+            if whole.reason != "connection_lost" or attempt == 2:
+                raise
+            first = _cost(ctx)
+            ctx.drop_session()
+            if not network.again(ctx, "recheck"):
+                raise
+        finally:
+            ctx.drop_session()
+            if attempt == 2:
+                implement.add_spent(ctx, first)
+    raise AssertionError("unreachable")
 
 
 def _cost(ctx: Context) -> float:
@@ -292,11 +320,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
         if ctx.lane.budgets.ticket_usd - ctx.spent < setting.usd:
             raise Whole("budget")
-        _open(ctx, folder)
-        try:
-            listed, worked = _work(ctx, folder, ids, setting.usd, setting.model, handed)
-        finally:
-            ctx.drop_session()
+        listed, worked = _checked(ctx, folder, ids, handed)
         output.update(worked)
         # A sample of what it carries is read again beside what it listed, drawn only now, from what it left off,
         # so it cannot shape the draw. The readers are handed one list and never told which cases were drawn.

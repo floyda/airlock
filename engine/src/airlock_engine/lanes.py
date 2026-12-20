@@ -299,6 +299,13 @@ class Sabotage(_Strict):
     max_turns: int = Field(default=40, ge=1, le=500)
 
 
+class Network(_Strict):
+    """What a run does when its connection drops: how long it waits for the model's host to answer again, and how
+    many stages it runs again in one run. Both have defaults; a lane file need not say."""
+    wait_minutes: int = Field(default=15, ge=1, le=240, strict=True)
+    reruns: int = Field(default=2, ge=0, le=10, strict=True)
+
+
 class Lane(_Strict):
     repo: Repo
     commit: Commit
@@ -317,6 +324,7 @@ class Lane(_Strict):
     carry: bool = True                # a ticket is judged on the criteria earlier tickets delivered, too
     sabotage: Sabotage | None = None  # set: before delivery, saboteurs try to break criteria the hidden tests must catch
     cache: Literal["5m", "1h"] = "5m"   # how long what a worker writes to the prompt cache lives
+    network: Network = Network()      # waiting for a dropped connection, and how many stages are run again
 
     @field_validator("protected")
     @classmethod
@@ -508,6 +516,7 @@ class Agreement(_Strict):
     credential: Credential
     budgets: AgreeBudgets
     cache: Literal["5m", "1h"] = "5m"   # how long what a reader writes to the prompt cache lives
+    network: Network = Network()        # waiting for a dropped connection, and how many stages are run again
 
     @property
     def web_search(self) -> bool:

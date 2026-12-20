@@ -396,8 +396,10 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
         ctx.meter_last = spent
     restarts = [event.body.get("allowance") for event in before
                 if event.kind == "fault" and event.body["response"] == "fresh_worker"]
+    # Each time the network came back, a stage was run again: the lane's network.reruns count across resumes too.
+    reruns = sum(1 for event in before if event.kind == "network_back")
     runner = Runner(ctx, specs.placed(graph.parse(config.graphs[lane.graph]), lane), recorded=done, spent=spent,
-                    fresh_restarts=restarts.count(None), sleeps=restarts.count("heartbeat"))
+                    fresh_restarts=restarts.count(None), sleeps=restarts.count("heartbeat"), reruns=reruns)
     return runner.run()
 
 

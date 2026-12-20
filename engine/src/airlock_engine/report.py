@@ -400,6 +400,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += [f"Iteration {one_line(event.body.get('iteration'), 12)} was restarted: {one_line(event.body.get('reason'), LONG)}."
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
+    notes += connection_lines(events)
     notes += _agreement(run, summary)
     notes += gate_lines(summary, person)
     if summary.sabotage:
@@ -436,6 +437,33 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
             lines += closing
             break
     return "\n".join(lines) + "\n"
+
+
+def _number(value: object) -> float:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def _times(count: int) -> str:
+    return {1: "once", 2: "twice"}.get(count, f"{count} times")
+
+
+def connection_lines(events: list[Event]) -> list[str]:
+    """One line on the run's dropped connections, when it had any: how often, how long it waited, the stages run
+    again, and what the dropped stages had spent. Read from the ledger's own events: no wording of a worker's."""
+    waits = sum(1 for event in events if event.kind == "network_waiting")
+    stops = sum(1 for event in events if event.kind == "fault" and event.body.get("kind") == "connection_lost"
+                and event.body.get("response") == "stop")
+    if not waits and not stops:
+        return []
+    back = [event for event in events if event.kind == "network_back"]
+    waited = sum(_number(event.body.get("waited_s")) for event in back)
+    lost = sum(_number(event.body.get("cost_usd")) for event in events
+               if event.kind == "stage_finished" and event.body.get("ended_by") == "connection")
+    stages = sorted({one_line(event.body.get("stage"), 24) for event in back})
+    again = (f"ran {len(back)} stage{'s' if len(back) != 1 else ''} again ({', '.join(stages)})" if back
+             else "ran no stage again")
+    return [f"The connection was lost {_times(waits + stops)}; the run waited {clock(waited)} and {again} "
+            f"(${lost:.2f} spent by the stages it cut short)."]
 
 
 def _prepared(events: list[Event]) -> dict:
@@ -577,6 +605,7 @@ def spend_text(config: lanes.Config, ledger: Ledger | None, *, today: date | Non
     week = today - timedelta(days=6)
     names = [*config.lanes, *config.joint, *config.agree]
     spent: dict[str, list[float]] = {}
+    dropped = [0.0, 0.0, 0.0]   # spent by stages a dropped connection cut short, in the totals above
     for run in ledger.runs() if ledger is not None else []:
         for event in ledger.events(run.run_id):
             if event.kind != "stage_finished" or not event.body.get("cost_usd"):
@@ -590,6 +619,10 @@ def spend_text(config: lanes.Config, ledger: Ledger | None, *, today: date | Non
             row[0] += cost if day == today else 0.0
             row[1] += cost if week <= day <= today else 0.0
             row[2] += cost
+            if event.body.get("ended_by") == "connection":
+                dropped[0] += cost if day == today else 0.0
+                dropped[1] += cost if week <= day <= today else 0.0
+                dropped[2] += cost
     order = [name for name in names if name in spent] + sorted(name for name in spent if name not in names)
     width = max([len("total"), *(len(one_line(name, 40)) for name in order)])
     lines = [f"spend from this lane file's ledger, by local day; today is {today.isoformat()}",
@@ -600,6 +633,9 @@ def spend_text(config: lanes.Config, ledger: Ledger | None, *, today: date | Non
         totals = [a + b for a, b in zip(totals, row)]
         lines.append(f"{one_line(name, 40):<{width}}  {f'${row[0]:.2f}':>9}  {f'${row[1]:.2f}':>11}  {f'${row[2]:.2f}':>9}")
     lines.append(f"{'total':<{width}}  {f'${totals[0]:.2f}':>9}  {f'${totals[1]:.2f}':>11}  {f'${totals[2]:.2f}':>9}")
+    if any(dropped):
+        lines.append(f"lost to dropped connections, in the total: {f'${dropped[0]:.2f}'} today, "
+                     f"{f'${dropped[1]:.2f}'} in the last 7 days, {f'${dropped[2]:.2f}'} in all")
     lines += ["", *breakdown_text(breakdown(ledger, today=today))]
     return "\n".join(lines) + "\n"
 

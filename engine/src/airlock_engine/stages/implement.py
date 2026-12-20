@@ -74,6 +74,16 @@ def _meter(ctx: Context):
     return ctx.services.meter or meter_client
 
 
+def add_spent(ctx: Context, before: float) -> None:
+    """The stage's cost from here on counts what an earlier try of its worker spent, too."""
+    if not before:
+        return
+    inner, metered = ctx.stage_cost, ctx.metered
+    ctx.stage_cost = lambda: before + (float(inner()) if inner is not None else 0.0)
+    if metered is not None:
+        ctx.metered = before + metered
+
+
 def given(ctx: Context, node: StageNode) -> dict:
     """Decide, before the stage starts, whether the worker is fresh and what it is told."""
     settings = node.settings
@@ -369,7 +379,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             raise Fault(kind, f"refused at the gateway: {reader.reason}{advice}", ended_by="denied")
         raise Fault(kind, "reported by the worker's own output")
     if reader.result is not None and reader.unanswered():
+        # No call answered: a setting problem, unless the model's host cannot be reached from here either.
         raise Fault("model_unreachable", f"the worker ran, but {faults.UNREACHABLE}")
+    if reader.dropped() and not ran.timed_out:
+        # Not tested and not counted: the runner waits for the network and starts the round again, fresh.
+        raise Fault("connection_lost", "the worker's own output shows its last model call could not reach the model",
+                    ended_by="connection")
     if reader.session_id:
         ctx.session_id = _clean(ctx, reader.session_id)
     output = {"session": ctx.session_id, "mode": "fresh" if plan["fresh"] else "resumed", "exit": ran.exit_code,

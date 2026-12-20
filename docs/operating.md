@@ -204,7 +204,9 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `misconfigured` | Stop | Fix what the lane names; `airlock check`; resume. Under `pipelines: gate` it also stops a run whose project starts no pipeline for the ticket's branch, or on GitHub a run whose push started no workflow runs (Actions off, no workflow on push for the branch, or a commit message that skips CI) |
 | `pipeline_unfinished` | Stop | Under `pipelines: gate`: look at the pipeline (on GitHub, the workflow runs); once it has finished, or after retrying a flaky job yourself, resume. Resume asks about the same pipeline, or the same runs. On GitHub a refused call may mean the `gh` login lacks Actions: read |
 | `budget_spent`, `over_budget` | Fail | Raise `ticket_usd` to give feedback, or rethink the ticket |
-| `model_unreachable` | Stop | No model call from the sandbox was answered. Check the gateway's network and trust settings (on a network that intercepts TLS, its `additional_ca_bundle` must hold the network's certificate authority), restart the gateway; resume |
+| `model_unreachable` | Stop | No model call from the sandbox was answered, while this machine can reach the model's host. Check the gateway's network and trust settings (on a network that intercepts TLS, its `additional_ca_bundle` must hold the network's certificate authority), restart the gateway; resume |
+| `connection_lost` | Wait up to 15 minutes for the network, run the stage again; twice a run, then stop | Nothing while it waits. After a stop: once the connection is back, resume a ticket run, or run an agreement chunk again |
+| `reader_failed` | Read again once, then stop | A reader wrote no answer at all. Look at its trajectory in the run's folder; run the chunk again |
 | `meter_unreachable` | Stop | Start the meter; resume |
 | `daily_limit` | Stop | Resume tomorrow, or raise the limit |
 | `meter_fault` | Stop | Restart the meter; resume |

@@ -11,7 +11,7 @@ from airlock_engine.faults import Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.ledger import Ledger
 from airlock_engine.stages import read
-from engine_helpers import FakeMeter, FakeSandboxes, Ran, answers, says, unanswered
+from engine_helpers import answers_each, FakeMeter, FakeSandboxes, Ran, answers, says, unanswered
 from test_agreement_lanes import AGREE, with_agree
 
 CASE = "CASE-INPUT-MARKER-7f3a"
@@ -66,7 +66,7 @@ def test_a_reader_s_sandbox_holds_the_spec_the_cases_and_the_format_and_nothing_
 
 
 def test_a_reader_s_command_has_web_search_and_web_fetch_off_and_names_its_model(ctx, box):
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx, reader=2)
     (command,) = box.commands
     assert command[-len(worker.NO_WEB):] == list(worker.NO_WEB)
@@ -75,7 +75,7 @@ def test_a_reader_s_command_has_web_search_and_web_fetch_off_and_names_its_model
 
 def test_the_reader_prompt_is_fixed_and_round_two_adds_only_the_fixed_sentence(ctx, box):
     ctx.feedback = ((2, "FEEDBACK-MARKER: case-2 is wrong"),)
-    box.rounds += [answers({}), answers({})]
+    box.rounds += [answers_each(), answers_each()]
     reads(ctx)
     ctx.rounds = [1, 2]
     reads(ctx, iteration=2)
@@ -131,7 +131,7 @@ def worker_ran():
 
 def test_the_spec_and_the_chunk_a_reader_was_given_are_recorded_by_hash(project, box):
     ctx = agreement_context(project, box)
-    box.rounds += [answers({}), answers({})]
+    box.rounds += [answers_each(), answers_each()]
     _, before = reads(ctx)
     (project / "cases" / "chunk-01" / "case-2").write_text("changed\n")
     _, after = reads(ctx, reader=2)
@@ -176,11 +176,11 @@ def max_turns(command) -> int:
 def test_a_reader_is_given_one_more_turn_for_each_32_kb_of_cases_it_is_handed(project, box):
     text = AGREE.replace("      answers: answers\n", "      answers: answers\n      case_kb: 128\n")
     ctx = agreement_context(project, box, text)
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx)
     assert max_turns(box.commands[-1]) == 60 + 2 * 2   # two small cases: no more turns than before
     (project / "cases" / "chunk-01" / "case-2").write_bytes(b"x" * (128 * 1024))
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx)
     assert max_turns(box.commands[-1]) == 60 + 2 * 2 + 4
     assert read.turns(2, 128 * 1024) == 68
@@ -196,7 +196,7 @@ def test_a_case_of_128_kb_is_handed_to_a_reader_when_the_lane_sets_case_kb_to_12
 
 
 def test_a_reader_s_cost_is_what_claude_code_reports_and_its_calls_are_recorded(ctx, box):
-    box.rounds.append(answers({}, cost=0.37))
+    box.rounds.append(answers_each(cost=0.37))
     _, output = reads(ctx)
     assert output["cost_usd"] == 0.37
     calls = [event.body for event in ctx.ledger.events(ctx.run_id) if event.kind == "model_call"]
@@ -221,7 +221,7 @@ def test_a_metered_reader_s_sandbox_is_named_to_the_meter_before_it_exists_and_c
     ctx = agreement_context(project, box, METERED)
     ctx.services.meter = meter = FakeMeter()
     ctx.meter_key = "k1"
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx)
     (opened,) = box.opened
     assert meter.beats[0] == (opened["name"], "k1:" + ctx.run_id)
@@ -245,7 +245,7 @@ def test_the_meter_s_figure_counts_when_it_is_more_than_the_reader_s_own(project
 
     def dear(root, command):
         meter.usd = 1.25
-        return says(cost=0.10), worker_ran()
+        return answers_each(cost=0.10)(root, command)
 
     box.rounds.append(dear)
     _, output = reads(ctx)
@@ -295,10 +295,15 @@ def test_a_bare_name_that_is_another_cases_own_answer_is_never_taken_for_this_on
 
 
 def test_a_case_id_with_no_json_ending_is_taken_only_by_the_prompts_name(project, box):
-    ctx = agreement_context(project, box, cases=1)
-    box.rounds.append(named_by_id({"case-1": "1"}))
+    ctx = agreement_context(project, box, cases=2)
+
+    def one_bare(root, command):
+        (root / "answers" / "case-1").write_text("1")          # not the name the prompt gives: not taken
+        (root / "answers" / "case-2.json").write_text("2")
+        return says(), Ran(0, b"", b"")
+    box.rounds.append(one_bare)
     _, output = reads(ctx)
-    assert (output["taken"], output["missing"]) == (0, 1)
+    assert (output["taken"], output["missing"]) == (1, 1)
 
 
 def test_a_reader_whose_every_model_call_failed_is_model_unreachable_and_the_run_stops(ctx, box):

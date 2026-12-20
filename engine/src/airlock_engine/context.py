@@ -8,7 +8,7 @@ from pathlib import Path
 
 from airlock_sandbox import paths
 
-from . import tickets
+from . import network, tickets
 from .forge import Forge
 from .lanes import Joint, Lane
 from .ledger import Ledger
@@ -21,6 +21,8 @@ class Services:
     meter: object | None = None   # the meter's control client, for a lane with cap: meter; None means meter.client
     sleep: Callable[[float], None] = time.sleep   # for a stage that waits on the forge: the pipeline stage
     clock: Callable[[], float] = time.monotonic
+    # Whether a host answers now, for a run that lost its connection: looked up when called, so a test can stand in.
+    reach: Callable[[str], bool] = lambda host: network.reachable(host)
 
 
 class Context:
@@ -62,6 +64,8 @@ class Context:
         self.given: Services | None = None   # the services the run was started with, if any, for those judge runs
         self.notifier = None            # notify.Notifier when the lane file names a receiver: told of each event
         self.chunks: tuple[str, ...] = ()   # a pool's chunks, in name order; empty for a run of one chunk (pool.py)
+        self.network_reruns = 0         # stages run again in this run after the connection dropped (network.py)
+        self.network_gone: str | None = None   # set by a stage that gave up waiting for the network: the run stops
 
     @property
     def run_key(self) -> str:

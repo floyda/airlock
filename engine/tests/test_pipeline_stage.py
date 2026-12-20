@@ -163,9 +163,9 @@ def test_a_pipeline_that_does_not_finish_in_time_stops_the_run_as_pipeline_unfin
     ("canceled", "pipeline 9 ended canceled; it neither passes nor fails the attempt"),
     ("skipped", "pipeline 9 ended skipped; it neither passes nor fails the attempt"),
     ("gone", "pipeline 9 is gone"),
-    (forge.Unreachable("glab api GET failed: secret words"), "GitLab could not be asked about pipeline 9"),
+    (forge.Unreachable("glab api GET failed (HTTP 403): secret words"), "GitLab could not be asked about pipeline 9"),
 ])
-def test_a_cancelled_skipped_or_vanished_pipeline_or_an_unreachable_gitlab_stops_the_run(project, tmp_path, answer,
+def test_a_cancelled_skipped_or_vanished_pipeline_or_a_gitlab_that_refuses_stops_the_run(project, tmp_path, answer,
                                                                                         detail):
     ctx, _ = gated(project, tmp_path, Lab([answer]))
     fault = faulted(ctx)
@@ -238,7 +238,7 @@ def test_resume_asks_about_the_same_pipeline_again_and_starts_none(project, tmp_
 
 
 def test_resume_starts_a_new_pipeline_only_when_the_recorded_one_is_gone(project, tmp_path):
-    lab = Lab([forge.Unreachable("down")], start=[9, 10])
+    lab = Lab([forge.Unreachable("down")] * 61, start=[9, 10])   # looked at until pipeline_minutes run out
     ctx, _ = gated(project, tmp_path, lab)
     faulted(ctx)
     lab.states, lab.calls = ["gone", "success"], []

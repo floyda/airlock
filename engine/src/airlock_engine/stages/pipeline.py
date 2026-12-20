@@ -54,6 +54,29 @@ def _unfinished(detail: str) -> Fault:
     return Fault("pipeline_unfinished", detail)
 
 
+class _Looks:
+    """A look at a running pipeline that cannot be made is not the end: the stage keeps looking every WAIT seconds
+    until the lane's pipeline_minutes run out, as for a pipeline still running. The first look that failed, and the
+    first good one after it, are recorded. A refused login, permission or rate limit, or an answer too large to read,
+    is the forge answering, not a dropped connection: that still stops the run at once."""
+
+    def __init__(self, ctx: Context, commit: str, *, github: bool) -> None:
+        self.ctx, self.commit, self.github = ctx, commit, github
+        self.failing = False
+
+    def failed(self, what: str, exc: Exception) -> None:
+        if isinstance(exc, forge.TooMany) or (isinstance(exc, forge.Unreachable) and forge.REFUSED.search(str(exc))):
+            raise (_asked(what, exc) if self.github else _unfinished(f"GitLab could not be asked about {what}")) from None
+        if not self.failing:
+            self.failing = True
+            self.ctx.event("pipeline_look_failed", {"iteration": self.ctx.iteration, "commit": self.commit})
+
+    def good(self) -> None:
+        if self.failing:
+            self.failing = False
+            self.ctx.event("pipeline_look_back", {"iteration": self.ctx.iteration, "commit": self.commit})
+
+
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     lane, lab = ctx.lane, ctx.services.forge
     if lane.repo.pipelines != "gate":
@@ -104,8 +127,18 @@ def _wait(ctx: Context, lab, name: str, number: int, commit: str) -> str:
     clock, sleep = ctx.services.clock, ctx.services.sleep
     deadline = clock() + ctx.lane.pipeline_minutes * 60
     was = None
+    looks = _Looks(ctx, commit, github=False)
     while True:
-        state = lab.pipeline_state(name, number)
+        try:
+            state = lab.pipeline_state(name, number)
+        except (forge.Unreachable, OSError) as exc:
+            looks.failed(f"pipeline {number}", exc)
+            if clock() >= deadline:
+                raise _unfinished(f"GitLab could not be asked about pipeline {number}, and the lane's "
+                                  f"{ctx.lane.pipeline_minutes} minutes ran out") from None
+            sleep(WAIT)
+            continue
+        looks.good()
         if state == "gone":
             raise _unfinished(f"pipeline {number} is gone")
         if state != was:
@@ -168,24 +201,33 @@ def _github(ctx: Context, hub, name: str, branch: str, commit: str) -> tuple[str
     was: dict[int, str] = {}
     newest = start
     looks = 0
+    tried = _Looks(ctx, commit, github=True)
     while True:
         try:
             listed = hub.push_runs(name, branch, commit)
         except (forge.Unreachable, OSError) as exc:
-            raise _asked("the workflow runs", exc) from None
+            tried.failed("the workflow runs", exc)
+            if clock() >= deadline:
+                raise _unfinished(f"GitHub could not be asked about the workflow runs, and the lane's {minutes} "
+                                  "minutes ran out") from None
+            sleep(WAIT)
+            continue
         for each in listed:
             if each.id not in runs:
                 runs[each.id] = each
                 newest = clock()
                 ctx.event("pipeline_started", {"iteration": ctx.iteration, "commit": commit, "run": each.id,
                                                "workflow": each.workflow, "url": hub.pipeline_url(name, each.id)})
+        missed = False
         for number in sorted(runs):
             if number in ended:
                 continue
             try:
                 state = hub.run_state(name, number, commit)
             except (forge.Unreachable, OSError) as exc:
-                raise _asked(f"workflow run {number}", exc) from None
+                tried.failed(f"workflow run {number}", exc)
+                missed = True
+                break
             if state == "gone":
                 raise _unfinished(f"workflow run {number} is gone")
             if was.get(number) != state:
@@ -193,12 +235,17 @@ def _github(ctx: Context, hub, name: str, branch: str, commit: str) -> tuple[str
                 was[number] = state
             if state not in forge.ON_THE_WAY:
                 ended[number] = state
+        if not missed:
+            tried.good()
         now = clock()
-        if not runs and now - start >= SETTLE:
+        if not runs and now - start >= SETTLE and not tried.failing:
             raise Fault("misconfigured", NO_RUNS)
-        if runs and len(ended) == len(runs) and now - newest >= QUIET:
+        if runs and len(ended) == len(runs) and now - newest >= QUIET and not missed:
             break
         if now >= deadline:
+            if missed:
+                raise _unfinished(f"GitHub could not be asked about the workflow runs, and the lane's {minutes} "
+                                  "minutes ran out")
             raise _unfinished(f"the workflow runs did not finish within {minutes} minutes")
         sleep(FIRST_LOOKS[looks] if looks < len(FIRST_LOOKS) else WAIT)
         looks += 1

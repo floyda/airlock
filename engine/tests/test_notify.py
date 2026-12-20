@@ -219,7 +219,8 @@ def test_notify_failed_is_not_itself_sent(project, box):
     file = notifying(project, RECORD + "sys.exit(1)\n")
     passing(box)
     run(project, box)
-    assert [each["kind"] for each in received(file)] == ["run_started", "attempt", "run_ended"]
+    # Each is tried once more after it failed; notify_failed is never sent.
+    assert [each["kind"] for each in received(file)] == ["run_started"] * 2 + ["attempt"] * 2 + ["run_ended"] * 2
 
 
 MARK = "MARKER-7f3a"

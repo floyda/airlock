@@ -9,7 +9,7 @@ from airlock_engine import checks, cli, lane_images, lanes, report, worker
 from airlock_engine.faults import Fault
 from airlock_engine.ledger import Ledger
 from airlock_engine.summary import summarise
-from engine_helpers import FakeSandboxes, answers, commits, drive, make_context
+from engine_helpers import answers_each, FakeSandboxes, answers, commits, drive, make_context
 from test_agreement_lanes import AGREE, with_agree
 from test_read_stage import agreement_context, reads
 from test_stages_worker import IMPLEMENT
@@ -57,7 +57,7 @@ def test_a_tools_list_is_one_argument_before_the_turned_off_tools_and_a_ticket_w
 
 def test_a_reader_is_offered_six_tools_and_the_lane_s_cache_life(project, box):
     ctx = agreement_context(project, box)
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx)
     (command,) = box.commands
     assert command[command.index("--tools") + 1] == "Bash,Read,Write,Edit,Glob,Grep"
@@ -66,7 +66,7 @@ def test_a_reader_is_offered_six_tools_and_the_lane_s_cache_life(project, box):
 
 def test_a_lane_that_keeps_the_hour_passes_it_to_its_readers(project, box):
     ctx = agreement_context(project, box, text=AGREE + "    cache: 1h\n")
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx)
     assert settings_of(box.commands[0])["promptCacheTtl"] == "1h"
 
@@ -84,13 +84,13 @@ def test_an_implement_stage_passes_no_tools_list_and_never_starts_from_the_reade
 
 def test_a_reader_starts_from_airlock_s_reader_layer_or_the_lane_s_own_layer_on_it(project, box):
     ctx = agreement_context(project, box)
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx)
     assert box.opened[-1]["image"] == "airlock-reader:test"
     (project / "readers.Dockerfile").write_text(GOOD)
     ctx = agreement_context(project, box, text=AGREE.replace("      readers:", "      image:   readers.Dockerfile\n"
                                                                               "      readers:"))
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx)
     assert box.opened[-1]["image"] == "airlock-layer:readers"
 
@@ -193,7 +193,7 @@ def test_a_tool_result_marked_as_an_error_and_a_call_to_an_unknown_tool_are_coun
 
 def test_a_reader_stage_records_session_finished_before_it_finishes(project, box):
     ctx = agreement_context(project, box)
-    box.rounds.append(answers({}))
+    box.rounds.append(answers_each())
     reads(ctx)
     events = ctx.ledger.events(ctx.run_id)
     kinds = [event.kind for event in events]

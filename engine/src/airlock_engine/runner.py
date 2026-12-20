@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping
 
-from . import tickets
+from . import network, tickets
 from .context import Context
 from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
@@ -80,7 +80,8 @@ class Runner:
     def __init__(self, ctx: Context, graph: tuple[Node, ...], *, stages: Mapping[str, Stage] = STAGES,
                  specs: Mapping[str, StageSpec] = SPECS,
                  recorded: Mapping[tuple[str, int], tuple[str, dict]] | None = None, spent: float = 0.0,
-                 fresh_restarts: int = 0, sleeps: int = 0, clock: Callable[[], float] = time.monotonic) -> None:
+                 fresh_restarts: int = 0, sleeps: int = 0, reruns: int = 0,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.ctx, self.graph, self.stages, self.specs, self.clock = ctx, graph, stages, specs, clock
         self.recorded = dict(recorded or {})   # stages that finished before a resume: (stage, iteration) -> result
         self.first = ctx.rounds[-1]            # the round's first iteration; those before are earlier rounds'
@@ -90,6 +91,7 @@ class Runner:
         self.spent = spent                     # dollars, over the whole run
         self.fresh_restarts = fresh_restarts
         self.sleeps = sleeps                   # fresh workers after a heartbeat ended one: faults.SLEEPS a ticket
+        ctx.network_reruns = reruns            # stages run again after a dropped connection: the lane's network.reruns
         self.endings: dict[str, str] = {}      # loop name -> converged, exhausted or stuck
 
     def run(self) -> tuple[str, str]:
@@ -232,7 +234,11 @@ class Runner:
                 started = self.clock()
                 signal, output = stage.run(ctx, node)
             except Fault as fault:
-                self._cut_short(node, iteration, started, fault.ended_by or "crash")
+                lost = self._lost(fault)
+                self._cut_short(node, iteration, started, "connection" if lost else fault.ended_by or "crash")
+                if lost:
+                    self._reconnect(node, iteration, fault)   # returns only when the stage is to be run again
+                    continue
                 self._respond(node, iteration, fault, retries)
                 retries += 1
                 continue
@@ -248,6 +254,11 @@ class Runner:
                                          "output": output, "duration_s": round(self.clock() - started, 1),
                                          "cost_usd": cost, **ended, **searched})
             ctx.signals[key], ctx.outputs[key] = signal, output
+            if ctx.network_gone:
+                # The stage tried its worker again itself, and the network did not come back in time: nothing paid
+                # starts after it. The stage is done, so a resume goes on from the next one.
+                raise _Stop(f"connection_lost: {ctx.network_gone}; resume the run once the connection is back",
+                            code=fault_code("connection_lost"))
             return signal
 
     def _cut_short(self, node: StageNode, iteration: int, started: float, ended_by: str) -> None:
@@ -268,6 +279,45 @@ class Runner:
         except Exception:
             pass   # the fault or the error that ended the stage is what must be seen
 
+    def _lost(self, fault: Fault) -> bool:
+        """Whether the fault is a dropped connection: a worker's own output said so, or no call was answered and the
+        model's host cannot be reached from this machine either. With the host up, no call answered is a setting
+        problem, and a person must look."""
+        return fault.kind == "connection_lost" or (fault.kind == "model_unreachable" and not network.up(self.ctx))
+
+    def _reconnect(self, node: StageNode, iteration: int, fault: Fault) -> None:
+        """A stage the connection dropped: record it, wait for the model's host to answer, and have the stage run
+        again from its start in a fresh sandbox, handed what it was handed before. A ticket worker's round starts
+        again with a fresh worker, as for a lost worker, but is not counted and draws on no restart; the next worker
+        is told nothing of the drop. Stops the run, never failing or handing it back, when the reruns are used up,
+        the network does not come back in time, or the run's money is spent."""
+        ctx = self.ctx
+        minutes, reruns = network.setting(ctx.lane)
+        detail = (fault.detail if fault.kind == "connection_lost"
+                  else "no model call was answered, and the model's host cannot be reached from this machine")
+        at = {"stage": node.stage, "iteration": iteration}
+        code = fault_code("connection_lost")
+        if not network.left(ctx):
+            ctx.event("fault", {**at, "kind": "connection_lost", "detail": detail, "response": "stop"})
+            raise _Stop(f"connection_lost: {network.LOST} again, and the run has run {reruns} stage"
+                        f"{'s' if reruns != 1 else ''} again already; resume it to go on", code=code)
+        if self.specs[node.stage].worker and self.spent >= ctx.lane.budgets.ticket_usd:
+            ctx.event("fault", {**at, "kind": "connection_lost", "detail": detail, "response": "stop"})
+            raise _Stop(f"connection_lost: {network.LOST}, and the run's ticket_usd is spent, so the stage is not run "
+                        "again", code=code)
+        ctx.event("fault", {**at, "kind": "connection_lost", "detail": detail, "response": "wait"})
+        ctx.drop_session()
+        if not network.wait(ctx, node.stage, iteration):
+            raise _Stop(f"connection_lost: {network.LOST}, and it did not come back within {minutes} minutes; "
+                        "resume the run once it is back", at, code=code)
+        ctx.network_reruns += 1
+        if node.stage == "implement" and iteration > 0:
+            # Resume drops this iteration's stage_finished events from before this mark, as for a lost worker.
+            ctx.event("iteration_restarted", {"iteration": iteration, "reason": "connection_lost"})
+            for key in [key for key in self.recorded if key[1] == iteration]:
+                del self.recorded[key]
+            raise _Restart()
+
     def _respond(self, node: StageNode, iteration: int, fault: Fault, retries: int) -> None:
         """Record the fault and make its one fixed response. Returns only when the stage is to be tried again."""
         response = RESPONSES.get(fault.kind, Response("stop"))
@@ -279,7 +329,9 @@ class Runner:
                                      "detail": fault.detail, "response": said,
                                      **({"allowance": "heartbeat"} if slept else {})})
 
-        if response.action == "retry" and retries < response.limit:
+        # A reader that wrote no answer is read again; any other stage that finds one stops the run (compare_answers).
+        again = fault.kind != "reader_failed" or node.stage.startswith("read-")
+        if response.action == "retry" and retries < response.limit and again:
             record("retry")
             return
         if slept and response.action == "fresh_worker" and iteration > 0:

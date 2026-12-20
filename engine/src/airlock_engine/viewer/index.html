@@ -225,7 +225,7 @@ a{color:var(--teal)}
   let path = { before: [], loop: [], after: [] };
 
   // Steps: the moments a person steps between. Worker actions are not steps; they fill the feed.
-  const STEP = new Set(["run_started", "feedback", "stage_finished", "pipeline_started", "pipeline_state", "fault", "result"]);
+  const STEP = new Set(["run_started", "feedback", "stage_finished", "pipeline_started", "pipeline_state", "fault", "network_waiting", "network_back", "result"]);
   let steps = [], first = null, roundStarts = [];
   // Worked out again whenever items come: the steps, the path when there is no graph, and where rounds start.
   function recount() {
@@ -252,6 +252,8 @@ a{color:var(--teal)}
       "Pipeline" + (known(item.pipeline) ? " " + item.pipeline : "") + " started";
     if (item.kind === "pipeline_state") return ciName(item) + " " + (STATE_WORDS[item.state] || "changed");
     if (item.kind === "fault") return "Fault: " + item.fault;
+    if (item.kind === "network_waiting") return "Waiting for the network";
+    if (item.kind === "network_back") return "The network is back";
     if (item.kind === "result") return item.result || "ended";
     if (item.stage === "filter" && Array.isArray(item.verdicts)) {
       return item.verdicts.filter((v) => v.met).length + " of " + item.verdicts.length + " met";
@@ -650,6 +652,7 @@ a{color:var(--teal)}
       else if (each.kind === "stage_finished" && each.stage === "explain") lines.push([each.at, each.explained ?
         "the explainer's report is written, on this machine only" : "no explanation" + (each.unexplained ? " (" + each.unexplained.replace(/_/g, " ") + ")" : "")]);
       else if (each.kind === "fault") lines.push([each.at, label(each) + (each.response ? " · " + each.response : "")]);
+      else if (each.kind === "network_waiting" || each.kind === "network_back") lines.push([each.at, label(each)]);
       else if (each.kind === "result") lines.push([each.at, "result: " + label(each) + (each.fail ? " (" + each.fail.replace(/_/g, " ") + ")" : "")]);
     });
     return lines;
@@ -935,6 +938,8 @@ a{color:var(--teal)}
         "Every criterion was met and the project's pipeline failed. The worker is told each failed job's name and stage, and the end of its log; the log stays on the host.";
     }
     if (item.kind === "fault") return "A fault: " + item.fault + ". airlock's fixed response: " + (item.response || "unknown") + ".";
+    if (item.kind === "network_waiting") return "The connection was lost. airlock looks every 30 seconds for the model's host, for at most " + (known(item.wait_minutes) ? item.wait_minutes : 15) + " minutes, then runs " + (item.stage || "the stage") + " again.";
+    if (item.kind === "network_back") return "The model's host answers again" + (known(item.waited_s) ? " after " + Math.round(item.waited_s) + " s" : "") + ": " + (item.stage || "the stage") + " runs again from its start.";
     if (item.kind === "result" && item.reason) return "The run ended: " + item.result + " (" + item.reason + ").";
     return null;
   }
