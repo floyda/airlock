@@ -130,6 +130,7 @@ class Reader:
         self.session_id: str | None = None
         self.calls = 0          # model calls, counted by message id
         self.answered = 0       # of those, the ones the model answered: not an error Claude Code wrote itself
+        self.made_up_last = False   # the last call was one Claude Code made up itself: it could not reach the model
         self.tool_calls = 0
         self.tools: dict[str, int] = {}         # tool calls, by the tool's name
         self.tool_errors: dict[str, int] = {}   # tool calls whose result came back marked as an error, by name
@@ -243,14 +244,18 @@ class Reader:
                 if block.get("name") == "WebSearch" and self._on_search is not None:
                     self._on_search()
         ident = message.get("id")
+        # A call that failed for good (no connection, after Claude Code's own retries) is printed as a message
+        # Claude Code makes up, marked by an `error` field or a model named in angle brackets ("<synthetic>").
+        made_up = not model or model.startswith("<") or isinstance(obj.get("error"), str)
         # One model call is printed as several lines, one for each block of its reply, with the same id.
         if not isinstance(ident, str) or ident in self._seen:
+            if not isinstance(ident, str):
+                self.made_up_last = made_up
             return
         self._seen.add(ident)
         self.calls += 1
-        # A call that failed for good (no connection, after Claude Code's own retries) is printed as a message
-        # Claude Code makes up, marked by an `error` field or a model named in angle brackets ("<synthetic>").
-        if model and not model.startswith("<") and not isinstance(obj.get("error"), str):
+        self.made_up_last = made_up
+        if not made_up:
             self.answered += 1
         usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
         creation = usage.get("cache_creation") if isinstance(usage.get("cache_creation"), dict) else {}
@@ -281,6 +286,20 @@ class Reader:
         if self._errors & LIMIT_ERRORS or status == 429:
             return "usage_limit"
         return None
+
+    def dropped(self) -> bool:
+        """Whether the worker lost its connection: its last model call was one Claude Code made up itself, after its
+        own retries, and it ended with no closing line, or with an error closing line that has no HTTP status or a
+        5xx one. Read from fields only, never from wording. A login, a limit or a gateway's refusal has a status of
+        its own and is never a drop."""
+        if not self.made_up_last:
+            return False
+        if self.result is None:
+            return True
+        status = self.result.get("api_error_status")
+        if self.result.get("is_error") is not True:
+            return False
+        return status is None or (isinstance(status, int) and not isinstance(status, bool) and 500 <= status <= 599)
 
     def unanswered(self) -> bool:
         """Whether the worker ran without one model call answered: most likely the model's host could not be

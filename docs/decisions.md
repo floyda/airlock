@@ -203,6 +203,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** in a week of 457 sessions, 58% of $295 was cache writes, 99.7% of them at the one-hour price, and no reader paused long enough to need the hour; 51 of 154 failed tool calls were `import jsonschema`; and none of it could be seen without reading the trajectories by hand.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-19-airlock-session-costs-design.md)
 
+## 29. A dropped connection is waited out, never taken for a disagreement or a failure
+
+- **Chosen:** a fault of its own, `connection_lost`, read from Claude Code's output fields; the engine waits up to 15 minutes for the model's host to answer a plain connection, then runs the dropped stage again from its start, twice a run on its own count; if that does not work, the run stops, and never fails, hands back or starts a paid stage. A ticket worker that drops gets a fresh worker. A reader that wrote no answer is `reader_failed` and never compared.
+- **Turned down:** letting a dropped ticket worker carry on in its sandbox, which keeps its unsaved work but needs a new line to the worker; counting the reruns against the two fresh-worker restarts; reading Claude Code's error wording.
+- **Why:** on 19 December a reader lost its connection part way through a chunk. It ended `done` with every answer missing, every case "disagreed", and an explainer was paid to explain a dropped connection.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-19-airlock-connection-drops-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

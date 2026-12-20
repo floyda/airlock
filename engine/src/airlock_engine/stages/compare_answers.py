@@ -142,6 +142,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         if before == "not_agreed":
             return "not_agreed", dict(earlier)   # handed back: nothing more read
     readers = _readers(ctx)
+    for each in readers:
+        if each.get("cases") and not each.get("taken"):
+            # A second guard: a reader that answered nothing has not read the spec, so it is never compared, and the
+            # run stops before any disagreement or explainer (the reader's stage raises this first).
+            raise Fault("reader_failed", f"reader {each.get('reader')} wrote no answer for any of its cases; it is "
+                                         "never compared")
     if not _same(readers, "spec_hash"):
         raise Fault("misconfigured", "the specification changed while the readers read it; run the chunk again")
     if not _same(readers, "format_hash"):

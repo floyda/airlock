@@ -48,6 +48,24 @@ def owner_files_in_a_temporary_folder(request, monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def the_network_is_up(request, monkeypatch):
+    """No test opens a connection to see whether a host answers, except those that use real sandboxes: the network
+    counts as up. A test about a dropped connection stands in its own answer."""
+    if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
+        from airlock_engine import network
+        monkeypatch.setattr(network, "reachable", lambda host, timeout=None: True)
+
+
+@pytest.fixture(autouse=True)
+def a_notification_is_tried_again_at_once(monkeypatch):
+    """A notification the receiver did not take is tried once more a minute later, on a thread of its own. In tests it
+    is tried again at once, in line, so what a run records is the same every time."""
+    from airlock_engine import notify
+    monkeypatch.setattr(notify, "RETRY_S", 0)
+    monkeypatch.setattr(notify, "_thread", lambda work: work())
+
+
+@pytest.fixture(autouse=True)
 def stubs_are_taken_as_passed(request, monkeypatch):
     """A ticket lane is refused until stubs have passed on its hidden tests as they are now. Tests that write their own
     hidden tests are not about that: they run as if stubs had passed, except those marked `stubs_record`."""

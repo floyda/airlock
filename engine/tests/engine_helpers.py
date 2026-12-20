@@ -148,6 +148,18 @@ def answers(given: dict[str, bytes | str], **said):
     return act
 
 
+def answers_each(**said):
+    """A reader's round that answers every case it was handed with 1, wherever its cases are (a pool's by chunk): for
+    a test about something else, since a reader that writes no answer at all has failed."""
+    def act(root: Path, command: list[str]):
+        for case in sorted(p for p in (root / "cases").rglob("*") if p.is_file()):
+            kept = root / "answers" / f"{case.relative_to(root / 'cases')}.json"
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_text("1")
+        return says(**said), Ran(0, b"", b"")
+    return act
+
+
 def links_out(*, commit: bool, **said):
     """A worker round that makes a virtualenv in the repo, whose python is a link to an absolute path. It commits
     that link, or else commits thing.py and leaves the virtualenv untracked."""

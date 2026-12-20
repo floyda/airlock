@@ -65,6 +65,12 @@ RESPONSES: dict[str, Response] = {
     "budget_spent": Response("fail"),
     "over_budget": Response("fail"),                 # the watchdog or the meter stopped a worker for spend
     "model_unreachable": Response("stop"),           # a worker or reader ran with no model call answered
+    # A worker's own output shows it lost its connection part way. The runner waits for the network and runs the
+    # stage again, network.reruns times a run on its own count (runner.py, network.py); after them, it stops. It never
+    # fails or hands back, and it never draws on the fresh-worker restarts.
+    "connection_lost": Response("stop"),
+    # A reader that ran and wrote no answer at all has not read the spec: run once more, then stop. Never compared.
+    "reader_failed": Response("retry", 1),
     "meter_unreachable": Response("stop"),           # the meter is registered at the gateway but not answering
     "daily_limit": Response("stop"),                 # the meter's daily limit is reached; resumable
     "meter_fault": Response("stop"),                 # the meter could not count or book a call; it refuses the run until restarted

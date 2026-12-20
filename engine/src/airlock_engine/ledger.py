@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,6 +44,8 @@ class Ledger:
 
     def __init__(self, path: Path, *, readonly: bool = False, now: Callable[[], datetime] = _utc_now) -> None:
         self._now = now
+        # A notification tried again writes from a thread of its own (notify.py): one transaction at a time.
+        self._lock = threading.RLock()
         if readonly:
             self._db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None, check_same_thread=False)
         else:
@@ -60,6 +63,10 @@ class Ledger:
                 taken: Callable[[str], bool] | None = None) -> str:
         """A new run of the ticket, numbered after its runs in this ledger, and after any id `taken` says is in use
         outside it (an agreement lane's answers folder can hold runs from another ledger)."""
+        with self._lock:
+            return self._new_run(ticket, lane, graph_hash, taken)
+
+    def _new_run(self, ticket: str, lane: str, graph_hash: str, taken: Callable[[str], bool] | None) -> str:
         self._db.execute("BEGIN IMMEDIATE")
         try:
             (count,) = self._db.execute("SELECT COUNT(*) FROM runs WHERE ticket = ?", (ticket,)).fetchone()
@@ -79,20 +86,22 @@ class Ledger:
         return last + 1
 
     def add(self, run_id: str, kind: str, body: dict) -> int:
-        self._db.execute("BEGIN IMMEDIATE")
-        try:
-            seq = self.next_seq(run_id)
-            self._db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?)",
-                             (run_id, seq, self._stamp(), kind, json.dumps(body, ensure_ascii=False)))
-        except BaseException:
-            self._db.execute("ROLLBACK")
-            raise
-        self._db.execute("COMMIT")
-        return seq
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                seq = self.next_seq(run_id)
+                self._db.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?)",
+                                 (run_id, seq, self._stamp(), kind, json.dumps(body, ensure_ascii=False)))
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._db.execute("COMMIT")
+            return seq
 
     def events(self, run_id: str, after: int = 0) -> list[Event]:
-        rows = self._db.execute("SELECT seq, at, kind, body FROM events WHERE run_id = ? AND seq > ? ORDER BY seq",
-                                (run_id, after))
+        with self._lock:
+            rows = self._db.execute("SELECT seq, at, kind, body FROM events WHERE run_id = ? AND seq > ? ORDER BY seq",
+                                    (run_id, after)).fetchall()
         return [Event(seq, at, kind, json.loads(body)) for seq, at, kind, body in rows]
 
     def runs(self) -> list[Run]:

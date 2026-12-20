@@ -15,7 +15,7 @@ from pathlib import Path
 from airlock_sandbox.launcher import BUILD_BRANCH, BuildFailed, NoResults
 from airlock_sandbox.openshell import SandboxError
 
-from .. import crossing, faults, gitio, lane_images, prices, worker
+from .. import crossing, faults, gitio, lane_images, network, prices, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -87,6 +87,9 @@ def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float) -> float
         cost = max(cost, ctx.metered)
     if kind := reader.fault():
         raise _Spent(Fault(kind, "reported by the saboteur's own output"), cost)
+    if network.lost(ctx, reader) and not ran.timed_out:
+        raise _Spent(Fault("connection_lost", "the saboteur's own output shows its last model call could not reach "
+                                              "the model"), cost)
     if ran.timed_out or reader.result is None:
         raise _Spent(Fault("worker_crashed", "the saboteur ended with no result"), cost)
     return round(cost, 6)
@@ -180,12 +183,21 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             tried.append({"id": criterion, "result": "void", "reason": "budget"})
             continue
         try:
-            _open(ctx, folder, clone, tip, prepared)
-            try:
-                cost = _sabotage(ctx, folder, criterion, setting.usd)
-            except _Spent as ended:
-                spent += ended.cost
-                raise ended.fault from None
+            cost = 0.0
+            for attempt in (1, 2):
+                _open(ctx, folder, clone, tip, prepared)
+                try:
+                    cost += _sabotage(ctx, folder, criterion, setting.usd)
+                    break
+                except _Spent as ended:
+                    spent += ended.cost
+                    # A saboteur the connection dropped is tried once more when the network comes back.
+                    if (ended.fault.kind != "connection_lost" or attempt == 2
+                            or ctx.lane.budgets.ticket_usd - ctx.spent - spent < setting.usd):
+                        raise ended.fault from None
+                    ctx.drop_session()
+                    if not network.again(ctx, "sabotage"):
+                        raise ended.fault from None
             spent += cost
             commit = _taken(ctx, folder, clone, tip)
             ctx.drop_session()

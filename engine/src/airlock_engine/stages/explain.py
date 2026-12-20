@@ -15,7 +15,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import EXPLANATION
 
-from .. import agreement_files, crossing, pool, prices, worker
+from .. import agreement_files, crossing, network, pool, prices, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -51,6 +51,7 @@ REASONS = {
     "denied": "the gateway refused the explainer",
     "timed_out": "the explainer ran out of time",
     "nothing_written": "the explainer wrote no report",
+    "connection_lost": "the connection was lost",
     "too_large": "the explainer's report was over 32 KB",
     "credential": "the explainer's report held the credential and was withheld",
     "already_there": "a report of that name is already there; reports are never written over",
@@ -182,6 +183,8 @@ def _work(ctx: Context, folder: Path, cap: float, model: str, handed: int = 0) -
         raise _No("denied" if reader.denied else kind if kind in REASONS else "worker_crashed")
     if ran.timed_out:
         raise _No("timed_out")
+    if network.lost(ctx, reader):
+        raise _No("connection_lost")
     taken = folder / "explanation.md"
     try:
         ctx.session.pull_capped(EXPLANATION, taken, limit=MAX_BYTES)
@@ -201,6 +204,32 @@ def _work(ctx: Context, folder: Path, cap: float, model: str, handed: int = 0) -
     return data, {"trajectory": str(trajectory), "exit": ran.exit_code,
                   "turns": implement._whole(result.get("num_turns")), "tool_calls": reader.tool_calls,
                   "output_tokens": implement._whole(usage.get("output_tokens")) or 0}
+
+
+def _explained(ctx: Context, folder: Path, already: float) -> tuple[bytes, dict]:
+    """The explainer, run once more when the connection dropped and came back (network.again). If it drops again,
+    its reason says the connection was lost, and the run is handed back as it would be. What the first one spent
+    stays in the stage's cost."""
+    setting = ctx.lane.agree.explain
+    first = 0.0
+    for attempt in (1, 2):
+        if attempt == 2 and ctx.lane.budgets.ticket_usd - ctx.spent - already - first < setting.usd:
+            raise _No("budget")
+        _open(ctx, folder)
+        try:
+            return _work(ctx, folder, setting.usd, setting.model, _handed(folder))
+        except _No as no:
+            if no.reason != "connection_lost" or attempt == 2:
+                raise
+            first = _cost(ctx)
+            ctx.drop_session()
+            if not network.again(ctx, "explain", stop=False):
+                raise
+        finally:
+            ctx.drop_session()
+            if attempt == 2:
+                implement.add_spent(ctx, first)
+    raise AssertionError("unreachable")
 
 
 def _cost(ctx: Context) -> float:
@@ -232,11 +261,7 @@ def explain(ctx: Context, report_path: Path, dest: Path, folder: Path | None = N
         except (OSError, ValueError):
             raise _No("unreadable") from None
         output["cases"], output["left_out"] = _given(ctx, report, folder)
-        _open(ctx, folder)
-        try:
-            data, worked = _work(ctx, folder, setting.usd, setting.model, _handed(folder))
-        finally:
-            ctx.drop_session()
+        data, worked = _explained(ctx, folder, already)
         output.update(worked)
         if output["left_out"]:
             data = (left_out_line(output["left_out"]) + "\n\n").encode() + data

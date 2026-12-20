@@ -9,6 +9,9 @@ import json
 import os
 import signal
 import subprocess
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -19,6 +22,7 @@ if TYPE_CHECKING:
     from .context import Context
 
 LIMIT_S = 10                                 # seconds a receiver may take
+RETRY_S = 60                                 # seconds before a notification that failed is sent once more
 ENVIRONMENT = ("PATH", "HOME", "LANG", "TZ")  # all a receiver is given of the engine's environment
 
 
@@ -96,8 +100,12 @@ def failure(kind: str, sent: Sent) -> dict:
 class Notifier:
     """Tells the lane file's receiver of one run, after each event that is a sending point is in the ledger."""
 
-    def __init__(self, config: lanes.Config, *, run_id: str, ticket: str, lane: str, ticket_path=None) -> None:
+    def __init__(self, config: lanes.Config, *, run_id: str, ticket: str, lane: str, ticket_path=None,
+                 sleep: Callable[[float], None] = time.sleep,
+                 start: Callable[[Callable[[], None]], None] | None = None) -> None:
         self.config, self.run_id, self.ticket, self.lane = config, run_id, ticket, lane
+        self._sleep = sleep
+        self._start = start or _thread   # how a second try is started: on a thread of its own, so the run goes on
         self.ticket_path = ticket_path   # None for a joint lane, which has no ticket and so no title
         self._facts: view.RunFacts | None = None
         self.program = pinned(config)    # the file run for every event of this run
@@ -131,14 +139,40 @@ class Notifier:
             if payload is None or payload["kind"] not in self.config.notify.events:
                 return
             sent = send(self.config, payload, program=self.program)
-            if sent.started and not sent.timed_out and sent.exit_status == 0:
+            if _ok(sent):
                 return
-            ctx.ledger.add(self.run_id, "notify_failed", failure(payload["kind"], sent))
+            # Most often the network, for a receiver that sends on: once more a minute later, without holding up the
+            # run. Only if that fails too is the failure recorded.
+            self._start(lambda: self._again(ctx.ledger, payload))
         except Exception as exc:
             try:
                 ctx.ledger.add(self.run_id, "notify_failed", {"kind": None, "error": type(exc).__name__})
             except Exception:
                 pass   # the run goes on whatever becomes of its notifications
+
+
+    def _again(self, ledger, payload: dict) -> None:
+        """The second and last try of a notification that failed. Never raises."""
+        try:
+            self._sleep(RETRY_S)
+            sent = send(self.config, payload, program=self.program)
+            if not _ok(sent):
+                ledger.add(self.run_id, "notify_failed", failure(payload["kind"], sent))
+        except Exception as exc:
+            try:
+                ledger.add(self.run_id, "notify_failed", {"kind": payload.get("kind"), "error": type(exc).__name__})
+            except Exception:
+                pass
+
+
+def _ok(sent: Sent) -> bool:
+    return sent.started and not sent.timed_out and sent.exit_status == 0
+
+
+def _thread(work: Callable[[], None]) -> None:
+    """Start work on a thread of its own. Not a daemon: the engine waits for it before it exits, at most a minute and
+    the receiver's limit, so the last notification of a run is not lost."""
+    threading.Thread(target=work, name="airlock-notify-again").start()
 
 
 def _vouched(ctx: Context, url: str) -> bool:

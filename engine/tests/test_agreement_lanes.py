@@ -57,7 +57,7 @@ def test_an_agreement_lane_may_put_its_hard_cap_at_the_meter(project):
     assert lane.budgets.hard() == 3.0   # one and a half times ticket_usd, as for a ticket lane
 
 
-ONLY = "lanes.agree-tests: a lane with agree is an agreement lane and takes only agree, credential, budgets and cache; it has: "
+ONLY = "lanes.agree-tests: a lane with agree is an agreement lane and takes only agree, credential, budgets, cache and network; it has: "
 
 
 @pytest.mark.parametrize("old, new, says", [

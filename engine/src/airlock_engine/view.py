@@ -259,6 +259,9 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
+    # A dropped connection: the engine waiting for the model's host, and the host answering again. Times and numbers.
+    "network_waiting": _ITEM | {"stage", "iteration", "wait_minutes"},
+    "network_back": _ITEM | {"stage", "iteration", "waited_s"},
     "repo_refused": _ITEM,
     # A pipeline airlock started (GitLab) or a workflow run it first saw (GitHub), and each change of its state
     # while the stage waits: airlock's own words from a fixed list, never the forge's text.
@@ -469,6 +472,12 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
             reason = body.get("reason")
             items.append(_item("iteration_restarted", event, iteration=_int(body.get("iteration")),
                                fault=reason if isinstance(reason, str) and reason in RESPONSES else "other"))
+        elif event.kind == "network_waiting":
+            items.append(_item("network_waiting", event, stage=_plain_name(body.get("stage")),
+                               iteration=_int(body.get("iteration")), wait_minutes=_int(body.get("wait_minutes"))))
+        elif event.kind == "network_back":
+            items.append(_item("network_back", event, stage=_plain_name(body.get("stage")),
+                               iteration=_int(body.get("iteration")), waited_s=_number(body.get("waited_s"))))
         elif event.kind == "repo_refused":
             items.append(_item("repo_refused", event))
         elif event.kind == "pipeline_started":
