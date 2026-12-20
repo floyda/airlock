@@ -82,3 +82,47 @@ def for_run(lane: lanes.Lane, clone: Path, base_commit: str,
     if wrong:
         raise Fault("misconfigured", wrong[0])
     return tags
+
+
+def rebuild_line(base: str) -> str:
+    named = "" if base == paths.DEFAULT_IMAGE else f" --name {base}"
+    return f"build the base image again with `airlock-sandbox build-image{named}`, which builds the reader layer on it"
+
+
+def readers(where: str, definition: Path | None, base: str = paths.DEFAULT_IMAGE) -> tuple[str | None, list[str]]:
+    """The image an agreement lane's readers, checkers and explainers start from, and what is wrong, each line
+    starting with `where`. It is airlock's reader layer on the base, or, when the lane names a definition of its own
+    (agree.image, kept on the host), that definition built on the reader layer. None when it cannot be used."""
+    try:
+        own = layers.reader_tag(base)
+    except (layers.LayerError, OSError) as exc:
+        return None, [f"{where}: airlock's reader layer: {exc}"]   # airlock's own words, safe to show
+    if why := layers.missing(own):
+        return None, [f"{where}: airlock's reader layer: {why}; {rebuild_line(base)}"]
+    if definition is None:
+        return own, []
+    said = f"{where}: agree.image: "
+    try:
+        text = read_host(str(definition))
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, [f"{said}{definition} could not be read ({type(exc).__name__})"]
+    if text is None:
+        return None, [f"{said}{definition} is not there"]
+    if wrong := layers.problems(text, layers.BASE_ARG):
+        return None, [f"{said}{definition}: {each}" for each in wrong]
+    try:
+        name = layers.tag(text, own)
+    except layers.LayerError as exc:
+        return None, [f"{said}{exc}"]
+    if why := layers.missing(name):
+        return None, [f"{said}{why} for {definition}; run `airlock images`"]
+    return name, []
+
+
+def for_readers(lane: lanes.Agreement, base: str = paths.DEFAULT_IMAGE) -> str:
+    """The image a reader's, checker's or explainer's sandbox starts from, worked out when it starts: never a name
+    recorded earlier, so a run resumed after a rebuild uses the image that is right now."""
+    name, wrong = readers("the lane", lane.agree.image, base)
+    if wrong or name is None:
+        raise Fault("misconfigured", wrong[0] if wrong else "the readers' image cannot be named")
+    return name

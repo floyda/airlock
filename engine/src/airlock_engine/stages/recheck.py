@@ -51,6 +51,7 @@ REASONS = {
     "too_large": "the change to the specification is over 64 KB",
     "budget": "less than the checker's cap was left of the run's cost limit",
     "sandbox_failed": "the checker's sandbox could not be started",
+    "no_image": "the readers' image is not built; airlock check says how to build it",
     "misconfigured": "the lane's credential could not be read for the checker",
     "meter_unreachable": "the meter did not answer",
     "over_budget": "the checker reached its cost cap",
@@ -208,9 +209,13 @@ def _open(ctx: Context, folder: Path) -> None:
             meter.beat(name, ctx.run_key)
 
     try:
+        reader_image = ctx.services.sandboxes.reader_image(ctx.lane)
+    except Fault:
+        raise Whole("no_image") from None
+    try:
         ctx.session = ctx.services.sandboxes.open_checker(
             spec=folder / "spec", cases=folder / "cases", change=folder / "change.diff",
-            credential=ctx.lane.credential, on_start=named, image=ctx.base_image,
+            credential=ctx.lane.credential, on_start=named, image=reader_image,
             meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
             if meter is not None else None)
     except meter_client.MeterDown:
@@ -232,8 +237,9 @@ def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str,
                                  **{key: implement._clean(ctx, value) for key, value in call.items()}})
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
-                           gateway=implement._meter(ctx) is not None)
-    argv = worker.command(crossing.recheck_prompt(), model=model, web_search=False, max_turns=turns(handed))
+                           gateway=implement._meter(ctx) is not None, stage="recheck")
+    argv = worker.command(crossing.recheck_prompt(), model=model, web_search=False, max_turns=turns(handed),
+                          cache=ctx.lane.cache, tools=worker.READER_TOOLS)
     ctx.stage_searches = lambda: spend.searches
     ctx.stage_cost = lambda: spend.usd
     try:

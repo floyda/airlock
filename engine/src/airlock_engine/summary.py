@@ -146,6 +146,10 @@ def summarise(events: list[Event]) -> Summary:
             row.signal, row.duration_s = body["signal"], body.get("duration_s")
             row.ended_by = body.get("ended_by")
             row.turns, row.tool_calls = output.get("turns"), output.get("tool_calls")
+            # The turns shown are the tool calls the engine counted as the lines went by: the closing line's
+            # num_turns starts again from a reminder the session set itself, so it can count 2 for 73 calls.
+            if isinstance(row.tool_calls, int) and not isinstance(row.tool_calls, bool):
+                row.turns = row.tool_calls
             row.output, row.summary = output.get("output_tokens") or 0, output.get("summary")
             row.cost_usd = body.get("cost_usd") or 0.0
             if output.get("url") is not None:

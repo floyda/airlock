@@ -60,8 +60,12 @@ def stubs_are_taken_as_passed(request, monkeypatch):
 def the_image_is_not_asked_about(request, monkeypatch):
     """No test asks Docker about the sandbox image, except those that use real sandboxes."""
     if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
-        from airlock_sandbox import image
+        from airlock_sandbox import image, layers
         monkeypatch.setattr(image, "stale", lambda name=None: None)
+        # airlock's reader layer counts as built on whatever base, and is named without asking Docker.
+        missing = layers.missing
+        monkeypatch.setattr(layers, "reader_tag", lambda base=None: "airlock-reader:test")
+        monkeypatch.setattr(layers, "missing", lambda name: None if name == "airlock-reader:test" else missing(name))
 
 
 @pytest.fixture(autouse=True)

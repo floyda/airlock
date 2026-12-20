@@ -196,6 +196,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** readers were 92% of a week's cost, and a reader's first job in every run is to read the whole specification, so a run that read two cases cost nearly as much as one that read twenty.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-pooled-reading-design.md)
 
+## 28. Model sessions ask for the five-minute cache, and readers get only their tools and a reader image
+
+- **Chosen:** every Claude Code session is passed `promptCacheTtl: 5m` (a lane may keep `cache: 1h`); readers, checkers and explainers are offered six tools by name and start from a reader image with a pinned JSON Schema library, built with the base; `airlock spend` breaks the week down by stage and model, from output tokens and a `session_finished` event now in the ledger.
+- **Turned down:** a line in the reader's prompt about checking answers (the owner, 19 December: no guarantee it is followed); the library in every base image, so in every ticket worker's sandbox; an allow-list for ticket workers, who may need a tool no one foresaw.
+- **Why:** in a week of 457 sessions, 58% of $295 was cache writes, 99.7% of them at the one-hour price, and no reader paused long enough to need the hour; 51 of 154 failed tool calls were `import jsonschema`; and none of it could be seen without reading the trajectories by hand.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-19-airlock-session-costs-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

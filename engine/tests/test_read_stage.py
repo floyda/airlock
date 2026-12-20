@@ -69,7 +69,7 @@ def test_a_reader_s_command_has_web_search_and_web_fetch_off_and_names_its_model
     box.rounds.append(answers({}))
     reads(ctx, reader=2)
     (command,) = box.commands
-    assert command[-3:] == list(worker.NO_WEB)
+    assert command[-len(worker.NO_WEB):] == list(worker.NO_WEB)
     assert command[command.index("--model") + 1] == "claude-opus-5-5"
 
 

@@ -31,7 +31,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airlock")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", parents=[common], help="check the lane file, its graphs and its tickets; start nothing")
-    images = commands.add_parser("images", parents=[common], help="build a lane's images from its base branch")
+    images = commands.add_parser("images", parents=[common], help="build a lane's images from its base branch, or an agreement lane's reader image")
     images.add_argument("--lane", required=True)
     init = commands.add_parser("init", help="write a new project's skeleton (image definitions, contract) and, "
                                             "outside it, a lane file and a tickets folder")
@@ -147,6 +147,8 @@ def _images(config: lanes.Config, name: str) -> int:
         if not named:
             _say(f"lane {name}: no input names images; its sandboxes start from the airlock base")
             return 0
+    elif name in config.agree:
+        return _reader_image(config, name)
     elif name in config.lanes:
         lane = config.lanes[name]
         if lane.images is None:
@@ -174,6 +176,28 @@ def _images(config: lanes.Config, name: str) -> int:
                 _say(f"{prefix}{role}: {layers.build(text, config.base, arg)}")
             except layers.LayerError as exc:
                 return _fail(f"{where}: images.{role}: {watch.one_line(exc, watch.LONG)}")
+    return 0
+
+
+def _reader_image(config: lanes.Config, name: str) -> int:
+    """Build an agreement lane's own reader layer (agree.image, kept on the host) on airlock's reader layer."""
+    definition = config.agree[name].agree.image
+    if definition is None:
+        _say(f"lane {name} names no reader image; its readers start from airlock's reader layer")
+        return 0
+    try:
+        own = layers.reader_tag(config.base)
+    except (layers.LayerError, OSError) as exc:
+        return _fail(f"lane {name}: airlock's reader layer: {watch.one_line(exc, watch.LONG)}")
+    if why := layers.missing(own):
+        return _fail(f"lane {name}: airlock's reader layer: {why}; {lane_images.rebuild_line(config.base)}")
+    text = lane_images.read_host(str(definition))
+    if text is None:
+        return _fail(f"lane {name}: agree.image: {definition} is not there")
+    try:
+        _say(f"readers: {layers.build(text, own)}")
+    except layers.LayerError as exc:
+        return _fail(f"lane {name}: agree.image: {watch.one_line(exc, watch.LONG)}")
     return 0
 
 

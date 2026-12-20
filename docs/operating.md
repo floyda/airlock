@@ -83,6 +83,7 @@ On a network that intercepts TLS, that bundle must hold the authority that signs
       # explain: {model: claude-sonnet-5-5, usd: 0.50}                   # explain a handed-back round
       # recheck: {model: claude-sonnet-5-5, usd: 0.30}                  # after a spec edit, read only touched cases
       # relook: {max: 10}                                               # fresh readers read split cases once more
+      # image: agree/readers.Dockerfile                                 # tools of your own on airlock's reader layer
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}
     budgets:    {ticket_usd: 2.00, stage_minutes: 30}
 ```

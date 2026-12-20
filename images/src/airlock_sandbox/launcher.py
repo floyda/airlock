@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import guard, image, openshell, paths, session, transfer
+from . import guard, image, layers, openshell, paths, session, transfer
 from .openshell import SandboxError
 
 # --seal: the harness refuses to run a program it cannot seal, rather than run it beside the hidden tests.
@@ -439,3 +439,8 @@ def worker(*, repo: Path, spec: Path, command: list[str], out: Path, image: str 
 def build_image(name: str | None = None, build_args: Sequence[str] = ()) -> str:
     """Build the local Docker image OpenShell starts sandboxes from: `name`, or the configured base image."""
     return image.build(name, build_args)
+
+
+def build_reader(base: str) -> str:
+    """Build airlock's reader layer on the base image just built, so the two never drift apart."""
+    return layers.build_reader(base)
