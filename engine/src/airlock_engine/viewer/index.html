@@ -56,6 +56,9 @@ main{padding:22px 28px 40px}
 .progress span.p.done{background:var(--tealbg);color:var(--teal)}.progress span.p.on{background:var(--amber);color:#1A2029}
 .big{font-size:22px;font-weight:700}
 .note{font-size:12px;color:var(--mute);margin:0}
+.key{font-size:13px}.key summary{cursor:pointer;font-weight:600}.key dl{display:grid;grid-template-columns:minmax(110px,max-content) 1fr;gap:4px 14px;margin:8px 0 0}.key dt{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}.key dd{margin:0;color:var(--mute)}
+.subhead{font-size:12px;font-weight:600;color:var(--mute);margin:10px 0 2px}
+.crit.nested .id{padding-left:12px}
 .chart{overflow-x:auto;max-width:100%}
 .bars{display:flex;align-items:flex-end;gap:10px;height:130px;width:max-content;min-width:100%;box-sizing:border-box;border-bottom:1px solid var(--line);padding:0 4px}
 .bar{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:100%;width:54px;font-size:12px;font-weight:600;text-align:center}
@@ -108,6 +111,10 @@ button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);borde
 .runs{display:flex;flex-direction:column;gap:8px}
 .runrow{display:grid;grid-template-columns:14px minmax(90px,140px) minmax(0,1fr) 110px 80px 90px;gap:12px;align-items:center;text-align:left;width:100%;min-height:48px}
 .runrow .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runrow.earlier{margin-left:24px;width:calc(100% - 24px);opacity:.85}
+button.fold{min-height:24px;margin-top:-4px;align-self:flex-start;border:none;background:none;color:var(--mute);font-size:13px;padding:0 0 0 28px;text-decoration:underline}
+.card.listbar{display:flex;flex-direction:row;flex-wrap:wrap;gap:10px;align-items:center;justify-content:flex-start}.listbar .chips{display:flex;flex-wrap:wrap;gap:8px}
+input.find{font:inherit;height:40px;flex:1 1 260px;align-self:center;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
 .spendtable{overflow-x:auto}.spendtable table{border-collapse:collapse;font-size:13px;width:100%}
 .spendtable th,.spendtable td{padding:4px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 .spendtable th:nth-child(-n+2),.spendtable td:nth-child(-n+2){text-align:left}
@@ -143,6 +150,24 @@ a{color:var(--teal)}
 (function () {
   const SCHEMA = 1;
   const app = document.getElementById("app");
+  // What each name on these screens means, in plain words: shown folded on the list and under every run.
+  const KEY = [
+    ["ticket", "A run in which a worker, a model in a sandbox, builds one ticket and the hidden tests judge it."],
+    ["agreement", "A run in which two or more readers each work out the expected answers of one chunk of cases from the specification alone; the host compares them."],
+    ["pool", "An agreement run that takes several chunks at once, so each reader reads the specification once for all of them. Each chunk is still agreed or handed back on its own."],
+    ["judge", "A run with no worker and no model: the hidden tests judge the base branch, or a passed run's branch merged into it, as they are now."],
+    ["stubs", "A run that tries the hidden tests against trivial stub programs (one that prints nothing, one that echoes, ...). Every test must fail on them, or a ticket lane will not start."],
+    ["verdict", "A person's verdict on a criterion that a person judges, recorded with airlock judged."],
+    ["reader", "A model in its own sandbox that answers an agreement run's cases from the specification."],
+    ["checker", "On an agreement lane with recheck: a model that reads a change to the specification and lists the cases it could alter, so only those are read again. (A hidden checker, inside the tests, is something else: a program of the project's that judges an output.)"],
+    ["sample", "With recheck: a share of the cases the checker did not list, read again anyway. If one differs, the whole chunk is read."],
+    ["second look", "With relook: when readers split on a few cases, fresh readers read only those once more before the chunk is handed back."],
+    ["explainer", "A model that writes the owner a short account of why readers disagreed, without saying which is right."],
+    ["carried", "A criterion an earlier passed ticket delivered. Every later ticket is judged on it too, so the hidden tests are a regression suite."],
+    ["saboteur", "A model asked to break one criterion of a passed attempt in the smallest way. Caught: the hidden tests noticed. Escaped: they did not, so a test is weak. Void: it could not be tried. Nothing a saboteur writes is kept."],
+    ["proved by stubs", "A criterion where every hidden test failed on every stub. One not proved has a test a stub can pass."],
+  ];
+  const CHECKS = { judge: "judge", stubs: "stubs", verdict: "verdict" };
 
   function el(tag, cls, text) {
     const made = document.createElement(tag);
@@ -375,8 +400,18 @@ a{color:var(--teal)}
         add(el("span", "big", cases !== null && split !== null ? String(cases - split) : "–"),
           el("span", "note", cases !== null ? " of " + cases + " cases" + (compared ? "" : " · compared when every reader is done") :
             " of ? cases · counted when the first reader is done"))));
+      const isCheck = (stage) => typeof stage === "string" && /^recheck(-[0-9]+)?$/.test(stage);
+      const checkers = round.filter((each) => each.kind === "stage_finished" && isCheck(each.stage) && /^recheck-/.test(each.stage));
       const checked = last(round, (each) => each.kind === "stage_finished" && each.stage === "recheck");
-      const checking = !checked && last(round, (each) => each.kind === "stage_started" && each.stage === "recheck");
+      const checking = !checked && last(round, (each) => each.kind === "stage_started" && isCheck(each.stage) &&
+        !round.some((done) => done.kind === "stage_finished" && done.stage === each.stage && done.seq > each.seq));
+      checkers.forEach((each) => {
+        const listed = each.signal === "touched";
+        add(crit, add(el("div", "crit " + (listed ? "met" : "notmet")), el("span", "id mono", "recheck " + (each.chunk || each.stage)),
+          el("span", "v", listed ? "checked" : "every case"),
+          el("span", null, listed ? (known(each.touched) ? each.touched + " read again" : "") + (known(each.carried) ? ", " + each.carried + " carried" : "") :
+            "every case is read again" + (each.whole ? " (" + each.whole.replace(/_/g, " ") + ")" : ""))));
+      });
       if (checked || checking) {
         const listed = checked && checked.signal === "touched";
         add(crit, add(el("div", "crit " + (checking ? "untested" : listed ? "met" : "notmet")), el("span", "id mono", "recheck"),
@@ -395,6 +430,31 @@ a{color:var(--teal)}
         add(crit, add(el("div", "crit " + (split ? "notmet" : "met")), el("span", "id mono", "compare"),
           el("span", "v", split ? "not agreed" : "agreed"),
           el("span", null, (split !== null ? split + " disagree" : "") + (known(compared.undecided) && compared.undecided ? ", " + compared.undecided + " undecided" : ""))));
+        if (known(compared.sampled) && compared.sampled > 0) {
+          const differed = known(compared.differed) ? compared.differed : 0;
+          add(crit, add(el("div", "crit " + (differed ? "notmet" : "met")), el("span", "id mono", "sample"),
+            el("span", "v", differed ? "differed" : "matched"),
+            el("span", null, compared.sampled + " carried cases read again" + (differed ? ", " + differed + " differed, so every case was read" : ", none differed"))));
+        }
+        if (known(compared.relooked) && compared.relooked > 0) {
+          const again = known(compared.split_again) ? compared.split_again : 0;
+          add(crit, add(el("div", "crit " + (again ? "notmet" : "met")), el("span", "id mono", "second look"),
+            el("span", "v", again ? "split again" : "agreed"),
+            el("span", null, compared.relooked + " cases split; on a second look " + (compared.relooked - again) + " agreed and " + again + " split again")));
+        }
+        if (compared.chunks && typeof compared.chunks === "object") {
+          const names = Object.keys(compared.chunks).sort();
+          if (names.length) add(crit, el("p", "subhead", "Each chunk in this pool"));
+          names.forEach((name) => {
+            const one = compared.chunks[name] || {};
+            const agreed = one.signal === "agreed";
+            add(crit, add(el("div", "crit nested " + (agreed ? "met" : one.signal ? "notmet" : "untested")), el("span", "id mono", name),
+              el("span", "v", agreed ? "agreed" : one.signal === "not_agreed" ? "handed back" : one.signal ? one.signal.replace(/_/g, " ") : "?"),
+              el("span", null, (known(one.cases) ? one.cases + " cases" : "") + (known(one.disagreed) && one.disagreed ? ", " + one.disagreed + " disagree" : "") +
+                (known(one.undecided) && one.undecided ? ", " + one.undecided + " undecided" : "") +
+                (known(one.relooked) && one.relooked ? "; second look on " + one.relooked + (known(one.split_again) ? ", " + one.split_again + " split again" : "") : ""))));
+          });
+        }
       }
       const explained = last(round, (each) => each.kind === "stage_finished" && each.stage === "explain");
       const explaining = !explained && last(round, (each) => each.kind === "stage_started" && each.stage === "explain");
@@ -426,6 +486,32 @@ a{color:var(--teal)}
         (run.carried_from.length === 1 ? run.carried_from[0] : run.carried_from[0] + " to " + run.carried_from[run.carried_from.length - 1]) : "earlier tickets";
       add(crit, el("p", "note carried-line", run.carried.length + " carried from " + from +
         (Array.isArray(run.left_out) && run.left_out.length ? "; left out: " + run.left_out.join(", ") : "") + "."));
+    }
+    const sabotaged = last(seen, (each) => each.kind === "stage_finished" && each.stage === "sabotage");
+    const sabotaging = !sabotaged && last(seen, (each) => each.kind === "stage_started" && each.stage === "sabotage");
+    if (sabotaging) {
+      add(crit, add(el("div", "crit untested"), el("span", "id mono", "sabotage"), el("span", "v", "at work"),
+        el("span", null, "saboteurs try to break a few criteria of this attempt")));
+    }
+    if (sabotaged && Array.isArray(sabotaged.tried)) {
+      add(crit, el("p", "subhead", "Sabotage: could the hidden tests catch a break?"));
+      sabotaged.tried.forEach((each) => {
+        const counted = known(each.failing) && known(each.checks);
+        add(crit, add(el("div", "crit nested " + (each.result === "caught" ? "met" : each.result === "escaped" ? "notmet" : "untested")),
+          el("span", "id mono", each.criterion || "?"),
+          el("span", "v", each.result === "escaped" ? "ESCAPED" : each.result || "?"),
+          el("span", null, each.result === "caught" ? (counted ? each.failing + " of " + each.checks + " hidden tests failed" : "the hidden tests failed") :
+            each.result === "escaped" ? "no hidden test failed: a weak test" : "not tried" + (each.reason ? " (" + each.reason.replace(/_/g, " ") + ")" : ""))));
+      });
+    }
+    if (run.suspect && typeof run.suspect === "object" && Object.keys(run.suspect).length) {
+      add(crit, el("p", "note suspect", "Every failing hidden test was carried by recheck, not read again. Agree these chunks whole: " +
+        Object.keys(run.suspect).sort().map((name) => name + " (" + run.suspect[name] + (run.suspect[name] === 1 ? " test)" : " tests)")).join(", ") +
+        ". Then run the ticket again."));
+    }
+    if (Array.isArray(run.unproved) && run.unproved.length) {
+      add(crit, el("p", "note unproved", "Not proved by stubs: " + run.unproved.join(", ") + " (a stub may pass some of " +
+        (run.unproved.length === 1 ? "its" : "their") + " tests)."));
     }
     if (Array.isArray(run.by_person) && run.by_person.length) {
       add(crit, el("p", "note by-person", "For a person to judge: " + run.by_person.join(", ") + "."));
@@ -575,6 +661,7 @@ a{color:var(--teal)}
         add(el("div", "fold"), el("b", null, open[1]), el("br"), document.createTextNode(open[2])));
       parts.push(card);
     }
+    parts.push(keyCard(false));
     app.replaceChildren(...parts);
     placeFeed();
   }
@@ -633,7 +720,7 @@ a{color:var(--teal)}
         "started · " + run.readers + " readers" + (Array.isArray(run.models) ? " (" + run.models.map((m) => m || "?").join(", ") + ")" : "")]);
       else if (each.kind === "feedback") lines.push([each.at, "the owner's feedback for round " + (each.round || "?") + " is kept on the host"]);
       else if (each.kind === "stage_started" && who) { calls[each.stage] = 0; lines.push([each.at, who + (modelOf(number) ? " (" + modelOf(number) + ")" : "") + " begins"]); }
-      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" ? " for the reader" : each.role === "explainer" ? " for the explainer" : "")]);
+      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" || each.role === "checker" || each.role === "explainer" ? " for the " + each.role : "")]);
       else if (each.kind === "model_call" && who) {
         calls[each.stage] = (calls[each.stage] || 0) + 1;
         const count = calls[each.stage];
@@ -1015,6 +1102,13 @@ a{color:var(--teal)}
   }
   const LAMPS = { passed: "#2BB39B", failed: "#C86A00", stopped: "#9AA3AF", running: "#F2A900" };
 
+  function keyCard(open) {
+    const list = el("dl");
+    KEY.forEach(([name, words]) => add(list, el("dt", null, name), el("dd", null, words)));
+    const panel = add(el("details", "key"), el("summary", null, "What the names mean"), list);
+    panel.open = open === true;
+    return add(el("section", "card"), panel);
+  }
   function showList() {
     quiet();
     document.getElementById("kind").textContent = "airlock · live";
@@ -1048,34 +1142,164 @@ a{color:var(--teal)}
       el("span", "note", "last " + (Number(spent.days) || 7) + " days, at list prices")),
       add(el("div", "spendtable"), add(el("table"), add(el("thead"), top), body)));
   }
+  // What the list shows, kept between its refreshes: the words to find, which runs, the lanes shown whole and the
+  // tickets or chunks whose earlier runs are unfolded.
+  const listView = { query: "", show: "all", whole: new Set(), unfolded: new Set() };
+  const SHOWS = [["all", "All"], ["attention", "Latest run failed or stopped"], ["running", "Running"], ["passed", "Passed"]];
+  const FIRST = 10;   // tickets or chunks shown in a lane before "Show all"
+  let listBar = null, listBody = null, listData = null;
+  function stateOf(each) { return each.running ? "running" : String(each.state || ""); }
+  // A ticket or chunk is shown by where its latest run stands, so one that failed and then passed is not "failed";
+  // the words may match any of its runs.
+  function shown(group) {
+    const state = stateOf(group.latest);
+    if (listView.show === "attention" && state !== "failed" && state !== "stopped") return false;
+    if (listView.show === "running" && state !== "running") return false;
+    if (listView.show === "passed" && state !== "passed") return false;
+    const words = listView.query.trim().toLowerCase();
+    return !words || group.runs.some((each) => [each.id, each.ticket, each.title, each.kind]
+      .some((one) => String(one || "").toLowerCase().includes(words)));
+  }
+  function listToolbar() {
+    if (listBar) return listBar;
+    const find = el("input", "find");
+    find.type = "search";
+    find.placeholder = "Find a ticket, chunk, run or title";
+    find.setAttribute("aria-label", "Find a run");
+    find.addEventListener("input", () => { listView.query = find.value; redrawList(); });
+    const chips = add(el("div", "chips"));
+    SHOWS.forEach(([key, words]) => {
+      const chip = el("button", "chip", words);
+      chip.type = "button";
+      chip.dataset.show = key;
+      chip.addEventListener("click", () => { listView.show = key; redrawList(); });
+      add(chips, chip);
+    });
+    listBar = add(el("section", "card listbar"), find, chips);
+    return listBar;
+  }
+  function redrawList() { if (listData) drawList(listData.made, listData.spent); }
+  function runRow(each, earlier) {
+    const row = el("button", "runrow" + (earlier ? " earlier" : ""));
+    row.type = "button";
+    const lamp = el("span", "lamp");
+    lamp.style.background = LAMPS[stateOf(each)] || "#9AA3AF";
+    const kind = typeof each.kind === "string" ? each.kind : "ticket";
+    const what = kind === "judge" ? (each.judged || "judge run") : kind === "stubs" ? "stubs tried on the hidden tests" :
+      kind === "verdict" ? "a person's verdict, recorded" : (each.title || each.ticket || "");
+    add(row, lamp, el("span", "mono x", each.id), el("span", "x", (kind === "ticket" ? "" : kind + " · ") + what),
+      el("span", "x", each.running ? "running · " + (each.stage || "starting") : (each.state || "")),
+      el("span", null, money(each.cost_usd)), el("span", "note", age(each.started)));
+    row.addEventListener("click", () => { location.hash = "#" + encodeURIComponent(String(each.id)); });
+    return row;
+  }
+  // Running first, then the newest; runs started in the same second by their ids, so T-001-3 before T-001-2.
+  function newest(a, b) {
+    return (b.running === true) - (a.running === true) || String(b.started).localeCompare(String(a.started)) ||
+      String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
+  }
+  // A lane's runs, one group for each ticket or chunk (check runs by kind), newest run first in each.
+  function groupsOf(list) {
+    const groups = new Map();
+    list.forEach((each) => {
+      const key = CHECKS[each.kind] ? "check:" + each.kind : String(each.ticket || each.id);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(each);
+    });
+    const made = [...groups.entries()].map(([key, runs]) => {
+      runs.sort(newest);
+      return { key, runs, latest: runs[0], check: key.startsWith("check:") };
+    });
+    made.sort((a, b) => newest(a.latest, b.latest));
+    return made;
+  }
+  function laneSummary(groups, list) {
+    const work = groups.filter((each) => !each.check);
+    const agreeing = work.some((each) => each.latest.kind === "agreement" || each.latest.kind === "pool");
+    const count = {};
+    work.forEach((each) => { const state = stateOf(each.latest); count[state] = (count[state] || 0) + 1; });
+    const said = ["running", "passed", "failed", "stopped"].filter((key) => count[key]).map((key) => count[key] + " " + key);
+    const cost = list.reduce((sum, each) => sum + (Number(each.cost_usd) || 0), 0);
+    return work.length + (agreeing ? (work.length === 1 ? " chunk" : " chunks") : (work.length === 1 ? " ticket" : " tickets")) +
+      (said.length ? " (latest run: " + said.join(", ") + ")" : "") + " · " + list.length + (list.length === 1 ? " run" : " runs") +
+      " · " + money(cost);
+  }
   function drawList(made, spent) {
     if (openId !== null) return;
-    const runs = made && Array.isArray(made.runs) ? made.runs : [];
+    listData = { made, spent };
+    const runs = made && Array.isArray(made.runs) ? made.runs.filter((each) => each && typeof each === "object") : [];
+    const people = made && Array.isArray(made.people) ? made.people.filter((each) => each && typeof each === "object") : [];
     if (!runs.length) { app.replaceChildren(note("No run has been recorded yet.")); return; }
+    const bar = listToolbar();
+    bar.querySelectorAll("button.chip").forEach((chip) => chip.setAttribute("aria-pressed", String(chip.dataset.show === listView.show)));
+    if (!listBody || !app.contains(bar)) { listBody = el("div", "listbody"); app.replaceChildren(bar, listBody); }
+    const parts = [];
+    const running = runs.filter((each) => each.running === true);
+    if (running.length && listView.show !== "running") {
+      const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Running now"),
+        el("span", "note", String(running.length))));
+      const rows = add(card, el("div", "runs"));
+      running.forEach((each) => add(rows, runRow(each, false)));
+      parts.push(card);
+    }
     const lanes = new Map();
     runs.forEach((each) => { const key = String(each.lane); if (!lanes.has(key)) lanes.set(key, []); lanes.get(key).push(each); });
-    const parts = [];
+    let any = false;
     lanes.forEach((list, lane) => {
-      list.sort((a, b) => (b.running === true) - (a.running === true) || String(b.started).localeCompare(String(a.started)));
+      const groups = groupsOf(list);
       const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Lane " + lane),
-        el("span", "note", list.length + (list.length === 1 ? " run" : " runs"))));
+        el("span", "note", laneSummary(groups, list))));
       const rows = add(card, el("div", "runs"));
-      list.forEach((each) => {
-        const row = el("button", "runrow");
-        row.type = "button";
-        const lamp = el("span", "lamp");
-        lamp.style.background = LAMPS[each.running ? "running" : each.state] || "#9AA3AF";
-        add(row, lamp, el("span", "mono x", each.id), el("span", "x", each.title || each.ticket || ""),
-          el("span", "x", each.running ? "running · " + (each.stage || "starting") : (each.state || "")),
-          el("span", null, money(each.cost_usd)), el("span", "note", age(each.started)));
-        row.addEventListener("click", () => { location.hash = "#" + encodeURIComponent(String(each.id)); });
-        add(rows, row);
-      });
+      const matching = groups.filter(shown);
+      const work = matching.filter((group) => !group.check), checks = matching.filter((group) => group.check);
+      const whole = listView.whole.has(lane) || listView.query.trim() !== "";
+      const drawGroup = (group) => {
+        const [top, ...older] = group.runs;
+        add(rows, runRow(top, false));
+        if (!older.length) return;
+        const key = lane + "\u0000" + group.key;
+        const open = listView.unfolded.has(key);
+        const fold = el("button", "fold", (open ? "Hide " : "Show ") + older.length + " earlier " +
+          (older.length === 1 ? "run" : "runs") + " of " + (group.check ? group.key.slice(6) : group.key));
+        fold.type = "button";
+        fold.setAttribute("aria-expanded", String(open));
+        fold.addEventListener("click", () => { if (open) listView.unfolded.delete(key); else listView.unfolded.add(key); redrawList(); });
+        add(rows, fold);
+        if (open) older.forEach((each) => add(rows, runRow(each, true)));
+      };
+      (whole ? work : work.slice(0, FIRST)).forEach(drawGroup);
+      if (!whole && work.length > FIRST) {
+        const more = el("button", "fold", "Show all " + work.length + " " +
+          (work.some((group) => group.latest.kind === "agreement" || group.latest.kind === "pool") ? "chunks" : "tickets"));
+        more.type = "button";
+        more.addEventListener("click", () => { listView.whole.add(lane); redrawList(); });
+        add(rows, more);
+      }
+      if (checks.length) {
+        add(rows, el("p", "subhead", "Checks: judge, stubs and verdict runs"));
+        checks.forEach(drawGroup);
+      }
+      if (!matching.length) add(rows, el("p", "note", "No run of this lane matches."));
+      else any = true;
+      const judged = people.filter((each) => each.lane === lane);
+      if (judged.length) {
+        add(card, el("p", "subhead", "Judged by a person"));
+        judged.forEach((each) => {
+          const kind = each.verdict === "met" ? (each.moved ? "untested" : "met") : each.verdict === "not_met" ? "notmet" : "untested";
+          const word = each.verdict === "met" ? "met" : each.verdict === "not_met" ? "not met" : "never judged";
+          const said = each.verdict ? "on " + (each.commit || "?") + ", " + age(each.at) + (each.by ? ", by " + each.by : "") +
+            (each.line ? ": “" + each.line + "”" : "") +
+            (each.moved ? " · the base branch has moved since: judge it again" : "") : "no verdict recorded yet";
+          add(card, add(el("div", "crit " + kind), el("span", "id mono", String(each.criterion)), el("span", "v", word), el("span", null, said)));
+        });
+      }
       parts.push(card);
     });
+    if (!any && listView.query.trim()) parts.unshift(note("No run matches “" + listView.query.trim() + "”."));
     const spending = spendCard(spent);
     if (spending) parts.push(spending);
-    app.replaceChildren(...parts);
+    parts.push(keyCard(false));
+    listBody.replaceChildren(...parts);
   }
 
   function schedule() {

@@ -282,7 +282,7 @@ class Reader:
         return {"id": run["id"], "ticket": run["ticket"], "title": run["title"], "lane": run["lane"],
                 "state": run["result"] or ("running" if running else "stopped"), "stage": stage,
                 "cost_usd": made["totals"]["cost_usd"], "pull_request": run["pull_request"],
-                "started": self._run.created_at, "running": running}
+                "started": self._run.created_at, "running": running, "kind": run["kind"], "judged": run["judged"]}
 
     @property
     def closed(self) -> bool:

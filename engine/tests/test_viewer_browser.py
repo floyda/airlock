@@ -345,9 +345,12 @@ def test_the_first_screen_lists_the_runs_on_this_machine(browser, project, serve
     one, two = Writing(project), Writing(project)
     one.finish()
     page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".runrow")).to_have_count(1, timeout=10_000)   # one ticket: its earlier run is folded
+    page.get_by_role("button", name="Show 1 earlier run of T-001").click()
     sync.expect(page.locator(".runrow")).to_have_count(2, timeout=10_000)
     listed = page.inner_text("main")
     assert one.run_id in listed and two.run_id in listed and "lane toy" in listed.lower() and "failed" in listed
+    assert "1 ticket" in listed and "2 runs" in listed
     assert page.inner_text("#title") == "Runs on this machine"
     assert all(url.startswith(base) for url in asked)
 
@@ -619,3 +622,130 @@ def test_live_a_running_pipeline_s_time_keeps_counting_between_the_forge_s_answe
     page.wait_for_timeout(2_200)
     assert page.inner_text(".ci .tick") != before
     assert all(url.startswith(base) for url in asked)
+
+
+def a_run_whose_attempt_saboteurs_tried():
+    run = Run(run_id="T-002-1", ticket="T-002", lane="toy", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [
+        Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "budgets": {"ticket_usd": 2}}),
+        Event(2, "2026-12-11T10:00:01+00:00", "stubs_record", {"proved": ["AC-01"]}),
+        Event(3, "2026-12-11T10:00:02+00:00", "stage_finished", {"stage": "intake", "iteration": 0, "signal": "accepted",
+                                                                 "output": {"gate": ["AC-01", "AC-02"], "own": ["AC-02"],
+                                                                            "carried": ["AC-01"]}}),
+        Event(4, "2026-12-11T10:06:00+00:00", "stage_finished", {"stage": "filter", "iteration": 1, "signal": "passed",
+                                                                 "output": {"verdicts": [
+                                                                     {"id": "AC-01", "verdict": "met", "failing": 0, "checks": 3},
+                                                                     {"id": "AC-02", "verdict": "met", "failing": 0, "checks": 4}],
+                                                                     "failing_all": 0}}),
+        Event(5, "2026-12-11T10:06:05+00:00", "stage_started", {"stage": "sabotage", "iteration": 1}),
+        Event(6, "2026-12-11T10:06:06+00:00", "sandbox_started", {"name": "s-1", "role": "saboteur"}),
+        Event(7, "2026-12-11T10:08:00+00:00", "stage_finished", {"stage": "sabotage", "iteration": 1, "signal": "done",
+                                                                 "output": {"tried": [
+                                                                     {"id": "AC-01", "result": "caught", "failing": 2, "checks": 3},
+                                                                     {"id": "AC-02", "result": "escaped", "failing": 0, "checks": 4}]}}),
+        Event(8, "2026-12-11T10:08:10+00:00", "graph_result", {"result": "passed", "code": ""}),
+    ]
+    return view.export(run, events, title="t", body="", forge="local", graph=None, sources=view.Sources())
+
+
+def test_a_saboteur_s_tries_show_caught_and_escaped_and_the_criteria_the_stubs_did_not_prove(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_run_whose_attempt_saboteurs_tried())
+    page.locator(".steps button").last.click()
+    shown = page.inner_text("main")
+    assert "caught" in shown and "ESCAPED" in shown and "Not proved by stubs: AC-02" in shown
+    assert asked == [own]
+
+
+def test_the_key_says_what_each_name_means_once_it_is_opened(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_run_whose_attempt_saboteurs_tried())
+    key = page.locator("details.key").first
+    assert not key.get_attribute("open")
+    key.locator("summary").click()
+    words = key.inner_text()
+    for name in ("ticket", "agreement", "pool", "judge", "stubs", "verdict", "reader", "checker", "sample",
+                 "second look", "explainer", "carried", "saboteur", "proved by stubs"):
+        assert name in words, name
+    assert "Escaped: they did not, so a test is weak." in words
+
+
+def a_pool_that_split_once_and_looked_again():
+    run = Run(run_id="pool-1", ticket="pool", lane="agree", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [
+        Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "agree": {"readers": ["m-1", "m-2"]}}),
+        Event(2, "2026-12-11T10:00:05+00:00", "stage_finished", {"stage": "recheck-1", "iteration": 1, "signal": "touched",
+                                                                 "output": {"chunk": "chunk-01", "cases": 40, "touched": 3,
+                                                                            "carried": 37}}),
+        Event(3, "2026-12-11T10:05:00+00:00", "stage_finished", {"stage": "compare", "iteration": 1, "signal": "split",
+                                                                 "output": {"cases": 80, "disagreed": 1, "undecided": 0,
+                                                                            "sampled": 4, "differed": 0, "relooked": 3,
+                                                                            "split_again": 1, "chunks": {
+                                                                     "chunk-01": {"signal": "agreed", "cases": 40, "disagreed": 0, "undecided": 0},
+                                                                     "chunk-02": {"signal": "split", "cases": 40, "disagreed": 1,
+                                                                                  "undecided": 0, "relooked": 3, "split_again": 1}}}}),
+    ]
+    return view.export(run, events, title=None, body=None, forge=None, graph=None, sources=view.Sources(),
+                       agreement=True)
+
+
+def test_a_pool_shows_each_chunk_its_checker_its_sample_and_its_second_look(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_pool_that_split_once_and_looked_again())
+    page.locator(".steps button").last.click()
+    shown = page.inner_text("main")
+    assert "Each chunk in this pool" in shown and "chunk-01" in shown and "chunk-02" in shown
+    assert "second look" in shown and "3 cases split; on a second look 2 agreed and 1 split again" in shown
+    assert "recheck-1" in shown and asked == [own]
+
+
+def test_the_first_screen_puts_judge_stubs_and_verdict_runs_under_checks_after_the_work(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    Writing(project).finish()
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    judged = ledger.new_run("judge", "toy", "sha256:00")
+    ledger.add(judged, "run_started", {"ticket": "judge", "lane": "toy", "resumed": False})
+    ledger.add(judged, "graph_result", {"result": "passed", "code": ""})
+    ledger.close()
+    page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".runrow")).to_have_count(2, timeout=10_000)
+    listed = page.inner_text("main")
+    assert listed.index("T-001-1") < listed.index("Checks: judge, stubs and verdict runs") < listed.index("judge-1")
+    assert "What the names mean" in listed
+
+
+def many_runs(project, tickets, each):
+    """A lane with many tickets, each run a few times, as a long project has, written straight to the ledger."""
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    for n in range(tickets):
+        for attempt in range(each):
+            run_id = ledger.new_run(f"T-{n + 1:03d}", "toy", "sha256:00")
+            ledger.add(run_id, "run_started", {"ticket": f"T-{n + 1:03d}", "lane": "toy", "resumed": False})
+            ledger.add(run_id, "graph_result", {"result": "passed" if attempt == each - 1 and n % 5 else "failed",
+                                                "code": "graph", "fail": "attempts_exhausted"})
+            ledger.add(run_id, "run_closed", {})
+    ledger.close()
+
+
+def test_a_long_lane_shows_one_row_a_ticket_the_newest_ten_first_and_all_on_asking(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    many_runs(project, 25, 3)
+    page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".runrow")).to_have_count(10, timeout=10_000)
+    listed = page.inner_text("main")
+    assert "25 tickets (latest run: 20 passed, 5 failed) · 75 runs" in listed
+    page.get_by_role("button", name="Show all 25 tickets").click()
+    sync.expect(page.locator(".runrow")).to_have_count(25, timeout=10_000)
+    assert all(url.startswith(base) for url in asked)
+
+
+def test_finding_and_the_state_filter_narrow_the_list_and_survive_its_refresh(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    many_runs(project, 25, 3)
+    page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".runrow")).to_have_count(10, timeout=10_000)
+    page.get_by_role("button", name="Latest run failed or stopped").click()
+    sync.expect(page.locator(".runrow")).to_have_count(5, timeout=10_000)   # T-005, T-010 ...: their latest run failed
+    assert "passed" not in " ".join(page.locator(".runrow").all_inner_texts())
+    page.get_by_role("button", name="All", exact=True).click()
+    page.get_by_label("Find a run").fill("T-007")
+    sync.expect(page.locator(".runrow")).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(5_500)   # the list refreshes every five seconds
+    assert page.locator(".runrow").count() == 1 and page.get_by_label("Find a run").input_value() == "T-007"
