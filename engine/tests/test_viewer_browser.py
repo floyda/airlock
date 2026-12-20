@@ -345,9 +345,12 @@ def test_the_first_screen_lists_the_runs_on_this_machine(browser, project, serve
     one, two = Writing(project), Writing(project)
     one.finish()
     page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".runrow")).to_have_count(1, timeout=10_000)   # one ticket: its earlier run is folded
+    page.get_by_role("button", name="Show 1 earlier run of T-001").click()
     sync.expect(page.locator(".runrow")).to_have_count(2, timeout=10_000)
     listed = page.inner_text("main")
     assert one.run_id in listed and two.run_id in listed and "lane toy" in listed.lower() and "failed" in listed
+    assert "1 ticket" in listed and "2 runs" in listed
     assert page.inner_text("#title") == "Runs on this machine"
     assert all(url.startswith(base) for url in asked)
 
@@ -706,3 +709,43 @@ def test_the_first_screen_puts_judge_stubs_and_verdict_runs_under_checks_after_t
     listed = page.inner_text("main")
     assert listed.index("T-001-1") < listed.index("Checks: judge, stubs and verdict runs") < listed.index("judge-1")
     assert "What the names mean" in listed
+
+
+def many_runs(project, tickets, each):
+    """A lane with many tickets, each run a few times, as a long project has, written straight to the ledger."""
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    for n in range(tickets):
+        for attempt in range(each):
+            run_id = ledger.new_run(f"T-{n + 1:03d}", "toy", "sha256:00")
+            ledger.add(run_id, "run_started", {"ticket": f"T-{n + 1:03d}", "lane": "toy", "resumed": False})
+            ledger.add(run_id, "graph_result", {"result": "passed" if attempt == each - 1 and n % 5 else "failed",
+                                                "code": "graph", "fail": "attempts_exhausted"})
+            ledger.add(run_id, "run_closed", {})
+    ledger.close()
+
+
+def test_a_long_lane_shows_one_row_a_ticket_the_newest_ten_first_and_all_on_asking(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    many_runs(project, 25, 3)
+    page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".runrow")).to_have_count(10, timeout=10_000)
+    listed = page.inner_text("main")
+    assert "25 tickets (latest run: 20 passed, 5 failed) · 75 runs" in listed
+    page.get_by_role("button", name="Show all 25 tickets").click()
+    sync.expect(page.locator(".runrow")).to_have_count(25, timeout=10_000)
+    assert all(url.startswith(base) for url in asked)
+
+
+def test_finding_and_the_state_filter_narrow_the_list_and_survive_its_refresh(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    many_runs(project, 25, 3)
+    page, asked, base = live_page(browser, served)
+    sync.expect(page.locator(".runrow")).to_have_count(10, timeout=10_000)
+    page.get_by_role("button", name="Latest run failed or stopped").click()
+    sync.expect(page.locator(".runrow")).to_have_count(5, timeout=10_000)   # T-005, T-010 ...: their latest run failed
+    assert "passed" not in " ".join(page.locator(".runrow").all_inner_texts())
+    page.get_by_role("button", name="All", exact=True).click()
+    page.get_by_label("Find a run").fill("T-007")
+    sync.expect(page.locator(".runrow")).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(5_500)   # the list refreshes every five seconds
+    assert page.locator(".runrow").count() == 1 and page.get_by_label("Find a run").input_value() == "T-007"

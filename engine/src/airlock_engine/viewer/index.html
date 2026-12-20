@@ -111,6 +111,10 @@ button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);borde
 .runs{display:flex;flex-direction:column;gap:8px}
 .runrow{display:grid;grid-template-columns:14px minmax(90px,140px) minmax(0,1fr) 110px 80px 90px;gap:12px;align-items:center;text-align:left;width:100%;min-height:48px}
 .runrow .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runrow.earlier{margin-left:24px;width:calc(100% - 24px);opacity:.85}
+button.fold{min-height:24px;margin-top:-4px;align-self:flex-start;border:none;background:none;color:var(--mute);font-size:13px;padding:0 0 0 28px;text-decoration:underline}
+.card.listbar{display:flex;flex-direction:row;flex-wrap:wrap;gap:10px;align-items:center;justify-content:flex-start}.listbar .chips{display:flex;flex-wrap:wrap;gap:8px}
+input.find{font:inherit;height:40px;flex:1 1 260px;align-self:center;padding:0 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
 .spendtable{overflow-x:auto}.spendtable table{border-collapse:collapse;font-size:13px;width:100%}
 .spendtable th,.spendtable td{padding:4px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 .spendtable th:nth-child(-n+2),.spendtable td:nth-child(-n+2){text-align:left}
@@ -1133,39 +1137,145 @@ a{color:var(--teal)}
       el("span", "note", "last " + (Number(spent.days) || 7) + " days, at list prices")),
       add(el("div", "spendtable"), add(el("table"), add(el("thead"), top), body)));
   }
+  // What the list shows, kept between its refreshes: the words to find, which runs, the lanes shown whole and the
+  // tickets or chunks whose earlier runs are unfolded.
+  const listView = { query: "", show: "all", whole: new Set(), unfolded: new Set() };
+  const SHOWS = [["all", "All"], ["attention", "Latest run failed or stopped"], ["running", "Running"], ["passed", "Passed"]];
+  const FIRST = 10;   // tickets or chunks shown in a lane before "Show all"
+  let listBar = null, listBody = null, listData = null;
+  function stateOf(each) { return each.running ? "running" : String(each.state || ""); }
+  // A ticket or chunk is shown by where its latest run stands, so one that failed and then passed is not "failed";
+  // the words may match any of its runs.
+  function shown(group) {
+    const state = stateOf(group.latest);
+    if (listView.show === "attention" && state !== "failed" && state !== "stopped") return false;
+    if (listView.show === "running" && state !== "running") return false;
+    if (listView.show === "passed" && state !== "passed") return false;
+    const words = listView.query.trim().toLowerCase();
+    return !words || group.runs.some((each) => [each.id, each.ticket, each.title, each.kind]
+      .some((one) => String(one || "").toLowerCase().includes(words)));
+  }
+  function listToolbar() {
+    if (listBar) return listBar;
+    const find = el("input", "find");
+    find.type = "search";
+    find.placeholder = "Find a ticket, chunk, run or title";
+    find.setAttribute("aria-label", "Find a run");
+    find.addEventListener("input", () => { listView.query = find.value; redrawList(); });
+    const chips = add(el("div", "chips"));
+    SHOWS.forEach(([key, words]) => {
+      const chip = el("button", "chip", words);
+      chip.type = "button";
+      chip.dataset.show = key;
+      chip.addEventListener("click", () => { listView.show = key; redrawList(); });
+      add(chips, chip);
+    });
+    listBar = add(el("section", "card listbar"), find, chips);
+    return listBar;
+  }
+  function redrawList() { if (listData) drawList(listData.made, listData.spent); }
+  function runRow(each, earlier) {
+    const row = el("button", "runrow" + (earlier ? " earlier" : ""));
+    row.type = "button";
+    const lamp = el("span", "lamp");
+    lamp.style.background = LAMPS[stateOf(each)] || "#9AA3AF";
+    const kind = typeof each.kind === "string" ? each.kind : "ticket";
+    const what = kind === "judge" ? (each.judged || "judge run") : kind === "stubs" ? "stubs tried on the hidden tests" :
+      kind === "verdict" ? "a person's verdict, recorded" : (each.title || each.ticket || "");
+    add(row, lamp, el("span", "mono x", each.id), el("span", "x", (kind === "ticket" ? "" : kind + " · ") + what),
+      el("span", "x", each.running ? "running · " + (each.stage || "starting") : (each.state || "")),
+      el("span", null, money(each.cost_usd)), el("span", "note", age(each.started)));
+    row.addEventListener("click", () => { location.hash = "#" + encodeURIComponent(String(each.id)); });
+    return row;
+  }
+  // Running first, then the newest; runs started in the same second by their ids, so T-001-3 before T-001-2.
+  function newest(a, b) {
+    return (b.running === true) - (a.running === true) || String(b.started).localeCompare(String(a.started)) ||
+      String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
+  }
+  // A lane's runs, one group for each ticket or chunk (check runs by kind), newest run first in each.
+  function groupsOf(list) {
+    const groups = new Map();
+    list.forEach((each) => {
+      const key = CHECKS[each.kind] ? "check:" + each.kind : String(each.ticket || each.id);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(each);
+    });
+    const made = [...groups.entries()].map(([key, runs]) => {
+      runs.sort(newest);
+      return { key, runs, latest: runs[0], check: key.startsWith("check:") };
+    });
+    made.sort((a, b) => newest(a.latest, b.latest));
+    return made;
+  }
+  function laneSummary(groups, list) {
+    const work = groups.filter((each) => !each.check);
+    const agreeing = work.some((each) => each.latest.kind === "agreement" || each.latest.kind === "pool");
+    const count = {};
+    work.forEach((each) => { const state = stateOf(each.latest); count[state] = (count[state] || 0) + 1; });
+    const said = ["running", "passed", "failed", "stopped"].filter((key) => count[key]).map((key) => count[key] + " " + key);
+    const cost = list.reduce((sum, each) => sum + (Number(each.cost_usd) || 0), 0);
+    return work.length + (agreeing ? (work.length === 1 ? " chunk" : " chunks") : (work.length === 1 ? " ticket" : " tickets")) +
+      (said.length ? " (latest run: " + said.join(", ") + ")" : "") + " · " + list.length + (list.length === 1 ? " run" : " runs") +
+      " · " + money(cost);
+  }
   function drawList(made, spent) {
     if (openId !== null) return;
-    const runs = made && Array.isArray(made.runs) ? made.runs : [];
+    listData = { made, spent };
+    const runs = made && Array.isArray(made.runs) ? made.runs.filter((each) => each && typeof each === "object") : [];
     const people = made && Array.isArray(made.people) ? made.people.filter((each) => each && typeof each === "object") : [];
     if (!runs.length) { app.replaceChildren(note("No run has been recorded yet.")); return; }
+    const bar = listToolbar();
+    bar.querySelectorAll("button.chip").forEach((chip) => chip.setAttribute("aria-pressed", String(chip.dataset.show === listView.show)));
+    if (!listBody || !app.contains(bar)) { listBody = el("div", "listbody"); app.replaceChildren(bar, listBody); }
+    const parts = [];
+    const running = runs.filter((each) => each.running === true);
+    if (running.length && listView.show !== "running") {
+      const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Running now"),
+        el("span", "note", String(running.length))));
+      const rows = add(card, el("div", "runs"));
+      running.forEach((each) => add(rows, runRow(each, false)));
+      parts.push(card);
+    }
     const lanes = new Map();
     runs.forEach((each) => { const key = String(each.lane); if (!lanes.has(key)) lanes.set(key, []); lanes.get(key).push(each); });
-    const parts = [];
+    let any = false;
     lanes.forEach((list, lane) => {
-      list.sort((a, b) => (b.running === true) - (a.running === true) || String(b.started).localeCompare(String(a.started)));
+      const groups = groupsOf(list);
       const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Lane " + lane),
-        el("span", "note", list.length + (list.length === 1 ? " run" : " runs"))));
+        el("span", "note", laneSummary(groups, list))));
       const rows = add(card, el("div", "runs"));
-      const work = list.filter((each) => !CHECKS[each.kind]), checks = list.filter((each) => CHECKS[each.kind]);
-      const draw = (each) => {
-        const row = el("button", "runrow");
-        row.type = "button";
-        const lamp = el("span", "lamp");
-        lamp.style.background = LAMPS[each.running ? "running" : each.state] || "#9AA3AF";
-        const kind = typeof each.kind === "string" ? each.kind : "ticket";
-        const what = kind === "judge" ? (each.judged || "judge run") : kind === "stubs" ? "stubs tried on the hidden tests" :
-          kind === "verdict" ? "a person's verdict, recorded" : (each.title || each.ticket || "");
-        add(row, lamp, el("span", "mono x", each.id), el("span", "x", (kind === "ticket" ? "" : kind + " · ") + what),
-          el("span", "x", each.running ? "running · " + (each.stage || "starting") : (each.state || "")),
-          el("span", null, money(each.cost_usd)), el("span", "note", age(each.started)));
-        row.addEventListener("click", () => { location.hash = "#" + encodeURIComponent(String(each.id)); });
-        add(rows, row);
+      const matching = groups.filter(shown);
+      const work = matching.filter((group) => !group.check), checks = matching.filter((group) => group.check);
+      const whole = listView.whole.has(lane) || listView.query.trim() !== "";
+      const drawGroup = (group) => {
+        const [top, ...older] = group.runs;
+        add(rows, runRow(top, false));
+        if (!older.length) return;
+        const key = lane + "\u0000" + group.key;
+        const open = listView.unfolded.has(key);
+        const fold = el("button", "fold", (open ? "Hide " : "Show ") + older.length + " earlier " +
+          (older.length === 1 ? "run" : "runs") + " of " + (group.check ? group.key.slice(6) : group.key));
+        fold.type = "button";
+        fold.setAttribute("aria-expanded", String(open));
+        fold.addEventListener("click", () => { if (open) listView.unfolded.delete(key); else listView.unfolded.add(key); redrawList(); });
+        add(rows, fold);
+        if (open) older.forEach((each) => add(rows, runRow(each, true)));
       };
-      work.forEach(draw);
+      (whole ? work : work.slice(0, FIRST)).forEach(drawGroup);
+      if (!whole && work.length > FIRST) {
+        const more = el("button", "fold", "Show all " + work.length + " " +
+          (work.some((group) => group.latest.kind === "agreement" || group.latest.kind === "pool") ? "chunks" : "tickets"));
+        more.type = "button";
+        more.addEventListener("click", () => { listView.whole.add(lane); redrawList(); });
+        add(rows, more);
+      }
       if (checks.length) {
         add(rows, el("p", "subhead", "Checks: judge, stubs and verdict runs"));
-        checks.forEach(draw);
+        checks.forEach(drawGroup);
       }
+      if (!matching.length) add(rows, el("p", "note", "No run of this lane matches."));
+      else any = true;
       const judged = people.filter((each) => each.lane === lane);
       if (judged.length) {
         add(card, el("p", "subhead", "Judged by a person"));
@@ -1180,10 +1290,11 @@ a{color:var(--teal)}
       }
       parts.push(card);
     });
+    if (!any && listView.query.trim()) parts.unshift(note("No run matches “" + listView.query.trim() + "”."));
     const spending = spendCard(spent);
     if (spending) parts.push(spending);
     parts.push(keyCard(false));
-    app.replaceChildren(...parts);
+    listBody.replaceChildren(...parts);
   }
 
   function schedule() {
