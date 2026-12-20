@@ -1,58 +1,72 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 906 668" width="906" height="668" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-  <title id="title">An agreement lane's round: each reader in turn gets the specification, one chunk's case inputs and the answer format in a fresh sandbox of its own; the host compares their answers by one rule; if every case agrees, the scenarios stage writes them into the hidden tests by a template; if not, an optional explainer describes the disagreement without picking an answer, the run is handed back, and once the owner has fixed the specification, airlock feedback commits the fix with a note and starts a new round of fresh readers.</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 906 778" width="906" height="778" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
+  <title id="title">An agreement lane's round: with recheck set, a checker first lists the cases a spec edit could change, and only those are read; each reader in turn gets the specification, the chunk's case inputs and the answer format in a fresh sandbox of its own; the host compares their answers by one rule; with relook set, a few split cases are read once more by fresh readers; if every case agrees, the scenarios stage writes them into the hidden tests by a template and tries them on stubs, and unless judge is off each ticket lane's base branch is then judged with them; if not, an optional explainer describes the disagreement without picking an answer, the run is handed back, and once the owner has fixed the specification, airlock feedback commits the fix with a note and starts a new round of fresh readers.</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198a1"/></marker>
     <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
   </defs>
-  <rect x="176" y="108" width="348" height="208" rx="10" fill="#121e2e" stroke="#4493f8" stroke-width="1.5"/>
+  <rect x="176" y="108" width="348" height="308" rx="10" fill="#121e2e" stroke="#4493f8" stroke-width="1.5"/>
   <text x="188" y="129" fill="#4493f8" font-size="13" text-anchor="start" font-weight="600">Sandboxes</text>
   <polyline points="350,76 350,132" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="350,192 350,232" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="350,292 350,348" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="500,386 600,386" fill="none" stroke="#d29922" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#w)"/>
-  <polyline points="350,424 350,480" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="350,540 350,580" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="730,424 730,480" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="730,540 730,590" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="860,620 890,620 890,162 500,162" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="350,292 350,332" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="350,392 350,448" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="200,500 60,500 60,262 200,262" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="500,486 600,486" fill="none" stroke="#d29922" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#w)"/>
+  <polyline points="350,524 350,570" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="350,646 350,690" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="285,726 266,726" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="730,524 730,580" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="730,640 730,690" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="860,720 890,720 890,262 500,262" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <rect x="180" y="16" width="340" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
   <text x="350" y="42" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Specification, one chunk of cases,</text>
   <text x="350" y="59" fill="#9198a1" font-size="13" text-anchor="middle">and the answer format</text>
   <rect x="200" y="132" width="300" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
-  <text x="350" y="158" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">read-1</text>
-  <text x="350" y="175" fill="#9198a1" font-size="13" text-anchor="middle">a reader in a fresh sandbox</text>
+  <text x="350" y="158" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">recheck (if set)</text>
+  <text x="350" y="175" fill="#9198a1" font-size="13" text-anchor="middle">lists cases an edit could change</text>
   <rect x="200" y="232" width="300" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
-  <text x="350" y="258" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">read-2</text>
-  <text x="350" y="275" fill="#9198a1" font-size="13" text-anchor="middle">the next reader, the same way</text>
-  <rect x="200" y="348" width="300" height="76" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
-  <text x="350" y="373.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">compare, on the host</text>
-  <text x="350" y="390.5" fill="#9198a1" font-size="13" text-anchor="middle">parsed, held to the format,</text>
-  <text x="350" y="407.5" fill="#9198a1" font-size="13" text-anchor="middle">equal as JSON values</text>
-  <rect x="200" y="480" width="300" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
-  <text x="350" y="506" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">scenarios (if set)</text>
-  <text x="350" y="523" fill="#9198a1" font-size="13" text-anchor="middle">agreed answers, by a template</text>
-  <path d="M285,589 v54 a65,9 0 0,0 130,0 v-54" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
-  <ellipse cx="350" cy="589" rx="65" ry="9" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
-  <text x="350" y="629.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Hidden tests</text>
-  <rect x="600" y="348" width="260" height="76" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
-  <text x="730" y="373.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">explain (if set)</text>
-  <text x="730" y="390.5" fill="#9198a1" font-size="13" text-anchor="middle">one more model, its own</text>
-  <text x="730" y="407.5" fill="#9198a1" font-size="13" text-anchor="middle">sandbox; never picks</text>
-  <rect x="600" y="480" width="260" height="60" rx="6" fill="#211f18" stroke="#d29922" stroke-width="1.5"/>
-  <text x="730" y="506" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Handed back</text>
-  <text x="730" y="523" fill="#9198a1" font-size="13" text-anchor="middle">a report of each case</text>
-  <rect x="600" y="590" width="260" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
-  <text x="730" y="616" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">The owner</text>
-  <text x="730" y="633" fill="#9198a1" font-size="13" text-anchor="middle">decides; fixes the spec</text>
-  <text x="168" y="200" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">in turn;</text>
-  <text x="168" y="217" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">neither sees</text>
-  <text x="168" y="234" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">the other's</text>
-  <text x="168" y="251" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">answers</text>
+  <text x="350" y="258" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">read-1</text>
+  <text x="350" y="275" fill="#9198a1" font-size="13" text-anchor="middle">a reader in a fresh sandbox</text>
+  <rect x="200" y="332" width="300" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="350" y="358" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">read-2</text>
+  <text x="350" y="375" fill="#9198a1" font-size="13" text-anchor="middle">the next reader, the same way</text>
+  <rect x="200" y="448" width="300" height="76" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="350" y="473.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">compare, on the host</text>
+  <text x="350" y="490.5" fill="#9198a1" font-size="13" text-anchor="middle">parsed, held to the format,</text>
+  <text x="350" y="507.5" fill="#9198a1" font-size="13" text-anchor="middle">equal as JSON values</text>
+  <rect x="200" y="570" width="300" height="76" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="350" y="595.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">scenarios (if set)</text>
+  <text x="350" y="612.5" fill="#9198a1" font-size="13" text-anchor="middle">agreed answers, by a template;</text>
+  <text x="350" y="629.5" fill="#9198a1" font-size="13" text-anchor="middle">tried on stubs</text>
+  <path d="M285,699 v54 a65,9 0 0,0 130,0 v-54" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
+  <ellipse cx="350" cy="699" rx="65" ry="9" fill="#142132" stroke="#4493f8" stroke-width="1.5"/>
+  <text x="350" y="739.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Hidden tests</text>
+  <rect x="16" y="696" width="250" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="141" y="722" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">judge (on by default)</text>
+  <text x="141" y="739" fill="#9198a1" font-size="13" text-anchor="middle">each ticket lane's base branch</text>
+  <rect x="600" y="448" width="260" height="76" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="730" y="473.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">explain (if set)</text>
+  <text x="730" y="490.5" fill="#9198a1" font-size="13" text-anchor="middle">one more model, its own</text>
+  <text x="730" y="507.5" fill="#9198a1" font-size="13" text-anchor="middle">sandbox; never picks</text>
+  <rect x="600" y="580" width="260" height="60" rx="6" fill="#211f18" stroke="#d29922" stroke-width="1.5"/>
+  <text x="730" y="606" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">Handed back</text>
+  <text x="730" y="623" fill="#9198a1" font-size="13" text-anchor="middle">a report of each case</text>
+  <rect x="600" y="690" width="260" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+  <text x="730" y="716" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">The owner</text>
+  <text x="730" y="733" fill="#9198a1" font-size="13" text-anchor="middle">decides; fixes the spec</text>
+  <text x="168" y="330" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">in turn;</text>
+  <text x="168" y="347" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">neither sees</text>
+  <text x="168" y="364" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">the other's</text>
+  <text x="168" y="381" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">answers</text>
   <text x="358" y="98" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">copied in</text>
-  <text x="358" y="218" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">then</text>
-  <text x="358" y="338" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">their answers</text>
-  <text x="550" y="378" fill="#d29922" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">not agreed</text>
-  <text x="358" y="456" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">every case agreed</text>
-  <text x="700" y="128" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">airlock feedback: the fix committed,</text>
-  <text x="700" y="145" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">fresh readers on every case</text>
+  <text x="358" y="216" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">only those are read</text>
+  <text x="358" y="318" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">then</text>
+  <text x="358" y="438" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">their answers</text>
+  <text x="118" y="470" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">split on a few:</text>
+  <text x="118" y="487" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">fresh readers,</text>
+  <text x="118" y="504" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">once (relook)</text>
+  <text x="550" y="478" fill="#d29922" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">not agreed</text>
+  <text x="358" y="551" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">every case agreed</text>
+  <text x="700" y="228" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">airlock feedback: the fix committed,</text>
+  <text x="700" y="245" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">fresh readers on the chunks handed back</text>
 </svg>
