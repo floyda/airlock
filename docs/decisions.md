@@ -210,6 +210,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** on 19 December a reader lost its connection part way through a chunk. It ended `done` with every answer missing, every case "disagreed", and an explainer was paid to explain a dropped connection.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-19-airlock-connection-drops-design.md)
 
+## 30. The ledger is a hash chain, and a broken one stops runs
+
+- **Chosen:** every run and event adds a link that hashes the row and the link before it; `check`, `report`, `status`, `export` and the dashboard check the chain; a broken one starts nothing until the ledger is moved aside; each notification carries a link's hash, so copies are kept outside the ledger.
+- **Turned down:** signing the links (the owner, 21 December: hashes and copies are enough); mending a broken chain; keeping a copy in the pull request, which would show the tool.
+- **Why:** the ledger is the evidence of what the hidden tests decided, and it steers later runs: what earlier tickets delivered and what was spent are read from it. Nothing showed that a row had been changed.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-21-airlock-tamper-evident-ledger-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

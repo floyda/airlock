@@ -15,21 +15,22 @@ from datetime import datetime, timezone
 
 from .faults import RESPONSES
 from .graph import Choice, Fail, Loop, StageNode
-from .ledger import Event
+from .ledger import Chain, Event
 from .summary import judge_line, summarise
 
 SCHEMA = 1   # added fields keep it; a changed meaning raises it
 KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back")
 TITLE = 120  # the most of a ticket's title that is sent
 
-_COMMON = frozenset({"schema", "kind", "run_id", "seq", "at", "ticket", "lane", "round", "title"})
+_COMMON = frozenset({"schema", "kind", "run_id", "seq", "at", "ticket", "lane", "round", "title",
+                     "ledger_head"})
 FIELDS: dict[str, frozenset[str]] = {
     "run_started": _COMMON | {"resumed"},
     "attempt": _COMMON | {"iteration", "outcome", "criteria_met", "criteria_total", "failing_all"},
     "run_ended": _COMMON | {"result", "reason", "stage", "signal", "fail", "pull_request", "pipeline", "iterations",
                             "rounds", "wall_s", "cost_usd", "sabotage"},
-    # Before anything starts: no ledger event, so no seq and no round.
-    "run_refused": (_COMMON - {"seq", "round"}) | {"command", "reason", "held_by", "problems"},
+    # Before anything starts: no ledger event, so no seq, no round and no link.
+    "run_refused": (_COMMON - {"seq", "round", "ledger_head"}) | {"command", "reason", "held_by", "problems"},
     # An agreement run's comparison did not agree: its counts only, never a case, an answer or the report's path.
     "agreement_handed_back": _COMMON | {"cases", "disagreed", "undecided"},
 }
@@ -71,7 +72,7 @@ def _round(events: list[Event], seq: int) -> int:
 def _common(kind: str, facts: RunFacts, event: Event, events: list[Event]) -> dict:
     return {"schema": SCHEMA, "kind": kind, "run_id": facts.run_id, "seq": event.seq, "at": event.at,
             "ticket": facts.ticket, "lane": facts.lane, "round": _round(events, event.seq),
-            "title": plain_title(facts.title)}
+            "title": plain_title(facts.title), "ledger_head": event.link}
 
 
 def started(facts: RunFacts, event: Event, events: list[Event]) -> dict:
@@ -190,22 +191,23 @@ def sample(kind: str, lane: str) -> dict:
     """A made-up event of the kind, with every field a real one has, for `airlock notify --test`."""
     facts = RunFacts(run_id="test", ticket="TEST-1", lane=lane, title="A made-up ticket to test the receiver")
     at = _now()
-    first = Event(1, at, "run_started", {"resumed": False})
+    link = "sha256:" + "0" * 64
+    first = Event(1, at, "run_started", {"resumed": False}, link)
     if kind == "run_started":
         made = started(facts, first, [first])
     elif kind == "attempt":
         tested = Event(2, at, "stage_finished", {"stage": "filter", "iteration": 1, "signal": "not_passed", "output": {
-            "verdicts": [{"verdict": "met"}, {"verdict": "not met"}], "failing_all": 3}})
+            "verdicts": [{"verdict": "met"}, {"verdict": "not met"}], "failing_all": 3}}, link)
         made = attempt(facts, tested, [first, tested])
     elif kind == "run_ended":
         opened = Event(2, at, "stage_finished", {"stage": "hand_back", "iteration": 0, "signal": "handed_back",
                                                  "output": {"url": "https://example.invalid/pull/1", "draft": True}})
-        result = Event(3, at, "graph_result", {"result": "failed", "code": "graph", "fail": "attempts_exhausted"})
+        result = Event(3, at, "graph_result", {"result": "failed", "code": "graph", "fail": "attempts_exhausted"}, link)
         made = ended(facts, result, [first, opened, result], pull_ok=lambda url: True)
     elif kind == "agreement_handed_back":
         facts = RunFacts(run_id="test", ticket="chunk-01", lane=lane, title=None)
         compared = Event(2, at, "stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed",
-                                                   "output": {"cases": 8, "disagreed": 2, "undecided": 1}})
+                                                   "output": {"cases": 8, "disagreed": 2, "undecided": 1}}, link)
         made = handed_back(facts, compared, [first, compared])
     elif kind == "run_refused":
         made = refused("run", "lane_held", lane=lane, ticket=facts.ticket, title=facts.title, held_by="TEST-0-1",
@@ -229,7 +231,10 @@ JOB = 120           # the most of a pipeline job's name or stage
 
 _ITEM = frozenset({"kind", "seq", "at"})
 EXPORT_FIELDS: dict[str, frozenset[str]] = {
-    "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals"}),
+    "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals", "ledger"}),
+    # the ledger's hash chain when this was made: whether it was intact, how many links and the last one's hash.
+    # Never the break's words, which can name another run.
+    "ledger": frozenset({"intact", "links", "head"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
                       "stage", "signal", "fail", "readers", "models", "also_met", "carried", "carried_from",
                       "left_out", "by_person", "without_ci", "judged", "kind", "unproved", "suspect"}),
@@ -607,7 +612,8 @@ def items_after(events: list[Event], sources: Sources = Sources(), *, after: int
 
 
 def export(run, events: list[Event], *, title: str | None, body: str | None, forge: str | None,
-           graph: tuple | None, sources: Sources = Sources(), agreement: bool = False) -> dict:
+           graph: tuple | None, sources: Sources = Sources(), agreement: bool = False,
+           chain: Chain | None = None) -> dict:
     """A run's whole story as the replay page reads it. graph is the lane's parsed graph when it is the one the run
     ran (its hash matches), else None. An agreement run (the caller says so, or its run_started names readers) has
     counts only: no reader's actions or summary, no case and no answer."""
@@ -649,7 +655,15 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),
               "rounds": 1 + sum(1 for each in items if each["kind"] == "feedback")}
     return {"schema": EXPORT_SCHEMA, "source": "recorded", "run": run_part, "graph": _graph(graph),
-            "budgets": {key: _number(budgets.get(key)) for key in _BUDGETS}, "items": items, "totals": totals}
+            "budgets": {key: _number(budgets.get(key)) for key in _BUDGETS}, "items": items, "totals": totals,
+            "ledger": chained(chain)}
+
+
+def chained(chain: Chain | None) -> dict | None:
+    """The ledger's chain as an export holds it; None for a ledger that has none yet."""
+    if chain is None or not chain.present:
+        return None
+    return {"intact": chain.intact, "links": chain.links, "head": chain.head}
 
 
 def _ids(value: object) -> list[str] | None:

@@ -11,7 +11,7 @@ from datetime import datetime
 
 from . import gitio, lanes, tickets
 from .crossing import NAME
-from .ledger import Event, Ledger
+from .ledger import Event, Ledger, broken
 
 TICKET = "verdict"         # the runs `airlock judged` records, named verdict-N
 EVENT = "person_verdict"
@@ -73,6 +73,8 @@ def record(config: lanes.Config, name: str, criterion: str, verdict: str, line: 
     if not COMMIT.fullmatch(commit):
         raise Refused("a commit is named by its hexadecimal id")
     home = control.made_home(config)
+    if (changed := broken(home / "ledger.db")) is not None:
+        raise Refused(changed)
     ledger = Ledger(home / "ledger.db")
     try:
         run_id = ledger.new_run(TICKET, name, "sha256:" + "0" * 64)

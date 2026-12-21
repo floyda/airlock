@@ -10,7 +10,7 @@ from pathlib import Path
 from airlock_harness.scorecard import holdouts_hash as _hash
 
 from .crossing import NAME
-from .ledger import Ledger
+from .ledger import Ledger, broken
 
 PROBLEMS = "stubs-problems.txt"
 EVENT = "stubs"
@@ -68,7 +68,7 @@ def problem(ledger_path: Path, holdouts: Path, lane: str) -> str | None:
         return None   # the folder's own problems are reported elsewhere
     record = None
     if ledger_path.is_file():
-        ledger = Ledger(ledger_path)
+        ledger = Ledger(ledger_path, readonly=True)
         try:
             record = latest(ledger, wanted)
         finally:
@@ -99,6 +99,8 @@ def start(config, name: str, *, services=None) -> tuple[str, str, str]:
         raise control.CannotStart("no_such_lane", [f"there is no lane {name} with hidden tests"])
     sandboxes = (services or Services(sandboxes=Real(config.base), forge=forge.Local())).sandboxes
     home = control.made_home(config)
+    if (changed := broken(home / "ledger.db")) is not None:
+        raise control.CannotStart("other", [changed])
     ledger = Ledger(home / "ledger.db")
     try:
         run_id = ledger.new_run(TICKET, name, "sha256:" + "0" * 64)

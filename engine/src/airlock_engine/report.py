@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import date
 
 from . import agreement_files, control, lanes, person, pool, prices, tickets
-from .ledger import Event, Ledger, Run
+from .ledger import Chain, Event, Ledger, Run
 from .stages import explain, recheck
 from .summary import StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
 from .watch import LONG, one_line
@@ -505,6 +505,18 @@ class _Moved:
             return None   # a list never waits on, or fails for, the forge
         return (f"    {lane.repo.base} has moved since this was tested; "
                 f"`airlock judge --lane {name} {run_id}`")
+
+
+def chain_text(chain: Chain, *, head: bool = False) -> str:
+    """The ledger's hash chain in one line; with `head`, the last link's hash and, for an older ledger, since when."""
+    if chain.problem is not None:
+        return f"ledger: chain BROKEN: {one_line(chain.problem, LONG)}"
+    if not chain.present:
+        return "ledger: no chain yet; the next command that writes to it starts one"
+    said = f"ledger: chain intact ({chain.links} link{'' if chain.links == 1 else 's'})"
+    if head and chain.since is not None:
+        said += f"; chain starts at {chain.since}, and shows no change made before then to the {chain.older} older rows"
+    return said + (f"; head {chain.head}" if head and chain.head else "")
 
 
 def list_text(config: lanes.Config, ledger: Ledger | None,

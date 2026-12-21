@@ -454,3 +454,32 @@ def test_runs_gives_no_people_for_a_lane_whose_hidden_tests_list_none_by_person(
     a_run_that_repairs_once(project, box)
     port = started(project / "lanes.yaml")
     assert json.loads(ask(port, "/runs")[2])["people"] == []
+
+
+def test_a_broken_chain_is_told_with_the_list_of_runs_and_with_each_run(project, box, started, monkeypatch):
+    a_run_that_repairs_once(project, box)
+    port = started(project / "lanes.yaml")
+    assert json.loads(ask(port, "/runs")[2])["broken"] == []
+    made = json.loads(ask(port, "/runs/T-001-1")[2])["ledger"]
+    assert made["intact"] is True and made["head"].startswith("sha256:")
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    ledger.add("T-001-1", "note", {})
+    ledger._db.execute("UPDATE events SET body = '{\"x\": 1}' WHERE kind = 'note'")
+    seq = ledger.next_seq("T-001-1") - 1
+    ledger.close()
+    said = [{"lanes": ["toy"], "problem": f"event {seq} of T-001-1 was changed"}]
+    assert json.loads(ask(port, "/runs")[2])["broken"] == said   # a new link is walked at the next request
+    assert json.loads(ask(port, "/runs/T-001-1")[2])["ledger"]["intact"] is False
+
+
+def test_a_change_under_an_older_link_shows_once_the_dashboard_walks_the_whole_chain_again(
+        project, box, started, monkeypatch):
+    a_run_that_repairs_once(project, box)
+    port = started(project / "lanes.yaml")
+    assert json.loads(ask(port, "/runs")[2])["broken"] == []
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    ledger._db.execute("UPDATE runs SET created_at = '2026-01-01T00:00:00+00:00'")
+    ledger.close()
+    assert json.loads(ask(port, "/runs")[2])["broken"] == []
+    monkeypatch.setattr(serve, "WHOLE_S", 0)
+    assert json.loads(ask(port, "/runs")[2])["broken"][0]["problem"] == "run T-001-1 was changed"

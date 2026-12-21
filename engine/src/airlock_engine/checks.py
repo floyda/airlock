@@ -12,7 +12,7 @@ from airlock_sandbox import gitcheck, image, paths
 
 from . import agreement_files, carry, clarify, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets, words
 from .stages import implement
-from .ledger import Ledger
+from .ledger import Ledger, broken
 from .meter import client as meter_client
 from .specs import JOINT_STAGES, JUDGE_STAGES, PLACED_STAGES, SPECS, placed, setting_problems
 
@@ -143,6 +143,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
     found = lanes.problems(config, starting=starting) + _model_host_problems(config)
     if (old_git := gitcheck.problem()) is not None:
         found.append(old_git)
+    if (changed := broken(config.dir / ".airlock" / "ledger.db")) is not None:   # control.home imports this module
+        found.append(changed)
     for name, raw in config.graphs.items():
         try:
             parsed = graph.parse(raw)

@@ -17,7 +17,7 @@ from pathlib import Path
 from . import carry, checks, crossing, forge, gitio, graph, lanes, notify, prices, specs, tickets, view, watch, worker
 from .context import Context, Services
 from .faults import Fault
-from .ledger import Event, Ledger, Run
+from .ledger import Event, Ledger, Run, broken
 from .meter import client as meter_client
 from .runner import Runner, _clean_up
 from .sandboxes import Real
@@ -560,6 +560,8 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
     path = home(config) / "ledger.db"
     if not path.is_file():
         raise CannotStart("no_such_run", [f"there is no run {run_id}"])
+    if (changed := broken(path)) is not None:   # before its events are read: a changed one may not be readable
+        raise CannotStart("lane_file", [changed])
     made_home(config)
     ledger = Ledger(path)
     try:
