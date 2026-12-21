@@ -30,6 +30,7 @@ def _write_stub(folder: Path, script: str, holdouts: Holdouts) -> Path:
 
 def check(holdouts: Holdouts, seed: int, *, seal: bool | None = None) -> dict:
     allowed = {(entry.scenario, entry.stub) for entry in holdouts.manifest.may_pass}
+    allowed |= {(scenario.id, stub) for scenario in holdouts.scenarios for stub in scenario.may_pass}
     report: dict = {"stubs": []}
     error = wrong_pass = False
     failed_everywhere: dict[str, bool] = {}

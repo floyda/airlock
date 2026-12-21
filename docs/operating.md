@@ -220,6 +220,7 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `sandbox_failed` | Retried twice, then stop | Check `openshell status`; resume |
 | `forge_unreachable` | Stop, after three retries | Check the network and `gh auth status` (`glab auth status --hostname HOST` for GitLab); resume. On GitLab it also stops a run whose project settings cannot be read |
 | `login_rejected` | Stop | The token, or the forge's login, was refused; renew it; resume |
+| `push_refused` | Stop, never retried | The forge turned the push down. Most often the ticket's branch on the forge has commits the run did not make: close the old pull request that holds it and delete the branch, then resume |
 | `usage_limit` | Stop | Resume once the model's limit resets |
 | `holdouts_faulty` | Stop | Read `harness.log` in the run's folder; fix the tests or rebuild the image; resume |
 | `secret_in_repo` | Stop | The credential is in the worker's commits; replace it before going on |

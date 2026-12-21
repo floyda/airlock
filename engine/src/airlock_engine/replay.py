@@ -12,7 +12,7 @@ from pathlib import Path
 
 from airlock_sandbox import guard
 
-from . import control, forge, gitio, graph, lanes, sandboxes, tickets, view, watch
+from . import control, forge, gitio, graph, lanes, sandboxes, specs, tickets, view, watch
 from .faults import Fault
 from .ledger import Ledger, Run
 from .stages import deliver
@@ -188,13 +188,14 @@ class Reader:
         self._nodes = None
         if self._ticket_lane is not None and config.graph_hash(run.lane) == run.graph_hash:
             try:
-                self._nodes = graph.parse(config.graphs[self._ticket_lane.graph])
+                self._nodes = specs.placed(graph.parse(config.graphs[self._ticket_lane.graph]), self._ticket_lane)
             except (graph.GraphError, KeyError):
                 self._nodes = None
         if self._agreeing is not None and config.agree_hash(run.lane) == run.graph_hash:
             from . import agreement   # the agreement lane's fixed graph, as its runner walks it
-            self._nodes = agreement.graph(len(self._agreeing.agree.readers),
-                                          self._agreeing.agree.scenarios is not None)
+            agree = self._agreeing.agree
+            self._nodes = agreement.graph(len(agree.readers), agree.scenarios is not None, agree.explain is not None,
+                                          agree.recheck is not None, agree.judge, agree.relook is not None)
         self._repo = getattr(lane, "repo", None)
         self._forge = None
         if self._repo is not None:

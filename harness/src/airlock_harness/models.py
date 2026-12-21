@@ -146,6 +146,9 @@ class Scenario(Strict):
     id: Ident
     criteria: list[Ident] = Field(min_length=1)
     twin_env: dict[Ident, dict[str, str]] = {}
+    # The stubs this scenario may pass, said by the scenario itself: what an agreement lane's template rule gives the
+    # scenarios it writes, whose ids the owner cannot list in airlock.yaml beforehand.
+    may_pass: list[Ident] = []
     steps: list[Step] = Field(min_length=1)
 
 

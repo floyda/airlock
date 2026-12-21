@@ -42,8 +42,8 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
     cases has them read again by fresh readers, once, before the chunk is handed back.
 
     In a pool (`pooled`, its chunks in name order), each chunk in `checked` has a checker of its own, recheck-<n>
-    for the chunk's place in the pool, and a pool that is handed back still writes the scenarios of the chunks that
-    agreed before it is explained."""
+    for the chunk's place in the pool, and a pool that is handed back is explained first and then still writes the
+    scenarios of the chunks that agreed: should writing them fail, the hand-back has been explained all the same."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
     if pooled:
         checks = tuple(StageNode(f"recheck-{place}", {"chunk": chunk})
@@ -58,10 +58,11 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
             # did not agree reads nothing more.
             Loop("once", 1 + recheck + relook,
                  (*reads, StageNode("compare", repeat_on=(*(("sample_differs",) if recheck else ()),
-                                                          *(("split",) if relook else ())))),
+                                                          *(("split",) if relook else ())),
+                                    end_on=("not_agreed",))),
                  ("compare", "agreed")),
             Choice("once", (*written, *((StageNode("judge"),) if judge and scenarios else ())),
-                   (*(written if pooled else ()), *((StageNode("explain"),) if explain else ()),
+                   (*((StageNode("explain"),) if explain else ()), *(written if pooled else ()),
                     Fail("not_agreed"))))
 
 
@@ -229,15 +230,20 @@ def _one(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...
 
 def handed_back(events: list) -> bool:
     """Whether the run's latest round was handed back: it failed as not_agreed, or its comparison did not agree and
-    it ended (killed, or stopped) while only the explainer was left to run. The explainer never decides the result,
-    so a run cut short in it is handed back all the same."""
+    it ended (killed, stopped, or failed) in what follows a hand-back: the explainer, or in a pool the scenarios of
+    the chunks that agreed. Neither decides that the round was handed back, so a run cut short in one, or a pool
+    whose scenarios could not be written, is handed back all the same."""
     ended = summarise(events)
     if ended.result == "failed" and ended.reason == "not_agreed":
         return True
     if ended.result == "passed" or not ended.agreement or not ended.agreement.get("report"):
         return False
     compared = max(index for index, row in enumerate(ended.rows) if row.stage == "compare")
-    return all(row.stage == "explain" for row in ended.rows[compared + 1:])
+    # A single chunk that agreed writes its scenarios too: only after a comparison that did not agree are they part
+    # of a hand-back.
+    if ended.rows[compared].signal != "not_agreed":
+        return all(row.stage == "explain" for row in ended.rows[compared + 1:])
+    return all(row.stage in ("explain", "scenarios") for row in ended.rows[compared + 1:])
 
 
 def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> list[str]:

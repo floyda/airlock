@@ -40,6 +40,9 @@ rules:
           stdout: {json: {from: answer, member: stdout}}
   - when: {exit: 2}
     criteria: [AC-05]
+    # The spec fixes only that a usage error exits 2 with some message on standard error, which is what the
+    # exit-2-stderr stub does: these scenarios rightly pass it, and still fail on every other stub.
+    may_pass: [exit-2-stderr]
     twin_env:
       rates: {TWIN_REPLY: {from: case, member: rates_command, as: text}}
     steps:

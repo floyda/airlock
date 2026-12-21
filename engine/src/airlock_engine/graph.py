@@ -31,6 +31,9 @@ class StageNode:
     settings: Mapping[str, object] = field(default_factory=dict)
     repeat_on: tuple[str, ...] = ()   # in a loop: these signals end the iteration there
     stop_on: tuple[str, ...] = ()     # these signals stop the run for a person
+    # In a loop: these signals end the loop there, as exhausted, with no iteration left run. Only airlock's own
+    # graphs set it (an agreement round that did not agree has nothing more to read); a lane file cannot.
+    end_on: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

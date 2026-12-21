@@ -749,3 +749,50 @@ def test_finding_and_the_state_filter_narrow_the_list_and_survive_its_refresh(br
     sync.expect(page.locator(".runrow")).to_have_count(1, timeout=10_000)
     page.wait_for_timeout(5_500)   # the list refreshes every five seconds
     assert page.locator(".runrow").count() == 1 and page.get_by_label("Find a run").input_value() == "T-007"
+
+
+def a_sabotaged_run(result: str):
+    """A ticket lane with sabotage set, whose attempt met its gate in cycle 1: passed, or stopped at sabotage."""
+    from airlock_engine import graph as graphs
+    from airlock_engine.graph import StageNode
+    nodes = graphs.parse([
+        {"stage": "prepare"},
+        {"loop": "build", "max": "iterations", "until": {"filter": "passed"}, "body": [
+            {"stage": "implement"}, {"stage": "filter"}]},
+        {"choice": "build", "converged": [{"stage": "deliver"}], "exhausted": [{"fail": "attempts_exhausted"}]},
+    ])
+    nodes = (*nodes[:2], type(nodes[2])(nodes[2].loop, (StageNode("sabotage"), *nodes[2].converged),
+                                        nodes[2].exhausted))
+    run = Run(run_id="T-001-1", ticket="T-001", lane="toy", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [
+        Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "budgets": {"iterations": 4}}),
+        Event(2, "2026-12-11T10:01:00+00:00", "stage_started", {"stage": "implement", "iteration": 1}),
+        Event(3, "2026-12-11T10:05:00+00:00", "stage_finished", {"stage": "implement", "iteration": 1,
+                                                                 "signal": "done"}),
+        Event(4, "2026-12-11T10:06:00+00:00", "stage_finished", {
+            "stage": "filter", "iteration": 1, "signal": "passed",
+            "output": {"verdicts": [{"id": "AC-01", "verdict": "met", "failing": 0, "checks": 3}], "failing_all": 0}}),
+        Event(5, "2026-12-11T10:06:01+00:00", "stage_started", {"stage": "sabotage", "iteration": 0}),
+        Event(6, "2026-12-11T10:07:00+00:00", "stage_finished", {"stage": "sabotage", "iteration": 0,
+                                                                 "signal": "done"}),
+    ]
+    if result == "passed":
+        events += [Event(7, "2026-12-11T10:07:01+00:00", "stage_started", {"stage": "deliver", "iteration": 0}),
+                   Event(8, "2026-12-11T10:07:10+00:00", "stage_finished", {"stage": "deliver", "iteration": 0,
+                                                                            "signal": "delivered"}),
+                   Event(9, "2026-12-11T10:07:20+00:00", "graph_result", {"result": "passed", "code": ""})]
+    else:
+        events += [Event(7, "2026-12-11T10:07:20+00:00", "graph_result",
+                         {"result": "failed", "code": "graph", "fail": "attempts_exhausted"})]
+    return view.export(run, events, title="sabotaged", body="", forge="local", graph=nodes, sources=view.Sources())
+
+
+def test_the_path_has_a_sabotage_box_and_once_ended_shows_only_the_way_the_run_went(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_sabotaged_run("passed"))
+    page.locator(".steps button").last.click()
+    boxes = page.locator(".path .box").all_inner_texts()
+    assert boxes.index("sabotage") < boxes.index("deliver") and not any(each.startswith("stop") for each in boxes)
+    page, _, _ = opened(browser, tmp_path, a_sabotaged_run("failed"))
+    page.locator(".steps button").last.click()
+    boxes = page.locator(".path .box").all_inner_texts()
+    assert "stop: attempts exhausted" in boxes and "deliver" not in boxes and "sabotage" in boxes

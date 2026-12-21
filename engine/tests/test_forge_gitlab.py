@@ -295,7 +295,7 @@ def test_a_push_to_gitlab_skips_its_pipeline_unless_the_rule_is_run(monkeypatch,
     assert lab.push_options() == options
     lab.push(tmp_path, "g/p", "ticket/T-001-1")
     assert asked == [("-c", "credential.helper=", "-c", "credential.helper=!glab auth git-credential", "push", "--quiet",
-                      *options, "https://gitlab.com/g/p.git", "refs/heads/ticket/T-001-1:refs/heads/ticket/T-001-1")]
+                      "--porcelain", *options, "https://gitlab.com/g/p.git", "refs/heads/ticket/T-001-1:refs/heads/ticket/T-001-1")]
 
 
 def test_github_and_local_push_with_no_options_and_the_command_line_they_always_had(monkeypatch, tmp_path):
@@ -305,8 +305,8 @@ def test_github_and_local_push_with_no_options_and_the_command_line_they_always_
     forge.GitHub().push(tmp_path, "o/r", "b")
     forge.Local().push(tmp_path, "/x/origin.git", "b")
     assert asked == [("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", "--quiet",
-                      "https://github.com/o/r.git", "refs/heads/b:refs/heads/b"),
-                     ("push", "--quiet", "/x/origin.git", "refs/heads/b:refs/heads/b")]
+                      "--porcelain", "https://github.com/o/r.git", "refs/heads/b:refs/heads/b"),
+                     ("push", "--quiet", "--porcelain", "/x/origin.git", "refs/heads/b:refs/heads/b")]
 
 
 def test_a_gitlab_repo_is_built_into_a_gitlab_forge_with_its_host_and_pipeline_rule(slept):

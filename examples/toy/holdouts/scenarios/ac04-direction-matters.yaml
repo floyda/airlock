@@ -1,3 +1,4 @@
+# hand-written: the toy's own test, written from its spec before it had an agreement lane
 id: ac04-direction-matters
 criteria: [AC-04]
 twin_env:
