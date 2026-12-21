@@ -177,8 +177,8 @@ def test_the_report_says_how_many_carried_cases_were_sampled_and_whether_any_dif
     box.rounds += [checker(["case-2.json"]), answers(AGREED | CHANGED), answers(AGREED | CHANGED)]
     run_id, _, _ = run(path, box)
     text = text_of(project, run_id)
-    assert "rechecked: 1 cases read again, 3 carried" in text
-    assert "sample: 2 carried cases read again, none differed" in text
+    assert "rechecked: 1 cases listed and read again, 3 carried" in text
+    assert "sample: 2 cases the checker left out read as well, none differed" in text
 
 
 def test_the_report_says_every_case_was_read_when_the_sample_differed(project, box):
@@ -187,8 +187,8 @@ def test_the_report_says_every_case_was_read_when_the_sample_differed(project, b
     box.rounds += [checker(["case-2.json"]), answers(now), answers(now), answers(now), answers(now)]
     run_id, _, _ = run(path, box)
     text = text_of(project, run_id)
-    assert "rechecked: 1 cases read again, 0 carried" in text
-    assert "sample: 2 carried cases read again, 1 differed, so every case was read" in text
+    assert "rechecked: 1 cases listed and read again, 0 carried" in text
+    assert "sample: 2 cases the checker left out read as well, 1 differed, so every case was read" in text
 
 
 def test_list_gives_an_agreement_lane_s_sample_totals_over_its_runs(project, box):
@@ -205,4 +205,4 @@ def test_list_gives_an_agreement_lane_s_sample_totals_over_its_runs(project, box
         text = report.list_text(lanes.load(path), ledger)
     finally:
         ledger.close()
-    assert "  sampled  4 carried cases read again, 1 differed, 1 chunks read whole\n" in text
+    assert "  sampled  4 cases the checker left out read as well, 1 differed, 1 chunks read whole\n" in text

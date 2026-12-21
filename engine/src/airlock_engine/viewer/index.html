@@ -434,7 +434,7 @@ a{color:var(--teal)}
           const differed = known(compared.differed) ? compared.differed : 0;
           add(crit, add(el("div", "crit " + (differed ? "notmet" : "met")), el("span", "id mono", "sample"),
             el("span", "v", differed ? "differed" : "matched"),
-            el("span", null, compared.sampled + " carried cases read again" + (differed ? ", " + differed + " differed, so every case was read" : ", none differed"))));
+            el("span", null, compared.sampled + " cases the checker left out read as well" + (differed ? ", " + differed + " differed, so every case was read" : ", none differed"))));
         }
         if (known(compared.relooked) && compared.relooked > 0) {
           const again = known(compared.split_again) ? compared.split_again : 0;

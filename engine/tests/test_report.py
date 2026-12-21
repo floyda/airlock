@@ -279,3 +279,8 @@ def test_status_of_a_later_round_counts_the_iteration_within_the_round():
     lines = report.status_text(RUN, log, running=True).splitlines()
     assert lines[0] == "T-001-1  toy  running  round 2 (feedback given)"
     assert lines[1] == "stage: implement (fresh), iteration 2 of 4 in round 2"
+
+
+def test_a_closing_summary_is_named_for_who_wrote_it_a_reader_the_checker_the_explainer_or_the_worker():
+    assert [report._whose(stage) for stage in ("read-2", "recheck", "recheck-3", "explain", "sabotage", "implement")] \
+        == ["Reader 2's", "The checker's", "The checker's", "The explainer's", "The saboteur's", "Worker's"]
