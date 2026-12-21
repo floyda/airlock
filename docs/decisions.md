@@ -210,7 +210,14 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** on 19 December a reader lost its connection part way through a chunk. It ended `done` with every answer missing, every case "disagreed", and an explainer was paid to explain a dropped connection.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-19-airlock-connection-drops-design.md)
 
-## 30. The ledger is a hash chain, and a broken one stops runs
+## 30. `airlock run` follows its lane, and waits with no model
+
+- **Chosen:** with no ticket named, `airlock run` goes on after its run: it waits for the pull request to be merged or closed, for the meter's day to turn or for a usage limit to pass, then starts or resumes the next, and ends at anything that needs a person. `--once` is one run. `airlock stop` ends it from another terminal; the dashboard shows it and stays read-only.
+- **Turned down:** a separate command, or a flag to turn following on (the owner, 21 December: it should be the default); a stop button on the dashboard, which would be its first route that changes anything; merging by airlock.
+- **Why:** a model session did the waiting between runs. That spent tokens on waiting, and on 19 December the session was stopped three times and the factory stalled until someone noticed. airlock already knew everything the waiting needs.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-21-airlock-follow-design.md)
+
+## 31. The ledger is a hash chain, and a broken one stops runs
 
 - **Chosen:** every run and event adds a link that hashes the row and the link before it; `check`, `report`, `status`, `export` and the dashboard check the chain; a broken one starts nothing until the ledger is moved aside; each notification carries a link's hash, so copies are kept outside the ledger.
 - **Turned down:** signing the links (the owner, 21 December: hashes and copies are enough); mending a broken chain; keeping a copy in the pull request, which would show the tool.

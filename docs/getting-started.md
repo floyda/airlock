@@ -116,10 +116,10 @@ toy-key
 This calls the model and opens a pull request:
 
 ```
-uv run airlock run --lanes examples/toy/lanes.yaml --lane toy
+uv run airlock run --lanes examples/toy/lanes.yaml --lane toy --once
 ```
 
-It runs the first ticket with no run yet, printing a line per event: a time and two spaces for the engine's lines, a time and `>` for the worker's. The run is named after the ticket and a counter, `T-001-1`, and its branch is `ticket/T-001-1`. It ends with one line: `T-001-1: passed`, `T-001-1: failed: REASON` or `T-001-1: stopped: REASON`. Exit status 0 means passed, 1 failed, 2 stopped for a person or could not start.
+It runs the first ticket with no run yet, printing a line per event: a time and two spaces for the engine's lines, a time and `>` for the worker's. The run is named after the ticket and a counter, `T-001-1`, and its branch is `ticket/T-001-1`. It ends with one line: `T-001-1: passed`, `T-001-1: failed: REASON` or `T-001-1: stopped: REASON`. Exit status 0 means passed, 1 failed, 2 stopped for a person or could not start. Without `--once`, airlock goes on to wait for you to merge or close the pull request, and then starts the next ticket ([Leaving a lane running](operating.md#leaving-a-lane-running)).
 
 A pass opens a pull request on your repository, with the ticket, a table of the gate's criteria, the iterations, time and cost, and the worker's own summary. airlock never merges: review it and merge it yourself. [Your project](your-project.md#reviewing-a-pull-request) says what to look for.
 

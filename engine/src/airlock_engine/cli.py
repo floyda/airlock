@@ -47,12 +47,20 @@ def _parser() -> argparse.ArgumentParser:
     init.add_argument("--no-contract", action="store_true",
                       help="write nothing into the project: only the lane file, with its images kept on the host, "
                            "and the tickets folder")
-    run = commands.add_parser("run", parents=[common], help="run the named ticket, or the next one")
+    run = commands.add_parser("run", parents=[common], help="run the lane's tickets one after another, or the named one")
     run.add_argument("--lane", required=True)
     run.add_argument("ticket", nargs="?", help="the ticket to run, or on an agreement lane the chunk to agree")
+    run.add_argument("--once", action="store_true",
+                     help="end after one run; without it, and with no ticket or chunk named, airlock waits for the pull "
+                          "request to be merged or closed and starts the next, until something needs a person")
     run.add_argument("--quiet", action="store_true", help="print only the result")
     run.add_argument("--whole", action="store_true",
                      help="on an agreement lane with recheck, read every case of the chunk again")
+    halt = commands.add_parser("stop", parents=[common],
+                               help="end the `airlock run` that is following a lane: after the run in flight, or at "
+                                    "once while it waits")
+    halt.add_argument("--lane", required=True)
+    halt.add_argument("--now", action="store_true", help="stop the run in flight too; `airlock resume` carries it on")
     judge = commands.add_parser("judge", parents=[common],
                                 help="judge the base branch, or a passed run's branch merged into it, on every "
                                      "criterion the lane has delivered; no worker, no model")
@@ -365,6 +373,41 @@ def _ended(run_id: str, result: str, reason: str) -> int:
     return CODES.get(result, 2)
 
 
+def _follows(config: lanes.Config, lane: str) -> bool:
+    from . import follow
+    return follow.follows(config, lane)
+
+
+def _follow(config: lanes.Config, args: argparse.Namespace) -> int:
+    """Run the lane's tickets, or its chunks, until something needs a person. Exits as the last run did, 0 when no
+    ticket was left or it was asked to stop, and 2 when the next run could not start."""
+    from . import follow
+
+    def show(after: int | None) -> follow.Shown:
+        return follow.Shown(*_live(config, args.quiet, after=after or 0, wait=after is not None))
+
+    ending = follow.Follower(
+        args.lanes, args.lane, whole=args.whole, services=SERVICES, show=show, said=_ended,
+        say=(lambda line: None) if args.quiet else _say,
+        # To the main thread by name, so that whatever it is waiting in is interrupted, as by SIGTERM from outside.
+        interrupt=lambda: signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)).run()
+    done = ending.reason in ("no_ticket_waiting", "asked_to_stop")
+    for line in ending.problems:
+        print(line, file=sys.stdout if done else sys.stderr, flush=True)
+    if not args.quiet:
+        _say(f"stopped following {args.lane}: {ending.reason}")
+    return 0 if done else CODES.get(ending.result, 2)
+
+
+def _stop(args: argparse.Namespace) -> int:
+    from . import follow
+    if not follow.stop(args.lanes, args.lane, now=args.now):
+        return _fail(f"no `airlock run` is following lane {args.lane}; nothing was stopped")
+    _say(f"asked the `airlock run` following lane {args.lane} to end: " +
+         ("now, with any run in flight" if args.now else "after the run in flight, or at once if it is waiting"))
+    return 0
+
+
 def _terminate(signum: int, frame: object) -> None:
     """Turn SIGTERM, and SIGHUP from a closed terminal, into an exit, so that the worker sandbox is closed on the way out."""
     raise SystemExit(128 + signum)
@@ -372,7 +415,9 @@ def _terminate(signum: int, frame: object) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    previous = {each: signal.signal(each, _terminate) for each in (signal.SIGTERM, signal.SIGHUP)}
+    # A hang-up that is ignored stays ignored: that is how `nohup` keeps a follower alive once its terminal closes.
+    previous = {each: signal.signal(each, _terminate) for each in (signal.SIGTERM, signal.SIGHUP)
+                if signal.getsignal(each) is not signal.SIG_IGN}
     try:
         return _main(args)
     except (control.CannotStart, lanes.LaneError) as exc:
@@ -524,6 +569,8 @@ def _main(args: argparse.Namespace) -> int:
         return _init(args.dir, args.lanes, args.lane, contract_files=not args.no_contract)
     if args.command == "skills":
         return _skills(args)
+    if args.command == "stop":
+        return _stop(args)
     if args.command == "serve":
         return _serve(args.lanes or [Path("lanes.yaml")], args.port)
     config = lanes.load(args.lanes)
@@ -531,6 +578,8 @@ def _main(args: argparse.Namespace) -> int:
         return _notify_test(config, args.lane, args.kind)
     if args.command == "images":
         return _images(config, args.lane)
+    if args.command == "run" and not args.once and args.ticket is None and _follows(config, args.lane):
+        return _follow(config, args)
     if args.command == "run":
         begin, finish = _live(config, args.quiet)
         try:

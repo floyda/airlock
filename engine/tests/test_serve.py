@@ -30,7 +30,7 @@ def box(tmp_path, monkeypatch):
 def a_run_that_repairs_once(project, box):
     box.rounds += [commits("thing.py"), commits("thing.py", "fixed")]
     box.cards += [HALF, MET]
-    assert cli.main(["run", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "--quiet"]) == 0
+    assert cli.main(["run", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "--once", "--quiet"]) == 0
 
 
 @pytest.fixture

@@ -83,7 +83,7 @@ def test_a_worker_left_by_a_killed_engine_is_ended_within_two_minutes_and_swept_
     second = rogue_project(tmp_path / "b", "right")
     started.projects += [first, second]
     airlock = [sys.executable, "-m", "airlock_engine.cli"]
-    proc = subprocess.Popen([*airlock, "run", "--lanes", str(first / "lanes.yaml"), "--lane", "toy", "--quiet"])
+    proc = subprocess.Popen([*airlock, "run", "--lanes", str(first / "lanes.yaml"), "--lane", "toy", "--once", "--quiet"])
     started.processes.append(proc)
     try:
         name = worker_at_work(first)
@@ -99,7 +99,7 @@ def test_a_worker_left_by_a_killed_engine_is_ended_within_two_minutes_and_swept_
     assert time.monotonic() - killed < session.STALE_AFTER_S + 30
     assert openshell.exec(name, ["test", "-e", session.STALE], timeout=30).returncode == 0
     assert name in openshell.names()                    # the sandbox itself waits for a sweep
-    done = subprocess.run([*airlock, "run", "--lanes", str(second / "lanes.yaml"), "--lane", "toy", "--quiet"],
+    done = subprocess.run([*airlock, "run", "--lanes", str(second / "lanes.yaml"), "--lane", "toy", "--once", "--quiet"],
                           capture_output=True, text=True, timeout=1500)
     assert done.returncode == 0 and done.stdout == "T-001-1: passed\n", done.stderr
     (swept,) = [e.body for e in events(second) if e.kind == "swept"]

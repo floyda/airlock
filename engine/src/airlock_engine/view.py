@@ -19,7 +19,11 @@ from .ledger import Chain, Event
 from .summary import judge_line, summarise
 
 SCHEMA = 1   # added fields keep it; a changed meaning raises it
-KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back")
+KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back", "follow_waiting", "follow_ended")
+# What a follower (follow.py) may wait for, and why it ends: fixed words, each a promise as the fields are.
+FOLLOW_WAITS = ("merge", "meter_day", "usage_limit")
+FOLLOW_ENDS = ("handed_back", "failed", "stopped", "no_ticket_waiting", "waited_too_long", "asked_to_stop",
+               "forge_unreachable")
 TITLE = 120  # the most of a ticket's title that is sent
 
 _COMMON = frozenset({"schema", "kind", "run_id", "seq", "at", "ticket", "lane", "round", "title",
@@ -33,6 +37,9 @@ FIELDS: dict[str, frozenset[str]] = {
     "run_refused": (_COMMON - {"seq", "round", "ledger_head"}) | {"command", "reason", "held_by", "problems"},
     # An agreement run's comparison did not agree: its counts only, never a case, an answer or the report's path.
     "agreement_handed_back": _COMMON | {"cases", "disagreed", "undecided"},
+    # A follower between runs: no ledger event, so no seq, no round and no link. run_id is the run waited on, or the last made.
+    "follow_waiting": (_COMMON - {"seq", "round", "ledger_head"}) | {"waiting_for", "pull_request"},
+    "follow_ended": (_COMMON - {"seq", "round", "ledger_head"}) | {"reason"},
 }
 
 # A stage's finish that is an attempt, and what it is called.
@@ -187,6 +194,39 @@ def refused(command: str, code: str, *, lane: str | None, run_id: str | None = N
             "title": plain_title(title), "command": command, "reason": code, "held_by": held_by, "problems": problems}
 
 
+def pull_url(events: list[Event], pull_ok: Callable[[str], bool]) -> str | None:
+    """The run's latest pull request's address, when it is the forge's own for one of the project."""
+    found = _vouched_pull(_pull_request(events), pull_ok)
+    return found["url"] if found is not None else None
+
+
+def follow_waiting(waiting_for: str, *, lane: str | None, run_id: str | None, ticket: str | None,
+                   title: str | None = None, pull_request: str | None = None, at: Callable[[], str] = _now) -> dict:
+    """A follower has begun to wait: for a pull request to be merged or closed, or for a limit to pass."""
+    assert waiting_for in FOLLOW_WAITS, waiting_for
+    return {"schema": SCHEMA, "kind": "follow_waiting", "run_id": run_id, "at": at(), "ticket": ticket, "lane": lane,
+            "title": plain_title(title), "waiting_for": waiting_for, "pull_request": pull_request}
+
+
+def follow_ended(reason: str, *, lane: str | None, run_id: str | None, ticket: str | None, title: str | None = None,
+                 at: Callable[[], str] = _now) -> dict:
+    """A follower has ended, and why, in one fixed word."""
+    assert reason in FOLLOW_ENDS, reason
+    return {"schema": SCHEMA, "kind": "follow_ended", "run_id": run_id, "at": at(), "ticket": ticket, "lane": lane,
+            "title": plain_title(title), "reason": reason}
+
+
+def following(lane: str, said: object, stop: str) -> dict:
+    """What the dashboard shows of a lane being followed, from the follower's own status file: each value only as the
+    plain name, fixed word or https address it should be. `stop` is the line that stops it, for the owner to paste."""
+    said = said if isinstance(said, dict) else {}
+    waiting = said.get("waiting_for")
+    since = said.get("since")
+    return {"lane": lane, "run": _plain_name(said.get("run_id")),
+            "waiting_for": waiting if waiting in FOLLOW_WAITS else None, "pull_request": _https(said.get("pull_request")),
+            "since": plain_title(since) if isinstance(since, str) else None, "stop": stop}
+
+
 def sample(kind: str, lane: str) -> dict:
     """A made-up event of the kind, with every field a real one has, for `airlock notify --test`."""
     facts = RunFacts(run_id="test", ticket="TEST-1", lane=lane, title="A made-up ticket to test the receiver")
@@ -212,6 +252,11 @@ def sample(kind: str, lane: str) -> dict:
     elif kind == "run_refused":
         made = refused("run", "lane_held", lane=lane, ticket=facts.ticket, title=facts.title, held_by="TEST-0-1",
                        run_id=facts.run_id)
+    elif kind == "follow_waiting":
+        made = follow_waiting("merge", lane=lane, run_id=facts.run_id, ticket=facts.ticket, title=facts.title,
+                              pull_request="https://example.invalid/pull/1")
+    elif kind == "follow_ended":
+        made = follow_ended("no_ticket_waiting", lane=lane, run_id=facts.run_id, ticket=facts.ticket, title=facts.title)
     else:
         raise ValueError(f"there is no kind {kind}")
     return {**made, "test": True}

@@ -107,7 +107,8 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `check` | After any change to a lane file, ticket or image, and before a run. Starts nothing. `--head HASH` looks for a hash from a notification, an export or a report in the ledger's chain |
 | `init DIR --lanes FILE` | Once per project: the skeleton into `DIR`, the lane file and `tickets/` at `FILE`, outside it |
 | `images --lane NAME` | Before a lane's first run if it names `images`, and after a change to them is merged |
-| `run --lane NAME [TICKET]` | To run the next ticket, or the one named; `--quiet` prints only the result; on an agreement lane with `recheck`, `--whole` reads every case of the chunk |
+| `run --lane NAME [TICKET]` | To run the lane's tickets one after another: it waits for each pull request to be merged or closed and starts the next, until something needs you ([Leaving a lane running](#leaving-a-lane-running)). `--once`, or naming a ticket, is one run; `--quiet` prints only the results; on an agreement lane with `recheck`, `--whole` reads every case of the chunk |
+| `stop --lane NAME` | To end an `airlock run` that is following the lane, from any terminal: after the run in flight, or at once while it waits. `--now` stops the run in flight too |
 | `watch [RUN]` | To follow a run from another terminal; Ctrl-C leaves the run alone |
 | `status [RUN]` | Where a run is, its cost so far, and what it needs if it stopped |
 | `list` | Every ticket in every lane and the state of its latest run |
@@ -129,7 +130,27 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 
 A lane waits for review: `run` starts nothing while another of its tickets has a passed or handed-back run with an open pull request, since the next ticket builds on reviewed work.
 
+## Leaving a lane running
+
+`airlock run --lane NAME` keeps going after its first run; a script that needs it to return after one run must say `--once`. Between runs it waits with no model, so waiting costs nothing and needs no Claude session. It starts the next ticket once you have merged or closed the last one's pull request, reads any chunk not yet agreed, and waits out the usage limit and the meter's daily limit. It ends when something needs you: a hand-back, a failure, a fault, or a pull request left open longer than `budgets.follow_hours` (24 hours unless the lane says otherwise). It never merges. Every rule is in [Following a lane](interfaces.md#following-a-lane).
+
+To leave it running after the terminal closes, start it in the background with its output in a file:
+
+```
+nohup airlock run --lanes factory/game/lanes.yaml --lane game > follow-game.log 2>&1 &
+```
+
+The machine must stay awake: while it sleeps, nothing runs, and the wait goes on when it wakes. To end it, from any terminal:
+
+```
+airlock stop --lanes factory/game/lanes.yaml --lane game
+```
+
+The dashboard shows what a followed lane is waiting for, with that line to paste, and the lane file's `notify` receiver is told when it begins to wait and when and why it ends. The meter, its daily limit and each lane's budgets hold for every run it starts, but no budget covers all of them together: on a lane with many tickets waiting and someone merging quickly, the daily limit is the ceiling.
+
 ## After updating airlock
+
+From the release after 0.5.0, `airlock run --lane NAME` follows the lane. Add `--once` to any script or runbook that expects one run.
 
 After `git pull` in the clone, with no run going:
 
@@ -253,7 +274,7 @@ The next command starts a fresh ledger, which knows nothing of the old one:
 
 - run `airlock stubs --lane NAME` again for each ticket lane;
 - a ticket no longer carries the criteria earlier tickets delivered, so list the ones it must keep in its own `gate`;
-- `airlock run` takes the first ticket again unless you name one, and `spend` starts from nothing;
+- `airlock run` with no ticket named starts from the first ticket again and follows on from there, so name a ticket until the old ones are out of the tickets folder; `spend` starts from nothing;
 - run ids start again from 1, so a ticket run before can meet its old branch on the forge: delete that branch, or give the ticket a new id.
 
 Lane files in the same folder share the ledger, so this is for all of them. Keep the moved folder: it is the record of the earlier runs.

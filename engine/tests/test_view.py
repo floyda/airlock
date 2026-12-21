@@ -42,6 +42,8 @@ def test_each_kind_of_notification_holds_exactly_its_named_fields():
         "run_ended": view.ended(FACTS, ended({"code": ""}), [*events, ended({"code": ""})]),
         "run_refused": view.refused("run", "no_ticket_waiting", lane="toy"),
         "agreement_handed_back": view.handed_back(FACTS, COMPARED, [*events, COMPARED]),
+        "follow_waiting": view.follow_waiting("merge", lane="toy", run_id="T-001-1", ticket="T-001"),
+        "follow_ended": view.follow_ended("no_ticket_waiting", lane="toy", run_id=None, ticket=None),
     }
     assert set(made) == set(view.KINDS)
     for kind, payload in made.items():

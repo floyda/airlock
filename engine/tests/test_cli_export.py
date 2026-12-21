@@ -31,7 +31,7 @@ def airlock(project, capsys):
 def a_run_that_repairs_once(airlock, box):
     box.rounds += [commits("thing.py"), commits("thing.py", "fixed")]
     box.cards += [HALF, MET]
-    assert airlock("run", "--lane", "toy", "--quiet")[0] == 0
+    assert airlock("run", "--lane", "toy", "--once", "--quiet")[0] == 0
 
 
 def every_file(folder):

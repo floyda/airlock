@@ -137,7 +137,7 @@ def test_a_secret_from_a_command_is_redacted_and_scanned_for_and_reaches_no_log_
                         guard.scan_commits(clone, before, after, self.box.secret))
     box.rounds.append(commits("thing.py", content=f"key = {SECRET}\n", text=f"the token is {SECRET}."))
     with_credential(project, f"{{kind: api_key, command: {flow(printing(f'print({SECRET!r})'))}}}")
-    code = cli.main(["run", "--lanes", str(project / "lanes.yaml"), "--lane", "toy"])
+    code = cli.main(["run", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "--once"])
     shown = capsys.readouterr()
     assert code == 2 and "secret_in_repo" in shown.out and box.secret == SECRET
     assert SECRET not in shown.out + shown.err

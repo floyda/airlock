@@ -70,7 +70,7 @@ def verified(path):
 def passed_run(airlock, box):
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
-    assert airlock("run", "--lane", "toy", "--quiet")[0] == 0
+    assert airlock("run", "--lane", "toy", "--once", "--quiet")[0] == 0
 
 
 # The chain itself.
@@ -225,7 +225,7 @@ def test_check_refuses_a_broken_chain_and_run_starts_nothing_until_the_ledger_is
     assert airlock("check")[0] == 0
     box.rounds.append(commits("other.py"))
     box.cards.append(MET)
-    airlock("run", "--lane", "toy", "--quiet")
+    airlock("run", "--lane", "toy", "--once", "--quiet")
     assert len(box.opened) > count and verified(home / "ledger.db").intact
 
 

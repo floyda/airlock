@@ -19,7 +19,7 @@ from pathlib import Path
 
 from airlock_sandbox import guard
 
-from . import agreement_files, control, lanes, person, replay, report, sandboxes, tickets, view
+from . import agreement_files, control, follow, lanes, person, replay, report, sandboxes, tickets, view
 from .faults import Fault
 from .ledger import Chain, Ledger, Run
 
@@ -192,6 +192,12 @@ class Site:
                     ledger.close()
         return made
 
+    def following(self) -> list[dict]:
+        """Each lane an `airlock run` is following now, and what it is doing. Read only: the line that stops a
+        follower is given for the owner to paste."""
+        return [found for config in self.fresh() for name in (*config.lanes, *config.agree)
+                if (found := follow.seen(config, name)) is not None]
+
     def secret(self, config: lanes.Config, lane_name: str) -> str:
         """The lane's credential, asked once; "" for a lane with none. Raises Fault when it cannot be read."""
         key = (id(config), lane_name)
@@ -335,7 +341,11 @@ class Handler(BaseHTTPRequestHandler):
             people = site.people()
         except (OSError, ValueError):
             people = []   # the list of runs never waits on, or fails for, the verdicts
-        self._json({"runs": listed, "people": people, "broken": site.broken()}, secrets)
+        try:
+            following = self.server.site.following()
+        except (OSError, ValueError):
+            following = []
+        self._json({"runs": listed, "people": people, "following": following, "broken": site.broken()}, secrets)
 
     def _spend(self) -> None:
         """Where the last 7 days' model spend went, by stage and model, as airlock spend prints it: one table for each

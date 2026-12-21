@@ -41,11 +41,15 @@ _PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")   # a name as given on 
 
 
 class CannotStart(Exception):
-    def __init__(self, code: str, problems: list[str], *, held_by: str | None = None) -> None:
+    def __init__(self, code: str, problems: list[str], *, held_by: str | None = None,
+                 holds: tuple[str, ...] = (), unasked: bool = False) -> None:
         if code not in REFUSALS:
             raise ValueError(f"{code} is not a refusal's code")
         super().__init__("; ".join(problems))
         self.code, self.problems, self.held_by = code, problems, held_by
+        self.known: dict = {}    # what is known of the run refused, for whoever tells of it later (follow.py)
+        self.holds = holds       # lane_held: every run whose pull request holds the lane
+        self.unasked = unasked   # the forge could not be asked whether a pull request is open
 
 
 class Busy(Exception):
@@ -69,10 +73,11 @@ def made_home(config: lanes.Config) -> Path:
 
 
 @contextmanager
-def locked(folder: Path) -> Iterator[None]:
-    """Hold the run's lock. Closing the file drops it, on every way out; the system drops it if the process dies."""
+def locked(folder: Path, name: str = "lock") -> Iterator[None]:
+    """Hold the run's lock, or the folder's lock of another name. Closing the file drops it, on every way
+    out; the system drops it if the process dies."""
     folder.mkdir(parents=True, exist_ok=True)
-    with open(folder / "lock", "a") as handle:
+    with open(folder / name, "a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -95,10 +100,10 @@ def _resumable(folder: Path) -> Iterator[None]:
         raise CannotStart("run_still_going", [str(exc)]) from None
 
 
-def is_locked(folder: Path) -> bool:
+def is_locked(folder: Path, name: str = "lock") -> bool:
     """Whether a runner is working on the run. Creates nothing; holds the lock only for the moment it asks."""
     try:
-        handle = open(folder / "lock", "rb")
+        handle = open(folder / name, "rb")
     except FileNotFoundError:
         return False
     with handle:
@@ -230,8 +235,9 @@ def _meter_ready(lane: lanes.Lane, services: Services | None, run: str | None = 
 
 
 def _budgets(lane: lanes.Lane) -> dict:
-    """The lane's budgets as a run records them; the pipeline's wait only on a gate lane, as it will be used."""
-    said = lane.budgets.model_dump(exclude={"pipeline_minutes"})
+    """The lane's budgets as a run records them; the pipeline's wait only on a gate lane, as it will be used. How long
+    a follower waits between runs (follow_hours) is no run's budget."""
+    said = lane.budgets.model_dump(exclude={"pipeline_minutes", "follow_hours"})
     return said | ({"pipeline_minutes": lane.pipeline_minutes} if lane.repo.pipelines == "gate" else {})
 
 
@@ -410,14 +416,15 @@ def _branch_of(ledger: Ledger, run_id: str) -> str:
     return branch if isinstance(branch, str) else f"ticket/{run_id}"
 
 
-def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Ledger,
-                     asked: forge.Forge) -> list[tuple[str | None, str]]:
+def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Ledger, asked: forge.Forge,
+                     only: tuple[str, ...] | None = None) -> list[tuple[str | None, str]]:
     """Why this ticket may not start yet: another ticket of the lane passed, or was handed back, and its pull request
     is still open. A ticket builds on reviewed work, so it waits for the review. A merged or a closed one holds
-    nothing back. Each with the run that holds the lane; None when the forge could not be asked."""
+    nothing back. Each with the run that holds the lane; None when the forge could not be asked. With `only`, just those
+    runs are asked about: a follower looks every minute, and need not ask about every run the lane ever made."""
     found: list[tuple[str | None, str]] = []
     for run in ledger.runs():
-        if run.lane != lane_name or run.ticket == starting:
+        if run.lane != lane_name or run.ticket == starting or (only is not None and run.run_id not in only):
             continue
         ended = summarise(ledger.events(run.run_id))
         # A later round that is going or stopped still has the pull request its run carries on.
@@ -443,30 +450,36 @@ def _awaiting_review(lane: lanes.Lane, lane_name: str, starting: str, ledger: Le
 
 
 def _refused(config_path: Path, command: str, exc: CannotStart, known: dict) -> None:
-    """Tell the lane file's receiver of a refusal, by its code and what was known: never its words. Nothing is sent
-    when the lane file cannot be read, names no receiver, or names one its check refuses. Never raises."""
+    """Tell the lane file's receiver of a refusal, by its code and what was known: never its words. Never raises."""
+    tell(config_path, "run_refused", known, lambda plain: view.refused(
+        command, exc.code, held_by=exc.held_by, title=known.get("title"),
+        problems=len(exc.problems) if exc.code == "lane_file" else None, **plain))
+
+
+def tell(config_path: Path, kind: str, known: dict, made: Callable[[dict], dict]) -> None:
+    """Send a notification that no ledger event stands behind: a refusal, or a follower's. `made` is given the lane,
+    run and ticket in `known`, each only if plain. Nothing is sent when the lane file cannot be read, names no
+    receiver, or names one its check refuses; one that fails is a line on standard error. Never raises."""
     try:
         config = lanes.load(config_path)
     except lanes.LaneError:
         return   # nothing can be sent; the refusal is on standard error as it always was
     try:
-        if (config.notify is None or "run_refused" not in config.notify.events
+        if (config.notify is None or kind not in config.notify.events
                 or lanes.notify_problems(config, missing=False)):
             return
         plain = {key: value if isinstance(value := known.get(key), str) and _PLAIN.fullmatch(value) else None
                  for key in ("lane", "run_id", "ticket")}
-        payload = view.refused(command, exc.code, held_by=exc.held_by, title=known.get("title"),
-                               problems=len(exc.problems) if exc.code == "lane_file" else None, **plain)
-        sent = notify.send(config, payload)
+        sent = notify.send(config, made(plain))
     except Exception as error:
-        print(f"notify: run_refused: not sent ({type(error).__name__})", file=sys.stderr)
+        print(f"notify: {kind}: not sent ({type(error).__name__})", file=sys.stderr)
         return
     if not sent.started:
-        print("notify: run_refused: could not start", file=sys.stderr)
+        print(f"notify: {kind}: could not start", file=sys.stderr)
     elif sent.timed_out:
-        print("notify: run_refused: timed out", file=sys.stderr)
+        print(f"notify: {kind}: timed out", file=sys.stderr)
     elif sent.exit_status != 0:
-        print(f"notify: run_refused: exit status {sent.exit_status}", file=sys.stderr)
+        print(f"notify: {kind}: exit status {sent.exit_status}", file=sys.stderr)
 
 
 def _ticket_known(known: dict, file: Path) -> None:
@@ -482,6 +495,8 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
     """Run the named ticket, or the next one with no run yet. Returns the run id, the result and its reason."""
     known: dict = {"lane": lane}
     try:
+        from . import follow     # here, not at the top: follow needs this module
+        follow.refuse_beside(config_path, lane)
         return _start(config_path, lane, ticket, services, on_run, known, whole)
     except CannotStart as exc:
         _refused(config_path, "run", exc, known)
@@ -489,7 +504,8 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
 
 
 def _start(config_path: Path, lane: str, ticket: str | None, services: Services | None,
-           on_run: Callable[[str], None] | None, known: dict, whole: bool = False) -> tuple[str, str, str]:
+           on_run: Callable[[str], None] | None, known: dict, whole: bool = False,
+           stopping: Callable[[], bool] | None = None) -> tuple[str, str, str]:
     config = _checked(config_path)
     _one_spec(config, lane)
     if whole and lane not in config.agree:
@@ -501,7 +517,8 @@ def _start(config_path: Path, lane: str, ticket: str | None, services: Services 
         return joint.start(config, lane, services=services, on_run=on_run)
     if lane in config.agree:
         from . import agreement  # here, not at the top: agreement needs this module
-        return agreement.start(config, lane, ticket, services=services, on_run=on_run, whole=whole)
+        return agreement.start(config, lane, ticket, services=services, on_run=on_run, whole=whole,
+                               stopping=stopping)
     _lane(config, lane)
     _meter_ready(config.lanes[lane], services)
     path = home(config) / "ledger.db"
@@ -514,8 +531,8 @@ def _start(config_path: Path, lane: str, ticket: str | None, services: Services 
             if waiting := _awaiting_review(config.lanes[lane], lane, tickets.load(file).id, ledger, asked):
                 held, lines = waiting[0][0], [line for _, line in waiting]
                 if held is None:
-                    raise CannotStart("other", lines)   # the forge could not be asked
-                raise CannotStart("lane_held", lines, held_by=held)
+                    raise CannotStart("other", lines, unasked=True)
+                raise CannotStart("lane_held", lines, held_by=held, holds=tuple(run for run, _ in waiting))
         made_home(config)   # also for a folder an older airlock made without its .gitignore
         ledger = ledger or Ledger(path)
         run_id = ledger.new_run(tickets.load(file).id, lane, config.graph_hash(lane))
