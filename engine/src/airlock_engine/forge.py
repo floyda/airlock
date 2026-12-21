@@ -269,7 +269,7 @@ class GitHub(Forge):
         except FileNotFoundError:
             raise Fault("misconfigured", "gh is not installed") from None
         if proc.returncode != 0:
-            stderr = gitio.said(proc.stderr.decode("utf-8", "replace"))
+            stderr = proc.stderr.decode("utf-8", "replace").strip()[-300:]
             raise Unreachable(f"gh {' '.join(args[:2])} failed: {stderr}")
         return proc.stdout
 
@@ -472,7 +472,7 @@ class GitHub(Forge):
                 raise Unreachable(f"gh api timed out after {self._timeout:g} seconds") from None
             if code != 0:
                 errors.seek(0)
-                stderr = gitio.said(errors.read().decode("utf-8", "replace"))
+                stderr = errors.read().decode("utf-8", "replace").strip()[-300:]
                 raise _refused(Unreachable(f"gh api failed: {stderr}"))
         finally:
             if proc.poll() is None:
@@ -630,7 +630,7 @@ class GitLab(Forge):
         except FileNotFoundError:
             raise Fault("misconfigured", "glab is not installed") from None
         if proc.returncode != 0:
-            stderr = gitio.said(proc.stderr.decode("utf-8", "replace"))
+            stderr = proc.stderr.decode("utf-8", "replace").strip()[-300:]
             raise Unreachable(f"glab api {method} failed: {stderr}")
         return proc.stdout
 
