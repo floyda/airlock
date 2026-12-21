@@ -91,10 +91,11 @@ TICKETS = {
           "Make every usage error from `convert` print the readable message that AC-07 in `spec/SPEC.md` "
           "describes, while keeping the rest of AC-05.\n\nIf `convert` is not yet written on this branch, write it "
           "as `spec/SPEC.md` describes first.\n"),
-    "3": ("Name the amount in a usage error", ["AC-05"], ("AC-06", "the rehearsal tries leave_out on a carried criterion"),
-          "When the amount is not a plain number, make the usage message quote the amount that was given, while "
-          "keeping the rest of AC-05.\n\nIf `convert` is not yet written on this branch, write it as `spec/SPEC.md` "
-          "describes first.\n"),
+    # A new file, so the worker must commit whatever T1 and T2 did, and the push workflow then judges the attempt.
+    "3": ("Write a usage page", ["AC-05"], ("AC-06", "the rehearsal tries leave_out on a carried criterion"),
+          "Write `docs/usage.md`: a short page saying how to run `convert`, with one example of each result in "
+          "`spec/SPEC.md` (success, same currency, no rate, usage error). Do not change how `convert` behaves.\n\n"
+          "If `convert` is not yet written on this branch, write it as `spec/SPEC.md` describes first.\n"),
 }
 CONSTRAINTS = ("\n## Constraints\n\n- Follow the build rules in `README.md`: Python 3, standard library only, and "
                "`sh build.sh` leaves the executable `out/bin/convert`.\n- Do not change `spec/SPEC.md`.\n")

@@ -39,7 +39,7 @@ uv run python tools/rehearse_release.py prepare ~/rehearsal --repo OWNER/NAME --
 - `lanes.yaml`: `toy` (with `sabotage`), `toy-gate` (which leaves `pipelines` out, so the repository's push workflow decides a pass, as for any GitHub lane by default), and `agree-tests` (with `scenarios`, `recheck`, `relook` and `explain`);
 - the spec as a git checkout of its own, so `recheck` has a commit to compare with. It has an extra criterion, AC-07, that a person judges, and one planted sentence that lets a conversion to GBP round an exact half either way;
 - the toy's cases in two chunks: `chunk-01`, which the planted sentence does not touch, and `chunk-02`, two conversions to GBP whose exact result is half a penny;
-- three tickets, `NAME-T1` to `NAME-T3`: the toy ticket; one that adds to AC-05 and is judged on what T1 delivered too; and one for `toy-gate` that leaves a carried criterion out.
+- three tickets, `NAME-T1` to `NAME-T3`: the toy ticket; one that adds to AC-05 and is judged on what T1 delivered too; and one for `toy-gate`, a usage page, that leaves a carried criterion out.
 
 The base branch, `rehearsal/NAME`, holds only the build rules, `build.sh`, the spec and a lint workflow.
 
@@ -64,7 +64,7 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 13 | `judged --lane toy AC-07 met "rehearsal verdict"`, with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0="airlock rehearsal"` before it so the verdict is not in your name | A verdict kept; the dashboard's run list shows it under people |
 | 14 | `check`, then `run --lane toy` | `check` says the next ticket carries 5 criteria from 1 delivered ticket. `NAME-T2-1: passed`; `report` says "Judged on 6 criteria: 1 its own, 5 carried from NAME-T1" and lists AC-07 for a person to judge |
 | 15 | Person: merge that pull request too | |
-| 16 | `run --lane toy-gate NAME-T3` | Waits for the push workflow on each attempt that meets every criterion; passes once the workflow is green. `report` names AC-06 as left out, with its reason |
+| 16 | `run --lane toy-gate NAME-T3` | Waits for the push workflow on each attempt that meets every criterion; passes once the workflow is green. `report` says "Judged on 5 criteria: 1 its own, 4 carried" and names AC-06 as left out, with its reason. A worker that commits nothing in two iterations running ends the run (`stuck`, then `attempts_exhausted`): T3 asks for a new file so that it cannot |
 | 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests` | The checker lists the cases the change could alter, reads them again with a sample of the rest ("listed and read again", "the checker left out read as well"), carries the rest, then judges the base branch of all three lanes |
 | 18 | `spend` | Each lane's cost; the whole rehearsal near $1 |
 
