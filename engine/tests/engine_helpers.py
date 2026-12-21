@@ -71,6 +71,20 @@ Write the thing described in `spec/SPEC.md`.
 """
 
 
+def stubs_have_passed(project: Path, holdouts: Path, lane: str = "toy") -> None:
+    """Record a passed stubs run on these hidden tests in the project's ledger, as `airlock stubs` would. A test that
+    runs the `airlock` command as a process of its own needs it: the conftest fixture that takes stubs as passed
+    patches only this process."""
+    from airlock_engine import proof
+    (project / ".airlock").mkdir(exist_ok=True)
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    try:
+        run_id = ledger.new_run(proof.TICKET, lane, "sha256:" + "0" * 64)
+        ledger.add(run_id, proof.EVENT, {"holdouts_hash": proof.holdouts_hash(holdouts), "proved": []})
+    finally:
+        ledger.close()
+
+
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
 

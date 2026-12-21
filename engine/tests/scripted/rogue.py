@@ -36,8 +36,12 @@ def say(obj: dict) -> None:
     print(json.dumps(obj), flush=True)
 
 
+CALLED = []   # the calls reported so far, so that a run never ends having reported none
+
+
 def call(text: str = "", **usage: object) -> None:
     """One model call, as the stream reports it."""
+    CALLED.append(text)
     say({"type": "assistant", "session_id": SESSION, "message": {
         "id": f"msg_{uuid.uuid4().hex[:12]}", "model": MODEL, "content": [{"type": "text", "text": text}],
         "usage": {"input_tokens": 10, "output_tokens": 1, **usage}}})
@@ -48,6 +52,8 @@ def git(*args: str) -> str:
 
 
 def finish(text: str) -> int:
+    if not CALLED:
+        call(f"rogue: {text}")   # Claude Code always reports at least the model call that ran it
     git("add", "-A")
     git("commit", "-q", "-m", f"rogue: {text}")
     say({"type": "result", "subtype": "success", "is_error": False, "api_error_status": None, "session_id": SESSION,

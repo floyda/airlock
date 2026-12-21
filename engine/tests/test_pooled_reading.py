@@ -247,6 +247,27 @@ def test_a_pool_handed_back_explains_each_chunk_that_did_not_agree_beside_its_ow
     assert not (project / "answers" / "chunk-01" / run_id / "explanation-1.md").exists()
 
 
+def test_a_pool_whose_scenarios_fail_after_a_hand_back_is_still_explained_and_takes_feedback(project, box):
+    text = SCENARIOS.replace("readers: [", "explain: {model: claude-sonnet-5-5, usd: 0.50}\n      readers: [")
+    path = one_agreed_then_edited(project, box, text=text)
+    before = written(project)
+    no_rule = {"chunk-03/case-1.json": '{"exit": 7, "stdout": null}'}   # agreed, but no rule of the template fits
+    box.rounds += [pooled(CHUNKS, changed=no_rule), pooled(CHUNKS, changed={**SPLIT, **no_rule}), explains()]
+    run_id, result, reason = run(path, box)
+    assert (result, reason.split(":")[0]) == ("failed", "scenarios_invalid")
+    stages = [each.body["stage"] for each in events(project, run_id) if each.kind == "stage_started"]
+    assert stages[-2:] == ["explain", "scenarios"]   # explained first, so a failed write cannot hide the hand-back
+    assert (project / "answers" / "chunk-02" / run_id / "explanation-1.md").is_file()
+    assert written(project) == before                 # the hidden tests are as they were
+    edit_spec(project / "spec", "Section 4 decides the second rule.")
+    (project.parent / "notes").mkdir(exist_ok=True)
+    (project.parent / "notes" / "note.md").write_text("The second rule is now decided by section 4.\n")
+    box.rounds += [answers({"chunk-02/case-1.json": AGREED["case-1.json"], "chunk-02/case-2.json": CHANGED})] * 2
+    result, _ = control.feedback(path, run_id, project.parent / "notes" / "note.md", services=services(box))
+    assert result == "passed"
+    assert [each["cases"] for each in box.opened[-2:]] == [["chunk-02"], ["chunk-02"]]
+
+
 def padded(project, kb: int):
     """Each chunk a little over 50 KB: one case of 50,000 bytes besides its two small ones."""
     text = SCENARIOS.replace("      readers:", f"      chunk_kb: {kb}\n      readers:")

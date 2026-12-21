@@ -143,3 +143,19 @@ def test_an_agreement_lane_without_scenarios_takes_relook_too(project, box):
     path = project_with(project, text=AGREE.replace("      readers:", "      relook: {max: 10}\n      readers:"))
     box.rounds += [answers(AGREED), answers(SLIP), answers(AGREED), answers(AGREED)]
     assert run(path, box)[1] == "passed"
+
+
+def test_a_round_that_splits_again_ends_the_loop_with_no_empty_round_after_it(project, box):
+    from engine_helpers import edit_spec
+    text = RELOOK.replace("      readers:", "      recheck: {model: claude-sonnet-5-5, usd: 0.30}\n      readers:")
+    path = project_with(project, text=text)
+    box.rounds += [answers(AGREED), answers(AGREED)]
+    assert run(path, box)[1] == "passed"
+    edit_spec(project / "spec", "A job sent back to the queue keeps its place.")   # not a checkout: read whole
+    box.rounds += [answers(AGREED), answers(SLIP), answers(AGREED), answers(SLIP)]
+    run_id, result, reason = run(path, box)
+    assert (result, reason) == ("failed", "not_agreed")
+    assert [signal for signal, _ in compares(project, run_id)] == ["split", "not_agreed"]
+    reads = [each.body for each in events(project, run_id) if each.kind == "stage_started"
+             and each.body["stage"].startswith("read-")]
+    assert [each["iteration"] for each in reads] == [1, 1, 2, 2]

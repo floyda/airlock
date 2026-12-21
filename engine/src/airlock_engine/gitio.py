@@ -35,9 +35,10 @@ def environment() -> dict[str, str]:
 class GitError(RuntimeError):
     """A git command did not succeed. `status`: its exit status, or None when it did not end by itself."""
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, stdout: str = "") -> None:
         super().__init__(message)
         self.status = status
+        self.stdout = stdout   # what git wrote on standard output, for a command whose --porcelain says what failed
 
 
 class Unexportable(GitError):
@@ -59,8 +60,24 @@ def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT) -> str:
             raise GitError(f"git {_name(args)} timed out after {timeout:g} seconds") from None
     proc = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     if proc.returncode != 0:
-        raise GitError(f"git {_name(args)} failed: {proc.stderr.strip()[-300:]}", proc.returncode)
+        raise GitError(f"git {_name(args)} failed: {said(proc.stderr)}", proc.returncode, proc.stdout)
     return proc.stdout.strip()
+
+
+def said(stderr: str, most: int = 300) -> str:
+    """What git wrote on standard error, short enough for a message: its hints left out, and whole lines from the end
+    that fit in `most` characters, so that no line is cut at its start. A last line longer than that alone is cut at
+    its end."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip() and not line.lstrip().startswith("hint:")]
+    kept: list[str] = []
+    size = 0
+    for line in reversed(lines):
+        if kept and size + len(line) + 1 > most:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    text = "\n".join(reversed(kept))
+    return text if len(text) <= most else text[:most - 3] + "..."
 
 
 def _name(args: tuple[str, ...]) -> str:
@@ -116,7 +133,7 @@ def touched(clone: Path, base: str, tip: str) -> list[str]:
     proc = subprocess.run(["git", *SAFE, "diff", "--name-only", "-z", "--no-renames", base, tip], cwd=clone,
                           capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
     if proc.returncode != 0:
-        raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+        raise GitError(f"git diff failed: {said(proc.stderr.decode(errors='replace'))}")
     return [each.decode(errors="replace") for each in proc.stdout.split(b"\0") if each]
 
 
@@ -127,7 +144,7 @@ def changed(clone: Path, base: str, tip: str, path: str) -> bool:
                            "--", path], cwd=clone, capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT,
                           env=environment())
     if proc.returncode != 0:
-        raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+        raise GitError(f"git diff failed: {said(proc.stderr.decode(errors='replace'))}")
     return bool(proc.stdout)
 
 
@@ -136,7 +153,7 @@ def line_counts(clone: Path, base: str, tip: str, path: str) -> tuple[int, int] 
     proc = subprocess.run(["git", *SAFE, "--literal-pathspecs", "diff", "--numstat", "--no-renames", base, tip, "--", path], cwd=clone,
                           capture_output=True, stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
     if proc.returncode != 0:
-        raise GitError(f"git diff failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+        raise GitError(f"git diff failed: {said(proc.stderr.decode(errors='replace'))}")
     line = proc.stdout.decode(errors="replace").strip()
     if not line:
         return 0, 0
@@ -299,7 +316,7 @@ def _entries(clone: Path, tree: str) -> list[tuple[bytes, bytes, str]]:
     proc = subprocess.run(["git", *SAFE, "ls-tree", "-z", tree], cwd=clone, capture_output=True,
                           stdin=subprocess.DEVNULL, timeout=LIMIT, env=environment())
     if proc.returncode != 0:
-        raise GitError(f"git ls-tree failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+        raise GitError(f"git ls-tree failed: {said(proc.stderr.decode(errors='replace'))}")
     found = []
     for each in filter(None, proc.stdout.split(b"\0")):
         head, _, name = each.partition(b"\t")
@@ -435,7 +452,7 @@ def export(clone: Path, commit: str, subdir: str, dest: Path) -> None:
     tree = f"{commit}:{subdir}" if subdir else commit
     proc = subprocess.run(["git", "archive", "--format=tar", tree], cwd=clone, capture_output=True)
     if proc.returncode != 0:
-        raise GitError(f"git archive failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
+        raise GitError(f"git archive failed: {said(proc.stderr.decode(errors='replace'))}")
     dest.mkdir(parents=True)
     try:
         with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as tar:

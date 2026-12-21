@@ -136,6 +136,10 @@ def check_may_pass(manifest: Manifest, scenarios: list[Scenario]) -> list[str]:
                           "(generated scenarios cannot have may_pass)")
         if entry.stub not in stubs:
             errors.append(f"airlock.yaml: may_pass: {entry.scenario} names unknown stub {entry.stub}")
+    for scenario in scenarios:
+        for stub in scenario.may_pass:
+            if stub not in stubs:
+                errors.append(f"scenario {scenario.id}: may_pass names unknown stub {stub}")
     return errors
 
 

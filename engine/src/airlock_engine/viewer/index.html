@@ -236,6 +236,18 @@ a{color:var(--teal)}
         }));
       } else if (node.stage) after.push(node.stage);
     });
+    // Stages the run went through that the graph as declared does not name (sabotage before deliver, each chunk's
+    // recheck, judge, explain): placed where they ran, so every stage that ran has a box.
+    const named = new Set([...before, ...loop, ...after]);
+    items.forEach((each) => {
+      if (each.kind !== "stage_started" || !each.stage || named.has(each.stage)) return;
+      named.add(each.stage);
+      if (each.iteration) loop.push(each.stage);
+      else if (loop.length || after.length) {
+        const at = after.findIndex((name) => name === "deliver" || name === "hand_back" || name.startsWith("stop: "));
+        if (each.stage === "sabotage" && at >= 0) after.splice(at, 0, each.stage); else after.push(each.stage);
+      } else before.push(each.stage);
+    });
     return { before, loop, after };
   }
   function pathFromItems() {
@@ -379,7 +391,11 @@ a{color:var(--teal)}
     }
     const ends = el("div", "col");
     ends.style.gap = "8px";
-    path.after.forEach((name) => add(ends, box(name)));
+    // Once the run has ended, only the way it went: a passed run shows no stop, and a run that did not pass shows
+    // no stage it never reached and only the stop it came to.
+    const reached = (name) => seen.some((each) => each.kind === "stage_started" && each.stage === name);
+    path.after.filter((name) => !done || (ended.result === "passed" ? !name.startsWith("stop: ") :
+      (name.startsWith("stop: ") ? name === "stop: " + ended.fail : reached(name)))).forEach((name) => add(ends, box(name)));
     add(row, ends);
     parts.push(add(pathCard, row));
 
@@ -434,7 +450,7 @@ a{color:var(--teal)}
           const differed = known(compared.differed) ? compared.differed : 0;
           add(crit, add(el("div", "crit " + (differed ? "notmet" : "met")), el("span", "id mono", "sample"),
             el("span", "v", differed ? "differed" : "matched"),
-            el("span", null, compared.sampled + " carried cases read again" + (differed ? ", " + differed + " differed, so every case was read" : ", none differed"))));
+            el("span", null, compared.sampled + " cases the checker left out read as well" + (differed ? ", " + differed + " differed, so every case was read" : ", none differed"))));
         }
         if (known(compared.relooked) && compared.relooked > 0) {
           const again = known(compared.split_again) ? compared.split_again : 0;

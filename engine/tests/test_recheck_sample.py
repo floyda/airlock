@@ -165,6 +165,14 @@ def test_sample_0_reads_only_the_listed_cases_and_check_says_so(project, box):
     assert not any("sample: 0" in note for note in checks.notes(project_with(project, text=SAMPLED)))
 
 
+def test_check_says_recheck_reads_every_case_while_the_spec_folder_is_not_in_a_git_checkout(project):
+    path = project_with(project, text=SAMPLED)
+    said = "lane agree-tests: recheck is set, but the spec folder is not in a git checkout"
+    assert any(note.startswith(said) for note in checks.notes(path))
+    spec_checkout(project / "spec")
+    assert not any(note.startswith(said) for note in checks.notes(path))
+
+
 def test_the_sample_share_is_held_between_0_and_1(project):
     with pytest.raises(lanes.LaneError):
         lanes.load(project_with(project, text=SAMPLED.replace("usd: 0.30}", "usd: 0.30, sample: 1.5}")))
@@ -177,8 +185,8 @@ def test_the_report_says_how_many_carried_cases_were_sampled_and_whether_any_dif
     box.rounds += [checker(["case-2.json"]), answers(AGREED | CHANGED), answers(AGREED | CHANGED)]
     run_id, _, _ = run(path, box)
     text = text_of(project, run_id)
-    assert "rechecked: 1 cases read again, 3 carried" in text
-    assert "sample: 2 carried cases read again, none differed" in text
+    assert "rechecked: 1 case listed and read again, 3 carried" in text
+    assert "sample: 2 cases the checker left out read as well, none differed" in text
 
 
 def test_the_report_says_every_case_was_read_when_the_sample_differed(project, box):
@@ -187,8 +195,8 @@ def test_the_report_says_every_case_was_read_when_the_sample_differed(project, b
     box.rounds += [checker(["case-2.json"]), answers(now), answers(now), answers(now), answers(now)]
     run_id, _, _ = run(path, box)
     text = text_of(project, run_id)
-    assert "rechecked: 1 cases read again, 0 carried" in text
-    assert "sample: 2 carried cases read again, 1 differed, so every case was read" in text
+    assert "rechecked: 1 case listed and read again, 0 carried" in text
+    assert "sample: 2 cases the checker left out read as well, 1 differed, so every case was read" in text
 
 
 def test_list_gives_an_agreement_lane_s_sample_totals_over_its_runs(project, box):
@@ -205,4 +213,4 @@ def test_list_gives_an_agreement_lane_s_sample_totals_over_its_runs(project, box
         text = report.list_text(lanes.load(path), ledger)
     finally:
         ledger.close()
-    assert "  sampled  4 carried cases read again, 1 differed, 1 chunks read whole\n" in text
+    assert "  sampled  4 cases the checker left out read as well, 1 differed, 1 chunks read whole\n" in text

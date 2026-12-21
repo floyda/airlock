@@ -171,7 +171,8 @@ class Runner:
     def _routed(self, node: StageNode, iteration: int) -> str:
         """Run the stage; stop the run if its signal is one that needs a person."""
         signal = self._stage(node, iteration)
-        handled = signal in node.repeat_on or self.specs[node.stage].goes_on(signal) or iteration > 0
+        handled = (signal in node.repeat_on or signal in node.end_on or self.specs[node.stage].goes_on(signal)
+                   or iteration > 0)
         if signal in node.stop_on or not handled:
             why = self.ctx.outputs[(node.stage, iteration)].get("reason")
             raise _Stop(f"{node.stage} gave {signal}" + (f": {why}" if why else ""),
@@ -190,6 +191,8 @@ class Runner:
                     continue
             if converged:
                 return "converged"
+            if converged is None:
+                return "exhausted"   # a stage ended the loop: no iteration left is run
             # Counted again at each round: the feedback is something new to try.
             if iteration > self.first and self._no_commit(iteration) and self._no_commit(iteration - 1):
                 # The worker has nothing more to try: the iterations left are not spent asking it again.
@@ -202,10 +205,13 @@ class Runner:
         return (self.ctx.signals.get(("collect", iteration)) == "no_commit"
                 and not self.ctx.outputs.get(("collect", iteration), {}).get("refused"))
 
-    def _iteration(self, loop: Loop, iteration: int) -> bool:
+    def _iteration(self, loop: Loop, iteration: int) -> bool | None:
+        """True when the loop converged, False to go round again, None when a stage's signal ended the loop."""
         until_stage, until_signal = loop.until
         for node in loop.body:
             signal = self._routed(node, iteration)
+            if signal in node.end_on:
+                return None
             if node.stage == until_stage:
                 return signal == until_signal
             if signal in node.repeat_on:

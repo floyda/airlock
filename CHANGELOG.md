@@ -2,6 +2,78 @@
 
 What each release of airlock changed, newest first. Each release adds its section here in the pull request that bumps the version; the GitHub release carries the same words.
 
+## 0.5.0 (20 December 2026)
+
+airlock 0.5.0 makes the hidden tests a regression suite and checks them harder. Each ticket is judged on what earlier tickets delivered as well as its own criteria, and the project's own CI decides by default. New checks ask whether the hidden tests can fail at all: stubs, saboteurs, a judge run with no worker, and a person's verdict where only a person can judge. Agreement runs read less and cost less. The dashboard shows all of this and says what each name means.
+
+**Before the first run on 0.5.0**, read "After updating airlock" in `docs/operating.md`. A lane needs a passing `airlock stubs` run on its hidden tests as they are now. GitHub and GitLab lanes are gated on the project's CI unless `pipelines` says otherwise. The base image and the new reader image must be built again.
+
+### Hidden tests as a regression suite
+
+- **Carried criteria.** A ticket is also judged on the criteria that earlier passed tickets delivered, read from the ledger. A worker is told "Met by earlier work: keep it met." `carry: false` turns it off for a lane. A ticket's `leave_out` with a `because` skips some for one run, and the hidden tests' `retired` list drops them for good (#56).
+- **The project's CI decides by default.** A GitHub or GitLab lane that leaves `pipelines` out is a `gate` lane. Set `ignore` (GitHub), or `on_pass`, `skip` or `run` (GitLab), to opt out, and `airlock check` notes it (#56).
+- **Carried tests that alone fail stop the run.** The run stops as `carried_suspect`, naming the chunks to agree again, instead of sending the worker round to "fix" a test that may be stale (#56).
+- **`by_person`** criteria are judged by a person, never by hidden tests. `airlock judged --lane NAME CRITERION met|not_met LINE` records a verdict (run `verdict-N`), and reports say when the base branch has moved since (#57).
+
+### Can the hidden tests fail?
+
+- **`airlock stubs --lane NAME`** runs the hidden tests against stub programs (run `stubs-N`). Every test must fail on every stub. A ticket lane refuses to start until such a run has passed on the hidden tests as they are now. The refusal says how to run one (#56, #60).
+- **`airlock judge --lane NAME [RUN]`** judges the base branch, or a passed run's branch merged into it, on everything delivered so far. It needs no worker and no model (run `judge-N`) (#56).
+- **Sabotage.** After a ticket passes, saboteurs each try to break one criterion of the attempt in the smallest way, in a sandbox of their own. Each try is caught, escaped (a weak test) or void. Nothing a saboteur writes is kept, and an escape never blocks delivery. `sabotage` in the lane sets how many and the cost; the engine places the stage (#57).
+
+### Agreement runs
+
+- **Recheck sample.** With `recheck`, a share of the cases the checker did not list is read again anyway. If one differs, the whole chunk is read (#56).
+- **Second look** (`relook`). When readers split on a few cases, fresh readers read only those once more before the chunk is handed back (#57).
+- **Pooled reading.** `airlock run --lane NAME` and `feedback` take every stale chunk at once in one run (`pool-N`). Readers read the spec once for all of them, and each chunk is still agreed or handed back on its own (#57).
+- **Stubs and judge after scenarios.** The scenarios a chunk writes are tried against the stubs at once (a weak one fails the run as `scenarios_weak`). Then, unless the lane says `judge: false`, the base branch of every ticket lane using those hidden tests is judged with them, so you learn what a spec change broke (#56).
+- **Larger cases.** `agree.case_kb` (64 to 1,024) and `agree.chunk_kb` (up to 4,096) raise the limits; readers get more turns for larger chunks (#51).
+
+### Cost and reliability
+
+- **Five-minute prompt cache** for every model session; a lane may set `cache: 1h` (#59).
+- **Readers get only the tools they need**, and run in an `airlock-reader` image with `jsonschema` pinned. `build-image` now builds it beside the base, and readers refuse to start without it. `agree.image` adds a lane's own layer (#59).
+- **`airlock spend`** breaks the last 7 days down by stage and model: sessions, list-price cost, cache hit rate, cache writes, output tokens and failed tool calls (#59).
+- **Workers cannot idle on reminders.** Scheduling, push notification and messaging tools are turned off for every worker (#58, fixes #55).
+- **A dropped connection is waited out.** It is no longer taken for a disagreement or a failure. The stage runs again fresh once the model's host answers, at most `network.reruns` times; a run whose network does not come back within `network.wait_minutes` stops. Forge calls, pipeline looks and notifications are retried in the same way (#61).
+- `airlock meter install` finds the gateway's real config, and a stage where no model call was answered is a fault, not a silent success (#50, fixes #47 and #48).
+- The harness ends each scenario's listener thread, so more than about 1,024 scenarios no longer run out of open files (#54, fixes #53).
+
+### The dashboard
+
+- Each run says what kind it is: ticket, agreement, pool, judge, stubs or verdict. "What the names mean", a folded panel on the list and under every run, explains each kind and each role in one line (#62).
+- The run list stays usable on a long project. It has one row per ticket or chunk with earlier runs folded, the ten newest per lane first, a totals line per lane and "Running now" at the top. A find box and a filter by latest result narrow it (#62).
+- New on the page (#62):
+  - the saboteur's tries;
+  - criteria the stubs did not prove, and carried_suspect chunks;
+  - each pool chunk, its checker, the sample and the second look;
+  - verdicts judged by a person;
+  - checker and saboteur sandboxes.
+- "Waiting for the network" and "The network is back" show a dropped connection (#61).
+
+### Fixed after the release rehearsal
+
+- **A push the forge refuses stops at once** as `push_refused`, saying the branch there has commits the run did not make (an old pull request may hold it). Before, it was retried for 7.5 minutes as a forge that could not be reached, and git's words were cut at their start ("ttps://..."). git's words now keep whole lines from the end, hints left out.
+- **Agreed usage errors can become scenarios.** A scenarios template rule may say `may_pass: [STUB, ...]`, and each scenario it writes then carries that list: a scenario may now say for itself which stubs it may pass. Before, an agreed case whose right answer is "exit 2 with a message" rightly passed the `exit-2-stderr` stub, but airlock.yaml's `may_pass` can only name scenarios known beforehand, so the agreement run failed as `scenarios_weak`. The toy's template does this for its usage errors.
+- **A pool handed back is explained first.** The explainer now runs before the scenarios of the chunks that agreed are written, so a scenarios failure no longer hides the hand-back, and `airlock feedback` takes the run.
+- **No empty round after a second look.** A round that does not agree now ends the agreement loop, instead of running iterations in which nothing is read.
+- **Recheck lines agree with each other.** `rechecked: T cases listed and read again, C carried` and `sample: S cases the checker left out read as well`, in the report, `list` and the dashboard.
+- `airlock check` notes a lane with `recheck` whose spec folder is not in a git checkout, since recheck then reads every case.
+- The report names a closing summary for who wrote it: a reader, the checker, the explainer, the saboteur or the worker.
+- The run page's path has boxes for sabotage, recheck, explain and judge, and once a run has ended it shows only the way it went: no "stop: attempts exhausted" on a passed run.
+- The toy's hand-written hidden tests are marked `# hand-written:`, so `check` no longer notes them.
+
+### Docs
+
+- The pages are brought up to date with everything above. There is a new "After updating airlock" checklist, getting started now runs `airlock stubs` on the toy, and the ticket and agreement diagrams are redrawn (#60, #49).
+- Every package now says 0.5.0. The harness's hash changes, so base images must be built again with `airlock-sandbox build-image`. That also builds the reader image.
+
+### Tried for real
+
+Every feature has tests in the default suite.
+
+Not yet tried on this release's code: the reader image's Docker build from the tag; the `docker`-, `sandbox`- and `real`-marked tests; and a real run end to end, including sabotage, a pool and a dropped connection.
+
 ## 0.4.0 (14 December 2026)
 
 airlock 0.4.0 adds a third kind of lane, the agreement lane, which works out the hidden tests' expected answers from the spec and writes them as scenarios. A run can now be watched live or replayed, a project's own CI can gate a run on GitHub and GitLab, and an owner can hide that airlock was used at all.

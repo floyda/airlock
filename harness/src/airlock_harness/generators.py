@@ -69,6 +69,8 @@ def generate(holdouts: Holdouts, seed: int, twice: bool = False) -> list[Scenari
                  for number, document in enumerate(documents, start=1)]
         errors = check_scenarios(holdouts.manifest, found, holdouts.fixtures)
         errors += [f"scenario {s.id}: id is used twice" for s in found if s.id in seen]
+        # A generated scenario is new with each seed: no stub is ever allowed for it, by airlock.yaml or by itself.
+        errors += [f"scenario {s.id}: a generated scenario cannot have may_pass" for s in found if s.may_pass]
         if errors:
             raise HoldoutsError("\n".join(f"{name}: {error}" for error in errors))
         seen.update(s.id for s in found)
