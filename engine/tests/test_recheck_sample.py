@@ -165,6 +165,14 @@ def test_sample_0_reads_only_the_listed_cases_and_check_says_so(project, box):
     assert not any("sample: 0" in note for note in checks.notes(project_with(project, text=SAMPLED)))
 
 
+def test_check_says_recheck_reads_every_case_while_the_spec_folder_is_not_in_a_git_checkout(project):
+    path = project_with(project, text=SAMPLED)
+    said = "lane agree-tests: recheck is set, but the spec folder is not in a git checkout"
+    assert any(note.startswith(said) for note in checks.notes(path))
+    spec_checkout(project / "spec")
+    assert not any(note.startswith(said) for note in checks.notes(path))
+
+
 def test_the_sample_share_is_held_between_0_and_1(project):
     with pytest.raises(lanes.LaneError):
         lanes.load(project_with(project, text=SAMPLED.replace("usd: 0.30}", "usd: 0.30, sample: 1.5}")))
