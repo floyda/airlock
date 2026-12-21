@@ -88,6 +88,7 @@ def test_a_push_the_forge_refuses_stops_at_once_as_push_refused_with_git_s_words
     # Never rewritten, never retried as a forge that could not be reached, and git's words kept from their start.
     assert git(origin, "rev-parse", "ticket/T-001-1") == first
     assert caught.value.kind == "push_refused" and slept == []
+    assert "refs/heads/ticket/T-001-1:refs/heads/ticket/T-001-1 [rejected] (non-fast-forward)" in caught.value.detail
     assert "ticket/T-001-1" in caught.value.detail and f"error: failed to push some refs to '{origin}'" in \
         caught.value.detail and "hint:" not in caught.value.detail
 

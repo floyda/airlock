@@ -236,7 +236,7 @@ def test_the_report_says_how_many_cases_were_read_again_and_carried_and_what_the
         text = report.report_text(ledger.run(run_id), ledger.events(run_id))
     finally:
         ledger.close()
-    assert "rechecked: 1 cases listed and read again, 1 carried; checker $0.05" in text
+    assert "rechecked: 1 case listed and read again, 1 carried; checker $0.05" in text
 
 
 def test_a_lane_without_recheck_runs_a_stale_chunk_whole_as_before(project, box):

@@ -159,8 +159,9 @@ def _rechecked(checked: dict | None, compared: dict) -> list[str]:
     carried = checked.get("carried") if carried is None else carried
     if compared.get("read_whole"):
         carried = 0
-    lines = [f"rechecked: {_count(checked.get('touched'))} cases listed and read again, {_count(carried)} "
-             f"carried; checker {spent}"]
+    touched = checked.get("touched")
+    lines = [f"rechecked: {_count(touched)} {'case' if touched == 1 else 'cases'} listed and read again, "
+             f"{_count(carried)} carried; checker {spent}"]
     sampled = compared.get("sampled", checked.get("sampled"))
     if isinstance(sampled, int) and not isinstance(sampled, bool) and sampled > 0:
         differed = compared.get("differed")

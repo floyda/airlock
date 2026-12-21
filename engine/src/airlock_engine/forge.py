@@ -216,8 +216,12 @@ class Forge:
                           self._url(name), f"{ref}:{ref}", cwd=clone, **self._limit())
             except gitio.GitError as exc:
                 # --porcelain gives each ref's outcome on its own line, flagged "!" when the forge turned it down.
-                if any(line.startswith("!\t") for line in exc.stdout.splitlines()):
-                    raise Refused(str(exc)) from None
+                # Those lines go to standard output, not standard error: they are kept, so the forge's reason is.
+                refused = [line.split("\t") for line in exc.stdout.splitlines() if line.startswith("!\t")]
+                if refused:
+                    said = "; ".join(f"{parts[1] if len(parts) > 1 else '?'} {parts[2] if len(parts) > 2 else ''}"
+                                     .strip() for parts in refused)
+                    raise Refused(f"{said}; {exc}") from None
                 raise Unreachable(str(exc)) from None
 
         try:
