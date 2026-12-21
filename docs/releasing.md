@@ -12,7 +12,7 @@ Everything on [Getting started](getting-started.md), and:
 
 - a GitHub repository for the toy to build into, with Actions on (the `toy-gate` lane is judged by its push workflow);
 - a fresh name for the rehearsal, if this version has been rehearsed before. The default is `r` and the version, such as `r0.5.0`; the script refuses a name whose base branch or ticket branches are already on the repository;
-- Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming a Chromium, for the browser tests.
+- Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming a Chromium, for the browser tests. One Playwright has already downloaded will do, such as the one under `~/Library/Caches/ms-playwright`.
 
 ## Before the rehearsal
 
@@ -65,14 +65,14 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 14 | `check`, then `run --lane toy` | `check` says the next ticket carries 5 criteria from 1 delivered ticket. `NAME-T2-1: passed`; `report` says "Judged on 6 criteria: 1 its own, 5 carried from NAME-T1" and lists AC-07 for a person to judge |
 | 15 | Person: merge that pull request too | |
 | 16 | `run --lane toy-gate NAME-T3` | Waits for the push workflow on each attempt that meets every criterion; passes once the workflow is green. `report` says "Judged on 5 criteria: 1 its own, 4 carried" and names AC-06 as left out, with its reason. A worker that commits nothing in two iterations running ends the run (`stuck`, then `attempts_exhausted`): T3 asks for a new file so that it cannot |
-| 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests` | The checker lists the cases the change could alter, reads them again with a sample of the rest ("listed and read again", "the checker left out read as well"), carries the rest, then judges the base branch of all three lanes |
+| 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests` | A pool run of both chunks. For each, the checker lists the cases the change could alter, they are read again with a sample of the rest ("listed and read again", "the checker left out read as well"), and the rest are carried. Then the base branch of both ticket lanes is judged: every delivered criterion met |
 | 18 | `spend` | Each lane's cost; the whole rehearsal near $1 |
 
 On the dashboard, check by eye:
 
 - the run list folds each ticket's and chunk's runs into one row, and its key says what each name means;
 - a ticket run's page shows the sabotage box, no stop box on a pass, and carried criteria marked "from earlier work";
-- the pool run's page shows the hand-back, the explanation, the second look and the recheck;
+- the first pool run's page opens on its last round; step back to "explain: done" to see the hand-back, the second look and why the readers disagreed. The second pool run's page shows the recheck for each chunk;
 - after a hard reload the page is the new code.
 
 If step 4's `chunk-02` agrees in round 1, the readers happened to read the planted sentence the same way, and the hand-back, explain and feedback were not tried. Set up a fresh folder with another `--name` and run the steps again.
