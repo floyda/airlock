@@ -51,6 +51,17 @@ airlock 0.5.0 makes the hidden tests a regression suite and checks them harder. 
   - checker and saboteur sandboxes.
 - "Waiting for the network" and "The network is back" show a dropped connection (#61).
 
+### Fixed after the release rehearsal
+
+- **A push the forge refuses stops at once** as `push_refused`, saying the branch there has commits the run did not make (an old pull request may hold it). Before, it was retried for 7.5 minutes as a forge that could not be reached, and git's words were cut at their start ("ttps://..."). git's words now keep whole lines from the end, hints left out.
+- **A pool handed back is explained first.** The explainer now runs before the scenarios of the chunks that agreed are written, so a scenarios failure no longer hides the hand-back, and `airlock feedback` takes the run.
+- **No empty round after a second look.** A round that does not agree now ends the agreement loop, instead of running iterations in which nothing is read.
+- **Recheck lines agree with each other.** `rechecked: T cases listed and read again, C carried` and `sample: S cases the checker left out read as well`, in the report, `list` and the dashboard.
+- `airlock check` notes a lane with `recheck` whose spec folder is not in a git checkout, since recheck then reads every case.
+- The report names a closing summary for who wrote it: a reader, the checker, the explainer, the saboteur or the worker.
+- The run page's path has boxes for sabotage, recheck, explain and judge, and once a run has ended it shows only the way it went: no "stop: attempts exhausted" on a passed run.
+- The toy's hand-written hidden tests are marked `# hand-written:`, so `check` no longer notes them.
+
 ### Docs
 
 - The pages are brought up to date with everything above. There is a new "After updating airlock" checklist, getting started now runs `airlock stubs` on the toy, and the ticket and agreement diagrams are redrawn (#60, #49).
