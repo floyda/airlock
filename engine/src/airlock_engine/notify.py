@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -127,7 +127,7 @@ class Notifier:
             return
         try:
             events = ctx.ledger.events(self.run_id)
-            event = next(each for each in events if each.seq == seq)
+            event = replace(next(each for each in events if each.seq == seq), link=ctx.ledger.link(self.run_id, seq))
             if kind == "run_started":
                 payload = view.started(self.facts(), event, events)
             elif kind == "stage_finished":

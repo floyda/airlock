@@ -104,7 +104,7 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 
 | Command | When to use it |
 |---|---|
-| `check` | After any change to a lane file, ticket or image, and before a run. Starts nothing |
+| `check` | After any change to a lane file, ticket or image, and before a run. Starts nothing. `--head HASH` looks for a hash from a notification, an export or a report in the ledger's chain |
 | `init DIR --lanes FILE` | Once per project: the skeleton into `DIR`, the lane file and `tickets/` at `FILE`, outside it |
 | `images --lane NAME` | Before a lane's first run if it names `images`, and after a change to them is merged |
 | `run --lane NAME [TICKET]` | To run the lane's tickets one after another: it waits for each pull request to be merged or closed and starts the next, until something needs you ([Leaving a lane running](#leaving-a-lane-running)). `--once`, or naming a ticket, is one run; `--quiet` prints only the results; on an agreement lane with `recheck`, `--whole` reads every case of the chunk |
@@ -158,6 +158,7 @@ After `git pull` in the clone, with no run going:
 2. `uv run airlock check --lanes FILE` for each lane file. It says what else the new code needs, one line each, and `run` starts nothing until those lines are gone. The usual ones:
    - the base image holds another harness: `uv run airlock-sandbox build-image` (with `--name` if the lane file names a `base_image`). It builds airlock's reader layer on it too. Then `airlock images --lane NAME` for each lane with `images`, and for each agreement lane with `agree.image`, since those layers are built on the base;
    - a ticket lane's hidden tests have no passed stubs record: `airlock stubs --lane NAME`;
+   - the ledger's chain is broken: see [below](#when-the-ledgers-chain-is-broken);
    - a GitHub or GitLab lane that leaves `pipelines` out is a `gate` lane, and needs a graph with a `pipeline` stage: use the `gate` graph, or say `pipelines: ignore` (GitHub) or `on_pass` (GitLab) if the project's CI should not decide.
 3. `uv run airlock skills list`: install any skill it says is missing or not current with `airlock skills install`.
 4. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)).
@@ -258,3 +259,22 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `scenarios_invalid`, `scenarios_weak` | Fail (an agreement run) | The hidden tests are as they were. Read `scenarios-problems.txt` or `stubs-problems.txt` in the run's folder; fix the template, the cases or the spec; run the chunk again |
 
 A worker whose heartbeat went quiet, most often because the laptop slept, gets five fresh workers of its own a ticket before the run stops; it never fails the ticket. Sandboxes left by an engine killed outright are deleted by the next `run` or `resume`.
+
+## When the ledger's chain is broken
+
+`airlock check`, `report`, `status` or the dashboard says the ledger's chain is broken, and names the first row that was changed, removed or added. airlock itself only ever adds rows with their links, so something else wrote to `.airlock/ledger.db`: a person, another tool, or an airlock older than the chain. Nothing starts on that ledger, because later runs are held to what it says was delivered and spent.
+
+A broken ledger is not mended. Put back a copy from before the change if you have one. Otherwise, with no run going, move the whole `.airlock` folder aside, not the ledger alone, since the run folders are numbered by it:
+
+```
+mv .airlock .airlock-broken
+```
+
+The next command starts a fresh ledger, which knows nothing of the old one:
+
+- run `airlock stubs --lane NAME` again for each ticket lane;
+- a ticket no longer carries the criteria earlier tickets delivered, so list the ones it must keep in its own `gate`;
+- `airlock run` with no ticket named starts from the first ticket again and follows on from there, so name a ticket until the old ones are out of the tickets folder; `spend` starts from nothing;
+- run ids start again from 1, so a ticket run before can meet its old branch on the forge: delete that branch, or give the ticket a new id.
+
+Lane files in the same folder share the ledger, so this is for all of them. Keep the moved folder: it is the record of the earlier runs.

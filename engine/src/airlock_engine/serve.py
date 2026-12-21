@@ -21,7 +21,7 @@ from airlock_sandbox import guard
 
 from . import agreement_files, control, follow, lanes, person, replay, report, sandboxes, tickets, view
 from .faults import Fault
-from .ledger import Ledger, Run
+from .ledger import Chain, Ledger, Run
 
 PORT = 8470
 MODE = '<script type="application/json" id="mode">"replay"</script>'
@@ -31,6 +31,7 @@ WITHHELD = "This answer holds a lane's credential, so it was withheld."
 PLACE = re.compile(r"(0|[1-9][0-9]{0,17})(?:\.(0|[1-9][0-9]{0,8}))?")
 POLL_S = 0.5          # how often a stream looks for what is new
 KEEP_S = 15.0         # how often a quiet stream sends a comment line, so the connection stays open
+WHOLE_S = 60.0        # how often a ledger's chain is walked whole again; between, only its new links are
 STREAMS = 16          # the most streams open at once
 
 
@@ -55,6 +56,8 @@ class Site:
     _secrets: dict[tuple[int, str], str] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _stamps: dict[int, tuple[int, int] | None] = field(default_factory=dict)
+    _chains: dict[Path, tuple[int, float, Chain]] = field(default_factory=dict)   # each ledger's last walk
+    _walking: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
         self._stamps = {index: _stamp(config.path) for index, config in enumerate(self.configs)}
@@ -120,6 +123,35 @@ class Site:
                         made.append((config, run, replay.Reader(config, ledger, run, titles=titles).row(running=running)))
             finally:
                 ledger.close()
+        return made
+
+    def chain(self, home: Path, ledger: Ledger) -> Chain:
+        """What a walk of the ledger's chain finds: of its new links only, and once a minute of the whole of it. A
+        break stays until then, or until another file is in the ledger's place."""
+        with self._walking:   # one walk at a time: the requests of one page come together
+            inode, now = (home / "ledger.db").stat().st_ino, time.monotonic()
+            held = self._chains.get(home)
+            if held is None or held[0] != inode or now - held[1] >= WHOLE_S:
+                self._chains[home] = (inode, now, ledger.verify())
+            elif held[2].problem is None:
+                self._chains[home] = (inode, held[1], ledger.verify(held[2]))
+            return self._chains[home][2]
+
+    def broken(self) -> list[dict]:
+        """Each ledger whose chain is broken: the lanes it serves and the break in plain words."""
+        made = []
+        for home, configs in self.ledgers():
+            path = home / "ledger.db"
+            if not path.is_file():
+                continue
+            ledger = Ledger(path, readonly=True)
+            try:
+                problem = self.chain(home, ledger).problem
+            finally:
+                ledger.close()
+            if problem is not None:
+                lanes_of = [name for config in configs for name in (*config.lanes, *config.agree, *config.joint)]
+                made.append({"lanes": lanes_of, "problem": view.plain_text(problem, 300)})
         return made
 
     def people(self) -> list[dict]:
@@ -313,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
             following = self.server.site.following()
         except (OSError, ValueError):
             following = []
-        self._json({"runs": listed, "people": people, "following": following}, secrets)
+        self._json({"runs": listed, "people": people, "following": following, "broken": site.broken()}, secrets)
 
     def _spend(self) -> None:
         """Where the last 7 days' model spend went, by stage and model, as airlock spend prints it: one table for each
@@ -356,7 +388,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         config, ledger, run, secret = opened
         try:
-            self._json(replay.Reader(config, ledger, run).export(), [secret])
+            chain = self.server.site.chain(control.home(config).resolve(), ledger)
+            self._json(replay.Reader(config, ledger, run, chain=chain).export(), [secret])
         finally:
             ledger.close()
 

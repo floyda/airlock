@@ -2,6 +2,7 @@
 pass, and starts the next piece of work, until something needs a person (airlock-lab design note
 2026-12-21-airlock-follow-design.md)."""
 import json
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -236,6 +237,22 @@ def test_a_later_start_that_is_refused_ends_the_follower_and_exits_2(airlock, pr
 
 
 # The forge.
+
+def test_a_ledger_changed_while_a_follower_waits_ends_it_and_starts_nothing(airlock, project, box, clock):
+    tickets(project, 2)
+    passes(box, 2)
+
+    def changed_then_merged():
+        db = sqlite3.connect(project / ".airlock" / "ledger.db")
+        db.execute("UPDATE runs SET created_at = '2026-01-01T00:00:00+00:00'")
+        db.commit()
+        db.close()
+        review(project, "T-001-1")()
+
+    clock.after(60, changed_then_merged)
+    code, _, err = airlock("run", "--lane", "toy", "--quiet")
+    assert code == 2 and "run T-001-1 was changed" in err and runs(project) == ["T-001-1"]
+
 
 def test_a_follower_that_has_waited_its_lane_s_hours_ends_with_waited_too_long(airlock, project, box, clock):
     tickets(project, 2)

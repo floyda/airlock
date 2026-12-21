@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import signal
 import sqlite3
 import sys
@@ -22,6 +23,7 @@ from .summary import judge_line, summarise
 
 SERVICES: Services | None = None   # tests put fakes here; None means the real sandboxes and forge
 CODES = {"passed": 0, "failed": 1}  # anything else, stopped included, is 2
+HASH = re.compile("[0-9a-f]{64}")
 POLL_S = 0.1                        # how often a resume looks for its first new event
 
 
@@ -30,7 +32,10 @@ def _parser() -> argparse.ArgumentParser:
     common.add_argument("--lanes", type=Path, default=Path("lanes.yaml"), help="the lane file (default: ./lanes.yaml)")
     parser = argparse.ArgumentParser(prog="airlock")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check", parents=[common], help="check the lane file, its graphs and its tickets; start nothing")
+    commands.add_parser("check", parents=[common], help="check the lane file, its graphs, its tickets and the ledger's chain; "
+                        "start nothing").add_argument(
+        "--head", metavar="HASH", help="also say where in the ledger's chain this hash is: one a notification, an "
+                                       "export or a report gave")
     images = commands.add_parser("images", parents=[common], help="build a lane's images from its base branch, or an agreement lane's reader image")
     images.add_argument("--lane", required=True)
     init = commands.add_parser("init", help="write a new project's skeleton (image definitions, contract) and, "
@@ -547,7 +552,14 @@ def _main(args: argparse.Namespace) -> int:
     if args.command == "meter":
         return _meter(args)
     if args.command == "check":
-        if found := checks.problems(args.lanes):
+        found = checks.problems(args.lanes)
+        if args.head is not None:
+            said, there = _headed(args.lanes, args.head)
+            if there:
+                _say(said)
+            else:
+                found.append(said)
+        if found:
             return _fail(*found)
         _say(f"{args.lanes}: nothing wrong")
         for note in checks.notes(args.lanes):
@@ -611,6 +623,32 @@ def _main(args: argparse.Namespace) -> int:
     finally:
         if ledger is not None:
             ledger.close()
+
+
+def _headed(path: Path, given: str) -> tuple[str, bool]:
+    """Where in the ledger's chain the hash is, in one line, and whether it is there."""
+    head = given.strip().lower().removeprefix("sha256:")
+    if not HASH.fullmatch(head):
+        return "--head takes a link's whole hash: sha256: and 64 hexadecimal digits", False
+    try:
+        ledger = _ledger(lanes.load(path))
+    except lanes.LaneError:
+        return "--head could not be looked for: the lane file cannot be used", False
+    if ledger is None:
+        return "there is no ledger yet, so the hash is not in its chain", False
+    try:
+        chain, found = ledger.verify(), ledger.find(f"sha256:{head}")
+    finally:
+        ledger.close()
+    if found is None:
+        return ("the hash is not in the ledger's chain: this is another ledger, or its rows were changed or removed "
+                "after the hash was given"), False
+    n, run_id, seq = found
+    if n > chain.links:
+        return f"the hash is link {n} of the ledger's chain, but the chain is broken before it", False
+    what = ("the rows from before the chain was started" if n == 1 and chain.older else
+            f"run {run_id}" if seq == 0 else f"event {seq} of {run_id}")
+    return f"the hash is link {n} of {chain.links} in the ledger's chain: {what}", True
 
 
 def _skills(args: argparse.Namespace) -> int:
@@ -709,6 +747,9 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
     run = _find(ledger, args.run)
     if run is None:
         return _fail(f"there is no run {args.run}" if args.run else "there are no runs yet")
+    chain = ledger.verify() if args.command in ("report", "status") else None
+    if chain is not None and chain.problem is not None:
+        _say(report.chain_text(chain))   # first: a changed event may make what follows wrong, or unreadable
     folder = control.home(config) / "runs" / run.run_id
     running = control.is_locked(folder)
     if args.command == "export":
@@ -728,8 +769,12 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
         events = ledger.events(run.run_id)
         said = person.lines(config, ledger, run.lane, forges) if summarise(events).by_person else None
         print(report.report_text(run, events, running=running, meter_total=meter.total, person=said), end="")
+        if chain.problem is None:
+            _say(report.chain_text(chain, head=True))
         return 0
     print(report.status_text(run, ledger.events(run.run_id), running=running), end="", flush=True)
+    if args.command == "status" and chain.problem is None:
+        _say(report.chain_text(chain))
     if args.command == "watch":
         # With no runner working on it, show what there is and leave.
         watch.follow(ledger, run.run_id, folder, _say, stop=lambda: not control.is_locked(folder))
