@@ -1,7 +1,7 @@
 # The toy project's lane on GitLab: the same project as lanes.yaml, on gitlab.com. Replace OWNER/airlock-toy with
 # the project's full path, then, from the repo root:
 #   uv run airlock check --lanes examples/toy/lanes-gitlab.yaml
-#   uv run airlock run   --lanes examples/toy/lanes-gitlab.yaml --lane toy
+#   uv run airlock run   --lanes examples/toy/lanes-gitlab.yaml --lane toy --once
 # The host needs glab, logged in to gitlab.com (`glab auth login --hostname gitlab.com`). The real test
 # (engine/tests/test_real_gitlab_toy.py) writes its own copy with the path from AIRLOCK_GITLAB_TOY.
 version: 1

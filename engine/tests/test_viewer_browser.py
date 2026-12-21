@@ -355,6 +355,24 @@ def test_the_first_screen_lists_the_runs_on_this_machine(browser, project, serve
     assert all(url.startswith(base) for url in asked)
 
 
+def test_the_first_screen_says_what_a_followed_lane_waits_for_and_gives_the_line_that_stops_it(
+        browser, project, served, monkeypatch):
+    sync = pytest.importorskip("playwright.sync_api")
+    Writing(project).finish()
+    waits = {"lane": "toy", "run": "T-001-1", "waiting_for": "merge", "pull_request": "https://example.invalid/o/r/pull/7",
+             "since": "2026-12-21T10:00:00+00:00", "stop": "airlock stop --lanes /x/lanes.yaml --lane toy"}
+    monkeypatch.setattr(serve.Site, "following", lambda self: [waits])
+    page, asked, base = live_page(browser, served)
+    line = page.locator(".following")
+    sync.expect(line).to_contain_text("Following: waiting for PR #7 to merge", timeout=10_000)
+    assert line.locator("a").get_attribute("href") == waits["pull_request"]
+    assert line.locator("code").inner_text() == waits["stop"]
+    if os.environ.get("AIRLOCK_SHOT"):
+        page.screenshot(path=os.environ["AIRLOCK_SHOT"])
+    assert page.locator(".following button").count() == 0
+    assert all(url.startswith(base) for url in asked)
+
+
 def test_the_first_screen_shows_spend_by_stage_and_model_under_the_runs(browser, project, served):
     sync = pytest.importorskip("playwright.sync_api")
     run = Writing(project)

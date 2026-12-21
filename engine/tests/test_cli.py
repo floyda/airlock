@@ -43,7 +43,7 @@ def test_check_says_nothing_is_wrong_or_lists_what_is(airlock, project):
 def test_run_shows_the_run_as_it_happens_and_exits_0_when_it_passes(airlock, box):
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
-    code, out, err = airlock("run", "--lane", "toy")
+    code, out, err = airlock("run", "--lane", "toy", "--once")
     lines = out.splitlines()
     assert code == 0 and lines[-1] == "T-001-1: passed"
     shown = [line[10:].strip() for line in lines[:-1]]   # past the time and the two-column marker
@@ -56,13 +56,13 @@ def test_run_shows_the_run_as_it_happens_and_exits_0_when_it_passes(airlock, box
 def test_quiet_prints_only_the_result(airlock, box):
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
-    assert airlock("run", "--lane", "toy", "--quiet") == (0, "T-001-1: passed\n", "")
+    assert airlock("run", "--lane", "toy", "--once", "--quiet") == (0, "T-001-1: passed\n", "")
 
 
 def test_a_failed_run_exits_1_and_a_stopped_one_2(airlock, box):
     box.rounds += [commits("a.py"), commits("b.py", message="m-2"), commits("c.py", message="m-3")]
     box.cards += [HALF, HALF, HALF]
-    assert airlock("run", "--lane", "toy", "--quiet") == (1, "T-001-1: failed: attempts_exhausted\n", "")
+    assert airlock("run", "--lane", "toy", "--once", "--quiet") == (1, "T-001-1: failed: attempts_exhausted\n", "")
     box.rounds.append(commits("a.py"))
     box.cards.append({"AC-01": "met", "AC-02": "error"})
     assert airlock("run", "--lane", "toy", "T-001", "--quiet") == (2, "T-001-2: stopped: filter gave untestable\n", "")
@@ -81,7 +81,7 @@ def test_the_reading_commands(airlock, box):
     assert airlock("list")[1] == "toy\n  T-001  Write the thing  none\n"
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
-    airlock("run", "--lane", "toy", "--quiet")
+    airlock("run", "--lane", "toy", "--once", "--quiet")
     code, out, err = airlock("status")
     assert code == 0 and out.startswith("T-001-1  toy  passed\n")
     code, out, err = airlock("report", "T-001-1")
@@ -105,7 +105,7 @@ def test_the_viewers_say_so_plainly_when_there_is_no_ledger(airlock, project):
 def test_the_viewers_never_write_to_the_ledger(airlock, box, project):
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
-    airlock("run", "--lane", "toy", "--quiet")
+    airlock("run", "--lane", "toy", "--once", "--quiet")
     db = project / ".airlock" / "ledger.db"
     before = db.read_bytes()
     for command, args in (("status", ()), ("watch", ()), ("report", ("T-001-1",)), ("list", ())):
@@ -125,7 +125,7 @@ def test_report_on_a_metered_run_shows_the_meters_total_and_with_the_meter_down_
     cli.SERVICES.meter = FakeMeter()
     box.rounds.append(spends)
     box.cards.append(MET)
-    assert airlock("run", "--lane", "toy", "--quiet")[0] == 0
+    assert airlock("run", "--lane", "toy", "--once", "--quiet")[0] == 0
     code, out, _ = airlock("report", "T-001-1")
     assert code == 0 and "The meter's total for the run, over all days: $0.40; the ledger's: $0.40." in out
     db = project / ".airlock" / "ledger.db"
@@ -146,7 +146,7 @@ def test_a_lane_file_that_is_missing_or_wrong_is_a_message_not_a_traceback(airlo
 
 def test_a_ticket_that_cannot_be_read_is_a_message_too(airlock, project):
     (project / "tickets" / "T-002.md").write_text("no header here\n")
-    code, out, err = airlock("run", "--lane", "toy")
+    code, out, err = airlock("run", "--lane", "toy", "--once")
     assert (code, out) == (2, "") and "T-002.md" in err and "Traceback" not in err
     code, out, err = airlock("list")
     assert code == 0 and "T-002.md  cannot be read" in out
@@ -156,7 +156,7 @@ def test_a_run_that_another_runner_holds_is_busy(airlock, box, project):
     box.rounds.append(commits("thing.py"))
     box.cards += [RuntimeError("killed")]
     with pytest.raises(RuntimeError):
-        airlock("run", "--lane", "toy", "--quiet")
+        airlock("run", "--lane", "toy", "--once", "--quiet")
     with control.locked(project / ".airlock" / "runs" / "T-001-1"):
         code, out, err = airlock("resume", "T-001-1", "--quiet")
     assert (code, out) == (2, "") and "another runner is working on T-001-1" in err
@@ -166,7 +166,7 @@ def test_resume_carries_on_a_run_that_was_cut_short(airlock, box):
     box.rounds.append(commits("thing.py"))
     box.cards += [RuntimeError("killed"), MET]
     with pytest.raises(RuntimeError):
-        airlock("run", "--lane", "toy", "--quiet")
+        airlock("run", "--lane", "toy", "--once", "--quiet")
     assert airlock("status")[1].splitlines()[0] == "T-001-1  toy  interrupted"
     code, out, err = airlock("resume", "T-001-1")
     assert code == 0 and out.splitlines()[-1] == "T-001-1: passed"
@@ -189,7 +189,7 @@ def test_the_toys_own_lane_file_is_sound():
 def _passed_run(airlock, box):
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
-    airlock("run", "--lane", "toy", "--quiet")
+    airlock("run", "--lane", "toy", "--once", "--quiet")
 
 
 def _interrupt(*args, **kwargs):
@@ -198,7 +198,7 @@ def _interrupt(*args, **kwargs):
 
 def test_ctrl_c_gives_run_and_resume_the_resume_advice(airlock, box, monkeypatch):
     monkeypatch.setattr(control, "start", _interrupt)
-    code, out, err = airlock("run", "--lane", "toy")
+    code, out, err = airlock("run", "--lane", "toy", "--once")
     assert code == 2 and "airlock resume" in err
     monkeypatch.setattr(control, "resume", _interrupt)
     code, out, err = airlock("resume", "T-001-1")
@@ -224,7 +224,7 @@ def _broken(*args, **kwargs):
 
 def test_a_ledger_that_cannot_be_written_is_not_said_to_be_unreadable(airlock, box, monkeypatch):
     monkeypatch.setattr(control, "start", _broken)
-    code, out, err = airlock("run", "--lane", "toy")
+    code, out, err = airlock("run", "--lane", "toy", "--once")
     assert code == 2 and "the ledger could not be used" in err and "disk is full" in err
     monkeypatch.setattr(control, "resume", _broken)
     assert "the ledger could not be used" in airlock("resume", "T-001-1")[2]
@@ -237,7 +237,7 @@ def test_a_live_view_that_fails_says_so_and_the_run_goes_on(airlock, box, monkey
     monkeypatch.setattr(watch, "follow", _broken)
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
-    code, out, err = airlock("run", "--lane", "toy")
+    code, out, err = airlock("run", "--lane", "toy", "--once")
     lines = out.splitlines()
     assert code == 0 and lines[-1] == "T-001-1: passed"
     assert any(line[8:11] == " ~ " and "live view stopped" in line and "airlock watch" in line for line in lines)
@@ -247,7 +247,7 @@ def test_resume_quiet_prints_only_the_result(airlock, box):
     box.rounds.append(commits("thing.py"))
     box.cards += [RuntimeError("killed"), MET]
     with pytest.raises(RuntimeError):
-        airlock("run", "--lane", "toy", "--quiet")
+        airlock("run", "--lane", "toy", "--once", "--quiet")
     assert airlock("resume", "T-001-1", "--quiet") == (0, "T-001-1: passed\n", "")
 
 
@@ -282,7 +282,7 @@ def test_check_prints_notes_after_nothing_wrong_and_they_do_not_change_its_statu
 
 def test_run_prints_the_results_reason_as_one_plain_line(airlock, box, monkeypatch):
     monkeypatch.setattr(control, "start", lambda *args, **kwargs: ("T-001-1", "stopped", "sandbox_failed: \x1b[2Jgone\nand more"))
-    code, out, err = airlock("run", "--lane", "toy", "--quiet")
+    code, out, err = airlock("run", "--lane", "toy", "--once", "--quiet")
     assert code == 2 and "\x1b" not in out + err and "and more" not in out + err and "sandbox_failed:" in out + err
 
 
@@ -597,7 +597,7 @@ def test_notify_test_sends_run_ended_unless_told_otherwise_and_leaves_a_ledger_a
     file = _receiving(project)
     box.rounds.append(commits("thing.py"))
     box.cards.append(MET)
-    airlock("run", "--lane", "toy", "--quiet")
+    airlock("run", "--lane", "toy", "--once", "--quiet")
     ledger = project / ".airlock" / "ledger.db"
     before, count = ledger.read_bytes(), len(file.read_text().splitlines())
     assert airlock("notify", "--test", "--lane", "toy")[0] == 0

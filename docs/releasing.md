@@ -52,20 +52,20 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 1 | `check` | Refused: no stubs run has passed on the hidden tests |
 | 2 | `stubs --lane toy` | `stubs-1: passed`. One pass counts for `toy-gate` too: same hidden tests |
 | 3 | `check` | Nothing wrong. No note that the spec is outside a git checkout |
-| 4 | `run --lane agree-tests` | One pool run. `chunk-01` agrees and its scenarios are written and tried against the stubs. `chunk-02` splits, is looked at again (relook), and is handed back after the explainer has run. A pool that hands a chunk back judges no base branch |
+| 4 | `run --lane agree-tests --once` | One pool run. `chunk-01` agrees and its scenarios are written and tried against the stubs. `chunk-02` splits, is looked at again (relook), and is handed back after the explainer has run. A pool that hands a chunk back judges no base branch |
 | 5 | `report pool-1` | The cases that split, and the explainer's account of why |
 | 6 | `python tools/rehearse_release.py resolve ~/rehearsal`, then `feedback pool-1 ~/rehearsal/notes/resolve.md` | Accepted. `spec/CLARIFICATIONS.md` gains the note, the spec checkout gains a commit, round 2 agrees `chunk-02`, writes its scenarios and judges. The output says to agree `chunk-01` again |
 | 7 | `check` | Refused: the hidden tests hold scenarios written from 2 specs |
-| 8 | `run --lane agree-tests` | `chunk-01-1: passed`. The first recheck: "listed and read again" and "the checker left out read as well" in its report |
+| 8 | `run --lane agree-tests --once` | `chunk-01-1: passed`. The first recheck: "listed and read again" and "the checker left out read as well" in its report |
 | 9 | `check` | Nothing wrong. If it asks for stubs, `stubs --lane toy` |
-| 10 | `run --lane toy` | `NAME-T1-1: passed`, a pull request opened. `report` shows the sabotage stage's line |
+| 10 | `run --lane toy --once` | `NAME-T1-1: passed`, a pull request opened. `report` shows the sabotage stage's line |
 | 11 | Person: merge that pull request into `rehearsal/NAME` | |
 | 12 | `judge --lane toy` | Every criterion met on the base branch |
 | 13 | `judged --lane toy AC-07 met "rehearsal verdict"`, with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0="airlock rehearsal"` before it so the verdict is not in your name | A verdict kept; the dashboard's run list shows it under people |
-| 14 | `check`, then `run --lane toy` | `check` says the next ticket carries 5 criteria from 1 delivered ticket. `NAME-T2-1: passed`; `report` says "Judged on 6 criteria: 1 its own, 5 carried from NAME-T1" and lists AC-07 for a person to judge |
+| 14 | `check`, then `run --lane toy --once` | `check` says the next ticket carries 5 criteria from 1 delivered ticket. `NAME-T2-1: passed`; `report` says "Judged on 6 criteria: 1 its own, 5 carried from NAME-T1" and lists AC-07 for a person to judge |
 | 15 | Person: merge that pull request too | |
 | 16 | `run --lane toy-gate NAME-T3` | Waits for the push workflow on each attempt that meets every criterion; passes once the workflow is green. `report` says "Judged on 5 criteria: 1 its own, 4 carried" and names AC-06 as left out, with its reason. A worker that commits nothing in two iterations running ends the run (`stuck`, then `attempts_exhausted`): T3 asks for a new file so that it cannot |
-| 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests` | A pool run of both chunks. For each, the checker lists the cases the change could alter, they are read again with a sample of the rest ("listed and read again", "the checker left out read as well"), and the rest are carried. Then the base branch of both ticket lanes is judged: every delivered criterion met |
+| 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests --once` | A pool run of both chunks. For each, the checker lists the cases the change could alter, they are read again with a sample of the rest ("listed and read again", "the checker left out read as well"), and the rest are carried. Then the base branch of both ticket lanes is judged: every delivered criterion met |
 | 18 | `spend` | Each lane's cost; the whole rehearsal near $1 |
 
 On the dashboard, check by eye:

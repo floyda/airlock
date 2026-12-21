@@ -178,6 +178,7 @@ class Budgets(_Strict):
     cap: Literal["engine", "meter"] = "engine"   # who holds the hard cap: the engine's own count, or the meter at the gateway
     hard_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)   # the meter's cap for one ticket; see hard()
     pipeline_minutes: int | None = Field(default=None, ge=1, le=240)   # pipelines: gate only; none: 30
+    follow_hours: int = Field(default=24, ge=1, le=168)   # the longest `airlock run` waits for one pull request
 
     @model_validator(mode="after")
     def _hard_is_not_below_the_ticket(self) -> Budgets:
@@ -532,7 +533,8 @@ class Agreement(_Strict):
 class Notify(_Strict):
     """The lane file's one receiver of run notifications: a program run with no shell, given each event as JSON."""
     command: tuple[str, ...]
-    events: tuple[Literal["run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back"], ...] = KINDS
+    events: tuple[Literal["run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back",
+                          "follow_waiting", "follow_ended"], ...] = KINDS
 
     @field_validator("command")
     @classmethod

@@ -2,6 +2,10 @@
 
 What each release of airlock changed, newest first. Each release adds its section here in the pull request that bumps the version; the GitHub release carries the same words.
 
+## Unreleased
+
+- **`airlock run` follows its lane.** With no ticket named, it no longer ends after one run. It waits, with no model, for the pull request to be merged or closed and starts the next ticket, or reads the chunks not yet agreed, and it waits out the usage limit and the meter's daily limit. It ends when something needs a person. **A script that expects one run must add `--once`.** `budgets.follow_hours` (24) is the longest it waits for one pull request, `airlock stop --lane NAME [--now]` ends it, the dashboard shows it, and there are two new notifications, `follow_waiting` and `follow_ended`: a lane file that leaves `notify.events` out gets both (#67).
+
 ## 0.5.0 (20 December 2026)
 
 airlock 0.5.0 makes the hidden tests a regression suite and checks them harder. Each ticket is judged on what earlier tickets delivered as well as its own criteria, and the project's own CI decides by default. New checks ask whether the hidden tests can fail at all: stubs, saboteurs, a judge run with no worker, and a person's verdict where only a person can judge. Agreement runs read less and cost less. The dashboard shows all of this and says what each name means.

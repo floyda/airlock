@@ -1,11 +1,11 @@
 # The toy project's lanes. Run from the repo root:
 #   uv run airlock check --lanes examples/toy/lanes.yaml
-#   uv run airlock run   --lanes examples/toy/lanes.yaml --lane toy
+#   uv run airlock run   --lanes examples/toy/lanes.yaml --lane toy --once
 # toy and toy-key build the same project; they differ only in how the worker pays for the model, and say
 # pipelines: ignore, so the repository's CI does not decide a pass (keep Actions off for them). toy-gate is toy with
 # pipelines: gate: the repository's own push workflow (.github/workflows/gate.yml on its main branch) is part of
 # the repair loop. agree-tests works out the expected results of the toy's cases:
-#   uv run airlock run --lanes examples/toy/lanes.yaml --lane agree-tests
+#   uv run airlock run --lanes examples/toy/lanes.yaml --lane agree-tests --once
 version: 1
 lanes:
   toy:                                     # the worker uses a Claude subscription

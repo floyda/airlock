@@ -4,7 +4,7 @@
 # commit can change them.
 #   airlock check  --lanes @FILE@              what is still missing
 #   airlock images --lanes @FILE@ --lane @LANE@   build the two images from the base branch
-#   airlock run    --lanes @FILE@ --lane @LANE@   run the next ticket
+#   airlock run    --lanes @FILE@ --lane @LANE@   run the tickets, waiting for each pull request (--once: one run)
 version: 1
 lanes:
   @LANE@:
