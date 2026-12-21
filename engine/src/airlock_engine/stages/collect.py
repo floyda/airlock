@@ -68,9 +68,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     if (matcher := words.for_lane(ctx.lane, ctx.ticket().gate if ctx.lane.footprint is not None else None)) and (found := _refused_word(matcher, clone, prepared["base_commit"], before, after)):
         ctx.event("repo_refused", {"reason": WORDS_REFUSED})
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "words", **found}
-    # The branch moves before the push. A failed push is safe only because forge_unreachable stops the run and
-    # a resume, with no session, takes the recovery path above, which pushes the branch tip. If that fault is
-    # ever retried in the same process, this stage would find after == before and wrongly say no_commit.
+    # The branch moves before the push. A failed push is safe only because forge_unreachable and push_refused stop
+    # the run and a resume, with no session, takes the recovery path above, which pushes the branch tip. If either
+    # fault is ever retried in the same process, this stage would find after == before and wrongly say no_commit.
     gitio.set_branch(clone, branch, after)
     ctx.services.forge.push(clone, ctx.lane.repo.name, branch)
     return "new_commit", {"before": before, "after": after, "pushed": True}

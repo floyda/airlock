@@ -813,6 +813,7 @@ A fault is something other than the work failing. Each kind has one fixed respon
 | `sandbox_failed` | A sandbox failed to start or was lost, or validation ran past its limit. The detail keeps all of OpenShell's error, its lines joined into one (`test_a_sandbox_that_cannot_start_keeps_every_line_of_openshells_error`) | `retry`, twice |
 | `forge_unreachable` | The forge adapter has already retried the failed call | `stop` |
 | `login_rejected` | The credential was refused | `stop`, never retried |
+| `push_refused` | The forge turned a push down, as `git push --porcelain` says of the branch's ref: most often the branch there has commits the run did not make, such as an old pull request on a branch of the same name. The forge's answer, so never retried; the detail keeps git's words, whole lines, its hints left out (`test_a_push_the_forge_refuses_stops_at_once_as_push_refused_with_git_s_words_whole`) | `stop` |
 | `usage_limit` | The model's usage limit was reached | `stop` |
 | `holdouts_faulty` | A fault in the hidden tests, or in the harness that runs them, such as no readable scorecard. The detail is fixed and tells apart a harness that refused to run because it could not seal the program (`seal_unavailable`), an image whose harness does not know `--seal` (rebuild the image), and no results for another reason; the harness's own words are in `harness.log` | `stop` |
 | `secret_in_repo` | The credential was found in a worker's commits, once fetched into the host's clone | `stop` |

@@ -37,7 +37,8 @@ def commit_on(clone: Path, tmp_path: Path, branch: str, name: str = "work") -> s
 def test_every_fault_kind_has_one_fixed_response():
     assert {kind: (r.action, r.limit) for kind, r in RESPONSES.items()} == {
         "worker_lost": ("fresh_worker", 2), "worker_crashed": ("fresh_worker", 2), "sandbox_failed": ("retry", 2),
-        "forge_unreachable": ("stop", 0), "login_rejected": ("stop", 0), "usage_limit": ("stop", 0),
+        "forge_unreachable": ("stop", 0), "login_rejected": ("stop", 0),
+        "push_refused": ("stop", 0), "usage_limit": ("stop", 0),
         "holdouts_faulty": ("stop", 0), "secret_in_repo": ("stop", 0), "misconfigured": ("stop", 0),
         "pipeline_unfinished": ("stop", 0), "scenarios_invalid": ("fail", 0), "scenarios_weak": ("fail", 0),
         "carried_suspect": ("stop", 0),
@@ -75,7 +76,8 @@ def test_a_push_sends_only_the_ticket_branch_and_may_be_repeated(local, project,
     assert git(origin, "rev-parse", "ticket/T-001-1") == commit and git(origin, "rev-parse", "main") == main_before
 
 
-def test_a_push_never_rewrites_what_is_already_there(local, slept, project, tmp_path):
+def test_a_push_the_forge_refuses_stops_at_once_as_push_refused_with_git_s_words_whole(local, slept, project,
+                                                                                          tmp_path):
     origin = project / "origin.git"
     local.clone(str(origin), "main", tmp_path / "clone.git")
     first = commit_on(tmp_path / "clone.git", tmp_path, "ticket/T-001-1", "one")
@@ -83,8 +85,32 @@ def test_a_push_never_rewrites_what_is_already_there(local, slept, project, tmp_
     commit_on(tmp_path / "clone.git", tmp_path, "ticket/T-001-1", "two")   # a sibling of the first, not a child
     with pytest.raises(Fault) as caught:
         local.push(tmp_path / "clone.git", str(origin), "ticket/T-001-1")
-    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
+    # Never rewritten, never retried as a forge that could not be reached, and git's words kept from their start.
     assert git(origin, "rev-parse", "ticket/T-001-1") == first
+    assert caught.value.kind == "push_refused" and slept == []
+    assert "ticket/T-001-1" in caught.value.detail and f"error: failed to push some refs to '{origin}'" in \
+        caught.value.detail and "hint:" not in caught.value.detail
+
+
+def test_a_push_that_cannot_reach_the_forge_is_still_retried_then_stops_as_forge_unreachable(local, slept, project,
+                                                                                               tmp_path):
+    local.clone(str(project / "origin.git"), "main", tmp_path / "clone.git")
+    commit_on(tmp_path / "clone.git", tmp_path, "ticket/T-001-1")
+    with pytest.raises(Fault) as caught:
+        local.push(tmp_path / "clone.git", str(tmp_path / "nowhere.git"), "ticket/T-001-1")
+    assert caught.value.kind == "forge_unreachable" and slept == [30, 120, 300]
+
+
+def test_git_s_words_in_an_error_are_whole_lines_from_the_end_with_its_hints_left_out():
+    url = "https://github.com/owner/" + "r" * 40 + ".git"
+    stderr = (f"To {url}\n ! [rejected]        ticket/T-001-1 -> ticket/T-001-1 (fetch first)\n"
+              f"error: failed to push some refs to '{url}'\n" + "hint: Updates were rejected because the remote "
+              "contains work that you do not have locally.\n" * 6)
+    said = gitio.said(stderr)
+    assert said.splitlines() == [f"To {url}", "! [rejected]        ticket/T-001-1 -> ticket/T-001-1 (fetch first)",
+                                 f"error: failed to push some refs to '{url}'"]
+    assert gitio.said(stderr, most=120) == f"error: failed to push some refs to '{url}'"
+    assert gitio.said("x" * 400) == "x" * 297 + "..."
 
 
 def test_an_unreachable_forge_is_retried_three_times_then_stops(local, slept, tmp_path):

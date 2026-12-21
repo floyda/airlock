@@ -99,6 +99,11 @@ class TooMany(Unreachable):
     asked."""
 
 
+class Refused(Exception):
+    """The forge answered a push with no: the branch there has moved on, or a rule or hook turned it down. Never
+    retried."""
+
+
 class ForgeError(RuntimeError):
     """The forge answered, but not with what was expected. Not retried."""
 
@@ -201,10 +206,26 @@ class Forge:
         return None
 
     def push(self, clone: Path, name: str, branch: str) -> None:
-        """Push one branch. Never forced: a push that would rewrite the branch is refused by the forge."""
+        """Push one branch. Never forced: a push that would rewrite the branch is refused by the forge, and a refusal
+        is the forge's answer, not a forge that could not be reached: it stops the run at once as push_refused."""
         ref = f"refs/heads/{branch}"
-        self._retry("push", lambda: self._git("push", "--quiet", *self.push_options(), self._url(name), f"{ref}:{ref}",
-                                               cwd=clone))
+
+        def call() -> None:
+            try:
+                gitio.git(*self._git_options(), "push", "--quiet", "--porcelain", *self.push_options(),
+                          self._url(name), f"{ref}:{ref}", cwd=clone, **self._limit())
+            except gitio.GitError as exc:
+                # --porcelain gives each ref's outcome on its own line, flagged "!" when the forge turned it down.
+                if any(line.startswith("!\t") for line in exc.stdout.splitlines()):
+                    raise Refused(str(exc)) from None
+                raise Unreachable(str(exc)) from None
+
+        try:
+            self._retry("push", call)
+        except Refused as exc:
+            raise Fault("push_refused", f"push: the forge refused the push to {branch}, most likely because the "
+                        f"branch there has commits this run did not make (an old pull request may hold it): "
+                        f"{exc}") from None
 
     def pull_request(self, name: str, branch: str, base: str, title: str, body: str, *, draft: bool = False) -> dict:
         """The open pull request for the branch: opened if there is none (as a draft when asked), and if there is one,
@@ -248,7 +269,7 @@ class GitHub(Forge):
         except FileNotFoundError:
             raise Fault("misconfigured", "gh is not installed") from None
         if proc.returncode != 0:
-            stderr = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+            stderr = gitio.said(proc.stderr.decode("utf-8", "replace"))
             raise Unreachable(f"gh {' '.join(args[:2])} failed: {stderr}")
         return proc.stdout
 
@@ -451,7 +472,7 @@ class GitHub(Forge):
                 raise Unreachable(f"gh api timed out after {self._timeout:g} seconds") from None
             if code != 0:
                 errors.seek(0)
-                stderr = errors.read().decode("utf-8", "replace").strip()[-300:]
+                stderr = gitio.said(errors.read().decode("utf-8", "replace"))
                 raise _refused(Unreachable(f"gh api failed: {stderr}"))
         finally:
             if proc.poll() is None:
@@ -609,7 +630,7 @@ class GitLab(Forge):
         except FileNotFoundError:
             raise Fault("misconfigured", "glab is not installed") from None
         if proc.returncode != 0:
-            stderr = proc.stderr.decode("utf-8", "replace").strip()[-300:]
+            stderr = gitio.said(proc.stderr.decode("utf-8", "replace"))
             raise Unreachable(f"glab api {method} failed: {stderr}")
         return proc.stdout
 
