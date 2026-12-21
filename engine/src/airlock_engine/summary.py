@@ -6,9 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .crossing import NAME
+from .ledger import Event
 
 CHUNK = re.compile(r"[A-Za-z0-9._-]{1,128}")
-from .ledger import Event
+HASH = re.compile(r"sha256:[0-9a-f]{64}")
 
 DETAIL = 150   # the longest fault detail kept
 
@@ -65,6 +66,8 @@ class Summary:
     judges: list[dict] = field(default_factory=list)   # an agreement run's judge runs after its scenarios
     sabotage: list[dict] | None = None   # each criterion a saboteur tried: caught, escaped or void, with counts
     suspect: dict[str, int] | None = None   # carried_suspect: each chunk whose carried tests alone failed, and how many
+    lessons: str | None = None     # the start of the hash of the lessons the run's workers are given
+    drafted: dict | None = None    # the latest drafting of lessons after the run: its output, never a lesson
     proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
     pooled: dict[str, str | None] = field(default_factory=dict)   # a pool's chunks, each with its latest comparison
     checks: dict[str, dict] = field(default_factory=dict)   # a pool's checkers, by chunk: output and signal
@@ -178,6 +181,10 @@ def summarise(events: list[Event]) -> Summary:
                 found.sabotage = [each for each in output["tried"] if isinstance(each, dict)
                                   and isinstance(each.get("id"), str) and NAME.fullmatch(each["id"])
                                   and each.get("result") in ("caught", "escaped", "void")]
+            if body.get("stage") == "prepare":
+                found.lessons = lessons_short(output.get("lessons_hash"))
+            if body.get("stage") == "draft_lessons":
+                found.drafted = output
             if body.get("stage") == "deliver":
                 found.without_ci = output.get("waited_for_ci") is False
             if body.get("stage") == "intake" and body.get("signal") == "accepted":
@@ -221,6 +228,12 @@ def summarise(events: list[Event]) -> Summary:
     found.iterations = max((each.iteration for each in found.rows), default=0)
     found.duration_s = _seconds(events[0].at, events[-1].at) if events else 0.0
     return found
+
+
+def lessons_short(held: object) -> str | None:
+    """The first twelve characters of the hash of the lessons a run was given, to tell runs apart by them; None for
+    anything that is not such a hash."""
+    return held.removeprefix("sha256:")[:12] if isinstance(held, str) and HASH.fullmatch(held) else None
 
 
 def sabotage_lines(summary: Summary) -> list[str]:

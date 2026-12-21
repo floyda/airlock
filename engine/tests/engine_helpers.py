@@ -373,7 +373,8 @@ class FakeSandboxes:
         from airlock_engine.faults import Fault
         if self.reader_layer is None:
             raise Fault("misconfigured", "the lane: airlock's reader layer: the image is not built")
-        return "airlock-layer:readers" if lane.agree.image is not None else self.reader_layer
+        agree = getattr(lane, "agree", None)   # a ticket lane has none: its drafter starts from airlock's layer
+        return "airlock-layer:readers" if agree is not None and agree.image is not None else self.reader_layer
 
     def open_worker(self, *, bundle, branch, identity, spec, credential, on_start, meter=None, image=None, packages=()):
         if self.fail_open:
@@ -447,6 +448,21 @@ class FakeSandboxes:
         self.opened.append({"name": name, "role": "explainer", "files": sorted(p.name for p in root.iterdir()),
                             "spec": sorted(p.name for p in spec.iterdir()), "credential": credential,
                             "meter": meter, "image": image, "root": root})
+        self.alive.add(name)
+        return FakeSession(self, name, root)
+
+    def open_drafter(self, *, evidence, credential, on_start, meter=None, image=None):
+        """What the real drafter sandbox holds, as a folder standing for /sandbox: the evidence and nothing else. A
+        round's function is handed that folder, and writes lessons-draft.md in it."""
+        if self.fail_open:
+            raise SandboxError("openshell sandbox create failed: no capacity")
+        name = f"airlock-draft-{len(self.opened)}"
+        on_start(name)
+        root = self.tmp / name
+        root.mkdir(parents=True)
+        shutil.copytree(evidence, root / "evidence")
+        self.opened.append({"name": name, "role": "drafter", "files": sorted(p.name for p in root.iterdir()),
+                            "credential": credential, "meter": meter, "image": image, "root": root})
         self.alive.add(name)
         return FakeSession(self, name, root)
 

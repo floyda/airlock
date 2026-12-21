@@ -34,7 +34,7 @@ flowchart LR
 | Stage | Module | What it does | What it uses |
 |---|---|---|---|
 | intake | `stages/intake.py` | Reads the ticket, adds the criteria earlier passed tickets delivered to its gate, checks that every criterion in the gate has hidden tests, and records the latest stubs pass | `tickets.py`, `carry.py`, `proof.py` |
-| prepare | `stages/prepare.py` | Makes the host's own clean clone and the ticket's branch; records the image | `forge.py`, `gitio.py`, `lane_images.py` |
+| prepare | `stages/prepare.py` | Checks the owner's lessons and keeps the run's copy; makes the host's own clean clone and the ticket's branch; records the image | `lessons.py`, `forge.py`, `gitio.py`, `lane_images.py` |
 | implement | `stages/implement.py` | Starts or resumes the worker with the text for this iteration, and watches it | `crossing.py`, `contract.py`, `worker.py`, `watchdog.py`, `prices.py`, `sandboxes.py` → `airlock_sandbox/session.py` |
 | collect | `stages/collect.py` | Takes the worker's commits out as one bundle, fetches it into the host's clone, scans it for the credential, refuses CI workflow changes, pushes the branch | `airlock_sandbox/session.py`, `gitio.py`, `airlock_sandbox/guard.py`, `forge.py` |
 | validate | `stages/validate.py` | Has the commit built in one sandbox and tested in another | `gitio.bundle`, `airlock_sandbox/launcher.py`, which runs `airlock-harness run --seal` |
@@ -43,6 +43,7 @@ flowchart LR
 | sabotage | `stages/sabotage.py` | With `sabotage` only, placed by the engine before each `deliver` (`specs.placed`): saboteurs try to break a few gate criteria in copies of the attempt, built and tested as `validate` does; reports only | `crossing.py`, `worker.py`, `gitio.py`, `airlock_sandbox/launcher.py` |
 | deliver | `stages/deliver.py` | Opens the pull request, or marks a draft ready. Never merges | `forge.py` |
 | hand_back | `stages/hand_back.py` | Opens or updates a draft pull request marked `[not passing]`, saying why a person is needed | `forge.py` |
+| draft_lessons | `stages/draft_lessons.py` | With `lessons` only, run by the engine after a run has passed or failed and only when something has now happened on two or more tickets: one worker drafts lessons for the owner. It never changes how the run ended | `lessons.py`, `crossing.py`, `worker.py`, `airlock_sandbox/session.py` |
 
 A joint lane, which builds several repositories and tests them together with no worker, runs `gather`, `assemble` and `verdict` instead (`joint.py`). `airlock judge`, which judges a base branch or a passed run's branch merged into it with no worker, runs `take`, `try_build` and `judgement` (`judge.py`); an agreement lane's `judge` stage starts such runs after its scenarios are written (`stages/judge_bases.py`).
 
@@ -87,6 +88,7 @@ The `.airlock` folder also holds each run's files: clones, bundles, build logs, 
 | Every word a worker is given is built in one place, from a fixed list | `engine/src/airlock_engine/crossing.py`; the prompts are `engine/src/airlock_engine/prompts/` |
 | Nothing of a scorecard goes on but ids, verdicts and counts | `stages/filter.py`, through `crossing.Verdicts` |
 | The specification folder holds nothing a worker may not see | `lanes.py` (`_spec_problems`) |
+| The owner's lessons, and any a model drafts, hold no hidden-test detail | `engine/src/airlock_engine/lessons.py` (`hidden_detail`); `lanes.py` (`_lessons_problems`) |
 | The build sandbox never holds the hidden tests; the test sandbox has no network | `images/src/airlock_sandbox/launcher.py`; `images/policies/validator.yaml` |
 | The program under test is sealed | `harness/src/airlock_harness/sealed.py`; the launcher always passes `--seal` |
 | Only the program's own processes reach the twins | `harness/src/airlock_harness/recorder.py` |

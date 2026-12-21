@@ -5,6 +5,7 @@ What each release of airlock changed, newest first. Each release adds its sectio
 ## Unreleased
 
 - **`airlock run` follows its lane.** With no ticket named, it no longer ends after one run. It waits, with no model, for the pull request to be merged or closed and starts the next ticket, or reads the chunks not yet agreed, and it waits out the usage limit and the meter's daily limit. It ends when something needs a person. **A script that expects one run must add `--once`.** `budgets.follow_hours` (24) is the longest it waits for one pull request, `airlock stop --lane NAME [--now]` ends it, the dashboard shows it, and there are two new notifications, `follow_waiting` and `follow_ended`: a lane file that leaves `notify.events` out gets both (#67).
+- **Lessons for a lane's workers.** `lessons: {file, model, usd}` on a ticket lane gives every ticket worker the owner's short advice on how to work on the project, at most 4 KB, after the ticket. A file that names a criterion or a scenario, or quotes a hidden test, is refused by `check` and stops a run before its worker starts. When the same thing has happened on two or more tickets, a model drafts lessons after the run into `.airlock/lessons-suggested.md`; only the owner adopts one, alone or with the new `add-lesson` skill. `report`, `list` and the dashboard say which lessons a run had and how many suggestions wait (#66).
 
 ## 0.5.0 (20 December 2026)
 

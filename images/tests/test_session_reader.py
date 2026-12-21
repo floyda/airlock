@@ -122,3 +122,14 @@ def test_every_sandbox_name_airlock_makes_fits_openshells_limit():
     assert {"airlock-worker", "airlock-reader", "airlock-why", "airlock-check", "airlock-build"} <= set(prefixes)
     for prefix in prefixes:
         assert len(f"{prefix}-abcd") <= 19, prefix
+
+
+def test_a_drafter_s_sandbox_holds_the_evidence_and_no_specification_or_repository(fake, tmp_path):
+    sb = session.open_drafter(evidence=tmp_path / "evidence")
+    assert [e for e in fake.log if e[0] in ("create", "push", "file")] == [
+        ("create", "airlock-draft", "worker.yaml", [], []), ("push", "/sandbox/evidence")]
+    sb.run(["claude", "-p", "draft"])
+    ran = [e[1] for e in fake.log if e[0] == "exec" and "/tmp/airlock-run.pid" in e[1] and "nohup" not in e[1]]
+    assert len(ran) == 1 and "cd /sandbox &&" in ran[0] and "/sandbox/repo" not in ran[0]
+    sb.close()
+    assert fake.alive == set()

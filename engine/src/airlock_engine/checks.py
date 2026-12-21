@@ -10,7 +10,8 @@ from pathlib import Path
 
 from airlock_sandbox import gitcheck, image, paths
 
-from . import agreement_files, carry, clarify, forge, gitio, graph, lane_images, lanes, prices, scenarios, tickets, words
+from . import (agreement_files, carry, clarify, forge, gitio, graph, lane_images, lanes, lessons, prices, scenarios,
+               tickets, words)
 from .stages import implement
 from .ledger import Ledger
 from .meter import client as meter_client
@@ -160,7 +161,7 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
                              "lane's graph")
             if node.stage in PLACED_STAGES:
                 found.append(f"graph {name}: stage {node.stage} is placed by the engine on a lane that sets "
-                             f"`{node.stage}`; leave it out of the graph")
+                             f"`{PLACED_STAGES[node.stage]}`; leave it out of the graph")
     for name, lane in config.lanes.items():
         found += _gate_problems(config, name, lane)
         if ask_meter and lane.budgets.cap == "meter":
@@ -182,12 +183,16 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             if "sabotage" not in {each.stage for each in stage_nodes(placed(graph.parse(config.graphs[lane.graph]), lane))}:
                 found.append(f"lane {name}: sabotage is set but graph {lane.graph} delivers nowhere after its loop, "
                              "so no attempt would be tried")
+        if lane.lessons is not None and prices.find(lane.lessons.model) is None:
+            found.append(f"lane {name}: lessons.model {lane.lessons.model} has no price; add it to "
+                         "airlock_engine/prices.json")
         for node in nodes:
             model = node.settings.get("model")
             if node.stage in SPECS and SPECS[node.stage].worker and isinstance(model, str) and prices.find(model) is None:
                 found.append(f"lane {name}: model {model} has no price; add it to airlock_engine/prices.json")
     for name, lane in config.lanes.items():
         found += _footprint_problems(name, lane)
+        found += _lessons_problems(name, lane, starting=starting)
         if (lane.holdouts / "airlock.yaml").is_file():
             try:
                 tickets.entry_points(lane.holdouts)
@@ -263,11 +268,28 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             for key, each in lane.inputs.items():
                 found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo),
                                               config.base)[1]
+        # The drafter of lessons starts from airlock's reader layer; one line says it is missing, for every lane.
+        if any(lane.lessons is not None for lane in config.lanes.values()):
+            found += lane_images.readers("lessons", None, config.base)[1]
         # An agreement lane's readers start from airlock's reader layer, or the lane's own layer on it.
         for name, lane in config.agree.items():
             found += lane_images.readers(f"lane {name}", lane.agree.image, config.base)[1]
     if stale:
         found.append(stale)
+    return found
+
+
+def _lessons_problems(name: str, lane: lanes.Lane, *, starting: bool) -> list[str]:
+    """A drafter that could never start, and a lessons file that may not cross. A run that is starting leaves the
+    file to its own prepare stage, which stops that run and no other lane's."""
+    if lane.lessons is None:
+        return []
+    found = []
+    if lane.lessons.usd > lane.budgets.ticket_usd:
+        found.append(f"lane {name}: lessons.usd (${lane.lessons.usd:.2f}) is above ticket_usd "
+                     f"(${lane.budgets.ticket_usd:.2f}); the drafter could never start")
+    if not starting and lane.holdouts.is_dir() and (why := lessons.problem(lane)) is not None:
+        found.append(f"lane {name}: {why}")
     return found
 
 
@@ -759,6 +781,9 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         if lane.repo.forge == "gitlab":
             found += _gitlab_notes(name, lane.repo, (forges or forge.for_repo)(lane.repo))
         found += _plain_body_notes(name, lane)
+        if lane.lessons is not None and not lane.lessons.file.exists():
+            found.append(f"lane {name}: the lessons file {lane.lessons.file} is not there yet; workers are given no "
+                         "lessons until it is")
         found += _carry_notes(config, name, lane)
         found += _open_credential(name, lane.credential)
         if lane.credential is not None and lane.web_search:

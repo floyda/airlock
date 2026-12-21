@@ -1092,7 +1092,7 @@ def test_the_watchdogs_delete_is_openshells_with_the_short_limit(monkeypatch):
 
 def test_a_prompt_holding_a_nul_is_a_named_fault_not_a_traceback(ctx, box, monkeypatch):
     from airlock_engine import crossing
-    monkeypatch.setattr(crossing, "first_prompt", lambda body, build, brief: "do it\0now")
+    monkeypatch.setattr(crossing, "first_prompt", lambda body, build, brief, lessons: "do it\0now")
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1, **IMPLEMENT)
     assert caught.value.kind == "misconfigured" and "NUL" in caught.value.detail and box.commands == []

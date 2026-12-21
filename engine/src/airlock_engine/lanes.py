@@ -300,6 +300,14 @@ class Sabotage(_Strict):
     max_turns: int = Field(default=40, ge=1, le=500)
 
 
+class Lessons(_Strict):
+    """The owner's lessons for every ticket worker of the lane, in a file on the host, and the model that drafts more
+    from what keeps happening, for the owner to adopt or not (lessons.py)."""
+    file: Path
+    model: str = Field(min_length=1)
+    usd: float = Field(default=0.30, gt=0, allow_inf_nan=False)   # the drafter's cap; it counts towards ticket_usd
+
+
 class Network(_Strict):
     """What a run does when its connection drops: how long it waits for the model's host to answer again, and how
     many stages it runs again in one run. Both have defaults; a lane file need not say."""
@@ -324,6 +332,7 @@ class Lane(_Strict):
     protected: tuple[str, ...] = ()   # paths in the repo a worker's commit may not change: the project's own checks
     carry: bool = True                # a ticket is judged on the criteria earlier tickets delivered, too
     sabotage: Sabotage | None = None  # set: before delivery, saboteurs try to break criteria the hidden tests must catch
+    lessons: Lessons | None = None    # set: advice on how to work here, given to every ticket worker
     cache: Literal["5m", "1h"] = "5m"   # how long what a worker writes to the prompt cache lives
     network: Network = Network()      # waiting for a dropped connection, and how many stages are run again
 
@@ -647,6 +656,9 @@ def load(path: Path) -> Config:
         changes: dict[str, object] = {"holdouts": beside(lane.holdouts, f"lanes.{name}.holdouts"),
                                    "tickets": beside(lane.tickets, f"lanes.{name}.tickets"),
                                    "spec": beside(lane.spec, f"lanes.{name}.spec")}
+        if lane.lessons is not None:
+            changes["lessons"] = lane.lessons.model_copy(update={
+                "file": beside(lane.lessons.file, f"lanes.{name}.lessons.file")})
         if lane.credential is not None and lane.credential.file is not None:
             changes["credential"] = lane.credential.model_copy(update={"file": beside(lane.credential.file, f"lanes.{name}.credential.file")})
         if lane.repo.forge == "local":
@@ -776,6 +788,22 @@ def _spec_problems(config: Config, name: str, spec: Path) -> list[str]:
     return found
 
 
+def _lessons_problems(config: Config, name: str, lane: Lane) -> list[str]:
+    """A lessons file somewhere its text would reach a reader, change the spec's hash, or be hidden-test material, a
+    record or a secret. The lessons are handed to workers and to nobody else."""
+    if lane.lessons is None:
+        return []
+    places = [([each.spec for each in config.lanes.values()] + [each.agree.spec for each in config.agree.values()],
+               "inside a spec folder; lessons are not part of the specification"),
+              (hidden_tests(config), "inside hidden tests; a worker would be handed it"),
+              ([folder for each in config.agree.values() for folder in (each.agree.cases, each.agree.answers)],
+               "inside an agreement lane's cases or answers; a worker would be handed it"),
+              ([config.dir / ".airlock"], "inside .airlock, where the run records are"),
+              (credential_files(config), "a credential file")]
+    return [f"lane {name}: lessons.file is {says}" for folders, says in places
+            if any(inside(lane.lessons.file, folder) for folder in folders)]
+
+
 def _host_image_problems(name: str, lane: Lane) -> list[str]:
     """Definitions kept on the host must not sit where a worker is handed files, nor beside the hidden tests or
     the tickets."""
@@ -849,6 +877,7 @@ def problems(config: Config, *, starting: bool = False) -> list[str]:
             found += _spec_problems(config, name, lane.spec)
         found += _credential_problems(name, lane.credential)
         found += _host_image_problems(name, lane)
+        found += _lessons_problems(config, name, lane)
     for name, lane in config.joint.items():
         if not (lane.holdouts / "airlock.yaml").is_file():
             found.append(f"lane {name}: holdouts has no airlock.yaml at {lane.holdouts}")
