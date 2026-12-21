@@ -197,7 +197,12 @@ def copy_toy(into: Path) -> None:
 def lay_out(into: Path, repo: str, email: str, name: str) -> None:
     """Everything in the rehearsal folder: lanes, tickets, spec, hidden tests, cases and the feedback note."""
     copy_toy(into)
-    (into / "lanes.yaml").write_text(LANES.format(repo=repo, base=f"rehearsal/{name}", email=email), encoding="utf-8")
+    toy_lanes = (TOY / "lanes.yaml").read_text(encoding="utf-8")
+    if "\ngraphs:\n" not in toy_lanes:
+        raise Refused("the toy's lane file no longer ends with its graphs as this script expects")
+    graphs = "graphs:\n" + toy_lanes.split("\ngraphs:\n", 1)[1]   # the toy's default and gate graphs, as they are
+    (into / "lanes.yaml").write_text(LANES.format(repo=repo, base=f"rehearsal/{name}", email=email) + graphs,
+                                     encoding="utf-8")
     tickets = into / "tickets"
     tickets.mkdir()
     for n in TICKETS:

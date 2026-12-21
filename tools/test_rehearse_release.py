@@ -28,6 +28,7 @@ def committed(spec: Path) -> str:
 def test_prepare_writes_a_lane_file_airlock_accepts_with_every_rehearsed_setting_on(folder):
     config = lanes.load(folder / "lanes.yaml")
     assert set(config.lanes) == {"toy", "toy-gate"} and set(config.agree) == {"agree-tests"}
+    assert all(lane.graph in config.graphs for lane in config.lanes.values())
     assert config.lanes["toy"].sabotage is not None
     assert config.lanes["toy"].repo.base == "rehearsal/r9.9.9"
     assert config.raw["lanes"]["toy-gate"]["repo"].get("pipelines") is None
