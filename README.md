@@ -45,7 +45,7 @@ Sonnet 5.5, 8 December 2026; costs at API prices.
 
 | If you want to…        | Read                                                                                                                                       |
 |------------------------|--------------------------------------------------------------------------------------------------------------------------------------------|
-| Run it                 | [Getting started](docs/getting-started.md), [Operating airlock](docs/operating.md)                                                         |
+| Run it                 | [Getting started](docs/getting-started.md), [Operating airlock](docs/operating.md), [Rehearsing a release](docs/releasing.md)                     |
 | Bring your own project | [Your project](docs/your-project.md)                                                                                                       |
 | Judge its security     | [The clean room](docs/clean-room.md), [SECURITY.md](SECURITY.md)                                                                           |
 | Change airlock         | [Architecture](docs/architecture.md), [Decisions](docs/decisions.md), [Interfaces](docs/interfaces.md), [CONTRIBUTING.md](CONTRIBUTING.md) |
