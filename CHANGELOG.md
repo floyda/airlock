@@ -54,6 +54,7 @@ airlock 0.5.0 makes the hidden tests a regression suite and checks them harder. 
 ### Fixed after the release rehearsal
 
 - **A push the forge refuses stops at once** as `push_refused`, saying the branch there has commits the run did not make (an old pull request may hold it). Before, it was retried for 7.5 minutes as a forge that could not be reached, and git's words were cut at their start ("ttps://..."). git's words now keep whole lines from the end, hints left out.
+- **Agreed usage errors can become scenarios.** A scenarios template rule may say `may_pass: [STUB, ...]`, and each scenario it writes then carries that list: a scenario may now say for itself which stubs it may pass. Before, an agreed case whose right answer is "exit 2 with a message" rightly passed the `exit-2-stderr` stub, but airlock.yaml's `may_pass` can only name scenarios known beforehand, so the agreement run failed as `scenarios_weak`. The toy's template does this for its usage errors.
 - **A pool handed back is explained first.** The explainer now runs before the scenarios of the chunks that agreed are written, so a scenarios failure no longer hides the hand-back, and `airlock feedback` takes the run.
 - **No empty round after a second look.** A round that does not agree now ends the agreement loop, instead of running iterations in which nothing is read.
 - **Recheck lines agree with each other.** `rechecked: T cases listed and read again, C carried` and `sample: S cases the checker left out read as well`, in the report, `list` and the dashboard.

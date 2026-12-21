@@ -214,3 +214,18 @@ def test_a_check_naming_a_listed_checker_loads(project, write_exec):
     with_checker(project, write_exec)
     project.add("s1", steps=[{"run": "greet", "expect": {"stdout": {"check": "agrees"}}}])
     assert project.load().scenarios[0].steps[0].expect.stdout.kind == "check"
+
+
+def test_a_scenario_s_may_pass_naming_an_unknown_stub_is_refused(project):
+    project.add("s1", may_pass=["nope"])
+    with pytest.raises(HoldoutsError, match="scenario s1: may_pass names unknown stub nope"):
+        project.load()
+
+
+def test_a_generated_scenario_that_says_it_may_pass_a_stub_is_refused(project, write_exec):
+    from airlock_harness import generators
+    doc = yaml.safe_dump({**project.doc("gen-1"), "may_pass": ["exit-0"]})
+    write_exec(project.holdouts / "generators" / "gen", f"#!/bin/sh\ncat <<'END'\n{doc}END\n")
+    project.manifest(generators=["generators/gen"])
+    with pytest.raises(HoldoutsError, match="scenario gen-1: a generated scenario cannot have may_pass"):
+        generators.generate(project.load(), 0)

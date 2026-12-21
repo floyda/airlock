@@ -161,3 +161,11 @@ def test_the_worked_toys_hidden_tests_fail_on_every_stub_or_are_allowed_to_pass(
     assert {p["id"] for p in passed(report, "exit-2-stderr")} == {
         "ac05-bad-amounts", "ac05-bad-currencies", "ac05-rates-cmd-missing", "ac05-wrong-arguments"}
     assert all(p["allowed"] for p in passed(report, "exit-2-stderr"))
+
+
+def test_a_scenario_that_says_it_may_pass_a_stub_is_allowed_to_as_one_listed_in_airlock_yaml_is(project):
+    project.add("s2", criteria=["AC-02"], may_pass=["exit-1"], **REFUSES)
+    report = stubs.check(project.load(), seed=0)
+    assert report["ok"] is True
+    assert passed(report, "exit-1") == [{"id": "s2", "allowed": True}]
+    assert report["proved"] == []
