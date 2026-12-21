@@ -58,7 +58,8 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
             # did not agree reads nothing more.
             Loop("once", 1 + recheck + relook,
                  (*reads, StageNode("compare", repeat_on=(*(("sample_differs",) if recheck else ()),
-                                                          *(("split",) if relook else ())))),
+                                                          *(("split",) if relook else ())),
+                                    end_on=("not_agreed",))),
                  ("compare", "agreed")),
             Choice("once", (*written, *((StageNode("judge"),) if judge and scenarios else ())),
                    (*((StageNode("explain"),) if explain else ()), *(written if pooled else ()),
