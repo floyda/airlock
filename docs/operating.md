@@ -141,7 +141,7 @@ After `git pull` in the clone, with no run going:
 3. `uv run airlock skills list`: install any skill it says is missing or not current with `airlock skills install`.
 4. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)).
 
-What changed in each release is in [the changelog](../CHANGELOG.md).
+What changed in each release is in [the changelog](../CHANGELOG.md). How a release is tried before it is tagged is in [Rehearsing a release](releasing.md).
 
 ## Budgets and the meter
 

@@ -1,0 +1,92 @@
+# Rehearsing a release
+
+Before a release is tagged, every feature it adds is tried for real once, on the toy, on the owner's Mac. This page is that rehearsal, step by step. It takes about an hour; the 0.5.0 rehearsal cost $0.94 at API prices. It is run from the version-bump pull request's branch, before that pull request merges, so a defect it finds is fixed before the tag.
+
+Most of it runs unattended. Three steps need a person: merging two pull requests into the rehearsal's own base branch, and keeping one verdict on a criterion a person judges.
+
+`tools/rehearse_release.py` sets it up. It makes no model call and starts no sandbox. It copies the toy into a folder of its own, with every feature switched on, and pushes one new base branch for the tickets to build into, so nothing is merged into the repository's `main`.
+
+## What is needed
+
+Everything on [Getting started](getting-started.md), and:
+
+- a GitHub repository for the toy to build into, with Actions on (the `toy-gate` lane is judged by its push workflow);
+- a fresh name for the rehearsal, if this version has been rehearsed before. The default is `r` and the version, such as `r0.5.0`; the script refuses a name whose base branch or ticket branches are already on the repository;
+- Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming a Chromium, for the browser tests. One Playwright has already downloaded will do, such as the one under `~/Library/Caches/ms-playwright`.
+
+## Before the rehearsal
+
+From a worktree of the release branch, with no run going:
+
+| Step | Command | What it should show |
+|---|---|---|
+| 1 | `uv sync`, then the quick checks in `CLAUDE.md` | All pass; `check_generic` and `check_docs` clean |
+| 2 | `uv run airlock-sandbox build-image` | Builds `airlock-base:dev` and `airlock-reader:...` |
+| 3 | `uv run airlock-sandbox check-image airlock-base:dev`, and the same for the reader image's name | "holds this checkout's harness", for both |
+| 4 | `uv run pytest -m "sandbox or docker" -q -rfEs` | All pass. To rerun one test by its id, keep the `-m`: without it the default options leave the test out |
+| 5 | `uv run pytest -m browser -q` | All pass, none skipped |
+
+The base image now holds the new harness, so every other project on this Mac needs `airlock images` for its lanes before its next run.
+
+## Set it up
+
+```
+uv run python tools/rehearse_release.py prepare ~/rehearsal --repo OWNER/NAME --email ADDRESS
+```
+
+`ADDRESS` is the commit address the worker's commits carry, such as your GitHub no-reply address. The folder then holds:
+
+- `lanes.yaml`: `toy` (with `sabotage`), `toy-gate` (which leaves `pipelines` out, so the repository's push workflow decides a pass, as for any GitHub lane by default), and `agree-tests` (with `scenarios`, `recheck`, `relook` and `explain`);
+- the spec as a git checkout of its own, so `recheck` has a commit to compare with. It has an extra criterion, AC-07, that a person judges, and one planted sentence that lets a conversion to GBP round an exact half either way;
+- the toy's cases in two chunks: `chunk-01`, which the planted sentence does not touch, and `chunk-02`, two conversions to GBP whose exact result is half a penny;
+- three tickets, `NAME-T1` to `NAME-T3`: the toy ticket; one that adds to AC-05 and is judged on what T1 delivered too; and one for `toy-gate`, a usage page, that leaves a carried criterion out.
+
+The base branch, `rehearsal/NAME`, holds only the build rules, `build.sh`, the spec and a lint workflow.
+
+## The rehearsal
+
+Every command is run from the release worktree with `uv run airlock ... --lanes ~/rehearsal/lanes.yaml`; the table leaves that out. Keep `airlock serve --port 8481` running in another terminal to watch.
+
+| Step | Command | What it should show |
+|---|---|---|
+| 1 | `check` | Refused: no stubs run has passed on the hidden tests |
+| 2 | `stubs --lane toy` | `stubs-1: passed`. One pass counts for `toy-gate` too: same hidden tests |
+| 3 | `check` | Nothing wrong. No note that the spec is outside a git checkout |
+| 4 | `run --lane agree-tests` | One pool run. `chunk-01` agrees and its scenarios are written and tried against the stubs. `chunk-02` splits, is looked at again (relook), and is handed back after the explainer has run. A pool that hands a chunk back judges no base branch |
+| 5 | `report pool-1` | The cases that split, and the explainer's account of why |
+| 6 | `python tools/rehearse_release.py resolve ~/rehearsal`, then `feedback pool-1 ~/rehearsal/notes/resolve.md` | Accepted. `spec/CLARIFICATIONS.md` gains the note, the spec checkout gains a commit, round 2 agrees `chunk-02`, writes its scenarios and judges. The output says to agree `chunk-01` again |
+| 7 | `check` | Refused: the hidden tests hold scenarios written from 2 specs |
+| 8 | `run --lane agree-tests` | `chunk-01-1: passed`. The first recheck: "listed and read again" and "the checker left out read as well" in its report |
+| 9 | `check` | Nothing wrong. If it asks for stubs, `stubs --lane toy` |
+| 10 | `run --lane toy` | `NAME-T1-1: passed`, a pull request opened. `report` shows the sabotage stage's line |
+| 11 | Person: merge that pull request into `rehearsal/NAME` | |
+| 12 | `judge --lane toy` | Every criterion met on the base branch |
+| 13 | `judged --lane toy AC-07 met "rehearsal verdict"`, with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0="airlock rehearsal"` before it so the verdict is not in your name | A verdict kept; the dashboard's run list shows it under people |
+| 14 | `check`, then `run --lane toy` | `check` says the next ticket carries 5 criteria from 1 delivered ticket. `NAME-T2-1: passed`; `report` says "Judged on 6 criteria: 1 its own, 5 carried from NAME-T1" and lists AC-07 for a person to judge |
+| 15 | Person: merge that pull request too | |
+| 16 | `run --lane toy-gate NAME-T3` | Waits for the push workflow on each attempt that meets every criterion; passes once the workflow is green. `report` says "Judged on 5 criteria: 1 its own, 4 carried" and names AC-06 as left out, with its reason. A worker that commits nothing in two iterations running ends the run (`stuck`, then `attempts_exhausted`): T3 asks for a new file so that it cannot |
+| 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests` | A pool run of both chunks. For each, the checker lists the cases the change could alter, they are read again with a sample of the rest ("listed and read again", "the checker left out read as well"), and the rest are carried. Then the base branch of both ticket lanes is judged: every delivered criterion met |
+| 18 | `spend` | Each lane's cost; the whole rehearsal near $1 |
+
+On the dashboard, check by eye:
+
+- the run list folds each ticket's and chunk's runs into one row, and its key says what each name means;
+- a ticket run's page shows the sabotage box, no stop box on a pass, and carried criteria marked "from earlier work";
+- the first pool run's page opens on its last round; step back to "explain: done" to see the hand-back, the second look and why the readers disagreed. The second pool run's page shows the recheck for each chunk;
+- after a hard reload the page is the new code.
+
+If step 4's `chunk-02` agrees in round 1, the readers happened to read the planted sentence the same way, and the hand-back, explain and feedback were not tried. Set up a fresh folder with another `--name` and run the steps again.
+
+## Write down the results
+
+Keep one line per step: what it showed, the run id and its cost. A step that showed something else is a defect: fix it on the release branch, then rerun that step and those after it that it touches, in a fresh rehearsal folder if the ledger is in the way (`prepare` with another `--name`).
+
+## Clean up
+
+- Close any pull requests the rehearsal left open. Leave its branches: the next rehearsal takes a new name.
+- Stop the dashboard.
+- Then follow "Cutting a release" in `CLAUDE.md`: merge the version-bump pull request, tag, and make the GitHub release.
+
+## Not covered yet
+
+`carry: false`, `retired`, `carried_suspect`, a GitLab lane, a dropped connection, the meter suite and a case over 64 KB are not in the rehearsal.

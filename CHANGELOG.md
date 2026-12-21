@@ -70,9 +70,9 @@ airlock 0.5.0 makes the hidden tests a regression suite and checks them harder. 
 
 ### Tried for real
 
-Every feature has tests in the default suite.
+Every feature has tests in the default suite. On 21 December 2026 the release was rehearsed on the toy, on a Mac, as `docs/releasing.md` describes (#65). The sandbox and docker tests: 71 of 72 passed, and the one that failed, on timing, passed when run again alone. The browser tests: 29 passed. Then real runs of: sabotage; carried criteria and `leave_out`; a person's verdict; a pool handed back, explained and answered with feedback; a second look; recheck with its sample; scenarios, stubs and judge; and the project's CI deciding by default, red and then green. The defects the rehearsals found were fixed before the tag (#64). The rehearsals cost $2.75 at API prices.
 
-Not yet tried on this release's code: the reader image's Docker build from the tag; the `docker`-, `sandbox`- and `real`-marked tests; and a real run end to end, including sabotage, a pool and a dropped connection.
+Not yet tried for real: a connection dropped partway through a run, `carry: false`, `retired`, a `carried_suspect` stop, an agreement case over 64 KB, and a GitLab lane.
 
 ## 0.4.0 (14 December 2026)
 
