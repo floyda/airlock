@@ -178,12 +178,13 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
 
 
 def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,
-          on_run: Callable[[str], None] | None = None, whole: bool = False) -> tuple[str, str, str]:
+          on_run: Callable[[str], None] | None = None, whole: bool = False,
+          stopping: Callable[[], bool] | None = None) -> tuple[str, str, str]:
     """Agree the named chunk; with none named, every chunk never agreed or agreed on another specification, as one
     run, a pool, or as few pools as fit the lane's chunk_kb, one after another. One chunk alone runs as itself.
     Returns the run id, the result and its reason: of the first pool that did not pass, or else the last. A chunk
     agreed on an older spec, on a lane with `recheck` set, is checked first and only its touched cases read again,
-    unless `whole` says to read them all."""
+    unless `whole` says to read them all. `stopping` is asked after each pool: when it says so, no other is started."""
     lane = config.agree[name]
     control._meter_ready(lane, services)
     home = control.made_home(config)
@@ -203,6 +204,8 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
                 ended = made
             if made[1] == "stopped":
                 break   # a pool stopped by a limit or a fault: the next waits for a person
+            if stopping is not None and stopping():
+                break
         return ended
     finally:
         ledger.close()

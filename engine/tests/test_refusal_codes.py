@@ -11,7 +11,7 @@ from engine_helpers import LANES, FakeMeter, commits, idle
 from test_control import HALF, MET, box, second_ticket, services, with_meter, metered_lane  # noqa: F401
 from test_notify import RECORD, notifying, received
 
-SOURCES = [Path(airlock_engine.__file__).parent / name for name in ("control.py", "joint.py", "agreement.py")]
+SOURCES = [Path(airlock_engine.__file__).parent / name for name in ("control.py", "joint.py", "agreement.py", "follow.py")]
 
 
 def test_every_cannot_start_in_control_and_joint_carries_a_code_from_the_list():

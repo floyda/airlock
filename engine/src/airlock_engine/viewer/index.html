@@ -1240,12 +1240,29 @@ a{color:var(--teal)}
       (said.length ? " (latest run: " + said.join(", ") + ")" : "") + " · " + list.length + (list.length === 1 ? " run" : " runs") +
       " · " + money(cost);
   }
+  // A lane an `airlock run` is following: what it is doing between runs, and the line that stops it, to paste.
+  function followLine(each) {
+    const line = el("p", "note following");
+    const number = /\/(\d+)$/.exec(String(each.pull_request || ""));
+    if (each.waiting_for === "merge") {
+      add(line, document.createTextNode("Following: waiting for "));
+      if (number) add(line, safeLink("PR #" + number[1], each.pull_request));
+      else add(line, document.createTextNode("the pull request of " + (each.run || "the last run")));
+      add(line, document.createTextNode(" to merge"));
+    } else if (each.waiting_for === "meter_day") add(line, document.createTextNode("Following: waiting for the meter's day to turn"));
+    else if (each.waiting_for === "usage_limit") add(line, document.createTextNode("Following: waiting for the usage limit to pass"));
+    else add(line, document.createTextNode("Following: " + (each.run ? "running " + each.run : "starting")));
+    if (each.since) add(line, document.createTextNode(" · since " + age(each.since)));
+    add(line, document.createTextNode(". To stop it: "), el("code", "mono", String(each.stop || "")));
+    return line;
+  }
   function drawList(made, spent) {
     if (openId !== null) return;
     listData = { made, spent };
     const runs = made && Array.isArray(made.runs) ? made.runs.filter((each) => each && typeof each === "object") : [];
+    const following = made && Array.isArray(made.following) ? made.following.filter((each) => each && typeof each === "object") : [];
     const people = made && Array.isArray(made.people) ? made.people.filter((each) => each && typeof each === "object") : [];
-    if (!runs.length) { app.replaceChildren(note("No run has been recorded yet.")); return; }
+    if (!runs.length && !following.length) { app.replaceChildren(note("No run has been recorded yet.")); return; }
     const bar = listToolbar();
     bar.querySelectorAll("button.chip").forEach((chip) => chip.setAttribute("aria-pressed", String(chip.dataset.show === listView.show)));
     if (!listBody || !app.contains(bar)) { listBody = el("div", "listbody"); app.replaceChildren(bar, listBody); }
@@ -1259,12 +1276,14 @@ a{color:var(--teal)}
       parts.push(card);
     }
     const lanes = new Map();
+    following.forEach((each) => { const key = String(each.lane); if (!lanes.has(key)) lanes.set(key, []); });
     runs.forEach((each) => { const key = String(each.lane); if (!lanes.has(key)) lanes.set(key, []); lanes.get(key).push(each); });
     let any = false;
     lanes.forEach((list, lane) => {
       const groups = groupsOf(list);
       const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Lane " + lane),
         el("span", "note", laneSummary(groups, list))));
+      following.filter((each) => each.lane === lane).forEach((each) => add(card, followLine(each)));
       const rows = add(card, el("div", "runs"));
       const matching = groups.filter(shown);
       const work = matching.filter((group) => !group.check), checks = matching.filter((group) => group.check);

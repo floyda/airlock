@@ -294,7 +294,7 @@ def reword(into: Path) -> None:
         raise Refused(f"{spec} has uncommitted changes; recheck needs the spec committed")
     path.write_text(text.replace(REWORD[0], REWORD[1]), encoding="utf-8")
     git(spec, "commit", "--quiet", "-am", "Say that halves round up whatever the currency")
-    print(f"{path}: reworded and committed. Next: airlock run --lane agree-tests, which rechecks the agreed chunks")
+    print(f"{path}: reworded and committed. Next: airlock run --lane agree-tests --once, which rechecks the agreed chunks")
 
 
 def main(argv: list[str] | None = None) -> int:

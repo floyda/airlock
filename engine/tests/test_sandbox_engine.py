@@ -281,7 +281,7 @@ def test_an_engine_killed_mid_stage_finishes_after_resume(tmp_path, started):
     project = scripted_project(tmp_path, slow=30)
     started.projects.append(project)
     airlock = [sys.executable, "-m", "airlock_engine.cli"]
-    proc = subprocess.Popen([*airlock, "run", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "--quiet"])
+    proc = subprocess.Popen([*airlock, "run", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "--once", "--quiet"])
     started.processes.append(proc)
     try:
         name = worker_at_work(project)
