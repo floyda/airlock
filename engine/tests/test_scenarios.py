@@ -199,3 +199,35 @@ def test_undoing_a_first_write_takes_away_the_scenarios_folder_it_made(tmp_path)
     holdouts.mkdir()
     scenarios.write_chunk(holdouts, "c1", "c1-1", SPEC, two_cases(tmp_path, "c1")).undo()
     assert list(holdouts.iterdir()) == []
+
+
+def test_a_rule_s_may_pass_is_written_into_each_scenario_it_makes_and_is_a_fixed_list(tmp_path):
+    made = template(tmp_path, TEMPLATE.replace("  - when: {exit: 2}\n",
+                                               "  - when: {exit: 2}\n    may_pass: [exit-2-stderr]\n"))
+    usage = scenarios.render(made, "c", "x.json", case(), {"exit": 2, "stdout": None})
+    quote = scenarios.render(made, "c", "x.json", case(), {"exit": 0, "stdout": {"p": 1}})
+    assert usage["may_pass"] == ["exit-2-stderr"] and "may_pass" not in quote
+    for wrong in ("may_pass: exit-2-stderr", "may_pass: []", "may_pass: [{from: case, member: stub}]"):
+        with pytest.raises(scenarios.TemplateError, match="a rule's may_pass is a fixed list of stub names"):
+            template(tmp_path, TEMPLATE.replace("  - when: {exit: 2}\n", f"  - when: {{exit: 2}}\n    {wrong}\n"))
+
+
+def test_the_toy_s_agreed_usage_errors_pass_only_the_exit_2_stub_their_rule_allows(tmp_path):
+    import json
+    import shutil
+
+    from airlock_harness import loader, stubs
+
+    toy = Path(__file__).resolve().parents[2] / "examples" / "toy"
+    holdouts = tmp_path / "holdouts"
+    shutil.copytree(toy / "holdouts", holdouts)
+    made = scenarios.load_template(toy / "agree" / "scenarios.yaml")
+    for name in ("bad-amount.json", "args-out-of-order.json"):
+        case = json.loads((toy / "agree" / "cases" / "chunk-01" / name).read_text())
+        written = scenarios.render(made, "chunk-01", name, case, {"exit": 2, "stdout": None})
+        (holdouts / "scenarios" / f"{written['id']}.yaml").write_text(yaml.safe_dump(written, sort_keys=False))
+    report = stubs.check(loader.load(holdouts), seed=0)
+    assert report["ok"] is True
+    allowed = next(each["passed"] for each in report["stubs"] if each["name"] == "exit-2-stderr")
+    assert {"id": "agreed-chunk-01-bad-amount", "allowed": True} in allowed
+    assert {"id": "agreed-chunk-01-args-out-of-order", "allowed": True} in allowed

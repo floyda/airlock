@@ -12,7 +12,7 @@ import pytest
 from airlock_sandbox import openshell, session
 
 from airlock_engine import control
-from engine_helpers import git
+from engine_helpers import git, stubs_have_passed
 from test_sandbox_engine import LANES, TOY, Started, events, leftovers, started, wait_for, worker_at_work  # noqa: F401
 
 pytestmark = pytest.mark.sandbox
@@ -43,6 +43,7 @@ def rogue_project(tmp_path: Path, do: str, *, extra: tuple[str, ...] = (), lane=
     (root / "tickets" / "T-001.md").write_text(
         "---\nid: T-001\ntitle: Write convert\ngate: [AC-01, AC-02, AC-03, AC-04, AC-05, AC-06]\n---\n"
         "Write the `convert` program described in `spec/SPEC.md`.\n")
+    stubs_have_passed(root, TOY / "holdouts")   # for a run started as a process of its own
     return root
 
 

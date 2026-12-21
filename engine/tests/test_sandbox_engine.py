@@ -17,7 +17,7 @@ from airlock_sandbox import openshell
 from airlock_engine import contract, control, crossing, lanes, report, tickets, watch
 from airlock_engine.ledger import Ledger
 from airlock_engine.summary import summarise
-from engine_helpers import git
+from engine_helpers import git, stubs_have_passed
 
 pytestmark = pytest.mark.sandbox
 
@@ -75,6 +75,7 @@ def scripted_project(tmp_path: Path, *, slow: int = 0) -> Path:
     (root / "tickets" / "T-001.md").write_text(
         "---\nid: T-001\ntitle: Write convert\ngate: [AC-01, AC-02, AC-03, AC-04, AC-05, AC-06]\n---\n"
         "Write the `convert` program described in `spec/SPEC.md`.\n")
+    stubs_have_passed(root, TOY / "holdouts")   # for a run started as a process of its own
     return root
 
 

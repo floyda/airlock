@@ -159,18 +159,19 @@ def _rechecked(checked: dict | None, compared: dict) -> list[str]:
     carried = checked.get("carried") if carried is None else carried
     if compared.get("read_whole"):
         carried = 0
-    lines = [f"rechecked: {_count(checked.get('touched'))} cases read again, {_count(carried)} carried; "
-             f"checker {spent}"]
+    touched = checked.get("touched")
+    lines = [f"rechecked: {_count(touched)} {'case' if touched == 1 else 'cases'} listed and read again, "
+             f"{_count(carried)} carried; checker {spent}"]
     sampled = compared.get("sampled", checked.get("sampled"))
     if isinstance(sampled, int) and not isinstance(sampled, bool) and sampled > 0:
         differed = compared.get("differed")
         if compared.get("read_whole") or (isinstance(differed, int) and differed > 0):
-            lines.append(f"sample: {_count(sampled)} carried cases read again, {_count(differed)} differed, "
-                         "so every case was read")
+            lines.append(f"sample: {_count(sampled)} cases the checker left out read as well, {_count(differed)} "
+                         "differed, so every case was read")
         elif differed == 0:
-            lines.append(f"sample: {_count(sampled)} carried cases read again, none differed")
+            lines.append(f"sample: {_count(sampled)} cases the checker left out read as well, none differed")
         else:
-            lines.append(f"sample: {_count(sampled)} carried cases drawn to read again")
+            lines.append(f"sample: {_count(sampled)} cases the checker left out drawn to read as well")
     return lines
 
 
@@ -319,6 +320,15 @@ def _row(row: StageRow, *, active: bool = False) -> str:
     return text.rstrip()
 
 
+def _whose(stage: str) -> str:
+    """Who wrote a stage's closing summary, as the report names them: on an agreement run, a reader or the checker."""
+    if stage.startswith("read-") and stage[5:].isdigit():
+        return f"Reader {stage[5:]}'s"
+    if stage == "recheck" or stage.startswith("recheck-"):
+        return "The checker's"
+    return {"explain": "The explainer's", "sabotage": "The saboteur's"}.get(stage, "Worker's")
+
+
 def _closing(row: StageRow) -> list[str]:
     """What the worker wrote at the end of an iteration, line by line and each line plain and capped."""
     try:
@@ -328,7 +338,7 @@ def _closing(row: StageRow) -> list[str]:
         return []
     lines = ["> " + one_line(line, LONG) for line in said.rstrip().splitlines()]
     shown = lines[:MAX_SUMMARY_LINES]
-    return ["", f"Worker's closing summary (iteration {row.iteration}):", *shown,
+    return ["", f"{_whose(row.stage)} closing summary (iteration {row.iteration}):", *shown,
             *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
 
 
@@ -594,7 +604,8 @@ def _sample_totals(ledger: Ledger, runs: list[Run]) -> str | None:
         whole += 1 if said.get("read_whole") else 0
     if not sampled:
         return None
-    return f"  sampled  {sampled} carried cases read again, {differed} differed, {whole} chunks read whole"
+    return (f"  sampled  {sampled} cases the checker left out read as well, {differed} differed, {whole} chunks read "
+            "whole")
 
 
 def spend_text(config: lanes.Config, ledger: Ledger | None, *, today: date | None = None) -> str:

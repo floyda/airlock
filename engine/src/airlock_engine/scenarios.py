@@ -43,7 +43,7 @@ class StrayFile(ValueError):
 @dataclass(frozen=True)
 class Rule:
     when: dict
-    body: dict                       # the scenario's members other than id and criteria: steps, and twin_env if given
+    body: dict                       # the scenario's members other than id and criteria: steps, twin_env, may_pass
     criteria: list | None = None     # a fixed list for this rule's scenarios, in place of the template's
 
 
@@ -137,15 +137,20 @@ def load_template(path: Path) -> Template:
         if not isinstance(rule, dict) or not isinstance(rule.get("when"), dict) or "steps" not in rule:
             problems.append(f"{where}: a rule is a mapping with when (a mapping) and steps")
             continue
-        if stray := sorted(set(map(str, rule)) - {"when", "steps", "twin_env", "criteria"}):
-            problems.append(f"{where}: a rule takes only when, steps, twin_env and criteria; it has: "
+        if stray := sorted(set(map(str, rule)) - {"when", "steps", "twin_env", "criteria", "may_pass"}):
+            problems.append(f"{where}: a rule takes only when, steps, twin_env, criteria and may_pass; it has: "
                             f"{', '.join(stray)}")
+        allowed = rule.get("may_pass")
+        if allowed is not None and not (isinstance(allowed, list) and allowed
+                                        and all(isinstance(each, str) for each in allowed)):
+            problems.append(f"{where}: a rule's may_pass is a fixed list of stub names")
         own = rule.get("criteria")
         if own is not None and not (isinstance(own, list) and own and all(isinstance(each, str) for each in own)):
             problems.append(f"{where}: a rule's criteria are a fixed list")
         if _holes(rule["when"]):
             problems.append(f"{where}: when holds no hole")
-        body = {key: value for key, value in rule.items() if key in ("steps", "twin_env")}
+        # may_pass is written into each scenario the rule makes, as it is: the stubs its scenarios may pass.
+        body = {key: value for key, value in rule.items() if key in ("steps", "twin_env", "may_pass")}
         problems += _hole_problems(body, where)
         made.append(Rule(rule["when"], body, own if isinstance(own, list) else None))
     if problems:

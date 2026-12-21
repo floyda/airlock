@@ -709,6 +709,15 @@ def _carry_notes(config: lanes.Config, name: str, lane: lanes.Lane) -> list[str]
     return found
 
 
+def _in_checkout(folder: Path) -> bool:
+    """Whether the folder is inside a git checkout with a commit. Never raises."""
+    try:
+        gitio.git("rev-parse", "--verify", "--quiet", "HEAD", cwd=folder)
+        return True
+    except (gitio.GitError, OSError):
+        return False
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
           forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded. `actions`
@@ -765,6 +774,9 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                      "hidden tests")
         if lane.agree.recheck is not None and lane.agree.recheck.sample == 0:
             found.append(f"lane {name}: recheck has sample: 0, so what recheck carries is never checked")
+        if lane.agree.recheck is not None and not _in_checkout(lane.agree.spec):
+            found.append(f"lane {name}: recheck is set, but the spec folder is not in a git checkout, so the agreed "
+                         "answers name no commit of it and recheck reads every case; commit the spec in a checkout")
         if lane.budgets.cap == "meter":
             found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a run")
         else:

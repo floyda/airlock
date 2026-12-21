@@ -99,6 +99,11 @@ class TooMany(Unreachable):
     asked."""
 
 
+class Refused(Exception):
+    """The forge answered a push with no: the branch there has moved on, or a rule or hook turned it down. Never
+    retried."""
+
+
 class ForgeError(RuntimeError):
     """The forge answered, but not with what was expected. Not retried."""
 
@@ -201,10 +206,30 @@ class Forge:
         return None
 
     def push(self, clone: Path, name: str, branch: str) -> None:
-        """Push one branch. Never forced: a push that would rewrite the branch is refused by the forge."""
+        """Push one branch. Never forced: a push that would rewrite the branch is refused by the forge, and a refusal
+        is the forge's answer, not a forge that could not be reached: it stops the run at once as push_refused."""
         ref = f"refs/heads/{branch}"
-        self._retry("push", lambda: self._git("push", "--quiet", *self.push_options(), self._url(name), f"{ref}:{ref}",
-                                               cwd=clone))
+
+        def call() -> None:
+            try:
+                gitio.git(*self._git_options(), "push", "--quiet", "--porcelain", *self.push_options(),
+                          self._url(name), f"{ref}:{ref}", cwd=clone, **self._limit())
+            except gitio.GitError as exc:
+                # --porcelain gives each ref's outcome on its own line, flagged "!" when the forge turned it down.
+                # Those lines go to standard output, not standard error: they are kept, so the forge's reason is.
+                refused = [line.split("\t") for line in exc.stdout.splitlines() if line.startswith("!\t")]
+                if refused:
+                    said = "; ".join(f"{parts[1] if len(parts) > 1 else '?'} {parts[2] if len(parts) > 2 else ''}"
+                                     .strip() for parts in refused)
+                    raise Refused(f"{said}; {exc}") from None
+                raise Unreachable(str(exc)) from None
+
+        try:
+            self._retry("push", call)
+        except Refused as exc:
+            # git's line for the ref first: a terminal shows a fault's first 200 characters or so.
+            raise Fault("push_refused", f"push: {exc}; the forge refused the push to {branch}, most likely because "
+                        "the branch there has commits this run did not make (an old pull request may hold it)") from None
 
     def pull_request(self, name: str, branch: str, base: str, title: str, body: str, *, draft: bool = False) -> dict:
         """The open pull request for the branch: opened if there is none (as a draft when asked), and if there is one,

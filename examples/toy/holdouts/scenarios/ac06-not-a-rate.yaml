@@ -1,3 +1,4 @@
+# hand-written: the toy's own test, written from its spec before it had an agreement lane
 id: ac06-not-a-rate
 criteria: [AC-06]
 twin_env:

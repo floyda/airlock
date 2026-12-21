@@ -1,3 +1,4 @@
+# hand-written: the toy's own test, written from its spec before it had an agreement lane
 id: ac01-zero-amount
 criteria: [AC-01]
 twin_env:
