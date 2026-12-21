@@ -1,3 +1,4 @@
+# hand-written: the toy's own test, written from its spec before it had an agreement lane
 id: ac02-spec-half-0125
 criteria: [AC-02]
 twin_env:
