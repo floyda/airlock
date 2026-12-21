@@ -121,6 +121,7 @@ input.find{font:inherit;height:40px;flex:1 1 260px;align-self:center;padding:0 1
 .fold{border-top:1px solid var(--line);padding-top:12px;white-space:pre-line;max-width:860px;font-size:14px}
 .fold .md{white-space:normal;margin-top:8px}
 .banner{background:var(--orangebg);color:var(--orange);font-weight:600;padding:10px 14px;border-radius:8px}
+.banner.broken{background:#9B1C2E;color:#FFFFFF}
 a{color:var(--teal)}
 .grow1{flex:1 1 360px}.grow2{flex:1 1 260px}
 .split{display:grid;grid-template-columns:minmax(280px,1fr) minmax(0,2.4fr);gap:18px;align-items:stretch}
@@ -367,6 +368,8 @@ a{color:var(--teal)}
       parts.push(add(el("div", "controls"), all));
     }
     if (data.source === "simulated") parts.push(el("div", "banner", "A simulated run: a fake worker, made for showing. Nothing here was built by a model."));
+
+    if (data.ledger && data.ledger.intact === false) parts.push(el("div", "banner broken", "The ledger that holds this run was changed after it was written: its hash chain is broken."));
 
     // The path
     const lit = (name) => {
@@ -1272,11 +1275,14 @@ a{color:var(--teal)}
     const following = made && Array.isArray(made.following) ? made.following.filter((each) => each && typeof each === "object") : [];
     const waiting = made && Array.isArray(made.lessons) ? made.lessons.filter((each) => each && typeof each === "object") : [];
     const people = made && Array.isArray(made.people) ? made.people.filter((each) => each && typeof each === "object") : [];
-    if (!runs.length && !following.length) { app.replaceChildren(note("No run has been recorded yet.")); return; }
+    const broken = (made && Array.isArray(made.broken) ? made.broken : []).filter((each) => each && typeof each === "object").map((each) =>
+      el("div", "banner broken", "The ledger's hash chain is broken: " + String(each.problem) + ". Lanes: " +
+        (Array.isArray(each.lanes) ? each.lanes.join(", ") : "?") + ". Nothing starts on it until it is moved aside."));
+    if (!runs.length && !following.length) { app.replaceChildren(...broken, note("No run has been recorded yet.")); return; }
     const bar = listToolbar();
     bar.querySelectorAll("button.chip").forEach((chip) => chip.setAttribute("aria-pressed", String(chip.dataset.show === listView.show)));
     if (!listBody || !app.contains(bar)) { listBody = el("div", "listbody"); app.replaceChildren(bar, listBody); }
-    const parts = [];
+    const parts = broken;
     const running = runs.filter((each) => each.running === true);
     if (running.length && listView.show !== "running") {
       const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Running now"),

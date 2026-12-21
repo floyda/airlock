@@ -75,7 +75,7 @@ flowchart LR
 
 ## The ledger
 
-`ledger.py` keeps one SQLite file, `.airlock/ledger.db` beside the lane file, with two tables: `runs` and `events`. The `Ledger` class can add a run and add an event; it has no way to change or delete one. A run's status, its cost and where it stopped are worked out from its events each time they are asked for (`summary.py`), never stored.
+`ledger.py` keeps one SQLite file, `.airlock/ledger.db` beside the lane file, with three tables: `runs`, `events` and `chain`, a hash chain over the other two that shows a row changed, removed or added by anything else ([The chain](interfaces.md#the-chain)). The `Ledger` class can add a run and add an event; it has no way to change or delete one. A run's status, its cost and where it stopped are worked out from its events each time they are asked for (`summary.py`), never stored.
 
 Only appending gives three things. A run can be resumed at the first stage that did not finish, because every finished stage, with its signal and output, is on record (`control.recorded`). A viewer can read while the runner writes, without blocking it. And no stored total can disagree with the events it came from. The events and their bodies are listed in [Interfaces](interfaces.md#the-ledger).
 

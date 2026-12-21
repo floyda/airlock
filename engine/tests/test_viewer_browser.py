@@ -814,3 +814,16 @@ def test_the_path_has_a_sabotage_box_and_once_ended_shows_only_the_way_the_run_w
     page.locator(".steps button").last.click()
     boxes = page.locator(".path .box").all_inner_texts()
     assert "stop: attempts exhausted" in boxes and "deliver" not in boxes and "sabotage" in boxes
+
+
+def test_a_broken_chain_puts_a_banner_on_the_list_of_runs_and_on_the_run(browser, project, served, tmp_path):
+    sync = pytest.importorskip("playwright.sync_api")
+    run = Writing(project)
+    run.finish()
+    run.ledger._db.execute("UPDATE events SET kind = 'other' WHERE seq = 2")
+    page, _, _ = live_page(browser, served)
+    sync.expect(page.locator(".banner.broken")).to_contain_text(f"event 2 of {run.run_id} was changed", timeout=10_000)
+    page, _, _ = live_page(browser, served, f"#{run.run_id}")
+    sync.expect(page.locator(".banner.broken")).to_contain_text("its hash chain is broken", timeout=10_000)
+    page, _, _ = opened(browser, tmp_path, an_export(ledger={"intact": True, "links": 3, "head": "sha256:0"}))
+    assert page.locator(".banner").count() == 0

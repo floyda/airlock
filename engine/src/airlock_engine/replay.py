@@ -14,7 +14,7 @@ from airlock_sandbox import guard
 
 from . import control, forge, gitio, graph, lanes, sandboxes, specs, tickets, view, watch
 from .faults import Fault
-from .ledger import Ledger, Run
+from .ledger import Chain, Ledger, Run
 from .stages import deliver
 
 PAGE = Path(__file__).parent / "viewer" / "index.html"
@@ -164,8 +164,10 @@ class Reader:
     the run goes: export() gives the whole of it, and items_after() what is new since a place, reading no more of a
     trajectory each time than it is given room for. It opens nothing for writing."""
 
-    def __init__(self, config: lanes.Config, ledger: Ledger, run: Run, *, titles: dict | None = None) -> None:
+    def __init__(self, config: lanes.Config, ledger: Ledger, run: Run, *, titles: dict | None = None,
+                 chain: Chain | None = None) -> None:
         self._config, self._ledger, self._run = config, ledger, run
+        self._chain = chain              # what a walk of the ledger's chain found, for the export to say
         self._folder = control.home(config) / "runs" / run.run_id
         lane = config.lanes.get(run.lane) or config.joint.get(run.lane) or config.agree.get(run.lane)
         self._agreeing = config.agree.get(run.lane)
@@ -255,9 +257,10 @@ class Reader:
     def _export(self, events: list, sources: view.Sources) -> dict:
         if self._agreeing is not None:
             return view.export(self._run, events, title=None, body=None, forge=None, graph=self._nodes,
-                               sources=sources, agreement=True)
+                               sources=sources, agreement=True, chain=self._chain)
         return view.export(self._run, events, title=self._title, body=self._body,
-                           forge=getattr(self._repo, "forge", None), graph=self._nodes, sources=sources)
+                           forge=getattr(self._repo, "forge", None), graph=self._nodes, sources=sources,
+                           chain=self._chain)
 
     def _sized(self, events: list) -> str | None:
         try:
@@ -348,7 +351,7 @@ class Reader:
 
 def build(config: lanes.Config, ledger: Ledger, run: Run) -> dict:
     """The run's export, from its events and its own files."""
-    return Reader(config, ledger, run).export()
+    return Reader(config, ledger, run, chain=ledger.verify()).export()
 
 
 def page(made: dict) -> str:
