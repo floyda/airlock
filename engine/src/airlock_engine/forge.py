@@ -227,9 +227,9 @@ class Forge:
         try:
             self._retry("push", call)
         except Refused as exc:
-            raise Fault("push_refused", f"push: the forge refused the push to {branch}, most likely because the "
-                        f"branch there has commits this run did not make (an old pull request may hold it): "
-                        f"{exc}") from None
+            # git's line for the ref first: a terminal shows a fault's first 200 characters or so.
+            raise Fault("push_refused", f"push: {exc}; the forge refused the push to {branch}, most likely because "
+                        "the branch there has commits this run did not make (an old pull request may hold it)") from None
 
     def pull_request(self, name: str, branch: str, base: str, title: str, body: str, *, draft: bool = False) -> dict:
         """The open pull request for the branch: opened if there is none (as a draft when asked), and if there is one,
