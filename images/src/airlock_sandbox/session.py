@@ -30,6 +30,8 @@ ANSWER_FORMAT = "/sandbox/answer.schema.json"
 DISAGREEMENTS = "/sandbox/disagreements"   # the explainer's: one file for each case that did not agree
 EXPLANATION = "/sandbox/explanation.md"     # where the explainer writes its report
 CHANGE = "/sandbox/change.diff"             # the checker's: the change to the spec, as a unified diff
+EVIDENCE = "/sandbox/evidence"              # the drafter's: what keeps happening on a lane, and what its workers said
+DRAFT = "/sandbox/lessons-draft.md"         # where the drafter writes the lessons it suggests
 TOUCHED = "/sandbox/touched.json"           # where the checker writes the ids of the cases the change could alter
 
 
@@ -406,3 +408,17 @@ def open_explainer(*, spec: Path, disagreements: Path, answer_format: Path, cred
 
     return _opened("airlock-why", credential=credential, image=image, on_start=on_start,
                    stale_after=stale_after, policy=policy, fill=fill, folder=READER)
+
+
+def open_drafter(*, evidence: Path, credential: Credential | None = None, image: str | None = None,
+                 on_start: Callable[[str], None] | None = None, stale_after: int = STALE_AFTER_S,
+                 policy: str | None = None) -> WorkerSession:
+    """Start the sandbox of the drafter of lessons: the evidence folder at /sandbox/evidence and nothing else. It writes
+    /sandbox/lessons-draft.md. There is no repository, no specification and no hidden test. The worker's policy and
+    supervisor."""
+
+    def fill(name: str) -> None:
+        transfer.push_dir(name, evidence, EVIDENCE)
+
+    return _opened("airlock-draft", credential=credential, image=image, on_start=on_start, stale_after=stale_after,
+                   policy=policy, fill=fill, folder=READER)

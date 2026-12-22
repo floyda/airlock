@@ -19,7 +19,7 @@ from pathlib import Path
 
 from airlock_sandbox import guard
 
-from . import agreement_files, control, follow, lanes, person, replay, report, sandboxes, tickets, view
+from . import agreement_files, control, follow, lanes, lessons, person, replay, report, sandboxes, tickets, view
 from .faults import Fault
 from .ledger import Chain, Ledger, Run
 
@@ -198,6 +198,11 @@ class Site:
         return [found for config in self.fresh() for name in (*config.lanes, *config.agree)
                 if (found := follow.seen(config, name)) is not None]
 
+    def lessons(self) -> list[dict]:
+        """Each ticket lane with drafted lessons that wait for the owner, and how many: a count, never a lesson."""
+        return [{"lane": name, "waiting": count} for home, configs in self.ledgers() for config in configs
+                for name in config.lanes if (count := lessons.waiting(home, name))]
+
     def secret(self, config: lanes.Config, lane_name: str) -> str:
         """The lane's credential, asked once; "" for a lane with none. Raises Fault when it cannot be read."""
         key = (id(config), lane_name)
@@ -345,7 +350,8 @@ class Handler(BaseHTTPRequestHandler):
             following = self.server.site.following()
         except (OSError, ValueError):
             following = []
-        self._json({"runs": listed, "people": people, "following": following, "broken": site.broken()}, secrets)
+        self._json({"runs": listed, "people": people, "following": following, "lessons": site.lessons(),
+                    "broken": site.broken()}, secrets)
 
     def _spend(self) -> None:
         """Where the last 7 days' model spend went, by stage and model, as airlock spend prints it: one table for each

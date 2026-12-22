@@ -1,7 +1,7 @@
 """Makes the host's own clean clone of the repo and the ticket's branch in it. Nothing is pushed yet."""
 from __future__ import annotations
 
-from .. import gitio, lane_images, lanes, tickets, words
+from .. import gitio, lane_images, lanes, lessons, tickets, words
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -9,6 +9,7 @@ from ..graph import StageNode
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     _every_id_named(ctx)
+    lessons_hash = _lessons(ctx)
     clone = ctx.folder / "clone.git"
     base = ctx.services.forge.clone(ctx.lane.repo.name, ctx.lane.repo.base, clone)
     branch = _branch(ctx, clone)
@@ -22,7 +23,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # resumed run goes by the rule it started with. A lane that allows workflows guards nothing: no rule is asked.
     ci_rule = None if ctx.lane.repo.allow_workflows else ctx.services.forge.ci_rule(ctx.lane.repo.name, clone, base)
     return "ready", {"clone": str(clone), "branch": branch, "base_commit": base,
-                     "image": ctx.services.sandboxes.image(), "lane_images": images, "ci_rule": ci_rule}
+                     "image": ctx.services.sandboxes.image(), "lane_images": images, "ci_rule": ci_rule,
+                     "lessons_hash": lessons_hash}
 
 
 SPEC_NAMES_TOO_FEW = ("the lane refuses every criterion id in a commit (criteria: all), and the spec folder does not "
@@ -41,6 +43,21 @@ def _every_id_named(ctx: Context) -> None:
             raise Fault("misconfigured", SPEC_NAMES_TOO_FEW)
     except (words.SpecUnreadable, tickets.TicketError):
         raise Fault("misconfigured", SPEC_NAMES_TOO_FEW) from None
+
+
+def _lessons(ctx: Context) -> str | None:
+    """Check the owner's lessons again, since the file or the hidden tests can change after `airlock check`, and keep
+    the run's own copy, so that every worker of the run is told the same. Returns the copy's hash; None for a lane
+    with no lessons, or a file that is missing or empty."""
+    if ctx.lane.lessons is None:
+        return None
+    if (why := lessons.problem(ctx.lane)) is not None:
+        raise Fault("misconfigured", why + "; nothing was handed to a worker")
+    text = lessons.read(ctx.lane.lessons.file)
+    if text is None:
+        return None
+    (ctx.folder / lessons.COPY).write_bytes(text.encode())
+    return lessons.text_hash(text)
 
 
 def _branch(ctx: Context, clone) -> str:

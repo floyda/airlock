@@ -95,6 +95,15 @@ class Real:
                                       credential=held, on_start=on_start, policy=self.policy(meter),
                                       image=image or self.base)
 
+    def open_drafter(self, *, evidence: Path, credential: lanes.Credential | None, on_start: Callable[[str], None],
+                     meter: dict | None = None, image: str | None = None) -> session.WorkerSession:
+        """The sandbox of the drafter of lessons: as a reader's, holding the evidence and no specification."""
+        held = None
+        if credential is not None:
+            held = session.Credential(credential.kind, secret(credential))
+        return session.open_drafter(evidence=evidence, credential=held, on_start=on_start, policy=self.policy(meter),
+                                    image=image or self.base)
+
     def redactor(self, credential: lanes.Credential | None) -> Callable[[bytes], bytes]:
         """What takes the credential out of data, as a worker session's redact does, for a stage with no session."""
         found = secret(credential) if credential is not None else ""
@@ -135,9 +144,10 @@ class Real:
         """The image sandboxes start from: its name, its id, and the harness hash it is labelled with."""
         return image.inspect(self.base)
 
-    def reader_image(self, lane: lanes.Agreement) -> str:
-        """The image an agreement lane's readers, checkers and explainers start from: airlock's reader layer on the
-        base, or the lane's own layer on that. Raises Fault (misconfigured) when it is not built."""
+    def reader_image(self, lane: lanes.Agreement | lanes.Lane) -> str:
+        """The image an agreement lane's readers, checkers and explainers start from, and a ticket lane's
+        drafter of lessons: airlock's reader layer on the base, or the agreement lane's own layer on that. Raises
+        Fault (misconfigured) when it is not built."""
         return lane_images.for_readers(lane, self.base)
 
     def names(self, *, timeout: int = 300) -> set[str]:

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from .faults import RESPONSES
 from .graph import Choice, Fail, Loop, StageNode
 from .ledger import Chain, Event
-from .summary import judge_line, summarise
+from .summary import judge_line, lessons_short, summarise
 
 SCHEMA = 1   # added fields keep it; a changed meaning raises it
 KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back", "follow_waiting", "follow_ended")
@@ -282,7 +282,9 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "ledger": frozenset({"intact", "links", "head"}),
     "run": frozenset({"id", "ticket", "title", "body", "lane", "forge", "branch", "pull_request", "result", "reason",
                       "stage", "signal", "fail", "readers", "models", "also_met", "carried", "carried_from",
-                      "left_out", "by_person", "without_ci", "judged", "kind", "unproved", "suspect"}),
+                      "left_out", "by_person", "without_ci", "judged", "kind", "unproved", "suspect",
+                      # which lessons the workers were given: the start of the text's hash, never its words
+                      "lessons"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
     "feedback": _ITEM | {"round", "text"},
@@ -311,7 +313,10 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                "sampled", "differed", "relooked", "split_again", "chunks", "chunk",
                                # the sabotage stage's: each criterion tried, caught, escaped or void, with counts.
                                # Never a diff, a hidden test's name or what a saboteur said.
-                               "tried"},
+                               "tried",
+                               # the drafter of lessons': how many it suggested, or why none, in one fixed word.
+                               # Never a lesson or what has kept happening.
+                               "suggested", "undrafted"},
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
@@ -329,7 +334,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "size": _ITEM | {"text"},
 }
 _BUDGETS = ("iterations", "ticket_usd", "hard_usd", "stage_minutes", "pipeline_minutes")
-_ROLES = ("worker", "build", "test", "reader", "checker", "explainer", "saboteur")
+_ROLES = ("worker", "build", "test", "reader", "checker", "explainer", "saboteur", "drafter")
 
 
 @dataclass(frozen=True)
@@ -483,6 +488,11 @@ def _finished(event: Event, sources: Sources) -> dict:
                       split_again=_int(output.get("split_again")), chunks=_chunks(output))
     elif stage == "sabotage":
         fields.update(tried=_tried(output))
+    elif stage == "draft_lessons":
+        from .stages.draft_lessons import REASONS as UNDRAFTED   # here: the stage's module is heavy
+        reason = output.get("reason")
+        fields.update(suggested=_int(output.get("suggested")),
+                      undrafted=reason if isinstance(reason, str) and reason in UNDRAFTED else None)
     elif stage == "scenarios":
         fields.update(written=_int(output.get("written")), removed=_int(output.get("removed")))
     elif stage == "explain":
@@ -694,7 +704,8 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
                 "models": [_plain_name(each) for each in named] if agreement and named is not None else None,
                 "also_met": _also_met(events) if ended and ended["result"] == "passed" else None,
                 **_gate_made(events, passed=bool(ended and ended["result"] == "passed")),
-                "kind": run_kind(run.ticket, agreement), **_checked(events)}
+                "kind": run_kind(run.ticket, agreement), **_checked(events),
+                "lessons": lessons_short(prepared.get("lessons_hash"))}
     totals = {"wall_s": round(wall, 1) if wall is not None else None,
               "cost_usd": round(sum(each["cost_usd"] or 0 for each in finished), 6),
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),

@@ -3,6 +3,10 @@
 - the ticket's body (and the spec folder, which the sandbox holds);
 - the owner's feedback on the run, each round's as written, under a fixed heading that says it is the ticket owner's,
   and a fixed sentence that the specification may have changed. It is trusted as the ticket's body is;
+- the owner's lessons, on a lane with `lessons`: the lessons file as the run took it at its start, under a fixed
+  heading, after the ticket and before any feedback, in a ticket worker's first and repair prompts and to no reader,
+  checker, explainer or saboteur. At most MAX_LESSONS_BYTES, and refused when it holds hidden-test detail (lessons.py).
+  The owner agreed this by merging its design note, 2026-12-21-airlock-lessons-design.md, 21 December 2026;
 - the verdict list: each gate criterion's id and "met" or "not met"; for each that is not met, how many of the hidden
   checks under it fail and how many there are; how many distinct checks fail in all under the gate's criteria, and
   the same total after the tested attempt before. Whole numbers only: no check's id, input or output. The gate holds
@@ -45,6 +49,12 @@
   the run's own clone and never pushed; what is kept is caught or escaped, and for an escape the diff as text in the
   run's folder on the host. Agreed by the owner with airlock-lab design note 2026-12-18-airlock-saboteur-design.md,
   merged 18 December 2026 ("as long as its only a report back and nothing is kept");
+- to the drafter, on a lane with `lessons`, after a run has ended and to no worker or reader: what has happened on two
+  or more of the lane's tickets, and for the runs it happened in the worker's closing summaries, the words above as
+  their workers were given them (told) and the owner's feedback; the lessons as they are; and the fixed prompt
+  (drafter_prompt). Never a hidden test, a scorecard, the specification, the repository or a trajectory. What it
+  writes waits on the host for the owner and reaches no worker unless the owner copies it into the lessons file. Agreed
+  by the owner with the same design note;
 - on a lane that refuses words (footprint words or criteria): "the commit was not taken because" a place in it holds
   a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
   message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
@@ -73,8 +83,9 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 WORDS = ("met", "not met")
 MAX_COUNT = 1_000_000
 MAX_TAIL_BYTES = 16_000
-MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT|FEEDBACK)@")
+MARKER = re.compile(r"@(TICKET|BUILD|RESULT|CONTRACT|FEEDBACK|LESSONS)@")
 MAX_FEEDBACK_BYTES = 16_000
+MAX_LESSONS_BYTES = 4096   # smaller than feedback's: every worker of the lane is given them
 SPEC_CHANGED = "The specification may have changed since the last attempt: read it again where the feedback points."
 NOTHING_BEFORE = "Nothing is known about the last attempt."
 CARRIED = "Met by earlier work: keep it met."
@@ -394,6 +405,27 @@ class Feedback:
                 raise ValueError("feedback is the plain text of rounds 2, 3 and on, in order")
 
 
+def plain_utf8(data: bytes) -> str:
+    """Text by feedback's rules but its size: UTF-8, a Windows line ending taken as a newline, and no control
+    character but newline and tab. Raises ValueError saying, in fixed words, what is wrong."""
+    try:
+        text = data.decode("utf-8").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        raise ValueError("it is not UTF-8 text") from None
+    if any(char not in "\n\t" and unicodedata.category(char) == "Cc" for char in text):
+        raise ValueError("it holds a control character other than newline and tab")
+    return text
+
+
+def lessons_text(data: bytes) -> str | None:
+    """The owner's lessons as they may cross, or None when there is nothing in them. Raises ValueError saying, in
+    fixed words, what is wrong."""
+    if len(data) > MAX_LESSONS_BYTES:
+        raise ValueError(f"it is over {MAX_LESSONS_BYTES:,} bytes")
+    text = plain_utf8(data)
+    return text if text.strip() else None
+
+
 def verdicts(gate: Sequence[str], criteria: Mapping[str, object]) -> Verdicts:
     """Each gate criterion, met or not met. Takes a scorecard's criteria map and nothing else from it."""
     return Verdicts(tuple((each, "met" if criteria.get(each) == "met" else "not met") for each in gate))
@@ -488,6 +520,17 @@ def _said(crossed: Crossed) -> str:
     return f"The build failed. The last lines of the build log:\n\n```\n{crossed.log_tail.rstrip()}\n```\n"
 
 
+def told(crossed: Crossed) -> str:
+    """What a worker was told of an attempt, in the words its prompt gave: for the drafter of lessons."""
+    return _said(crossed)
+
+
+def _lessons(text: str) -> str:
+    """The lessons block, ending in a blank line, or nothing when there are none."""
+    kept = text.strip("\n")
+    return f"## Lessons from earlier work on this project\n\n{kept}\n\n" if kept.strip() else ""
+
+
 def _owner(feedback: Feedback | None) -> str:
     """The feedback block, ending in a blank line, or nothing when there is none."""
     if feedback is None or not feedback.rounds:
@@ -497,15 +540,15 @@ def _owner(feedback: Feedback | None) -> str:
 
 
 def _fill(template: str, ticket_body: str, build_command: str, result: str = "", contract: str = "",
-          feedback: str = "") -> str:
+          feedback: str = "", lessons: str = "") -> str:
     values = {"TICKET": ticket_body.rstrip("\n"), "BUILD": build_command, "RESULT": result.rstrip("\n"),
-              "CONTRACT": contract.rstrip("\n"), "FEEDBACK": feedback}
+              "CONTRACT": contract.rstrip("\n"), "FEEDBACK": feedback, "LESSONS": _lessons(lessons)}
     # One pass over the template, so text that was put in is never taken for a marker.
     return MARKER.sub(lambda found: values[found.group(1)], (PROMPTS / template).read_text())
 
 
-def first_prompt(ticket_body: str, build_command: str, contract: str = "") -> str:
-    return _fill("implement.md", ticket_body, build_command, contract=contract)
+def first_prompt(ticket_body: str, build_command: str, contract: str = "", lessons: str = "") -> str:
+    return _fill("implement.md", ticket_body, build_command, contract=contract, lessons=lessons)
 
 
 def reader_prompt(round_: int, pooled: bool = False) -> str:
@@ -534,6 +577,11 @@ def recheck_prompt() -> str:
     return (PROMPTS / "recheck.md").read_text()
 
 
+def drafter_prompt() -> str:
+    """What the drafter of lessons is told: fixed words, the same every time. It reads the rest from its sandbox."""
+    return (PROMPTS / "draft_lessons.md").read_text()
+
+
 def sabotage_prompt(criterion: str, build_command: str) -> str:
     """What a saboteur is told: fixed words, one criterion's id and the lane's build command. Nothing of the ticket,
     the hidden tests or what any run found is put in: it reads the specification from its sandbox."""
@@ -544,11 +592,11 @@ def sabotage_prompt(criterion: str, build_command: str) -> str:
 
 
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",
-                  feedback: Feedback | None = None) -> str:
+                  feedback: Feedback | None = None, lessons: str = "") -> str:
     """The prompt for a worker that follows an earlier attempt. crossed is None only after feedback, when nothing is
     known about the last attempt."""
     said = _said(crossed) if crossed is not None else NOTHING_BEFORE + "\n"
-    return _fill("repair.md", ticket_body, build_command, said, contract, _owner(feedback))
+    return _fill("repair.md", ticket_body, build_command, said, contract, _owner(feedback), lessons)
 
 
 def from_filter(output: Mapping[str, object], before: int | None = None) -> Verdicts:

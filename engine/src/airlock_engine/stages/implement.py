@@ -9,7 +9,7 @@ from pathlib import Path
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from .. import contract, crossing, faults, gitio, lane_images, prices, tickets, watchdog, worker
+from .. import contract, crossing, faults, gitio, lane_images, lessons, prices, tickets, watchdog, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -102,9 +102,14 @@ def given(ctx: Context, node: StageNode) -> dict:
     except tickets.TicketError:
         # The manifest's own words are never kept: the fault is fixed text.
         raise Fault("holdouts_faulty", "an entry point in the hidden tests' manifest cannot be told to a worker") from None
+    try:
+        # The run's own copy, taken by prepare: an edit of the owner's file reaches the lane's next run.
+        advice = lessons.kept(ctx.folder, ctx.outputs.get(("prepare", 0), {}).get("lessons_hash"))
+    except lessons.Refused as exc:
+        raise Fault("misconfigured", str(exc)) from None
     # After feedback every worker is told it, with whatever the last attempt found, through the repair prompt.
-    text = (crossing.first_prompt(body, build, brief) if crossed is None and not feedback.rounds
-            else crossing.repair_prompt(body, build, crossed, brief, feedback))
+    text = (crossing.first_prompt(body, build, brief, advice) if crossed is None and not feedback.rounds
+            else crossing.repair_prompt(body, build, crossed, brief, feedback, advice))
     ctx.plan = {"fresh": fresh, "text": text}
     return {"mode": "fresh" if fresh else "resumed",
             "prompt_hash": "sha256:" + hashlib.sha256(text.encode()).hexdigest(),

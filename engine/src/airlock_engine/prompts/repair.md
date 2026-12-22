@@ -6,7 +6,7 @@ The ticket:
 @TICKET@
 ---
 
-What the project must provide, and where your work runs:
+@LESSONS@What the project must provide, and where your work runs:
 
 @CONTRACT@
 

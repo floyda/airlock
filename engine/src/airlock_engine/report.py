@@ -10,9 +10,9 @@ import unicodedata
 from collections.abc import Callable
 from datetime import date
 
-from . import agreement_files, control, lanes, person, pool, prices, tickets
+from . import agreement_files, control, lanes, lessons, person, pool, prices, tickets
 from .ledger import Chain, Event, Ledger, Run
-from .stages import explain, recheck
+from .stages import draft_lessons, explain, recheck
 from .summary import StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
 from .watch import LONG, one_line
 
@@ -326,7 +326,8 @@ def _whose(stage: str) -> str:
         return f"Reader {stage[5:]}'s"
     if stage == "recheck" or stage.startswith("recheck-"):
         return "The checker's"
-    return {"explain": "The explainer's", "sabotage": "The saboteur's"}.get(stage, "Worker's")
+    return {"explain": "The explainer's", "sabotage": "The saboteur's",
+            "draft_lessons": "The drafter's"}.get(stage, "Worker's")
 
 
 def _closing(row: StageRow) -> list[str]:
@@ -340,6 +341,24 @@ def _closing(row: StageRow) -> list[str]:
     shown = lines[:MAX_SUMMARY_LINES]
     return ["", f"{_whose(row.stage)} closing summary (iteration {row.iteration}):", *shown,
             *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
+
+
+def lessons_lines(summary: Summary, waiting: int = 0) -> list[str]:
+    """Which lessons the run's workers were given, by the start of their hash; what became of drafting more after it;
+    and how many drafted for the lane wait for the owner. Never a lesson's words."""
+    lines = [f"The workers were given the owner's lessons (hash {summary.lessons})."] if summary.lessons is not None else []
+    said = summary.drafted
+    if said is not None and (count := said.get("suggested")):
+        lines.append(f"After the run, {count} lesson{'s were' if count != 1 else ' was'} drafted for you.")
+    elif said is not None:
+        why = draft_lessons.REASONS.get(said.get("reason"), "the drafter did not finish")
+        lines.append(f"No lessons were drafted: {why}.")
+    return lines + ([f"On this lane, {_waiting(waiting)}"] if waiting else [])
+
+
+def _waiting(count: int) -> str:
+    return (f"{count} suggested lesson{'s wait' if count != 1 else ' waits'} for you in "
+            f".airlock/{lessons.SUGGESTED}.")
 
 
 WITHOUT_CI = "Delivered without waiting for the project's own CI."
@@ -386,10 +405,12 @@ def gate_lines(summary: Summary, person: list[str] | None = None) -> list[str]:
 
 
 def report_text(run: Run, events: list[Event], *, running: bool = False,
-                meter_total: Callable[[str], float] | None = None, person: list[str] | None = None) -> str:
+                meter_total: Callable[[str], float] | None = None, person: list[str] | None = None,
+                waiting: int = 0) -> str:
     """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold.
     For a run on a `cap: meter` lane, the meter's total too, asked of `meter_total` when it is given. `person`, when
-    given, is where each by_person criterion stands (person.lines)."""
+    given, is where each by_person criterion stands (person.lines); `waiting` is how many suggested lessons wait for
+    the owner (lessons.waiting)."""
     summary = summarise(events)
     lines = [_heading(run, summary, running), HEAD]
     lines += [f"fault (no stage was running): {one_line(fault, FAULT)}" for fault in summary.faults]
@@ -413,6 +434,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += connection_lines(events)
     notes += _agreement(run, summary)
     notes += gate_lines(summary, person)
+    notes += lessons_lines(summary, waiting)
     if summary.sabotage:
         notes.append("Sabotage: " + "; ".join(sabotage_lines(summary)) + ".")
         if any(each["result"] == "escaped" for each in summary.sabotage):
@@ -559,6 +581,8 @@ def list_text(config: lanes.Config, ledger: Ledger | None,
             lines.append(f"  judged  {state(summary, running)} ({latest.run_id})" + (f": {found}" if found else ""))
         if lane.sabotage is not None:
             lines += _sabotage_totals(ledger, [run for run in runs if run.lane == name])
+        if count := lessons.waiting(control.home(config), name):
+            lines.append(f"  lessons  {_waiting(count)}")
         lines += [f"  person  {one_line(each, LONG)}" for each in person.lines(config, ledger, name, forges)]
     for name, lane in config.joint.items():
         lines.append(name)

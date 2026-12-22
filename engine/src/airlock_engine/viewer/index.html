@@ -166,6 +166,7 @@ a{color:var(--teal)}
     ["explainer", "A model that writes the owner a short account of why readers disagreed, without saying which is right."],
     ["carried", "A criterion an earlier passed ticket delivered. Every later ticket is judged on it too, so the hidden tests are a regression suite."],
     ["saboteur", "A model asked to break one criterion of a passed attempt in the smallest way. Caught: the hidden tests noticed. Escaped: they did not, so a test is weak. Void: it could not be tried. Nothing a saboteur writes is kept."],
+    ["lessons", "The owner's short advice on how to work on the project, given to every ticket worker of a lane. After a run, a model may draft more from what keeps happening; only the owner adopts one."],
     ["proved by stubs", "A criterion where every hidden test failed on every stub. One not proved has a test a stub can pass."],
   ];
   const CHECKS = { judge: "judge", stubs: "stubs", verdict: "verdict" };
@@ -537,6 +538,14 @@ a{color:var(--teal)}
     }
     if (typeof run.judged === "string" && run.judged) {
       add(crit, el("p", "note judged", run.judged));
+    }
+    if (typeof run.lessons === "string" && run.lessons) {
+      add(crit, el("p", "note lessons", "Workers were given the owner's lessons " + run.lessons + "."));
+    }
+    const drafted = last(seen, (each) => each.kind === "stage_finished" && each.stage === "draft_lessons");
+    if (drafted) {
+      add(crit, el("p", "note drafted", drafted.suggested ? "After the run, " + drafted.suggested + (drafted.suggested === 1 ? " lesson was" : " lessons were") + " drafted for the owner." :
+        "After the run, no lesson was drafted" + (drafted.undrafted ? " (" + drafted.undrafted.replace(/_/g, " ") + ")" : "") + "."));
     }
     if (run.without_ci === true) {
       add(crit, el("p", "note without-ci", "Delivered without waiting for the project's own CI."));
@@ -1264,6 +1273,7 @@ a{color:var(--teal)}
     listData = { made, spent };
     const runs = made && Array.isArray(made.runs) ? made.runs.filter((each) => each && typeof each === "object") : [];
     const following = made && Array.isArray(made.following) ? made.following.filter((each) => each && typeof each === "object") : [];
+    const waiting = made && Array.isArray(made.lessons) ? made.lessons.filter((each) => each && typeof each === "object") : [];
     const people = made && Array.isArray(made.people) ? made.people.filter((each) => each && typeof each === "object") : [];
     const broken = (made && Array.isArray(made.broken) ? made.broken : []).filter((each) => each && typeof each === "object").map((each) =>
       el("div", "banner broken", "The ledger's hash chain is broken: " + String(each.problem) + ". Lanes: " +
@@ -1290,6 +1300,8 @@ a{color:var(--teal)}
       const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Lane " + lane),
         el("span", "note", laneSummary(groups, list))));
       following.filter((each) => each.lane === lane).forEach((each) => add(card, followLine(each)));
+      waiting.filter((each) => each.lane === lane && Number(each.waiting) > 0).forEach((each) => add(card, el("p", "note waiting-lessons",
+        each.waiting + (Number(each.waiting) === 1 ? " suggested lesson waits" : " suggested lessons wait") + " for you in .airlock/lessons-suggested.md.")));
       const rows = add(card, el("div", "runs"));
       const matching = groups.filter(shown);
       const work = matching.filter((group) => !group.check), checks = matching.filter((group) => group.check);

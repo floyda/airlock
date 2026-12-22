@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping
 
-from . import network, tickets
+from . import lessons, network, tickets
 from .context import Context
 from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
@@ -111,6 +111,8 @@ class Runner:
             also = self._also_met() if result == "passed" else {}
             self.ctx.event("graph_result", {"result": result, "reason": reason, "stopped_at": stopped_at, **code,
                                             **also})
+            if result in ("passed", "failed"):
+                self._suggest_lessons()
         except BaseException:
             # A bug is not a result: the run stays open to be resumed, but nothing it started is left running.
             self.ctx.drop_session()
@@ -119,6 +121,19 @@ class Runner:
         self.ctx.drop_session()
         self.ctx.event("run_closed", _clean_up(self.ctx))
         return result, reason
+
+    def _suggest_lessons(self) -> None:
+        """On a ticket lane with `lessons`, after the run's result is recorded: when something has now happened on two
+        or more of the lane's tickets, have lessons drafted for the owner. Neither the count nor the drafter can
+        change the result, whatever goes wrong in it."""
+        ctx = self.ctx
+        if getattr(ctx.lane, "lessons", None) is None or ctx.judging:
+            return
+        try:
+            if lessons.due(ctx.ledger, ctx.ledger.run(ctx.run_id).lane, ctx.folder.parent):
+                self._stage(StageNode(lessons.STAGE), 0)
+        except Exception as exc:
+            ctx.event("lessons_failed", {"error": type(exc).__name__})   # the type only: the words could hold anything
 
     def _also_met(self) -> dict:
         """For a passed run that was tested, the criteria outside its gate that the work also meets, for the owner's

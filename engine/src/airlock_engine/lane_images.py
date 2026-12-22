@@ -119,10 +119,11 @@ def readers(where: str, definition: Path | None, base: str = paths.DEFAULT_IMAGE
     return name, []
 
 
-def for_readers(lane: lanes.Agreement, base: str = paths.DEFAULT_IMAGE) -> str:
-    """The image a reader's, checker's or explainer's sandbox starts from, worked out when it starts: never a name
+def for_readers(lane: lanes.Agreement | lanes.Lane, base: str = paths.DEFAULT_IMAGE) -> str:
+    """The image a reader's, checker's or explainer's sandbox starts from, and a ticket lane's drafter's (which is
+    always airlock's own reader layer), worked out when it starts: never a name
     recorded earlier, so a run resumed after a rebuild uses the image that is right now."""
-    name, wrong = readers("the lane", lane.agree.image, base)
+    name, wrong = readers("the lane", lane.agree.image if isinstance(lane, lanes.Agreement) else None, base)
     if wrong or name is None:
         raise Fault("misconfigured", wrong[0] if wrong else "the readers' image cannot be named")
     return name

@@ -28,6 +28,7 @@ lanes:
     # protected: [build.sh]                  # optional: paths a worker's commit may not change
     # carry:    false                         # optional: judge each ticket on its own gate alone (default true)
     # sabotage: {model: claude-sonnet-5-5, usd: 0.40, sample: 2}   # optional: try to break a passed attempt
+    # lessons:  {file: lessons.md, model: claude-sonnet-5-5, usd: 0.30}   # optional: your advice to every ticket worker, and a model that suggests more
     # cache:    1h                            # optional: Claude Code's one-hour prompt cache (default 5m)
 ```
 
@@ -123,7 +124,7 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
 | `notify --test --lane NAME` | To try the lane file's notification receiver with one made-up event |
 | `judged --lane NAME CRITERION met\|not_met "LINE"` | To keep a person's verdict on a criterion listed under `by_person`; reports then say where each one stands |
-| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec` and `record-verdict` |
+| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec`, `record-verdict` and `add-lesson` |
 | `meter ...` | The optional spend meter (below) |
 
 `run`, `resume`, `judge` and `stubs` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.
@@ -147,6 +148,14 @@ airlock stop --lanes factory/game/lanes.yaml --lane game
 ```
 
 The dashboard shows what a followed lane is waiting for, with that line to paste, and the lane file's `notify` receiver is told when it begins to wait and when and why it ends. The meter, its daily limit and each lane's budgets hold for every run it starts, but no budget covers all of them together: on a lane with many tickets waiting and someone merging quickly, the daily limit is the ceiling.
+
+## Telling later workers what you have learnt
+
+Each worker starts knowing nothing of the last. When the same thing goes wrong on ticket after ticket, write it down once: add `lessons` to the lane and put short, plain advice in the file it names, such as "Run the formatter before you commit". Every later ticket worker of the lane is given it. Say how to work on the project there; what the product should do belongs in the specification.
+
+When something has happened on two or more tickets, airlock has a model draft a few lessons after the run, for at most `lessons.usd`, and leaves them in `.airlock/lessons-suggested.md`. `airlock report`, `list` and the dashboard say how many wait. No worker sees them. Copy across what you agree with, in your own words if you like, and delete what you have dealt with; the `add-lesson` skill does this with you.
+
+airlock refuses lessons that name a criterion or a scenario, or quote a hidden test. It cannot see a hidden test's detail put another way, so do not write one down. The whole rule is in [Lessons](interfaces.md#lessons).
 
 ## After updating airlock
 

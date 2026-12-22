@@ -23,10 +23,13 @@ SPECS: dict[str, StageSpec] = {
     "judgement": StageSpec(("met", "not_met", "untestable")),
     # Placed by the engine before deliver on a lane with `sabotage`; it never stops the ticket.
     "sabotage": StageSpec(("done",)),
+    # Run by the engine after a run has passed or failed, on a lane with `lessons`; it never changes how it ended.
+    "draft_lessons": StageSpec(("done",)),
 }
 JOINT_STAGES = ("gather", "assemble", "verdict")   # a joint lane's fixed graph's: they read the lane's inputs
 JUDGE_STAGES = ("take", "try_build", "judgement")   # `airlock judge`'s fixed graph's: no lane file names them
-PLACED_STAGES = ("sabotage",)   # put into a lane's graph by the engine, from the lane's settings: no graph names them
+# Run by the engine from a lane's setting, by the setting's name: no graph names them.
+PLACED_STAGES = {"sabotage": "sabotage", "draft_lessons": "lessons"}
 
 
 def placed(nodes: tuple, lane: object) -> tuple:

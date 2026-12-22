@@ -224,6 +224,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** the ledger is the evidence of what the hidden tests decided, and it steers later runs: what earlier tickets delivered and what was spent are read from it. Nothing showed that a row had been changed.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-21-airlock-tamper-evident-ledger-design.md)
 
+## 32. The owner's lessons reach every ticket worker, and a model may only suggest them
+
+- **Chosen:** a file of the owner's, beside the lane file, of at most 4 KB, is given to every ticket worker of a lane that sets `lessons`, and to no reader, checker, explainer or saboteur. It is refused when it names a criterion or a scenario or quotes a hidden test. After a run, airlock counts with no model what has happened on two or more tickets, and a model drafts at most five lessons from it for the owner to adopt.
+- **Turned down:** lessons in the specification, which would make every agreed answer stale; lessons that a worker or a model writes for the next worker, since nobody would have read them; giving them to readers, whose job is to read only the specification; only counting, with no draft (the owner, 21 December).
+- **Why:** every worker starts knowing nothing of the last, so the same CI step or refused commit can cost an attempt on ticket after ticket. The owner saw it and had nowhere to say it but in each ticket.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-21-airlock-lessons-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.
