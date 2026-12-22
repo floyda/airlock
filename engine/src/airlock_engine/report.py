@@ -348,10 +348,12 @@ def lessons_lines(summary: Summary, waiting: int = 0) -> list[str]:
     and how many drafted for the lane wait for the owner. Never a lesson's words."""
     lines = [f"The workers were given the owner's lessons (hash {summary.lessons})."] if summary.lessons is not None else []
     said = summary.drafted
-    if said is not None and not said.get("suggested"):
+    if said is not None and (count := said.get("suggested")):
+        lines.append(f"After the run, {count} lesson{'s were' if count != 1 else ' was'} drafted for you.")
+    elif said is not None:
         why = draft_lessons.REASONS.get(said.get("reason"), "the drafter did not finish")
         lines.append(f"No lessons were drafted: {why}.")
-    return lines + ([_waiting(waiting)] if waiting else [])
+    return lines + ([f"On this lane, {_waiting(waiting)}"] if waiting else [])
 
 
 def _waiting(count: int) -> str:

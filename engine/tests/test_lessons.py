@@ -574,7 +574,8 @@ def test_the_report_the_list_and_the_dashboard_say_how_many_suggestions_wait(rep
     finally:
         ledger.close()
     words = "1 suggested lesson waits for you in .airlock/lessons-suggested.md."
-    assert words in listed and words in said
+    assert words in listed and f"On this lane, {words}" in said
+    assert "After the run, 1 lesson was drafted for you." in said
     assert serve.Site([config]).lessons() == [{"lane": "toy", "waiting": 1}]
 
 
