@@ -346,7 +346,7 @@ def _closing(row: StageRow) -> list[str]:
 def lessons_lines(summary: Summary, waiting: int = 0) -> list[str]:
     """Which lessons the run's workers were given, by the start of their hash; what became of drafting more after it;
     and how many drafted for the lane wait for the owner. Never a lesson's words."""
-    lines = [f"Lessons: {summary.lessons}."] if summary.lessons is not None else []
+    lines = [f"The workers were given the owner's lessons (hash {summary.lessons})."] if summary.lessons is not None else []
     said = summary.drafted
     if said is not None and not said.get("suggested"):
         why = draft_lessons.REASONS.get(said.get("reason"), "the drafter did not finish")

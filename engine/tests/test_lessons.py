@@ -316,7 +316,7 @@ def test_the_report_and_the_export_give_the_start_of_the_hash_and_never_the_text
     ledger.close()
     said = report.report_text(run, events(lane))
     made = view.export(run, events(lane), title="t", body="b", forge="local", graph=None)
-    assert f"Lessons: {short}." in said and made["run"]["lessons"] == short
+    assert f"The workers were given the owner's lessons (hash {short})." in said and made["run"]["lessons"] == short
     assert "formatter" not in said and "formatter" not in json.dumps(made)
 
 
