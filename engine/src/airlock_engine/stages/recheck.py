@@ -293,7 +293,7 @@ def _checked(ctx: Context, folder: Path, ids: list[str], handed: int) -> tuple[l
     setting = ctx.lane.agree.recheck
     first = 0.0
     for attempt in (1, 2):
-        if attempt == 2 and not ctx.tally.reserve(first + setting.usd, ctx.lane.budgets.ticket_usd, ctx):
+        if attempt == 2 and not ctx.tally.reserve(first + setting.usd, ctx.limit(), ctx):
             raise Whole("budget")
         _open(ctx, folder)
         try:
@@ -332,7 +332,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         output["from_run"] = record.get("run") if isinstance(record.get("run"), str) else None
         ids, made, handed = _given(ctx, folder, record, chunk)
         output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
-        if not ctx.tally.reserve(setting.usd, ctx.lane.budgets.ticket_usd, ctx):
+        if not ctx.tally.reserve(setting.usd, ctx.limit(), ctx):
             raise Whole("budget")
         listed, worked = _checked(ctx, folder, ids, handed)
         output.update(worked)

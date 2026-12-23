@@ -218,7 +218,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         result = reader.result or {}
         total = result.get("total_cost_usd")
         cost = (float(total) if isinstance(total, (int, float)) and not isinstance(total, bool)
-                and not ran.timed_out else spend.usd)
+                and not ran.timed_out else implement.counted(ctx, spend, answered))
         if ctx.metered is not None:
             cost = max(cost, ctx.metered)   # a second caller in the sandbox is in the meter's figure only
         said = result.get("result")

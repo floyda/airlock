@@ -314,8 +314,10 @@ def test_the_ledger_of_a_pool_holds_no_case_id_input_or_answer(project, box):
         assert word not in text, word
 
 
-def test_a_stopped_pool_says_to_run_the_lane_again_not_a_chunk(project, box):
+def test_a_stopped_pool_says_to_run_the_lane_again_not_a_chunk(project, box, monkeypatch):
+    """When it cannot be resumed: here, as an older airlock left it, with no word of what its readers were given."""
     path = one_agreed_then_edited(project, box)
+    monkeypatch.setattr(agreement, "_inputs", lambda lane, chunks: {})
     box.fail_open = True
     run_id, result, _ = run(path, box)
     assert (run_id, result) == ("pool-1", "stopped")

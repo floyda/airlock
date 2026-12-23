@@ -9,11 +9,11 @@ from pathlib import Path
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from .. import contract, crossing, faults, gitio, lane_images, lessons, prices, tickets, watchdog, worker
+from .. import contract, crossing, faults, gitio, lane_images, lessons, metered, prices, sessions, tickets, watchdog, worker
 from ..context import CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
-from ..lanes import inside
+from ..lanes import Agreement, inside
 from ..meter import client as meter_client
 
 
@@ -250,6 +250,14 @@ def _open(ctx: Context, folder: Path, prepared: dict) -> None:
         raise Fault("sandbox_failed", faults.whole(exc)) from None
 
 
+def counted(ctx: Context, spend: prices.Spend, answered: bool) -> float:
+    """What a worker that ended without a figure of its own spent: the meter's when it answered at the end, else the
+    larger of the stream's estimate and the last the meter said."""
+    if ctx.metered is not None and answered:
+        return ctx.metered
+    return max(spend.usd, ctx.metered or 0.0)
+
+
 def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend,
           limit_usd: float | None = None) -> tuple[Ran, bool]:
     """Run the worker to its end or its time limit, watched: its spend, its sandbox, its heartbeat. Returns how
@@ -261,13 +269,17 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     since the last worker stage's count ended: that figure sees a caller the stream does not report. A worker the meter can no longer
     watch is not left to run on the stream's count alone: two ticks in a row without an answer stop it.
 
+    What it has spent is then the meter's figure at the latest tick, and the stream's estimate for the call that was open
+    then and any after it (metered.py): the estimate runs high, and alone it would stop a worker well short of the limit.
+
     limit_usd caps this stage alone, in place of what is left of the run's ticket_usd; the caller sees that it is
     not above what is left.
 
     A worker beside others (ctx.apart) is held to what is left with what they spend counted too, and the meter is asked
     for its own sandbox's figure, so that its cost is recorded as its own."""
-    session, budget, meter = ctx.session, ctx.lane.budgets.ticket_usd, _meter(ctx)
-    counted = {"base": 0.0, "now": 0.0, "unanswered": 0}
+    session, budget, meter = ctx.session, ctx.limit(), _meter(ctx)
+    base, unanswered, count = 0.0, 0, metered.Count()
+    capped, seen = limit_usd is not None, 0.0   # seen: the run's spend as the watchdog last read it
     ctx.metered = None
 
     def booked() -> float:
@@ -281,12 +293,29 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         # Counted from where the last stage's count ended, not from now: what the meter booked in between (a
         # helper left running, a reply still in flight) is this stage's. Never from above the meter's own total.
         # A sandbox beside others is new and asked for by name: all the meter has for it is this stage's.
-        counted["base"] = 0.0 if ctx.apart else total if ctx.meter_last is None else min(total, ctx.meter_last)
+        base = 0.0 if ctx.apart else total if ctx.meter_last is None else min(total, ctx.meter_last)
 
     def running() -> float:
-        return max(spend.usd, counted["now"])
+        return count.usd() if meter is not None else spend.usd
+
+    def together() -> float:
+        """What the run has spent, this worker and those beside it included."""
+        return ctx.spent + running() + ctx.others()
+
+    def held() -> float:
+        """The spend that is held to this stage's limit."""
+        nonlocal seen
+        seen = together()
+        return running() if capped else seen - ctx.spent
+
+    def held_to() -> float:
+        """What this stage may spend, or with those beside it, as the run's limit is now."""
+        nonlocal budget
+        budget = ctx.limit()
+        return budget - ctx.spent
 
     def beat() -> None:
+        nonlocal unanswered
         alive = None
         try:
             alive = session.beat()   # False: the sandbox's supervisor is not running, so no dead-man's switch
@@ -294,24 +323,29 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
             if meter is not None:
                 try:
                     meter.beat(session.name, ctx.run_key)
-                    counted["now"] = max(booked() - counted["base"], 0.0)
-                    counted["unanswered"] = 0
+                    asked = count.asking()
+                    count.answered(max(booked() - base, 0.0), asked)
+                    unanswered = 0
                 except Exception:
-                    counted["unanswered"] += 1
-                    if counted["unanswered"] >= 2:
+                    count.unanswered()
+                    unanswered += 1
+                    if unanswered >= 2:
                         dog.trip("meter")
         if alive is False:
             dog.trip("supervisor")
+        if isinstance(ctx.lane, Agreement):
+            ctx.near(together(), lambda: sessions.cases_left(ctx))
 
     ctx.stage_cost = running
-    capped = limit_usd is not None
     dog = watchdog.Watchdog(limit_usd=limit_usd if capped else budget - ctx.spent,
-                            spent=running if capped else lambda: running() + ctx.others(),
+                            spent=held,
                             healthy=lambda: not session.state(), beat=beat, stop=_stopper(ctx, session),
-                            tick_s=watchdog.TICK_S)
+                            tick_s=watchdog.TICK_S, more=None if capped else held_to)
 
     def on_line(line: bytes) -> None:
+        before = spend.usd
         reader.feed(line)
+        count.line(spend.usd - before, reader.call)
         dog.spending()
         if reader.overflow is not None:
             dog.trip("output")
@@ -336,20 +370,21 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     answered = True
     if meter is not None:
         try:
-            counted["now"] = max(booked() - counted["base"], 0.0)
+            count.ended(max(booked() - base, 0.0))
         except Exception:
+            count.unanswered()
             answered = False   # the last figure heard stands, and the stage says it is not the meter's final one
-        ctx.metered = counted["now"]
+        ctx.metered = count.meter
         if ctx.apart:
-            ctx.tally.metered(counted["now"])   # added to the run's meter_last once all of them have ended
+            ctx.tally.metered(count.meter)   # added to the run's meter_last once all of them have ended
         else:
-            ctx.meter_last = counted["base"] + counted["now"]
+            ctx.meter_last = base + count.meter
     # What the watchdog did comes first: it deleted the sandbox, so whatever the command reported is its doing.
     left = _unstopped(dog)
     if dog.tripped == "called_off":
         raise CalledOff()
     if dog.tripped == "budget":
-        raise Fault("over_budget", f"ticket_usd: ${ctx.spent + running() + ctx.others():.2f} of ${budget:.2f} spent{left}",
+        raise Fault("over_budget", f"ticket_usd: ${seen:.2f} of ${budget:.2f} spent{left}",
                     ended_by="budget")
     if dog.tripped == "health":
         raise Fault("worker_lost", f"the worker sandbox stopped being Ready while the worker ran{left}",
@@ -421,7 +456,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     if ran.timed_out:
         # Claude Code reports cost only when it ends. The stage's own count stands in (or the meter's, when that
         # is more), and is added to the conversation's total so the next round's difference does not count it again.
-        cost = round(max(spend.usd, ctx.metered or 0.0), 6)
+        cost = round(counted(ctx, spend, answered), 6)
         ctx.session_rounds += 1
         ctx.session_cost = round(ctx.session_cost + cost, 6)
         output.update(cost_usd=cost, session_cost_usd=ctx.session_cost, ended_by="time")
@@ -437,7 +472,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         cost, ctx.session_cost = round(max(total - ctx.session_cost, 0.0), 6), total
     else:
         # No figure: the stage's own count stands in, and is added to the conversation's total, as at a timeout.
-        cost = round(spend.usd, 6)
+        cost = round(counted(ctx, spend, answered), 6)
         total = ctx.session_cost = round(ctx.session_cost + cost, 6)
     if ctx.metered is not None:
         cost = max(cost, round(ctx.metered, 6))   # a second caller in the sandbox is in the meter's figure only

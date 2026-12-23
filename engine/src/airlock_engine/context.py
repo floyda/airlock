@@ -13,7 +13,7 @@ from airlock_sandbox import paths
 
 from . import network, tickets
 from .forge import Forge
-from .lanes import Joint, Lane
+from .lanes import Agreement, Joint, Lane
 from .ledger import Ledger
 
 
@@ -26,6 +26,15 @@ class Services:
     clock: Callable[[], float] = time.monotonic
     # Whether a host answers now, for a run that lost its connection: looked up when called, so a test can stand in.
     reach: Callable[[str], bool] = lambda host: network.reachable(host)
+
+
+NEAR = 0.8   # the share of its limit at which an agreement run tells its owner
+
+
+def allowed(events: list) -> float:
+    """The most the owner has allowed the run in all, with `airlock allow` or `airlock resume --usd`; 0 for nothing."""
+    given = [event.body.get("usd") for event in events if event.kind == "allowed"]
+    return max((float(usd) for usd in given if isinstance(usd, (int, float)) and not isinstance(usd, bool)), default=0.0)
 
 
 class CalledOff(Exception):
@@ -45,6 +54,8 @@ class Tally:
         self.network_reruns = 0               # stages run again in this run after the connection dropped
         self._reserved: dict[int, float] = {}   # dollars kept for a stage with a cap of its own, by its context
         self._seen: dict[str, float] = {}     # what happened to a stage, and when it was last counted
+        self.allowed = 0.0                    # the limit the owner gave this run alone, when they gave one
+        self.warned = 0.0                     # the limit the owner was last told the run is near
 
     def settle(self, usd: float, ctx: Context | None = None) -> None:
         with self._lock:
@@ -157,6 +168,29 @@ class Context:
         if self.meter_key is None:
             raise RuntimeError(f"run {self.run_id} has no meter key")
         return self.meter_key + ":" + self.run_id
+
+    def limit(self) -> float:
+        """What the run may spend in all: the lane's ticket_usd, or what the owner has allowed an agreement run
+        since, as the ledger has it now; never above the lane's hard_usd."""
+        budgets = self.lane.budgets
+        if not isinstance(self.lane, Agreement):
+            return budgets.ticket_usd   # nothing raises a ticket's
+        self.tally.allowed = allowed(self.ledger.events(self.run_id))
+        return max(budgets.ticket_usd, min(self.tally.allowed, budgets.hard()))
+
+    def near(self, spent: float, left: Callable[[], int | None]) -> None:
+        """Tell the owner, once for each limit, that the run has spent most of it, while there is time to allow more.
+        `left` counts the cases still to be agreed, asked only when there is something to tell."""
+        tally = self.tally
+        if spent < NEAR * max(self.lane.budgets.ticket_usd, tally.allowed, tally.warned):
+            return
+        limit = self.limit()
+        with tally._lock:
+            if spent < NEAR * limit or tally.warned >= limit:
+                return
+            tally.warned = limit
+        self.event("limit_near", {"spent_usd": round(spent, 2), "limit_usd": limit, "most_usd": self.lane.budgets.hard(),
+                                  "cases_left": left()})
 
     @property
     def network_reruns(self) -> int:

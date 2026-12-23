@@ -331,9 +331,9 @@ class Runner:
         while True:
             ctx.iteration = iteration
             ctx.check()
-            if spec.worker and self.spent >= ctx.lane.budgets.ticket_usd:
+            if spec.worker and self.spent >= (limit := ctx.limit()):
                 # A stage already running is watched as it goes; this is the check between stages.
-                detail = f"ticket_usd: ${self.spent:.2f} of ${ctx.lane.budgets.ticket_usd:.2f} spent"
+                detail = f"ticket_usd: ${self.spent:.2f} of ${limit:.2f} spent"
                 self._respond(node, iteration, Fault("budget_spent", detail), 0)
             ctx.seq = ctx.ledger.next_seq(ctx.run_id)
             ctx.spent, ctx.stage_cost, ctx.stage_searches = ctx.tally.settled, None, None
@@ -418,7 +418,7 @@ class Runner:
             ctx.event("fault", {**at, "kind": "connection_lost", "detail": detail, "response": "stop"})
             raise _Stop(f"connection_lost: {network.LOST} again, and the run has run {reruns} stage"
                         f"{'s' if reruns != 1 else ''} again already; resume it to go on", code=code)
-        if self.specs[node.stage].worker and self.spent >= ctx.lane.budgets.ticket_usd:
+        if self.specs[node.stage].worker and self.spent >= ctx.limit():
             ctx.event("fault", {**at, "kind": "connection_lost", "detail": detail, "response": "stop"})
             raise _Stop(f"connection_lost: {network.LOST}, and the run's ticket_usd is spent, so the stage is not run "
                         "again", code=code)

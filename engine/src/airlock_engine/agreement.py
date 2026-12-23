@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import agreement_files, clarify, control, forge, lanes, notify, pool, proof, sessions
-from .context import Context, Services
+from .context import Context, Services, allowed
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
 from .ledger import Ledger, Run
 from .runner import Runner
@@ -167,11 +167,11 @@ def context(config: lanes.Config, name: str, run_id: str, chunk: str, ledger: Le
 
 def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, spent: float = 0.0,
        rounds: list[int] | None = None, meter_key: str | None = None, rechecked: bool = False,
-       checked: tuple[str, ...] = ()) -> tuple[str, str]:
+       checked: tuple[str, ...] = (), before: list | None = None, swept: dict | None = None) -> tuple[str, str]:
     """Walk the lane's graph for the run in ctx, from the round's first iteration. The caller holds the run's lock.
     With `rechecked`, the checker runs first; in a pool, the chunks in `checked` each have a checker of their own. A
     feedback round never checks the chunk it was given feedback on: the spec changed again, and every case is
-    read."""
+    read. `before` is what a resumed run's round has recorded: what it finished is not run again."""
     lane = config.agree[name]
     ctx.batch = ctx.batch or Batch()
     ctx.rounds = rounds or [1]
@@ -187,7 +187,8 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
                               "budgets": _budgets(lane), "resumed": resumed,
                               "agree": {"readers": [each.model for each in lane.agree.readers],
                                         **({"recheck": lane.agree.recheck.model} if rechecked or checked else {})},
-                              **pooled, **keyed, **rounded})
+                              **pooled, **keyed, **rounded, **_inputs(lane, pool.chunks(ctx)),
+                              **({"swept": swept} if swept is not None else {})})
     control._sweep(ctx)
     count = len(lane.agree.readers)
     made = graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None, rechecked,
@@ -197,7 +198,145 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
                                     agreement_files.limits(lane.agree).chunk_bytes))
     ctx.config = config
     places = len(ctx.chunks)
-    return Runner(ctx, made, stages=stages(count, places), specs=specs(count, places), spent=spent).run()
+    before = before or []
+    ctx.tally.warned = max((event.body["limit_usd"] for event in before if event.kind == "limit_near"), default=0.0)
+    restarts = [event.body.get("allowance") for event in before
+                if event.kind == "fault" and event.body["response"] == "fresh_worker"]
+    return Runner(ctx, made, stages=stages(count, places), specs=specs(count, places), spent=spent,
+                  recorded=control.recorded(before), fresh_restarts=restarts.count(None),
+                  sleeps=restarts.count("heartbeat"),
+                  reruns=sum(1 for event in before if event.kind == "network_back")).run()
+
+
+def _inputs(lane: lanes.Agreement, chunks: list[str]) -> dict:
+    """What the run's readers are given, as hashes, so that a resume can tell whether it is what it was. Nothing when
+    it cannot be read: the readers' stage says why, and such a run is not resumed."""
+    given, limit = lane.agree, agreement_files.limits(lane.agree)
+    try:
+        written = json.dumps(agreement_files.load_format(given.format), sort_keys=True)
+        return {"inputs": {
+            "spec": implement.spec_hash(given.spec),
+            "format": "sha256:" + hashlib.sha256(written.encode()).hexdigest(),
+            "cases": {chunk: recheck.chunk_hash(agreement_files.case_files(given.cases, chunk, limit))
+                      for chunk in chunks}}}
+    except (agreement_files.FormatError, agreement_files.CasesError, implement._Unfit, OSError):
+        return {}
+
+
+LIMITS = ("over_budget", "budget_spent")   # how a run ends that reached its limit: failed, and it can be resumed
+
+
+def carries_on(events: list) -> bool:
+    """Whether the run stopped, was cut short or reached its limit, and says what its readers were given: a resume
+    can then carry it on, when nothing of that has changed."""
+    ended = summarise(events)
+    start = _started(events)
+    if ended.result == "passed" or start.get("stubs") or not isinstance(start.get("inputs"), dict):
+        return False
+    return not handed_back(events) and (ended.result != "failed" or _code(events) in LIMITS)
+
+
+def _started(events: list) -> dict:
+    """The run's latest start, as recorded."""
+    return next((event.body for event in reversed(events) if event.kind == "run_started"), {})
+
+
+def _code(events: list) -> str | None:
+    """The fixed code of the run's latest result."""
+    return next((event.body.get("code") for event in reversed(events) if event.kind == "graph_result"), None)
+
+
+def _changed(lane: lanes.Agreement, chunks: list[str], start: dict) -> list[str]:
+    """What the run's readers would be given now that is not what they were given when it began, in words."""
+    was, now = start["inputs"], _inputs(lane, chunks).get("inputs") or {}
+    said = start.get("agree") if isinstance(start.get("agree"), dict) else {}
+    models = {"readers": [each.model for each in lane.agree.readers],
+              **({"recheck": lane.agree.recheck.model if lane.agree.recheck is not None else None}
+                 if "recheck" in said else {})}
+    return [words for words, same in (
+        ("the specification", was.get("spec") == now.get("spec")),
+        ("the cases", was.get("cases") == now.get("cases")),
+        ("the answer format", was.get("format") == now.get("format")),
+        ("the readers' models", said.get("readers") == models["readers"]),
+        ("the checker's model", said.get("recheck") == models.get("recheck"))) if not same]
+
+
+def _settle_killed(ctx: Context, events: list) -> float:
+    """Write the ends a killed engine never wrote for the readers and checkers at work, and return what they cost: what
+    each one's own output shows, and with the last of them whatever more the meter holds for the run."""
+    open_: dict[tuple, object] = {}
+    for event in events:
+        key = (event.body.get("stage"), event.body.get("iteration"))
+        if event.kind == "stage_started":
+            open_[key] = event
+        elif event.kind in ("stage_finished", "fault"):
+            open_.pop(key, None)
+    found = [(event, said) for event in open_.values()
+             if (said := control._replayed(ctx.folder / f"trajectory-{event.seq}.jsonl")) is not None]
+    if not found:
+        return 0.0
+    costs = [said[0] for _, said in found]
+    if ctx.meter_key is not None:
+        try:
+            held = (ctx.services.meter or control.meter_client).total(ctx.run_key)
+            costs[-1] += max(held - control.spent(events) - sum(costs), 0.0)
+        except control.meter_client.MeterDown:
+            pass   # what the output shows stands
+    for (event, (_, searches, note)), usd in zip(found, costs):
+        ctx.event("stage_finished", {"stage": event.body["stage"], "iteration": event.body["iteration"], "signal": None,
+                                     "output": {}, "duration_s": control.lasted(event, events[-1]),
+                                     "cost_usd": round(usd, 6), "ended_by": "killed", "searches": searches,
+                                     **({"note": note} if note else {})})
+    return round(sum(costs), 6)
+
+
+def resume(config: lanes.Config, run: Run, ledger: Ledger, services: Services | None,
+           usd: float | None) -> tuple[str, str]:
+    """Carry on a run that stopped, was cut short or reached its limit. What had finished is kept: each checker's list,
+    each reader that wrote its answers, each comparison. A reader that was cut off reads again from the start in a fresh
+    sandbox, and nothing it wrote is used. Refused when what the readers are given has changed since the run began.
+    The caller holds the run's lock."""
+    name, events = run.lane, ledger.events(run.run_id)
+    lane, ended, start = config.agree[name], summarise(events), _started(events)
+    again = f"airlock run --lane {name}" + ("" if run.ticket in (pool.TICKET, proof.TICKET) else f" {run.ticket}")
+    folder = control.home(config) / "runs" / run.run_id
+    if ended.result == "passed" or (ended.result == "failed" and _code(events) not in LIMITS) or handed_back(events):
+        if ended.result is not None and not ended.closed:
+            ctx = context(config, name, run.run_id, run.ticket, ledger, services)
+            ctx.event("run_closed", control._clean_up(ctx))   # killed after its result and before its clean-up
+        if handed_back(events):
+            raise control.CannotStart("run_ended", [f"run {run.run_id} was handed back; give it feedback: airlock feedback "
+                                                    f"{run.run_id} FILE"])
+        raise control.CannotStart("run_ended", [f"run {run.run_id} has ended: {ended.result}; to agree again: {again}"])
+    if start.get("stubs"):
+        raise control.CannotStart("other", [f"run {run.run_id} has no reader to carry on; run the lane again: {again}"])
+    if not isinstance(start.get("inputs"), dict):
+        raise control.CannotStart("other", [f"run {run.run_id} did not record what its readers were given (an older "
+                                            f"airlock made it), so it is not resumed; agree again: {again}"])
+    chunks = tuple(start.get("chunks") or ())
+    if changed := _changed(lane, list(chunks) or [run.ticket], start):
+        raise control.CannotStart("other", [f"run {run.run_id} is not resumed, since {' and '.join(changed)} changed after "
+                                            f"it began: what it kept would not go with it; agree again: {again}"])
+    key = control._meter_key(events)
+    control._meter_ready(lane, services, f"{key}:{run.run_id}" if key is not None else None)
+    ctx = context(config, name, run.run_id, run.ticket, ledger, services, chunks)
+    ctx.meter_key = key if lane.budgets.cap == "meter" else None
+    spent = control.spent(events) + _settle_killed(ctx, events)
+    limit = ctx.limit()
+    if usd is not None:
+        control.raised(ledger, run.run_id, usd, max(spent, limit), lane.budgets.hard())
+    elif spent >= limit or ended.result == "failed":
+        raise control.CannotStart("other", [
+            f"run {run.run_id} has spent ${spent:.2f} of its ${limit:.2f}; say how much it may spend in all, that "
+            f"included: airlock resume {run.run_id} --usd N (at most ${lane.budgets.hard():.2f}, the lane's hard_usd)"])
+    swept = control._clean_up(ctx)
+    events = ledger.events(run.run_id)
+    rounds, ctx.feedback = control._rounds(events, folder)
+    latest = max((place for place, event in enumerate(events) if event.kind == "feedback"), default=-1)
+    said = start.get("agree") if isinstance(start.get("agree"), dict) else {}
+    return go(config, name, ctx, resumed=True, spent=spent, rounds=rounds, meter_key=key,
+              rechecked="recheck" in said and not chunks, checked=tuple(start.get("checked") or ()),
+              before=events[latest + 1:], swept=swept)
 
 
 def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,
@@ -336,9 +475,10 @@ def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> lis
     if not handed_back(events):
         state = ended.result or "interrupted"
         return [f"run {run.run_id} was not handed back ({state}); run its chunk again: {again}"]
-    spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
-    if spent >= lane.budgets.ticket_usd:
-        return [f"the run's cost limit is spent: ${spent:.2f} of ${lane.budgets.ticket_usd:.2f}; nothing was "
+    spent = control.spent(events)
+    limit = max(lane.budgets.ticket_usd, min(allowed(events), lane.budgets.hard()))
+    if spent >= limit:
+        return [f"the run's cost limit is spent: ${spent:.2f} of ${limit:.2f}; nothing was "
                 "changed; raise ticket_usd in the lane file to allow the feedback"]
     return []
 

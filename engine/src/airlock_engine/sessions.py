@@ -94,6 +94,17 @@ def look(ctx: Context, chunk: str, ids: Iterable[str], iteration: int) -> tuple[
     return wanted, sessions
 
 
+def cases_left(ctx: Context) -> int | None:
+    """How many of the run's cases are still to be read or compared, those with the readers now among them; None when
+    it cannot be told."""
+    try:
+        given = ctx.lane.agree
+        return sum(len(look(ctx, chunk, [ident for ident, _ in agreement_files.case_files(
+            given.cases, chunk, agreement_files.limits(given))], ctx.iteration)[0]) for chunk in pool.chunks(ctx))
+    except (Fault, agreement_files.CasesError, OSError):
+        return None
+
+
 def share(ctx: Context, listed: dict[str, list[tuple[str, Path]]]) -> dict[str, set[str]]:
     """The cases this iteration's readers are handed, by chunk: of all still to be read, in order, each that fits."""
     limit = agreement_files.limits(ctx.lane.agree).chunk_bytes

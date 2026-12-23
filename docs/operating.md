@@ -114,7 +114,8 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `status [RUN]` | Where a run is, its cost so far, and what it needs if it stopped |
 | `list` | Every ticket in every lane and the state of its latest run |
 | `report RUN` | Time, tokens and cost per stage and iteration, faults, and the pull request |
-| `resume RUN` | After a stop is dealt with, or a run was cut short (Ctrl-C, a closed terminal, a crash) |
+| `resume RUN` | After a stop is dealt with, or a run was cut short (Ctrl-C, a closed terminal, a crash). An agreement run that reached its limit is carried on with `--usd N`, its new limit in all |
+| `allow RUN --usd N` | To let an agreement run that is going spend up to `N` dollars in all, when airlock says it is near its limit |
 | `feedback RUN FILE` | To answer a run that ended with a pull request, or a handed-back agreement run; it carries on in a new round |
 | `spend` | What each lane spent, today, over the last 7 days and in all, from the ledger |
 | `stubs --lane NAME` | After writing or changing a ticket lane's hidden tests by hand: tries them against stub programs in a test sandbox and records the pass that `run` needs |
@@ -179,7 +180,7 @@ What changed in each release is in [the changelog](../CHANGELOG.md). How a relea
 | Budget | Limits | When reached |
 |---|---|---|
 | `iterations` | Passes through the repair loop, per round | The loop ends; the graph hands back or fails |
-| `ticket_usd` | The ticket's spend, across rounds and resumes | The run fails, handed back if the graph can |
+| `ticket_usd` | The ticket's spend, across rounds and resumes | The run fails, handed back if the graph can. An agreement run tells you at 80%, and you can allow it more or carry it on later ([Carrying on an agreement run](interfaces.md#carrying-on-an-agreement-run)) |
 | `stage_minutes` | Each stage's time | A worker is stopped and its work collected; a build over time is a failed build, and the worker is told; a test over time is `sandbox_failed` |
 | `cap` | Who holds the hard cap: `engine` (default) or `meter` | |
 | `hard_usd` | With `cap: meter`, where the meter refuses; 1.5 times `ticket_usd` by default | The run's calls are refused |
@@ -204,7 +205,7 @@ Set `footprint` on the lane ([the lane file](interfaces.md#leaving-no-trace-of-t
 
 ## Notifications
 
-A run that stops mostly waits for a person who does not know they are needed. A lane file can name a program to be told of each run started, each attempt, each run ended and each refusal ([Run notifications](interfaces.md#run-notifications)):
+A run that stops mostly waits for a person who does not know they are needed. A lane file can name a program to be told of each run started, each attempt, each run ended, each refusal and each agreement run near its limit ([Run notifications](interfaces.md#run-notifications)):
 
 ```yaml
 notify: {command: [notify/hook]}
@@ -257,9 +258,9 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `secret_in_repo` | Stop | The credential is in the worker's commits; replace it before going on |
 | `misconfigured` | Stop | Fix what the lane names; `airlock check`; resume. Under `pipelines: gate` it also stops a run whose project starts no pipeline for the ticket's branch, or on GitHub a run whose push started no workflow runs (Actions off, no workflow on push for the branch, or a commit message that skips CI) |
 | `pipeline_unfinished` | Stop | Under `pipelines: gate`: look at the pipeline (on GitHub, the workflow runs); once it has finished, or after retrying a flaky job yourself, resume. Resume asks about the same pipeline, or the same runs. On GitHub a refused call may mean the `gh` login lacks Actions: read |
-| `budget_spent`, `over_budget` | Fail | Raise `ticket_usd` to give feedback, or rethink the ticket |
+| `budget_spent`, `over_budget` | Fail | On a ticket, raise `ticket_usd` to give feedback, or rethink the ticket. On an agreement run, `airlock resume RUN --usd N` keeps what its readers finished |
 | `model_unreachable` | Stop | No model call from the sandbox was answered, while this machine can reach the model's host. Check the gateway's network and trust settings (on a network that intercepts TLS, its `additional_ca_bundle` must hold the network's certificate authority), restart the gateway; resume |
-| `connection_lost` | Wait up to 15 minutes for the network, run the stage again; twice a run, then stop | Nothing while it waits. After a stop: once the connection is back, resume a ticket run, or run an agreement chunk again |
+| `connection_lost` | Wait up to 15 minutes for the network, run the stage again; twice a run, then stop | Nothing while it waits. After a stop: once the connection is back, resume |
 | `reader_failed` | Read again once, then stop | A reader wrote no answer at all. Look at its trajectory in the run's folder; run the chunk again |
 | `meter_unreachable` | Stop | Start the meter; resume |
 | `daily_limit` | Stop | Resume tomorrow, or raise the limit |

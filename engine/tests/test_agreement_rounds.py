@@ -116,14 +116,14 @@ def test_feedback_on_a_stopped_agreement_run_is_refused(project, box):
                                      "airlock run --lane agree-tests chunk-01"]
 
 
-def test_an_agreement_run_is_not_resumed(project, box):
+def test_an_agreement_run_whose_sandboxes_would_not_start_is_resumed_once_they_do(project, box):
     path = project_with(project)
     box.fail_open = True
-    run_id, _, _ = control.start(path, "agree-tests", services=services(box))
-    with pytest.raises(control.CannotStart) as caught:
-        control.resume(path, run_id, services=services(box))
-    assert caught.value.problems == [f"run {run_id} is an agreement lane's and is not resumed; run its chunk again: "
-                                     "airlock run --lane agree-tests chunk-01"]
+    run_id, result, _ = control.start(path, "agree-tests", services=services(box))
+    assert result == "stopped"
+    box.fail_open = False
+    box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2
+    assert control.resume(path, run_id, services=services(box)) == ("passed", "")
 
 
 def test_a_metered_agreement_run_keeps_one_meter_key_across_rounds(project, box):
@@ -190,12 +190,12 @@ def test_list_shows_each_chunk_and_its_latest_run(project, box):
     assert lines[at + 1:at + 3] == ["  chunk-01  passed (chunk-01-1)", "  chunk-02  none"]
 
 
-def test_a_stopped_agreement_run_s_status_says_to_run_its_chunk_again_not_to_resume(project, box):
+def test_a_stopped_agreement_run_s_status_says_to_resume_it(project, box):
     path = project_with(project)
     box.fail_open = True
     run_id, result, _ = control.start(path, "agree-tests", services=services(box))
     text = shown(project, run_id, "status")
-    assert result == "stopped" and "Then: airlock run --lane agree-tests chunk-01" in text and "resume" not in text
+    assert result == "stopped" and f"Then: airlock resume {run_id}" in text and "airlock run" not in text
 
 
 def test_a_receiver_is_told_of_a_hand_back_with_counts_and_never_a_case(project, box):

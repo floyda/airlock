@@ -19,7 +19,7 @@ from .ledger import Chain, Event
 from .summary import judge_line, lessons_short, summarise
 
 SCHEMA = 1   # added fields keep it; a changed meaning raises it
-KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back", "follow_waiting", "follow_ended")
+KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back", "limit_near", "follow_waiting", "follow_ended")
 # What a follower (follow.py) may wait for, and why it ends: fixed words, each a promise as the fields are.
 FOLLOW_WAITS = ("merge", "meter_day", "usage_limit")
 FOLLOW_ENDS = ("handed_back", "failed", "stopped", "no_ticket_waiting", "waited_too_long", "asked_to_stop",
@@ -37,6 +37,8 @@ FIELDS: dict[str, frozenset[str]] = {
     "run_refused": (_COMMON - {"seq", "round", "ledger_head"}) | {"command", "reason", "held_by", "problems"},
     # An agreement run's comparison did not agree: its counts only, never a case, an answer or the report's path.
     "agreement_handed_back": _COMMON | {"cases", "disagreed", "undecided"},
+    # An agreement run that has spent most of its limit: how many cases are still to be agreed, never which.
+    "limit_near": _COMMON | {"spent_usd", "limit_usd", "most_usd", "cases_left", "allow"},
     # A follower between runs: no ledger event, so no seq, no round and no link. run_id is the run waited on, or the last made.
     "follow_waiting": (_COMMON - {"seq", "round", "ledger_head"}) | {"waiting_for", "pull_request"},
     "follow_ended": (_COMMON - {"seq", "round", "ledger_head"}) | {"reason"},
@@ -120,6 +122,14 @@ def handed_back(facts: RunFacts, event: Event, events: list[Event]) -> dict | No
     output = body.get("output") if isinstance(body.get("output"), dict) else {}
     return {**_common("agreement_handed_back", facts, event, events), "cases": _whole(output.get("cases")),
             "disagreed": _whole(output.get("disagreed")), "undecided": _whole(output.get("undecided"))}
+
+
+def limit_near(facts: RunFacts, event: Event, events: list[Event]) -> dict:
+    """An agreement run has spent most of its limit: the figures, and the line that allows more while it runs."""
+    body = event.body
+    return {**_common("limit_near", facts, event, events), "spent_usd": _number(body.get("spent_usd")),
+            "limit_usd": _number(body.get("limit_usd")), "most_usd": _number(body.get("most_usd")),
+            "cases_left": _whole(body.get("cases_left")), "allow": f"airlock allow {facts.run_id} --usd N"}
 
 
 def _reason(body: dict) -> dict:
@@ -249,6 +259,10 @@ def sample(kind: str, lane: str) -> dict:
         compared = Event(2, at, "stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed",
                                                    "output": {"cases": 8, "disagreed": 2, "undecided": 1}}, link)
         made = handed_back(facts, compared, [first, compared])
+    elif kind == "limit_near":
+        facts = RunFacts(run_id="test", ticket="chunk-01", lane=lane, title=None)
+        near = Event(2, at, "limit_near", {"spent_usd": 4.02, "limit_usd": 5.0, "most_usd": 7.5, "cases_left": 137}, link)
+        made = limit_near(facts, near, [first, near])
     elif kind == "run_refused":
         made = refused("run", "lane_held", lane=lane, ticket=facts.ticket, title=facts.title, held_by="TEST-0-1",
                        run_id=facts.run_id)
@@ -712,8 +726,15 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),
               "rounds": 1 + sum(1 for each in items if each["kind"] == "feedback")}
     return {"schema": EXPORT_SCHEMA, "source": "recorded", "run": run_part, "graph": _graph(graph),
-            "budgets": {key: _number(budgets.get(key)) for key in _BUDGETS}, "items": items, "totals": totals,
+            "budgets": _limits(budgets, events), "items": items, "totals": totals,
             "ledger": chained(chain)}
+
+
+def _limits(budgets: dict, events: list[Event]) -> dict:
+    """The run's budgets, with ticket_usd as the owner last allowed it."""
+    said = {key: _number(budgets.get(key)) for key in _BUDGETS}
+    raised = [usd for event in events if event.kind == "allowed" and (usd := _number(event.body.get("usd"))) is not None]
+    return {**said, "ticket_usd": max(raised)} if raised else said
 
 
 def chained(chain: Chain | None) -> dict | None:
