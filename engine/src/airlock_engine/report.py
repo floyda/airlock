@@ -13,7 +13,7 @@ from datetime import date
 from . import agreement_files, control, lanes, lessons, person, pool, prices, tickets
 from .ledger import Chain, Event, Ledger, Run
 from .stages import draft_lessons, explain, recheck
-from .summary import StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
+from .summary import READER, StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
 from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
@@ -91,6 +91,18 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
              f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
              f"{_count(said.get('undecided'))} undecided"]
     return lines + _compared(summary.rechecked, said) + _explained(summary.explained)
+
+
+def _sessions(summary: Summary) -> list[str]:
+    """How many cases each reader session of an agreement run held, and what its readers cost together, whatever became
+    of them: whether fuller sessions split more, or cost more, is then to be seen."""
+    held: dict[int, tuple[int, float]] = {}
+    for row in summary.rows:
+        if READER.fullmatch(str(row.stage)):
+            cases, cost = held.get(row.iteration, (0, 0.0))
+            held[row.iteration] = (max(cases, row.cases if isinstance(row.cases, int) else 0), cost + row.cost_usd)
+    each = [f"{cases} case{'s' if cases != 1 else ''}, ${cost:.2f}" for cases, cost in held.values() if cases or cost]
+    return [f"reader sessions: {len(each)} ({'; '.join(each)})"] if each else []
 
 
 STATES = {"agreed": "agreed", "not_agreed": "handed back"}
@@ -435,6 +447,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += _left(events)
     notes += connection_lines(events)
     notes += _agreement(run, summary)
+    notes += _sessions(summary)
     notes += gate_lines(summary, person)
     notes += lessons_lines(summary, waiting)
     if summary.sabotage:

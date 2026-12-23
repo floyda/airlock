@@ -10,6 +10,7 @@ from .ledger import Event
 
 CHUNK = re.compile(r"[A-Za-z0-9._-]{1,128}")
 HASH = re.compile(r"sha256:[0-9a-f]{64}")
+READER = re.compile(r"read-[1-9][0-9]*")   # an agreement lane's reader stages
 
 DETAIL = 150   # the longest fault detail kept
 
@@ -27,6 +28,7 @@ class StageRow:
     duration_s: float | None = None
     turns: int | None = None
     tool_calls: int | None = None
+    cases: int | None = None       # a reader's: how many it was handed
     summary: str | None = None     # the path of the worker's closing summary
     calls: int = 0
     input: int = 0
@@ -165,6 +167,7 @@ def summarise(events: list[Event]) -> Summary:
             row.signal, row.duration_s, row.open = body["signal"], body.get("duration_s"), False
             row.ended_by = body.get("ended_by")
             row.turns, row.tool_calls = output.get("turns"), output.get("tool_calls")
+            row.cases = output.get("cases") if READER.fullmatch(str(row.stage)) else None
             # The turns shown are the tool calls the engine counted as the lines went by: the closing line's
             # num_turns starts again from a reminder the session set itself, so it can count 2 for 73 calls.
             if isinstance(row.tool_calls, int) and not isinstance(row.tool_calls, bool):

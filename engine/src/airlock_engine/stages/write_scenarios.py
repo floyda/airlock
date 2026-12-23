@@ -207,6 +207,7 @@ def after(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     batch = ctx.batch = ctx.batch or scenarios.Batch()
+    batch.reached = True
     records = _agreed(ctx)
     counted = {"chunks": len(records)} if pool.pooled(ctx) and records else {}
     if batch.last and batch.owed:

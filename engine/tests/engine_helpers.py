@@ -453,8 +453,7 @@ class FakeSandboxes:
                             "spec": sorted(p.name for p in spec.iterdir()),
                             "cases": sorted(p.name for p in cases.iterdir()), "credential": credential,
                             "meter": meter, "image": image, "root": root})
-        self.alive.add(name)
-        return FakeSession(self, name, root)
+        return self._beside(name, root)
 
     def open_explainer(self, *, spec, disagreements, answer_format, credential, on_start, meter=None, image=None):
         """What the real explainer sandbox holds, as a folder standing for /sandbox: the spec, the cases that did not

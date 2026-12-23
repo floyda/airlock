@@ -11,7 +11,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import ANSWERS
 
-from .. import agreement_files, compare, crossing, faults, pool, prices, worker
+from .. import agreement_files, compare, crossing, faults, pool, prices, sessions, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -70,18 +70,21 @@ def _given(ctx: Context, folder: Path) -> dict:
     hashes: dict[str, str] = {}
     handed = 0
     (folder / "cases").mkdir(parents=True, exist_ok=True)
+    cases: dict[str, list[tuple[str, Path]]] = {}
     for chunk in pool.chunks(ctx):
         try:
-            listed = agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
+            cases[chunk] = agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
         except agreement_files.CasesError as exc:
             raise Fault("misconfigured", f"the cases cannot be handed to a reader: {exc.reason}") from None
+    shared = sessions.share(ctx, cases)
+    for chunk, listed in cases.items():
         dest = folder / "cases" / chunk if pool.pooled(ctx) else folder / "cases"
-        chosen = _chosen(ctx, chunk, [ident for ident, _ in listed])
-        if chosen is None:
+        chosen = shared[chunk]
+        if len(chosen) == len(listed):
             hashes[chunk] = _copy_cases(listed, dest, agreement_files.limits(given))
         else:
-            # Only the cases the checker listed are read again; the hash is still the whole chunk's, as compare and
-            # the scenarios stage hold every answer to it.
+            # Only some of the chunk's cases are read in this session; the hash is still the whole chunk's, as compare
+            # and the scenarios stage hold every answer to it.
             try:
                 hashes[chunk] = recheck.chunk_hash(listed)
             except OSError:
@@ -104,42 +107,6 @@ def _joined(hashes: dict[str, str]) -> str:
     for chunk in sorted(hashes):
         digest.update(chunk.encode() + b"\0" + hashes[chunk].encode() + b"\0")
     return "sha256:" + digest.hexdigest()
-
-
-def _chosen(ctx: Context, chunk: str, ids: list[str]) -> set[str] | None:
-    """The chunk's cases this iteration's readers read; None for every case. After a sample that differed, every case
-    not yet agreed in this run; after a split round, only the split cases, by fresh readers; after a round that did
-    not agree, or (in a pool) one that agreed, none."""
-    before, earlier = pool.compared(ctx, chunk, ctx.iteration - 1)
-    if before == "not_agreed" or (before == "agreed" and pool.pooled(ctx)):
-        return set()   # handed back already, or agreed while another chunk of the pool reads on: nothing more is read
-    try:
-        if before == "sample_differs":
-            # The sample showed the checker missed a case: every case not yet read is read now, in the same run.
-            return set(ids) - set(json.loads(Path(earlier["held_answers"]).read_text(encoding="utf-8")))
-        if before == "split":
-            split = json.loads(Path(earlier["split_file"]).read_text(encoding="utf-8"))
-            assert isinstance(split, list) and all(isinstance(each, str) for each in split)
-            return set(split) & set(ids)
-    except (OSError, ValueError, KeyError, TypeError, AssertionError):
-        raise Fault("misconfigured", "what an earlier round of this run kept cannot be read from its folder; run "
-                                     "the chunk again") from None
-    return touched(ctx, chunk)
-
-
-def touched(ctx: Context, chunk: str | None = None) -> set[str] | None:
-    """The cases the chunk's checker listed, when it ran and gave a list; None when every case is read."""
-    signal, output = pool.rechecked(ctx, chunk or pool.chunks(ctx)[0])
-    if signal != "touched":
-        return None
-    try:
-        said = json.loads(Path(output["touched_file"]).read_text())
-    except (OSError, ValueError, KeyError, TypeError):
-        raise Fault("misconfigured", "the checker's list cannot be read from the run's folder; run the chunk again "
-                                     "with --whole") from None
-    if not isinstance(said, list) or not all(isinstance(each, str) for each in said):
-        raise Fault("misconfigured", "the checker's list in the run's folder is not a list of case ids")
-    return set(said)
 
 
 def _hashes(given: dict) -> dict:

@@ -614,7 +614,7 @@ def _graph(nodes: tuple | None) -> list | None:
             return {"choice": _plain_name(node.loop),
                     **{name: [one(each) for each in branch] for name, branch in node.branches()}}
         return {}
-    return [one(node) for node in nodes]
+    return [one(each) for node in nodes for each in (node.nodes if isinstance(node, Together) else (node,))]
 
 
 def _readers(named: list | None, events: list[Event]) -> int:

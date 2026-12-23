@@ -363,7 +363,7 @@ class Runner:
             cost = output.get("cost_usd") or 0.0
             if ctx.apart:
                 ctx.stage_cost = None   # settled from here on: a stage beside this one counts it once
-            ctx.tally.settle(cost)
+            ctx.tally.settle(cost, ctx)
             ended = {"ended_by": output["ended_by"]} if output.get("ended_by") else {}
             # Set only by a worker stage, while its worker runs.
             searched = {"searches": int(ctx.stage_searches())} if ctx.stage_searches is not None else {}
@@ -388,7 +388,7 @@ class Runner:
             return   # no worker had started
         try:
             cost = round(float(cost_of()), 6)
-            self.ctx.tally.settle(cost)
+            self.ctx.tally.settle(cost, self.ctx)
             searched = {"searches": int(count_of())} if count_of is not None else {}
             self.ctx.event("stage_finished", {"stage": node.stage, "iteration": iteration, "signal": None,
                                               "output": {}, "duration_s": round(self.clock() - started, 1),

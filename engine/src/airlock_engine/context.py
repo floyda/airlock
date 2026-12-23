@@ -43,11 +43,23 @@ class Tally:
         self.fresh_restarts = 0
         self.sleeps = 0                       # fresh workers after a heartbeat ended one: faults.SLEEPS a ticket
         self.network_reruns = 0               # stages run again in this run after the connection dropped
+        self._reserved: dict[int, float] = {}   # dollars kept for a stage with a cap of its own, by its context
         self._seen: dict[str, float] = {}     # what happened to a stage, and when it was last counted
 
-    def settle(self, usd: float) -> None:
+    def settle(self, usd: float, ctx: Context | None = None) -> None:
         with self._lock:
             self.settled += usd
+            self._reserved.pop(id(ctx), None)
+
+    def reserve(self, usd: float, limit: float, ctx: Context) -> bool:
+        """Keep dollars for a stage that works under a cap of its own, when that many are left of the run's limit
+        beside what others have spent or kept. The run's limit then holds however many such stages work at once."""
+        with self._lock:
+            others = sum(kept for key, kept in self._reserved.items() if key != id(ctx))
+            if limit - self.settled - others < usd:
+                return False
+            self._reserved[id(ctx)] = usd
+            return True
 
     def metered(self, usd: float) -> None:
         with self._lock:

@@ -197,6 +197,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** a separate command to agree every stale chunk (the owner, 18 December: another command that gets forgotten).
 - **Why:** readers were 92% of a week's cost, and a reader's first job in every run is to read the whole specification, so a run that read two cases cost nearly as much as one that read twenty.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-pooled-reading-design.md)
+- **Changed on 23 December 2026:** every chunk is checked first, and then the cases to read, from all of them, are shared among as few reader sessions as hold them, at most 300 cases each. A reader costs about the same for 20 cases as for 300, and the pools, counted by whole chunks, were handing readers about 30. Chunks sure to be read whole still take a run for each session, since one run's cost limit could not hold them all. Fewer sessions are also fewer looks at an unclear rule, so the report gives each session's size and cost, to be set against how often readers split. Turned down: more than two sandboxes at once. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-22-airlock-faster-agreement-design.md)
 
 ## 28. Model sessions ask for the five-minute cache, and readers get only their tools and a reader image
 

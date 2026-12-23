@@ -376,6 +376,7 @@ class Batch:
     last: bool = True                                  # whether the run now going is the last: it tries the stubs
     owed: list[str] = field(default_factory=list)      # chunks agreed by an earlier run whose scenarios were put back
     done: list[Written] = field(default_factory=list)
+    reached: bool = False                              # whether the run now going came to its scenarios stage
     untried: bool = False                              # something was written since the stubs were last tried
 
     def undo(self, since: int = 0) -> None:
