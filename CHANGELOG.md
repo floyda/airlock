@@ -2,16 +2,34 @@
 
 What each release of airlock changed, newest first. Each release adds its section here in the pull request that bumps the version; the GitHub release carries the same words.
 
-## Unreleased
+## 0.6.0 (23 December 2026)
+
+airlock 0.6.0 makes agreement runs faster and cheaper, and keeps their work when a limit stops them. Both readers work at once, and after a specification edit the cases to read are shared among as few readers as hold them. `airlock run` now follows its lane from one ticket to the next. Workers can be given the owner's lessons, and the ledger shows when something else has changed it.
+
+**Before the first run on 0.6.0**, with no run going, read "After updating airlock" in `docs/operating.md`. The base image must be built again. On a machine with the meter, run `airlock meter install` again. Add `--once` to any script that expects one run. Do not go back to an older airlock on the same ledger.
+
+### Faster and cheaper agreement runs
 
 - **The readers of an agreement run work side by side**, two at most, so a round takes about as long as its slower reader. Both are held to the run's one cost limit, and each one's cost is recorded as its own. What a reader is given has not changed. **On a `cap: meter` lane, run `airlock meter install` again** when no run is going: an older meter cannot tell two readers' spend apart, and an agreement lane starts nothing on it.
+- **Fuller reader sessions.** After a spec edit, `airlock run --lane NAME` checks every stale chunk first, two at a time. It then shares the cases to read, whichever chunk they are from, among as few pairs of readers as hold them: at most 300 cases, and `chunk_kb`, each. A reader costs about the same for 20 cases as for 300, so an edit that touches a few cases of many chunks costs far less. **One run now pays for every checker and the readers: raise `ticket_usd` on a lane with many chunks.** A chunk of more than 300 cases is read over several sessions. `airlock report` says how many cases each session held and what it cost.
 - **The stubs are tried once for each `airlock run`** of an agreement lane, after its last pool, and the base branches are judged once after that. Both used to follow every pool. A weak test now puts back every scenario the run wrote. The agreed answers stay, and the next `airlock run --lane NAME` writes the scenarios from them again, with nothing read or paid for.
+
+### Limits that lose no work
+
 - **An agreement run that reaches its limit loses no finished work.** At 80% of `ticket_usd` it tells you what it has spent and what is left (a new notification kind, `limit_near`). `airlock allow RUN --usd N` lets that run spend more, up to the lane's `hard_usd`. A run that stopped is carried on with `airlock resume RUN`, with `--usd N` when it reached its limit: only a reader that was cut off reads again. It is refused when the specification, cases, answer format or models have changed. A run an older airlock made is not resumed.
 - **On a `cap: meter` lane, `ticket_usd` is held by the meter's figure**, plus the engine's count for the call still open. The engine's own count is high on purpose, so runs used to stop well before they had spent their limit. **They now spend closer to it.**
-- **Fuller reader sessions.** After a spec edit, `airlock run --lane NAME` checks every stale chunk first, two at a time. It then shares the cases to read, whichever chunk they are from, among as few pairs of readers as hold them: at most 300 cases, and `chunk_kb`, each. A reader costs about the same for 20 cases as for 300, so an edit that touches a few cases of many chunks costs far less. **One run now pays for every checker and the readers: raise `ticket_usd` on a lane with many chunks.** A chunk of more than 300 cases is read over several sessions. `airlock report` says how many cases each session held and what it cost.
+
+### A lane that runs itself
+
 - **`airlock run` follows its lane.** With no ticket named, it no longer ends after one run. It waits, with no model, for the pull request to be merged or closed and starts the next ticket, or reads the chunks not yet agreed, and it waits out the usage limit and the meter's daily limit. It ends when something needs a person. **A script that expects one run must add `--once`.** `budgets.follow_hours` (24) is the longest it waits for one pull request, `airlock stop --lane NAME [--now]` ends it, the dashboard shows it, and there are two new notifications, `follow_waiting` and `follow_ended`: a lane file that leaves `notify.events` out gets both (#67).
 - **Lessons for a lane's workers.** `lessons: {file, model, usd}` on a ticket lane gives every ticket worker the owner's short advice on how to work on the project, at most 4 KB, after the ticket. A file that names a criterion or a scenario, or quotes a hidden test, is refused by `check` and stops a run before its worker starts. When the same thing has happened on two or more tickets, a model drafts lessons after the run into `.airlock/lessons-suggested.md`; only the owner adopts one, alone or with the new `add-lesson` skill. `report`, `list` and the dashboard say which lessons a run had and how many suggestions wait (#66).
+
+### The ledger
+
 - **The ledger is tamper-evident.** Each run and event is linked to the one before by a hash. `check`, `report`, `status`, `export` and the dashboard name the first row that something other than airlock changed, removed or added, and nothing starts on a broken ledger until `.airlock` is moved aside. Every notification about a run carries `ledger_head`, and `airlock check --head HASH` looks for such a hash in the ledger. A ledger made before this gets its chain the first time a command writes to it. **Update with no run going, and do not go back to an older airlock on the same ledger:** it adds rows with no link, which breaks the chain (#68).
+
+### Fixes
+
 - **No twin outlives its step.** A twin called just as its step ended could be missed, and ran on until it finished or reached its 30-second limit. Now it is ended with its step, or never starts. The harness changes, so base images must be built again (#73).
 
 ## 0.5.0 (20 December 2026)

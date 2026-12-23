@@ -12,7 +12,7 @@ members = [
 
 [[package]]
 name = "airlock"
-version = "0.5.0"
+version = "0.6.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]
@@ -39,7 +39,7 @@ dev = [
 
 [[package]]
 name = "airlock-engine"
-version = "0.5.0"
+version = "0.6.0"
 source = { editable = "engine" }
 dependencies = [
     { name = "airlock-harness" },
@@ -64,7 +64,7 @@ requires-dist = [
 
 [[package]]
 name = "airlock-harness"
-version = "0.5.0"
+version = "0.6.0"
 source = { editable = "harness" }
 dependencies = [
     { name = "pydantic" },
@@ -79,7 +79,7 @@ requires-dist = [
 
 [[package]]
 name = "airlock-sandbox"
-version = "0.5.0"
+version = "0.6.0"
 source = { editable = "images" }
 
 [[package]]

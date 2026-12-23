@@ -160,7 +160,7 @@ airlock refuses lessons that name a criterion or a scenario, or quote a hidden t
 
 ## After updating airlock
 
-From the release after 0.5.0, `airlock run --lane NAME` follows the lane. Add `--once` to any script or runbook that expects one run.
+From 0.6.0, `airlock run --lane NAME` follows the lane. Add `--once` to any script or runbook that expects one run.
 
 After `git pull` in the clone, with no run going:
 
@@ -171,7 +171,7 @@ After `git pull` in the clone, with no run going:
    - the ledger's chain is broken: see [below](#when-the-ledgers-chain-is-broken);
    - a GitHub or GitLab lane that leaves `pipelines` out is a `gate` lane, and needs a graph with a `pipeline` stage: use the `gate` graph, or say `pipelines: ignore` (GitHub) or `on_pass` (GitLab) if the project's CI should not decide.
 3. `uv run airlock skills list`: install any skill it says is missing or not current with `airlock skills install`.
-4. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)). From the release after 0.5.0 an agreement lane with `cap: meter` starts nothing until you have: its two readers spend at the same time, and an older meter cannot tell them apart.
+4. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)). From 0.6.0 an agreement lane with `cap: meter` starts nothing until you have: its two readers spend at the same time, and an older meter cannot tell them apart.
 
 What changed in each release is in [the changelog](../CHANGELOG.md). How a release is tried before it is tagged is in [Rehearsing a release](releasing.md).
 
