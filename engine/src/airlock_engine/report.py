@@ -626,9 +626,25 @@ def list_text(config: lanes.Config, ledger: Ledger | None,
             rounded = f", round {summary.round}" if summary.round > 1 else ""
             said = chunk_state(summary, chunk, running) if summary.pooled else state(summary, running)
             lines.append(f"  {chunk}  {said} ({latest.run_id}{rounded})")
+        lines += _agreed_specs(lane.agree)
         if lane.agree.recheck is not None and (found := _sample_totals(ledger, [r for r in runs if r.lane == name])):
             lines.append(found)
     return "\n".join(lines) + "\n"
+
+
+def _agreed_specs(lane: lanes.Agree) -> list[str]:
+    """Which commit of the specification each chunk was last agreed on, one line for each commit: what an edit to the
+    specification is compared with, given without opening the answers (the review-spec skill goes by it)."""
+    found: dict[str | None, list[str]] = {}
+    for chunk in agreement_files.chunks(lane.cases):
+        try:
+            commit = recheck.agreed(lane.answers, chunk).get("spec_commit")
+        except recheck.Whole:
+            continue   # never agreed
+        found.setdefault(commit if isinstance(commit, str) else None, []).append(chunk)
+    return [f"  spec  agreed on {f'commit {one_line(commit[:12])}' if commit else 'files that were in no commit'}: "
+            f"{len(chunks)} chunk{'s' if len(chunks) != 1 else ''} ({one_line(', '.join(chunks), LONG)})"
+            for commit, chunks in found.items()]
 
 
 def _sabotage_totals(ledger: Ledger, runs: list[Run]) -> list[str]:
