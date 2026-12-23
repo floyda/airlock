@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from airlock_engine import checks, cli, skills
 from engine_helpers import git
@@ -32,6 +33,23 @@ def test_airlock_ships_the_fix_agreement_spec_skill():
     text = shipped["fix-agreement-spec"]["SKILL.md"].decode()
     assert text.startswith("---\nname: airlock-fix-agreement-spec\ndescription: ")
     assert "airlock feedback RUN FILE" in text and "Never choose the meaning" in text
+
+
+def test_the_review_spec_skill_only_reports_and_never_opens_the_cases_the_answers_or_the_hidden_tests():
+    text = skills.shipped()["review-spec"]["SKILL.md"].decode()
+    assert text.startswith("---\nname: airlock-review-spec\ndescription: ")
+    assert "Never open the lane's cases, answers or hidden tests" in text
+    assert "never change a file without the owner's yes" in text and "never choose the meaning yourself" in text
+    assert "or run `airlock run` yourself" in text
+    for kind in ("Missing", "Contradicting", "Left behind", "Repeated", "Not needed"):
+        assert f"\n**{kind}.** " in text
+
+
+def test_each_shipped_skill_says_when_to_use_it_in_a_header_claude_code_can_read():
+    for name, files in skills.shipped().items():
+        head = yaml.safe_load(files["SKILL.md"].decode().split("---\n")[1])
+        assert head["name"] == f"airlock-{name}"
+        assert head["description"].startswith("Use when ") and len(head["description"]) <= 1024
 
 
 def test_skills_list_names_each_shipped_skill_and_whether_it_is_installed_and_current(home, capsys):

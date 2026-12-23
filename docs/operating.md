@@ -95,6 +95,8 @@ On a network that intercepts TLS, that bundle must hold the authority that signs
     budgets:    {ticket_usd: 2.00, stage_minutes: 30}
 ```
 
+Before you pay for readers, and above all after editing the specification, the `review-spec` skill has one model read all of it in your own Claude Code and report what is missing, contradicting or left behind by the edit. It changes nothing without your yes, and it does not replace the two readers.
+
 `airlock run --lane agree-tests` takes every chunk not yet agreed, and every chunk agreed on an older spec, as one run, a pool, so each reader reads the specification once for all of them; name a chunk to run that one alone. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case of the chunks handed back. Any spec edit leaves the other chunks' answers from another spec, and `check` lists them to agree again; the feedback round reads them too, and a plain `airlock run --lane agree-tests` takes any left. With `scenarios` set, an agreed chunk's scenarios are tried against the stubs at once, and then, unless the lane says `judge: false`, the base branch of every ticket lane using those hidden tests is judged with them, so you learn what a spec change broke. With `relook` set, a round that splits on a few cases has fresh readers read only those before the chunk is handed back. With `recheck` set, a run that takes such a chunk, named or in a pool, first asks one checker which cases the change could alter, reads only those again with a 10% sample of the rest, and carries the rest unless the sample differs; `--whole` reads every case, as you should before a release. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
 
 ## The commands
@@ -124,7 +126,7 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
 | `notify --test --lane NAME` | To try the lane file's notification receiver with one made-up event |
 | `judged --lane NAME CRITERION met\|not_met "LINE"` | To keep a person's verdict on a criterion listed under `by_person`; reports then say where each one stands |
-| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `fix-agreement-spec`, `record-verdict` and `add-lesson` |
+| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `review-spec`, `fix-agreement-spec`, `record-verdict` and `add-lesson` |
 | `meter ...` | The optional spend meter (below) |
 
 `run`, `resume`, `judge` and `stubs` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.

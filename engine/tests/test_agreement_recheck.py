@@ -300,3 +300,38 @@ def test_a_run_is_numbered_past_an_answers_folder_another_ledger_left(project, b
     box.rounds += [answers(AGREED), answers(AGREED)]
     run_id, result, _ = run(path, box)
     assert (run_id, result) == ("chunk-01-3", "passed")
+
+
+def test_list_says_which_commit_of_the_specification_each_chunk_was_last_agreed_on_and_no_answer(project, box):
+    path = project_with(project, text=RECHECK, chunks=("chunk-01", "chunk-02", "chunk-03"))
+    spec_checkout(project / "spec")
+    first = git(project / "spec", "rev-parse", "HEAD")
+    for chunk in ("chunk-01", "chunk-02"):
+        box.rounds += [answers(AGREED), answers(AGREED)]
+        assert run(path, box, chunk)[1] == "passed"
+    assert f"  spec  agreed on commit {first[:12]}: 2 chunks (chunk-01, chunk-02)\n" in listed(path)
+    edit_spec(project / "spec")
+    git(project / "spec", "commit", "-q", "-am", "edit")
+    second = git(project / "spec", "rev-parse", "HEAD")
+    box.rounds += [checker([])]
+    assert run(path, box, "chunk-02")[1] == "passed"
+    said = [line for line in listed(path).splitlines() if line.startswith("  spec")]
+    assert said == [f"  spec  agreed on commit {first[:12]}: 1 chunk (chunk-01)",
+                    f"  spec  agreed on commit {second[:12]}: 1 chunk (chunk-02)"]
+
+
+def test_list_says_so_when_a_chunk_was_agreed_on_a_specification_in_no_commit(project, box):
+    path = project_with(project, text=RECHECK, chunks=("chunk-01",))
+    assert "  spec" not in listed(path)   # never agreed
+    box.rounds += [answers(AGREED), answers(AGREED)]
+    assert run(path, box, "chunk-01")[1] == "passed"
+    assert "  spec  agreed on files that were in no commit: 1 chunk (chunk-01)\n" in listed(path)
+
+
+def listed(path) -> str:
+    ledger = Ledger(path.parent / ".airlock" / "ledger.db") if (path.parent / ".airlock").is_dir() else None
+    try:
+        return report.list_text(lanes.load(path), ledger)
+    finally:
+        if ledger is not None:
+            ledger.close()
