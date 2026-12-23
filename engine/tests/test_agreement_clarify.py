@@ -5,7 +5,7 @@ import json
 import pytest
 from airlock_engine import agreement, clarify, control, forge
 from airlock_engine.context import Services
-from engine_helpers import FakeSandboxes, answers, edit_spec, git, spec_checkout
+from engine_helpers import FakeSandboxes, answers, answers_each, edit_spec, git, spec_checkout
 from test_agreement import events, project_with
 
 NOTE = "An insured value is written in digits only.\n\nSo 1.0, 1e3 and -0 are not well formed.\n"
@@ -193,7 +193,7 @@ def test_feedback_lists_the_chunks_the_new_spec_hash_makes_stale(project, box):
     run_id, result, _ = control.start(path, "agree-tests", "chunk-01", services=services(box))
     assert result == "failed"
     edit_spec(project / "spec")
-    box.rounds += [answers({"case-1": "1", "case-2": "3"})] * 2
+    box.rounds += [answers_each()] * 2
     control.feedback(path, run_id, noted(project), services=services(box))
     (given,) = [each.body for each in events(project, run_id) if each.kind == "feedback"]
     assert given["clarified"]["stale"] == ["chunk-02"]   # chunk-01 is agreed again; chunk-03 was never agreed
@@ -225,7 +225,7 @@ def test_the_command_prints_the_commit_and_the_stale_chunks_and_says_nothing_was
     box.rounds += [answers({"case-1": "1", "case-2": "2"}), answers({"case-1": "1", "case-2": "3"})]
     run_id, _, _ = control.start(path, "agree-tests", "chunk-01", services=services(box))
     edit_spec(project / "spec")
-    box.rounds += [answers({"case-1": "1", "case-2": "3"})] * 2
+    box.rounds += [answers_each()] * 2
     control.feedback(path, run_id, noted(project), services=services(box))
     capsys.readouterr()
     ledger = Ledger(project / ".airlock" / "ledger.db")

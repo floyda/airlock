@@ -1,6 +1,7 @@
 import signal
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -56,12 +57,22 @@ def test_a_checker_that_cannot_be_started_is_an_error(judge, tmp_path, body):
 
 
 def test_a_checker_that_runs_past_its_time_limit_is_an_error_and_its_group_is_killed(judge, monkeypatch, tmp_path):
-    monkeypatch.setattr(checkers, "TIMEOUT", 0.5)
-    beat = tmp_path / "beat"
-    started = time.monotonic()
+    beat, asked, reached = tmp_path / "beat", [], []
+
+    def clock() -> float:
+        """The first reading sets the limit. After it, the clock stands still until the checker's child has written,
+        then is past the limit: a busy machine can take longer than any short limit to start the two, and there
+        would be no child to look for."""
+        asked.append(None)
+        if len(asked) == 1 or not (beat.exists() and beat.stat().st_size):
+            return 0.0
+        reached.append(time.monotonic())
+        return checkers.TIMEOUT + 1.0
+
+    monkeypatch.setattr(checkers, "time", SimpleNamespace(monotonic=clock, sleep=time.sleep))
     verdict, _ = judge(f"#!/bin/sh\n(while true; do echo . >> {beat}; sleep 0.05; done) &\nsleep 30\n")
     assert verdict == checkers.Verdict(held=False, error="timed out")
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - reached[0] < 5
     size = beat.stat().st_size
     time.sleep(0.3)
     assert beat.stat().st_size == size        # the child it left behind went with it
@@ -69,7 +80,8 @@ def test_a_checker_that_runs_past_its_time_limit_is_an_error_and_its_group_is_ki
 
 def test_the_group_a_checker_leaves_behind_is_killed_when_it_ends(judge, tmp_path):
     beat = tmp_path / "beat"
-    verdict, _ = judge(f"#!/bin/sh\n(while true; do echo . >> {beat}; sleep 0.05; done) &\nsleep 0.2\nexit 0\n")
+    verdict, _ = judge(f"#!/bin/sh\n(while true; do echo . >> {beat}; sleep 0.05; done) &\n"
+                       f"until [ -s {beat} ]; do sleep 0.05; done\nexit 0\n")
     assert verdict.held
     size = beat.stat().st_size
     time.sleep(0.3)

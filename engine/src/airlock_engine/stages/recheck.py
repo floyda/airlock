@@ -25,7 +25,7 @@ from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import TOUCHED
 
 from .. import agreement_files, crossing, gitio, network, pool, prices, worker
-from ..context import Context
+from ..context import CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
 from ..meter import client as meter_client
@@ -201,6 +201,19 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
     return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed)
 
 
+def carries(given, chunk: str) -> bool:
+    """Whether the chunk's agreed answers could be carried at all: the same cases and answer format as when it was
+    agreed. When not, its checker says `whole` at once, so every case will be read."""
+    try:
+        record = agreed(given.answers, chunk)
+        schema = agreement_files.load_format(given.format)
+        cases = chunk_hash(agreement_files.case_files(given.cases, chunk, agreement_files.limits(given)))
+    except (Whole, agreement_files.FormatError, agreement_files.CasesError, OSError):
+        return False
+    held = "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+    return (cases, held) == (record.get("chunk_hash"), record.get("format_hash"))
+
+
 def _open(ctx: Context, folder: Path) -> None:
     meter = implement._meter(ctx)
 
@@ -214,11 +227,12 @@ def _open(ctx: Context, folder: Path) -> None:
     except Fault:
         raise Whole("no_image") from None
     try:
-        ctx.session = ctx.services.sandboxes.open_checker(
-            spec=folder / "spec", cases=folder / "cases", change=folder / "change.diff",
-            credential=ctx.lane.credential, on_start=named, image=reader_image,
-            meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
-            if meter is not None else None)
+        with ctx.opening():
+            ctx.session = ctx.services.sandboxes.open_checker(
+                spec=folder / "spec", cases=folder / "cases", change=folder / "change.diff",
+                credential=ctx.lane.credential, on_start=named, image=reader_image,
+                meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
+                if meter is not None else None)
     except meter_client.MeterDown:
         raise Whole("meter_unreachable") from None
     except SandboxError:
@@ -279,7 +293,7 @@ def _checked(ctx: Context, folder: Path, ids: list[str], handed: int) -> tuple[l
     setting = ctx.lane.agree.recheck
     first = 0.0
     for attempt in (1, 2):
-        if attempt == 2 and ctx.lane.budgets.ticket_usd - ctx.spent - first < setting.usd:
+        if attempt == 2 and not ctx.tally.reserve(first + setting.usd, ctx.limit(), ctx):
             raise Whole("budget")
         _open(ctx, folder)
         try:
@@ -318,7 +332,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         output["from_run"] = record.get("run") if isinstance(record.get("run"), str) else None
         ids, made, handed = _given(ctx, folder, record, chunk)
         output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
-        if ctx.lane.budgets.ticket_usd - ctx.spent < setting.usd:
+        if not ctx.tally.reserve(setting.usd, ctx.limit(), ctx):
             raise Whole("budget")
         listed, worked = _checked(ctx, folder, ids, handed)
         output.update(worked)
@@ -343,6 +357,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         ctx.drop_session()
         reason = fault.kind if fault.kind in REASONS else "error"
         return "whole", {**output, "reason": reason, "cost_usd": _cost(ctx)}
+    except CalledOff:
+        raise   # a checker beside it ended the run
     except Exception:   # a bug here must not carry a case: the chunk is agreed whole
         ctx.drop_session()
         try:

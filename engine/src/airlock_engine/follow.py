@@ -273,7 +273,7 @@ class Follower:
         waited out for nothing."""
         config = lanes.load(self.path)
         if self.lane in config.agree:
-            if not agreement.waiting(config.agree[self.lane]):
+            if not agreement.waiting(config.agree[self.lane]) and not agreement.put_back(config.agree[self.lane]):
                 raise _End("no_ticket_waiting", "every chunk is agreed")
             return
         ledger = Ledger(self.home / "ledger.db", readonly=True) if (self.home / "ledger.db").is_file() else None
@@ -286,8 +286,9 @@ class Follower:
                 ledger.close()
 
     def _settle(self, run_id: str, result: str, reason: str) -> None:
-        """Return once the next run may be looked for: the run passed, or an agreement run was stopped by a limit that
-        has passed, and its chunks are to be read again. A ticket's run stopped by a limit is carried on here."""
+        """Return once the next run may be looked for: the run passed. A run stopped by a limit is carried on here once
+        the limit has passed; an agreement run that cannot be, since what its readers are given changed meanwhile, is
+        left, and its chunks are read again in the next."""
         while True:
             self.run_id, self.result = run_id, result
             self.unanswered = 0
@@ -307,8 +308,6 @@ class Follower:
                     self._wait_for_day(run_id)
                 else:
                     raise _End("stopped")
-                if self._agrees():
-                    return   # an agreement run is never resumed
                 try:
                     result, reason = self._resume(run_id)
                     break
@@ -318,6 +317,8 @@ class Follower:
                     elif exc.code == "run_ended":
                         result = self._summary(run_id).result   # the owner resumed it while this waited
                         break
+                    elif self._agrees() and exc.code == "other":
+                        return   # it cannot be carried on: its chunks are taken by the next run
                     elif exc.code != "run_still_going":   # else the owner is resuming it: wait once more
                         control._refused(self.path, "resume", exc, exc.known)
                         raise _End("stopped", *exc.problems, refused=True) from None
@@ -366,7 +367,7 @@ class Follower:
         """On an agreement lane, the specification's hash and the chunks waiting to be agreed on it."""
         try:
             lane = lanes.load(self.path).agree.get(self.lane)
-            return None if lane is None else (implement.spec_hash(lane.agree.spec), tuple(agreement.waiting(lane)))
+            return None if lane is None else (implement.spec_hash(lane.agree.spec), (*agreement.waiting(lane), *agreement.put_back(lane)))
         except Exception:
             return None   # the start says what is wrong, in its own words
 

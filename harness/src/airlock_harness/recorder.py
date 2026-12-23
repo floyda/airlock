@@ -227,14 +227,18 @@ class Broker:
         # The twin's environment is the harness's own and the scenario's settings. Nothing the caller chose.
         env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "LANG": "C.UTF-8", **twin_env}
         try:
-            proc = subprocess.Popen([str(twin), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, env=env, cwd=self._work, start_new_session=True)
+            # Started and noted as running under one hold of the lock, so end_step finds either every twin that
+            # was started or a step already over. Between the two, a twin would be missed and outlive its step.
+            with self._lock:
+                if call["step"] != self._step:
+                    return 70, b"", b""   # its step ended first: the twin never runs, and the call stays unfinished
+                proc = subprocess.Popen([str(twin), *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, env=env, cwd=self._work, start_new_session=True)
+                self._running.add(proc)
         except (OSError, ValueError) as exc:
             # ValueError: an argument holding a NUL, which no program can be given. A failed call, on record.
             code, out, err = 70, b"", str(exc).encode()
         else:
-            with self._lock:
-                self._running.add(proc)
             try:
                 out, err = proc.communicate(data, timeout=TWIN_LIMIT_S)
                 code = proc.returncode

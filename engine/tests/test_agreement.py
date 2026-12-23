@@ -1,6 +1,7 @@
-"""An agreement lane's run: readers in turn, then a comparison on the host. Agreed answers are written to the host;
+"""An agreement lane's run: readers side by side, then a comparison on the host. Agreed answers are written to the host;
 a disagreement hands the run back with a report there. Nothing reaches a forge."""
 import json
+import threading
 
 import pytest
 
@@ -8,7 +9,7 @@ from airlock_engine import control, forge
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.summary import summarise
-from engine_helpers import FakeSandboxes, answers, says
+from engine_helpers import FakeSandboxes, answers, crashes, says
 from test_agreement_lanes import AGREE, with_agree
 
 MARKER = "READER-ONE-MARKER-c41d"
@@ -136,10 +137,16 @@ def test_answers_already_written_for_a_run_are_never_written_over(project, box):
 
 def test_the_cost_limit_counts_every_reader(project, box):
     path = project_with(project, text=AGREE.replace("ticket_usd: 2.00", "ticket_usd: 0.50"))
-    box.rounds += [answers({"case-1": "1", "case-2": "2"}, cost=0.60), answers({"case-1": "1", "case-2": "2"})]
+    split = answers({"case-1": "1", "case-2": "3"}, cost=0.30)
+    box.rounds += [answers({"case-1": "1", "case-2": "2"}, cost=0.30), split]
     run_id, result, reason = run(path, box)
-    assert result == "failed" and reason.startswith("budget_spent") and len(box.opened) == 1
+    assert (result, reason) == ("failed", "not_agreed")
     assert summarise(events(project, run_id)).cost_usd == pytest.approx(0.60)
+    (project.parent / "notes").mkdir()
+    edited = project.parent / "notes" / "note.md"
+    edited.write_text("A rule.")
+    with pytest.raises(control.CannotStart, match="cost limit is spent: \\$0.60 of \\$0.50"):
+        control.feedback(path, run_id, edited, services=Services(sandboxes=box, forge=forge.Local()))
 
 
 def test_nothing_one_reader_wrote_reaches_the_next(project, box):
@@ -155,14 +162,26 @@ def test_nothing_one_reader_wrote_reaches_the_next(project, box):
     assert sorted(p.name for p in (second / "answers").iterdir()) == ["case-1.json", "case-2.json"]
 
 
-def test_readers_given_different_specs_in_one_round_stop_the_run_and_write_nothing(project, box):
-    path = project_with(project)
+def once_edited(edit):
+    """Two readers' rounds: the first makes the edit on the host while it reads; the second then crashes, and is
+    started again on what the folder holds by then. The third round is that second start's."""
+    done = threading.Event()
 
-    def edits_spec(root, command):
-        (project / "spec" / "SPEC.md").write_text("# changed while the readers read it\n")
+    def edits(root, command):
+        edit()
+        done.set()
         return answers({"case-1": "1", "case-2": "2"})(root, command)
 
-    box.rounds += [edits_spec, answers({"case-1": "1", "case-2": "2"})]
+    def crashes_after(root, command):
+        assert done.wait(10)
+        return crashes()(root, command)
+    return [edits, crashes_after, answers({"case-1": "1", "case-2": "2"})]
+
+
+def test_readers_given_different_specs_in_one_round_stop_the_run_and_write_nothing(project, box):
+    path = project_with(project)
+    box.rounds += once_edited(
+        lambda: (project / "spec" / "SPEC.md").write_text("# changed while the readers read it\n"))
     _, result, reason = run(path, box)
     assert result == "stopped" and "the specification changed while the readers read it" in reason
     assert not (project / "answers" / "chunk-01").exists()
@@ -243,12 +262,8 @@ def test_a_format_checker_whose_child_ends_while_starting_says_it_did_not_start(
 
 def test_readers_given_different_formats_in_one_round_stop_the_run_and_the_format_is_recorded(project, box):
     path = project_with(project)
-
-    def edits_format(root, command):
-        (project / "cases" / "answer.schema.json").write_text('{"type": "integer"}')
-        return answers({"case-1": "1", "case-2": "2"})(root, command)
-
-    box.rounds += [edits_format, answers({"case-1": "1", "case-2": "2"})]
+    box.rounds += once_edited(
+        lambda: (project / "cases" / "answer.schema.json").write_text('{"type": "integer"}'))
     _, result, reason = run(path, box)
     assert result == "stopped" and "the answer format changed while the readers read it" in reason
     box.rounds += [answers({"case-1": "1", "case-2": "2"})] * 2

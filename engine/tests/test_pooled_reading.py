@@ -177,7 +177,7 @@ def test_each_chunk_is_checked_on_its_own_and_a_checker_is_handed_only_its_own_c
     assert sorted(p.name for p in (box.opened[4]["root"] / "cases" / "chunk-01").iterdir()) == ["case-2.json"]
     assert said(project, "chunk-01", run_id)["answers"]["case-2.json"] == {"exit": 0, "stdout": {"n": 2}}
     assert said(project, "chunk-02", run_id)["carried"]["cases"] == 2   # nothing touched: every answer carried
-    assert [each.body["stage"] for each in events(project, run_id) if each.kind == "stage_finished"][:2] == [
+    assert sorted([each.body["stage"] for each in events(project, run_id) if each.kind == "stage_finished"][:2]) == [
         "recheck-1", "recheck-2"]
 
 
@@ -314,8 +314,10 @@ def test_the_ledger_of_a_pool_holds_no_case_id_input_or_answer(project, box):
         assert word not in text, word
 
 
-def test_a_stopped_pool_says_to_run_the_lane_again_not_a_chunk(project, box):
+def test_a_stopped_pool_says_to_run_the_lane_again_not_a_chunk(project, box, monkeypatch):
+    """When it cannot be resumed: here, as an older airlock left it, with no word of what its readers were given."""
     path = one_agreed_then_edited(project, box)
+    monkeypatch.setattr(agreement, "_inputs", lambda lane, chunks: {})
     box.fail_open = True
     run_id, result, _ = run(path, box)
     assert (run_id, result) == ("pool-1", "stopped")

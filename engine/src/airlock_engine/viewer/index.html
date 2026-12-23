@@ -297,6 +297,7 @@ a{color:var(--teal)}
     if (item.stage === "filter" && Array.isArray(item.verdicts)) {
       return item.verdicts.filter((v) => v.met).length + " of " + item.verdicts.length + " met";
     }
+    if (item.stage === "compare" && item.signal === "more") return known(item.cases) ? item.cases + " cases read, more to read" : "more to read";
     if (item.stage === "compare" && known(item.cases) && known(item.disagreed)) return (item.cases - item.disagreed) + " of " + item.cases + " agree";
     if (item.stage === "scenarios" && known(item.written)) return item.written + " scenarios written, " + (item.removed ?? 0) + " removed";
     if (item.stage === "pipeline") return (run.forge === "github" ? "Workflow runs " : "Pipeline ") + (item.signal === "passed" ? "green" : "red");
@@ -415,10 +416,11 @@ a{color:var(--teal)}
       const compared = last(round, (each) => each.kind === "stage_finished" && each.stage === "compare");
       const counted = compared || last(round, (each) => each.kind === "stage_finished" && isRead(each.stage) && known(each.cases));
       const cases = counted && known(counted.cases) ? counted.cases : null;
-      const split = compared && known(compared.disagreed) ? compared.disagreed : null;
+      const more = compared && compared.signal === "more";   // a session was read, and cases are left for the next
+      const split = compared && !more && known(compared.disagreed) ? compared.disagreed : null;
       add(crit, add(el("div", "head"), el("h2", "sign", "Readers agree"),
         add(el("span", "big", cases !== null && split !== null ? String(cases - split) : "–"),
-          el("span", "note", cases !== null ? " of " + cases + " cases" + (compared ? "" : " · compared when every reader is done") :
+          el("span", "note", cases !== null ? " of " + cases + " cases" + (more ? " read · more to read" : compared ? "" : " · compared when every reader is done") :
             " of ? cases · counted when the first reader is done"))));
       const isCheck = (stage) => typeof stage === "string" && /^recheck(-[0-9]+)?$/.test(stage);
       const checkers = round.filter((each) => each.kind === "stage_finished" && isCheck(each.stage) && /^recheck-/.test(each.stage));
@@ -447,8 +449,8 @@ a{color:var(--teal)}
             reading.more ? el("span", "note", reading.more) : null)));
       }
       if (compared) {
-        add(crit, add(el("div", "crit " + (split ? "notmet" : "met")), el("span", "id mono", "compare"),
-          el("span", "v", split ? "not agreed" : "agreed"),
+        add(crit, add(el("div", "crit " + (split ? "notmet" : more ? "untested" : "met")), el("span", "id mono", "compare"),
+          el("span", "v", split ? "not agreed" : more ? "more to read" : "agreed"),
           el("span", null, (split !== null ? split + " disagree" : "") + (known(compared.undecided) && compared.undecided ? ", " + compared.undecided + " undecided" : ""))));
         if (known(compared.sampled) && compared.sampled > 0) {
           const differed = known(compared.differed) ? compared.differed : 0;
@@ -760,7 +762,7 @@ a{color:var(--teal)}
       }
       else if (each.kind === "stage_started" && each.stage === "compare") lines.push([each.at, "the host compares the readers' answers"]);
       else if (each.kind === "stage_finished" && each.stage === "compare") {
-        lines.push([each.at, known(each.cases) && known(each.disagreed) ? (each.disagreed ? "compare: " + each.disagreed + " of " + each.cases + " disagree" +
+        lines.push([each.at, each.signal !== "more" && known(each.cases) && known(each.disagreed) ? (each.disagreed ? "compare: " + each.disagreed + " of " + each.cases + " disagree" +
           (known(each.undecided) && each.undecided ? ", " + each.undecided + " undecided" : "") : "compare: all " + each.cases + " agree") : label(each)]);
       }
       else if (each.kind === "stage_started" && each.stage === "explain") lines.push([each.at, "the explainer reads the cases that did not agree"]);

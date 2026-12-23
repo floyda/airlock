@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -231,13 +232,15 @@ def searched(message: str = "m-9", *, reported: int = 2) -> bytes:
 class FakeSession:
     def __init__(self, box: "FakeSandboxes", name: str, repo: Path) -> None:
         self.box, self.name, self.repo = box, name, repo
+        self.round = None   # a round kept for this session when it was opened
 
     def run(self, command, *, timeout=3600, on_line=None):
         self.box.commands.append(command)
         self.box.timeouts.append(timeout)
         if self.box.lost:
             raise SandboxError("sandbox is not ready (phase: Error)")
-        lines, ran = self.box.rounds.pop(0)(self.repo, command)
+        act, self.round = self.round or self.box.rounds.pop(0), None
+        lines, ran = act(self.repo, command)
         for line in lines:
             if self.name in self.box.ended:
                 return Ran(-9, b"", b"")        # the session was ended: its output stops there
@@ -318,6 +321,7 @@ class FakeSandboxes:
         self.timeouts: list[int] = []
         self.validated: list[dict] = []
         self.alive: set[str] = set()
+        self.most = 0                 # the most readers' and checkers' sandboxes that were open at once
         self.deleted: list[str] = []
         self.stray: list[str] = []      # sandboxes nobody owns
         self.lost = False             # the worker sandbox has died
@@ -411,8 +415,27 @@ class FakeSandboxes:
                             "spec": sorted(p.name for p in spec.iterdir()),
                             "cases": sorted(p.name for p in cases.iterdir()), "credential": credential,
                             "meter": meter, "image": image, "root": root})
+        return self._beside(name, root)
+
+    def _beside(self, name: str, root: Path) -> FakeSession:
+        """A session that may work beside others: it is given its round as it opens, since sandboxes are opened in
+        order and what happens in them is not."""
         self.alive.add(name)
-        return FakeSession(self, name, root)
+        self.most = max(self.most, len(self.alive))
+        made = FakeSession(self, name, root)
+        made.round = (self.rounds.pop(0) if self.rounds else None) or self._until_ended(name)
+        return made
+
+    def _until_ended(self, name: str):
+        """The round of a reader the test gave none, or None: it works until the engine stops it, as it does when the reader
+        beside it ends the run."""
+        def act(root: Path, command: list[str]):
+            until = time.monotonic() + 10
+            while name not in self.ended:
+                assert time.monotonic() < until, "a reader was started that the test gave no round, and nobody ended it"
+                time.sleep(0.002)
+            return says()[:1], Ran(-9, b"", b"")
+        return act
 
     def open_checker(self, *, spec, cases, change, credential, on_start, meter=None, image=None):
         """What the real checker sandbox holds, as a folder standing for /sandbox: the spec, the cases and the change.
@@ -430,8 +453,7 @@ class FakeSandboxes:
                             "spec": sorted(p.name for p in spec.iterdir()),
                             "cases": sorted(p.name for p in cases.iterdir()), "credential": credential,
                             "meter": meter, "image": image, "root": root})
-        self.alive.add(name)
-        return FakeSession(self, name, root)
+        return self._beside(name, root)
 
     def open_explainer(self, *, spec, disagreements, answer_format, credential, on_start, meter=None, image=None):
         """What the real explainer sandbox holds, as a folder standing for /sandbox: the spec, the cases that did not
@@ -552,6 +574,7 @@ class FakeMeter:
 
     def __init__(self) -> None:
         self.usd = 0.0                 # what the meter has counted for the run, whoever spent it
+        self.each: dict[str, float] = {}   # and by sandbox, for those a test gives a figure of their own
         self.today, self.daily = 0.0, None
         self.down = False
         self.asked = 0                 # every ask, answered or not
@@ -571,11 +594,11 @@ class FakeMeter:
         self._up()
         runs = {key: {"usd": self.usd, "hard_usd": None, "stopped": code} for key, code in self.stopped.items()}
         return {"day": "2026-12-05", "today_usd": self.today, "daily_usd": self.daily, "config_error": False,
-                "runs": runs}
+                "runs": runs, "by_sandbox": True}
 
-    def total(self, run_key: str) -> float:
+    def total(self, run_key: str, sandbox: str | None = None) -> float:
         self._up()
-        return self.usd
+        return self.usd + sum(self.each.values()) if sandbox is None else self.each.get(sandbox, 0.0)
 
     def beat(self, sandbox: str, run_key: str) -> None:
         self._up()

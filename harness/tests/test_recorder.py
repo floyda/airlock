@@ -104,6 +104,52 @@ def test_a_call_whose_twin_is_still_running_at_the_end_of_the_step_never_finishe
         assert left == b""
 
 
+def test_a_twin_about_to_start_when_its_step_ends_does_not_outlive_the_step(tmp_path, write_exec, monkeypatch):
+    """The call is on record before its twin starts. A step that ends just then must not miss the twin: here the
+    start is held back until the step has ended, or for a second when the end of the step waits for the start."""
+    twin = write_exec(tmp_path / "twin", "#!/bin/sh\nsleep 30\n")
+    popen, starting, step_over, started = subprocess.Popen, threading.Event(), threading.Event(), []
+
+    def held_back(argv, *args, **kwargs):
+        if argv[0] != str(twin):
+            return popen(argv, *args, **kwargs)
+        starting.set()
+        step_over.wait(1)
+        started.append(popen(argv, *args, **kwargs))
+        return started[-1]
+
+    with broker(tmp_path) as held:
+        stand_in = held.install(tmp_path / "twins", "t", twin, {})
+        monkeypatch.setattr(recorder.subprocess, "Popen", held_back)
+        caller = popen([stand_in, "a"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            assert starting.wait(20)
+            held.end_step()
+            left = [proc for proc in started if proc.poll() is None]
+            step_over.set()
+            caller.wait(20)   # answered or cut off: the broker is done with the call
+            left += [proc for proc in started if proc.poll() is None]
+        finally:
+            step_over.set()
+            caller.kill()
+            caller.wait()
+            for proc in started:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGKILL)
+        assert started and left == []
+        assert held.calls("t") == [{"args": ["a"], "stdin": b"", "exit": None, "crashed": True}]
+
+
+def test_a_call_whose_step_ends_before_its_twin_starts_never_starts_it(tmp_path, write_exec):
+    ran = tmp_path / "ran"
+    twin = write_exec(tmp_path / "twin", f"#!/bin/sh\ntouch {ran}\n")
+    with broker(tmp_path) as held:
+        call = {"args": [], "stdin": b"", "exit": None, "crashed": True, "step": held._step}
+        held.end_step()
+        assert held._run(twin, {}, [], b"", call) == (70, b"", b"")
+        assert not ran.exists() and call["exit"] is None
+
+
 def test_a_caller_that_goes_away_or_sends_rubbish_does_not_stop_the_broker(tmp_path, write_exec):
     import socket
     twin = write_exec(tmp_path / "twin", "#!/bin/sh\necho ok\n")

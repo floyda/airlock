@@ -85,6 +85,13 @@ def _parser() -> argparse.ArgumentParser:
     resume = commands.add_parser("resume", parents=[common], help="carry on a run that stopped or was cut short")
     resume.add_argument("run")
     resume.add_argument("--quiet", action="store_true", help="print only the result")
+    resume.add_argument("--usd", type=float, metavar="N", help="an agreement run's new limit in all, what it has spent "
+                        "included; needed when it stopped at its limit")
+    more = commands.add_parser("allow", parents=[common],
+                               help="raise the limit of an agreement run that is going, for that run alone")
+    more.add_argument("run")
+    more.add_argument("--usd", type=float, required=True, metavar="N",
+                      help="the most the run may spend in all, what it has spent included; never above hard_usd")
     feedback = commands.add_parser("feedback", parents=[common],
                                    help="give a run that ended with a pull request the owner's answer, and carry it on")
     feedback.add_argument("run")
@@ -427,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
     except (control.Busy, tickets.TicketError) as exc:
         return _fail(str(exc))
     except sqlite3.Error as exc:
-        if args.command in ("run", "resume", "feedback", "judge", "stubs", "judged"):
+        if args.command in ("run", "resume", "allow", "feedback", "judge", "stubs", "judged"):
             return _fail(f"the ledger could not be used: {_plain(exc)}")
         return _fail(f"the ledger cannot be read ({type(exc).__name__})")
     except KeyboardInterrupt:
@@ -725,7 +732,7 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
             begin(args.run)
         try:
             if args.command == "resume":
-                result, reason = control.resume(args.lanes, args.run, services=SERVICES)
+                result, reason = control.resume(args.lanes, args.run, services=SERVICES, usd=args.usd)
             else:
                 result, reason = control.feedback(args.lanes, args.run, args.file, services=SERVICES)
         finally:
@@ -733,6 +740,10 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
         if args.command == "feedback":
             _clarified(ledger, args.run, config)
         return _ended(args.run, result, reason)
+    if args.command == "allow":
+        before, now = control.allow(args.lanes, args.run, args.usd)
+        _say(f"run {args.run} may now spend ${now:.2f} in all; it was ${before:.2f}")
+        return 0
     if args.command == "list":
         forges = (lambda repo: SERVICES.forge) if SERVICES is not None else forge.for_repo
         print(report.list_text(config, ledger, forges), end="")

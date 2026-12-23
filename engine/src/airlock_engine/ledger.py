@@ -88,7 +88,8 @@ class Ledger:
 
     def __init__(self, path: Path, *, readonly: bool = False, now: Callable[[], datetime] = _utc_now) -> None:
         self._now = now
-        # A notification tried again writes from a thread of its own (notify.py): one transaction at a time.
+        # A notification tried again writes from a thread of its own (notify.py), and so does each stage that works
+        # beside another (runner.py): one use of the connection at a time.
         self._lock = threading.RLock()
         if readonly:
             self._db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None, check_same_thread=False)
@@ -173,7 +174,9 @@ class Ledger:
         return run_id
 
     def next_seq(self, run_id: str) -> int:
-        (last,) = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE run_id = ?", (run_id,)).fetchone()
+        with self._lock:
+            (last,) = self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE run_id = ?",
+                                       (run_id,)).fetchone()
         return last + 1
 
     def add(self, run_id: str, kind: str, body: dict) -> int:
@@ -264,10 +267,12 @@ class Ledger:
         return [Event(seq, at, kind, json.loads(body)) for seq, at, kind, body in rows]
 
     def runs(self) -> list[Run]:
-        return [Run(*row) for row in self._db.execute("SELECT * FROM runs ORDER BY created_at, rowid")]
+        with self._lock:
+            return [Run(*row) for row in self._db.execute("SELECT * FROM runs ORDER BY created_at, rowid")]
 
     def run(self, run_id: str) -> Run | None:
-        row = self._db.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
         return Run(*row) if row else None
 
     def close(self) -> None:

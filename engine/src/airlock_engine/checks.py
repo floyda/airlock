@@ -353,7 +353,8 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
                              f"(${lane.budgets.ticket_usd:.2f}); the explainer could never start")
         if ask_meter and lane.budgets.cap == "meter":
             try:
-                (meter or meter_client).status()
+                if (meter or meter_client).status().get("by_sandbox") is not True:
+                    found.append(f"lane {name}: {meter_client.OLDER}")
             except meter_client.MeterDown:
                 found.append(f"lane {name}: cap is meter and the meter is not answering; "
                              "start it with `airlock meter serve`, or see docs/meter.md")
