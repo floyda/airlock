@@ -36,6 +36,8 @@ def _parser() -> argparse.ArgumentParser:
                         "start nothing").add_argument(
         "--head", metavar="HASH", help="also say where in the ledger's chain this hash is: one a notification, an "
                                        "export or a report gave")
+    commands.add_parser("features", parents=[common], help="every optional setting of each lane: on, off or default, "
+                        "the release it came in and what it does; start nothing")
     images = commands.add_parser("images", parents=[common], help="build a lane's images from its base branch, or an agreement lane's reader image")
     images.add_argument("--lane", required=True)
     init = commands.add_parser("init", help="write a new project's skeleton (image definitions, contract) and, "
@@ -581,6 +583,10 @@ def _main(args: argparse.Namespace) -> int:
     if args.command == "serve":
         return _serve(args.lanes or [Path("lanes.yaml")], args.port)
     config = lanes.load(args.lanes)
+    if args.command == "features":
+        from . import features
+        print(features.text(config), end="")
+        return 0
     if args.command == "notify":
         return _notify_test(config, args.lane, args.kind)
     if args.command == "images":

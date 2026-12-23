@@ -29,7 +29,9 @@ After changing `engine/src/airlock_engine/contract.py`: `uv run python -m airloc
 
 ## Cutting a release
 
-One pull request bumps the version in the four `pyproject.toml` files, `uv.lock` and the engine's and harness's `__version__`, and adds the release's section at the top of `CHANGELOG.md`. The harness's hash then changes, so base images must be built again. Before it merges, the owner rehearses it on the toy, as [Rehearsing a release](docs/releasing.md) says, and its defects are fixed on its branch. Once it merges, the owner tags `main` (annotated, `airlock X.Y.Z: <topic>`) and makes a GitHub release named `airlock X.Y.Z` with the same words as the changelog.
+One pull request bumps the version in the four `pyproject.toml` files, `uv.lock` and the engine's and harness's `__version__`, and adds the release's section at the top of `CHANGELOG.md`. The harness's hash then changes, so base images must be built again. Before it merges, the owner rehearses it on the toy, as [Rehearsing a release](docs/releasing.md) says, and its defects are fixed on its branch. Once it merges, the owner tags `main` (annotated, `airlock X.Y.Z: <topic>`) and makes a GitHub release named `airlock X.Y.Z` with the same words as the changelog. After updating airlock on a machine, run `airlock features` on each lane file there, choose with the owner what to turn on, and move the file's `reviewed` on.
+
+A new optional setting in `lanes.py` needs a line in `SETTINGS` in `engine/src/airlock_engine/features.py`, with the release it will be in. The pull request that cuts a release adds how many it came with to `CAME_WITH` in `engine/tests/test_features.py`.
 
 ## Rules you must not break
 

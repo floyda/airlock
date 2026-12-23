@@ -86,6 +86,7 @@ Keep one line per step: what it showed, the run id and its cost. A step that sho
 - Close any pull requests the rehearsal left open. Leave its branches: the next rehearsal takes a new name.
 - Stop the dashboard.
 - Then follow "Cutting a release" in `CLAUDE.md`: merge the version-bump pull request, tag, and make the GitHub release.
+- On each machine that then takes the release, follow [After updating airlock](operating.md#after-updating-airlock). One of its steps is `airlock features` on each lane file there: choose what to turn on, and move `reviewed` on.
 
 ## Not covered yet
 
