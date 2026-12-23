@@ -73,8 +73,9 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 21 | `allow chunk-01-N --usd 2` again | Refused: the run is not going |
 | 22 | `report NAME-T1-1`, then `check --head HASH` with the hash at the end of its last line | "chain intact", and the hash's place in the chain |
 | 23 | `python tools/rehearse_release.py tamper ~/rehearsal`, then `airlock status --lanes ~/rehearsal-tampered/lanes.yaml` | "chain BROKEN", naming the event that was changed. Only the copy is changed |
-| 24 | `features`, then `check` with `reviewed: 0.5.0` added at the top of the lane file, and again with `reviewed: 0.6.0` | `features` lists each lane's optional settings as on, off or default, with the release each came in: `lessons` is on for `toy` and off for `toy-gate`. The first `check` adds a note that airlock has settings newer than 0.5.0; the second does not. Neither note stops a run |
-| 25 | `spend` | Each lane's cost; the whole rehearsal near $2 |
+| 24 | `features`, then `check` with `reviewed: 0.5.0` added at the top of the lane file, and again with `reviewed: 0.6.0` | `features` lists each lane's optional settings as on, off or default, with the release each came in: `lessons` is on for `toy` and off for `toy-gate`. The first `check` adds a note that airlock has settings newer than 0.5.0; the second does not. A note never stops a run |
+| 25 | `list` | Under `agree-tests`, the commit of the specification each chunk was last agreed on: after step 17, one commit for both |
+| 26 | `spend` | Each lane's cost; the whole rehearsal near $2 |
 
 On the dashboard, check by eye:
 
@@ -98,4 +99,4 @@ Keep one line per step: what it showed, the run id and its cost. A step that sho
 
 ## Not covered yet
 
-`carry: false`, `retired`, `carried_suspect`, a GitLab lane, a dropped connection, the meter suite, lessons drafted from what keeps happening (it takes the same trouble on two tickets), a run that waits out a usage limit, an agreement run too large for one session, and a case over 64 KB are not in the rehearsal.
+`carry: false`, `retired`, `carried_suspect`, a GitLab lane, a dropped connection, the meter suite, lessons drafted from what keeps happening (it takes the same trouble on two tickets), a run that waits out a usage limit, an agreement run too large for one session, a case over 64 KB, and what the `review-spec` skill finds are not in the rehearsal.

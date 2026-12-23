@@ -4,7 +4,7 @@ What each release of airlock changed, newest first. Each release adds its sectio
 
 ## 0.6.0 (23 December 2026)
 
-airlock 0.6.0 makes agreement runs faster and cheaper, and keeps their work when a limit stops them. Both readers work at once, and after a specification edit the cases to read are shared among as few readers as hold them. `airlock run` now follows its lane from one ticket to the next. Workers can be given the owner's lessons, and the ledger shows when something else has changed it.
+airlock 0.6.0 makes agreement runs faster and cheaper, and keeps their work when a limit stops them. Both readers work at once, and after a specification edit the cases to read are shared among as few readers as hold them. `airlock run` now follows its lane from one ticket to the next. Workers can be given the owner's lessons, and the ledger shows when something else has changed it. `airlock features` lists the settings a lane does not use, and a new skill gives quick feedback on a specification.
 
 **Before the first run on 0.6.0**, with no run going, read "After updating airlock" in `docs/operating.md`. The base image must be built again. On a machine with the meter, run `airlock meter install` again. Add `--once` to any script that expects one run. Do not go back to an older airlock on the same ledger.
 
@@ -22,8 +22,12 @@ airlock 0.6.0 makes agreement runs faster and cheaper, and keeps their work when
 ### A lane that runs itself
 
 - **`airlock run` follows its lane.** With no ticket named, it no longer ends after one run. It waits, with no model, for the pull request to be merged or closed and starts the next ticket, or reads the chunks not yet agreed, and it waits out the usage limit and the meter's daily limit. It ends when something needs a person. **A script that expects one run must add `--once`.** `budgets.follow_hours` (24) is the longest it waits for one pull request, `airlock stop --lane NAME [--now]` ends it, the dashboard shows it, and there are two new notifications, `follow_waiting` and `follow_ended`: a lane file that leaves `notify.events` out gets both (#67).
-- **`airlock features` says which settings a lane does not use.** For each lane it prints every optional setting: on, off or default, the release it came in, and one line on what it does. No model, and it starts nothing. A lane file may say `reviewed: 0.5.0` at the top: `airlock check` then adds a note, which never stops a run, when airlock has settings newer than that. After updating airlock, run it on each lane file, choose, and move `reviewed` on. (#74)
+- **`airlock features` says which settings a lane does not use.** For each lane it prints every optional setting: on, off or default, the release it came in, and one line on what it does. No model, and it starts nothing. A lane file may say `reviewed: 0.5.0` at the top: `airlock check` then adds a note, which never stops a run, when airlock has settings newer than that. After updating airlock, run it on each lane file, choose, and move `reviewed` on (#74).
 - **Lessons for a lane's workers.** `lessons: {file, model, usd}` on a ticket lane gives every ticket worker the owner's short advice on how to work on the project, at most 4 KB, after the ticket. A file that names a criterion or a scenario, or quotes a hidden test, is refused by `check` and stops a run before its worker starts. When the same thing has happened on two or more tickets, a model drafts lessons after the run into `.airlock/lessons-suggested.md`; only the owner adopts one, alone or with the new `add-lesson` skill. `report`, `list` and the dashboard say which lessons a run had and how many suggestions wait (#66).
+
+### Reviewing a specification
+
+- **A skill that gives quick feedback on a specification.** `review-spec`, installed with `airlock skills install`, reads the whole specification in your own Claude Code and reports what is missing, contradicting, left behind by an edit, repeated or not needed, with the words quoted. It changes nothing without your yes, and never opens the cases, the answers or the hidden tests. In two real tries it found 3 of 6 missing rules each time, so it never stands in for the readers. `airlock list` now says which commit of the specification each chunk was last agreed on, which is what the skill compares an edit with (#75).
 
 ### The ledger
 
@@ -32,7 +36,6 @@ airlock 0.6.0 makes agreement runs faster and cheaper, and keeps their work when
 ### Fixes
 
 - **No twin outlives its step.** A twin called just as its step ended could be missed, and ran on until it finished or reached its 30-second limit. Now it is ended with its step, or never starts. The harness changes, so base images must be built again (#73).
-- **A skill that gives quick feedback on a specification.** `review-spec`, installed with `airlock skills install`, reads the whole specification in your own Claude Code and reports what is missing, contradicting, left behind by an edit, repeated or not needed, with the words quoted. It changes nothing without your yes, and never opens the cases, the answers or the hidden tests. In two real tries it found 3 of 6 missing rules each time, so it never stands in for the readers. `airlock list` now says which commit of the specification each chunk was last agreed on, which is what the skill compares an edit with.
 
 ## 0.5.0 (20 December 2026)
 
