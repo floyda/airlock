@@ -243,7 +243,8 @@ def text(config: lanes.Config) -> str:
         lines.append("")
     if release(newest()) > release(__version__):
         lines.append(f"This is airlock {__version__} with changes not released yet. Settings of {newest()} work now, "
-                     f"and more may come before it is out: `airlock check` tells you of them all once you have {newest()}.")
+                     f"and more may come before it is out: `airlock check` tells you of them all "
+                     f"once you have {newest()}.")
     if config.reviewed is not None:
         lines.append(f"Last reviewed for {config.reviewed}: "
                      + (f"{_count(len(fresh))} newer, marked new." if fresh else "nothing here is newer."))
