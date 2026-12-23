@@ -32,6 +32,7 @@ airlock 0.6.0 makes agreement runs faster and cheaper, and keeps their work when
 ### Fixes
 
 - **No twin outlives its step.** A twin called just as its step ended could be missed, and ran on until it finished or reached its 30-second limit. Now it is ended with its step, or never starts. The harness changes, so base images must be built again (#73).
+- **A skill that gives quick feedback on a specification.** `review-spec`, installed with `airlock skills install`, reads the whole specification in your own Claude Code and reports what is missing, contradicting, left behind by an edit, repeated or not needed, with the words quoted. It changes nothing without your yes, and never opens the cases, the answers or the hidden tests. In two real tries it found 3 of 6 missing rules each time, so it never stands in for the readers. `airlock list` now says which commit of the specification each chunk was last agreed on, which is what the skill compares an edit with.
 
 ## 0.5.0 (20 December 2026)
 
