@@ -6,8 +6,9 @@ import time
 
 import pytest
 
-from airlock_engine import checks, control, crossing, forge, network, prices, report, summary
-from airlock_engine.context import Services, Tally
+from airlock_engine import agreement, checks, control, crossing, forge, lanes, network, prices, report, summary
+from airlock_engine.context import Services, Tally, Turns
+from airlock_engine.ledger import Ledger
 from airlock_engine.meter import client as meter_client
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
@@ -403,3 +404,32 @@ def test_the_meter_gives_a_run_s_spend_in_one_sandbox(tmp_path, monkeypatch):
     finally:
         running.stop()
         store.close()
+
+
+def test_a_reader_that_ends_while_the_other_adds_up_what_is_spent_is_counted_once(project, box):
+    """Its cost moves from the stages at work to those that have ended, and the other must see it in one place. Seen in
+    both, it could stop a run that is under its limit."""
+    path = project_with(project)
+    config = lanes.load(path)
+    ledger = Ledger(project / "side.db")
+    try:
+        ctx = agreement.context(config, "agree-tests", ledger.new_run("chunk-01", "agree-tests", "h"), "chunk-01",
+                                ledger, Services(sandboxes=box, forge=forge.Local()))
+        turns = Turns(2)
+        one, two = ctx.beside(turns, 0), ctx.beside(turns, 1)
+        ctx.tally.at_work += [one, two]
+        ended = []
+
+        def cost() -> float:
+            """Asked by the other reader's count; and just then this reader ends."""
+            if not ended:
+                ended.append(threading.Thread(target=ctx.tally.settle, args=(0.80, one)))
+                ended[0].start()
+                ended[0].join(0.2)
+            return 0.80
+        one.stage_cost = cost
+        assert two.others() == pytest.approx(0.80)
+        ended[0].join()
+        assert one.stage_cost is None and two.others() == pytest.approx(0.80)
+    finally:
+        ledger.close()

@@ -279,7 +279,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     for its own sandbox's figure, so that its cost is recorded as its own."""
     session, budget, meter = ctx.session, ctx.limit(), _meter(ctx)
     base, unanswered, count = 0.0, 0, metered.Count()
-    capped, seen = limit_usd is not None, 0.0   # seen: the run's spend as the watchdog last read it
+    capped = limit_usd is not None
     ctx.metered = None
 
     def booked() -> float:
@@ -304,9 +304,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
 
     def held() -> float:
         """The spend that is held to this stage's limit."""
-        nonlocal seen
-        seen = together()
-        return running() if capped else seen - ctx.spent
+        return running() if capped else together() - ctx.spent
 
     def held_to() -> float:
         """What this stage may spend, or with those beside it, as the run's limit is now."""
@@ -392,7 +390,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     if dog.tripped == "called_off":
         raise CalledOff()
     if dog.tripped == "budget":
-        raise Fault("over_budget", f"ticket_usd: ${seen:.2f} of ${budget:.2f} spent{left}",
+        raise Fault("over_budget", f"ticket_usd: ${ctx.spent + dog.reached:.2f} of ${budget:.2f} spent{left}",
                     ended_by="budget")
     if dog.tripped == "health":
         raise Fault("worker_lost", f"the worker sandbox stopped being Ready while the worker ran{left}",

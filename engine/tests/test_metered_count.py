@@ -131,6 +131,8 @@ def reads(box, meter, *calls: tuple[float, float], then=None):
                 yield call(number, seen)
                 beats = own()
                 until(lambda: own() >= beats + 2 or name in box.ended, "the meter was not asked")
+                if name in box.ended:
+                    return   # stopped in this call: it begins no other, and the meter never books this one
                 booked += real
             meter.each[name] = booked
             yield from made
@@ -144,24 +146,28 @@ def ticking(monkeypatch):
 
 
 def test_two_readers_whose_estimates_pass_the_limit_but_whose_real_cost_does_not_both_finish(project, box, ticking):
-    """The estimates come to $2.40 of a $2.00 limit; the meter books $1.60. A call that has just ended is counted beside
-    the next until the meter is asked, so the most the two can be seen to spend is $1.92."""
+    """The estimates come to $2.40 of a $2.00 limit; the meter books $1.20. A call that has just ended is counted beside
+    the next until the meter is asked, and once it is asked the last call is still taken as open, so the most the two can
+    be seen to spend is $1.70."""
     meter = FakeMeter()
-    calls = [(0.24, 0.16)] * 5
+    calls = [(0.24, 0.12)] * 5
     box.rounds += [reads(box, meter, *calls), reads(box, meter, *calls)]
     run_id, result, reason = run(project_with(project, text=METERED), box, meter)
     assert (result, reason) == ("passed", "") and box.ended == []
-    assert [ends(project, run_id)[f"read-{n}"][0]["cost_usd"] for n in (1, 2)] == [pytest.approx(0.80)] * 2
+    assert [ends(project, run_id)[f"read-{n}"][0]["cost_usd"] for n in (1, 2)] == [pytest.approx(0.60)] * 2
 
 
-def test_readers_that_really_reach_the_limit_are_stopped_and_their_cost_is_the_meter_s(project, box, ticking):
+def test_readers_that_really_reach_the_limit_are_stopped_and_cost_what_was_booked_and_the_call_each_was_in(project, box, ticking):
     meter = FakeMeter()
     calls = [(0.50, 0.40)] * 5
     box.rounds += [reads(box, meter, *calls), reads(box, meter, *calls)]
     run_id, result, reason = run(project_with(project, text=METERED), box, meter)
     assert (result, reason) == ("failed", "over_budget: ticket_usd")
     done = ends(project, run_id)
-    assert {done[f"read-{n}"][0]["cost_usd"] for n in (1, 2)} <= {0.0, 0.4, 0.8, 1.2, 1.6, 2.0}   # as booked
+    booked, cost = sum(meter.each.values()), sum(done[f"read-{n}"][0]["cost_usd"] for n in (1, 2))
+    # This meter never books the call a reader was stopped in, so the stream's $0.50 for it stays, and $0.10 more when
+    # the call before it had ended since the last tick.
+    assert booked <= cost + 0.001 and cost <= booked + 2 * 0.601
     detail = next(each.body["detail"] for each in events(project, run_id) if each.kind == "fault")
     assert float(detail.split("$")[1].split(" ")[0]) >= 2.0   # what the watchdog saw as it stopped them
 
