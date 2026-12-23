@@ -9,6 +9,13 @@ one call for each conversation."""
 from __future__ import annotations
 
 import threading
+import time
+from collections.abc import Callable
+
+ASK_S = 1        # between asks for what a cut-off worker's last call cost
+ASKS = 10        # at most, once it has ended
+STILL = 3        # asks in a row with the same figure: nothing more is being booked
+SURE = 0.5       # the share of the stream's estimate that must be in the figure: the estimate runs a third high or so
 
 
 class Count:
@@ -54,6 +61,24 @@ class Count:
         """The worker has ended and the meter answered: no call is open, and its figure is the whole of it."""
         with self._lock:
             self.meter, self._since, self._silent = usd, 0.0, False
+
+    def cut_off(self, ask: Callable[[], float]) -> None:
+        """The worker was stopped in the middle of its work. The meter books the call it was in only once the gateway
+        has given that call up, a moment later: it is asked until its figure stands still with that call in it. When it
+        never comes, the stream's estimate for the call stays counted: better too high than too low. Raises what `ask`
+        raises, with the count as it was."""
+        with self._lock:
+            before, since = self.meter, self._since
+        figure, same = ask(), 1
+        for _ in range(ASKS - 1 if since else 0):
+            if same >= STILL and figure - before >= SURE * since:
+                break
+            time.sleep(ASK_S)
+            now = ask()
+            figure, same = now, same + 1 if now == figure else 1
+        with self._lock:
+            self.meter, self._silent = figure, False
+            self._since = 0.0 if figure - before >= SURE * since else max(before + since - figure, 0.0)
 
     def usd(self) -> float:
         """What was spent so far. While the meter does not answer, the larger of the stream's own estimate and the

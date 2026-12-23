@@ -66,6 +66,15 @@ def a_notification_is_tried_again_at_once(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def a_stopped_worker_s_last_call_is_asked_after_at_once(request, monkeypatch):
+    """The meter is asked for up to ten seconds what a cut-off worker's last call cost. A fake one is asked as often,
+    with no wait between."""
+    if not any(request.node.get_closest_marker(each) for each in ("sandbox", "meter", "real")):
+        from airlock_engine import metered
+        monkeypatch.setattr(metered, "ASK_S", 0)
+
+
+@pytest.fixture(autouse=True)
 def stubs_are_taken_as_passed(request, monkeypatch):
     """A ticket lane is refused until stubs have passed on its hidden tests as they are now. Tests that write their own
     hidden tests are not about that: they run as if stubs had passed, except those marked `stubs_record`."""

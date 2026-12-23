@@ -162,6 +162,8 @@ def summarise(events: list[Event]) -> Summary:
             row.cache_write += body["cache_write"]
             row.cache_write_1h += body.get("cache_write_1h", 0)
             last_call[session] = event.at
+        elif event.kind == "stage_finished" and body.get("ended_by") == "booked_late" and row is not None:
+            row.cost_usd += body.get("cost_usd") or 0.0   # more of what the stage had cost when it was cut off
         elif event.kind == "stage_finished" and row is not None:
             output = body.get("output") or {}
             row.signal, row.duration_s, row.open = body["signal"], body.get("duration_s"), False

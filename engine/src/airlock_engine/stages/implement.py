@@ -333,6 +333,10 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
                         dog.trip("meter")
         if alive is False:
             dog.trip("supervisor")
+        dog.spending()   # before the owner is told, which can take a while: a worker past its limit is stopped first
+        near()
+
+    def near() -> None:
         if isinstance(ctx.lane, Agreement):
             ctx.near(together(), lambda: sessions.cases_left(ctx))
 
@@ -347,6 +351,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         reader.feed(line)
         count.line(spend.usd - before, reader.call)
         dog.spending()
+        near()   # by the line too: one long reply can pass both marks between two ticks
         if reader.overflow is not None:
             dog.trip("output")
 
@@ -370,11 +375,14 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     answered = True
     if meter is not None:
         try:
-            count.ended(max(booked() - base, 0.0))
+            if reader.result is None:   # cut off, so a call may have been open
+                count.cut_off(lambda: max(booked() - base, 0.0))
+            else:
+                count.ended(max(booked() - base, 0.0))
         except Exception:
             count.unanswered()
             answered = False   # the last figure heard stands, and the stage says it is not the meter's final one
-        ctx.metered = count.meter
+        ctx.metered = count.usd() if answered else count.meter
         if ctx.apart:
             ctx.tally.metered(count.meter)   # added to the run's meter_last once all of them have ended
         else:

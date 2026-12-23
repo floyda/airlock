@@ -313,6 +313,30 @@ def test_the_owner_is_told_once_at_four_fifths_of_the_limit_what_is_left_and_how
     assert "of $2.00 spent, 2 cases still to agree" in line and "airlock allow" in line
 
 
+def test_the_owner_is_told_by_the_line_that_passes_four_fifths_and_not_only_at_the_next_tick(project, box):
+    """The reader beside it has finished, and its own next tick is 30 seconds away."""
+    path = project_with(project, text=ROOM)
+    act = waits_for(project, "chunk-01-1", 1.65, lambda: None)
+
+    def alone(root, command):
+        made, last = act(root, command)
+
+        def lines():
+            until(lambda: closed(project, "chunk-01-1", "read-2"), "read-2 did not finish")
+            yield from made
+        return lines(), last
+    box.rounds += [alone, answers(BOTH)]
+    start(path, box)
+    (said,) = bodies(project, "chunk-01-1", "limit_near")
+    assert 1.6 <= said["spent_usd"] < 2.0
+
+
+def test_the_owner_is_told_too_when_one_line_passes_four_fifths_and_the_limit_at_once(project, box):
+    path, run_id = stopped_at_its_limit(project, box)
+    (said,) = bodies(project, run_id, "limit_near")
+    assert said["spent_usd"] >= said["limit_usd"] == 2.0
+
+
 def test_a_limit_raised_while_the_run_goes_is_used_by_the_worker_at_work(project, box, monkeypatch, capsys):
     monkeypatch.setattr(watchdog, "TICK_S", 0.01)
     path = project_with(project, text=ROOM)
@@ -401,4 +425,27 @@ def test_the_cost_of_a_resumed_metered_run_is_what_the_meter_booked(project, box
     box.rounds += [booked(0.70, answers(BOTH, cost=0.10))]
     assert resume(path, box, "chunk-01-1", usd=4.0, meter=meter)[0] == "passed"
     spent = sum(each["cost_usd"] for each in bodies(project, "chunk-01-1", "stage_finished"))
-    assert spent == pytest.approx(sum(meter.each.values())) == pytest.approx(2.80)
+    # The cent is the call the reader was in when it was stopped, which this meter never books.
+    assert sum(meter.each.values()) == pytest.approx(2.80) and spent == pytest.approx(2.81, abs=0.001)
+
+
+def test_what_the_meter_booked_after_a_run_stopped_is_counted_before_it_is_resumed(project, box):
+    """As a run that an engine closed too soon left it: the ledger has less than the meter."""
+    text = METERED.replace("ticket_usd: 2.00,", "ticket_usd: 2.00, hard_usd: 6.00,")
+    path, meter = project_with(project, text=text), FakeMeter()
+    box.rounds += [answers(BOTH, cost=0.50), overspends(project, "chunk-01-1")]
+    assert start(path, box, meter)[1] == "failed"
+    held = sum(each["cost_usd"] for each in bodies(project, "chunk-01-1", "stage_finished"))
+    meter.usd = held + 0.61
+    for _ in range(2):   # refused both times, and counted once
+        with pytest.raises(control.CannotStart, match=r"has spent \$3\.2"):
+            resume(path, box, "chunk-01-1", meter=meter)
+    late = [each for each in bodies(project, "chunk-01-1", "stage_finished") if each.get("ended_by") == "booked_late"]
+    assert [each["cost_usd"] for each in late] == [pytest.approx(0.61)]
+    with pytest.raises(control.CannotStart, match=r"above \$3\.2"):
+        resume(path, box, "chunk-01-1", usd=3.0, meter=meter)
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    try:
+        assert report.summarise(ledger.events("chunk-01-1")).cost_usd == pytest.approx(held + 0.61)
+    finally:
+        ledger.close()

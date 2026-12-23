@@ -200,3 +200,48 @@ def test_a_lane_with_no_meter_is_held_to_the_stream_s_estimate_as_before(project
         return lines(), Ran(-9, b"", b"")
     box.rounds += [spends, spends]
     assert run(project_with(project), box)[1:] == ("failed", "over_budget: ticket_usd")
+
+
+# A worker cut off in the middle of a call: the meter books that call only once its reply has been given up.
+
+class LateMeter(FakeMeter):
+    """Books what a stopped worker's open call cost some asks after the worker was stopped, or never."""
+
+    def __init__(self, box, late: dict[int, float], after: int = 2) -> None:
+        super().__init__()
+        self.box, self.late, self.after, self.since = box, late, after, {}
+
+    def total(self, run_key, sandbox=None):
+        if sandbox in self.box.ended:
+            self.since[sandbox] = self.since.get(sandbox, 0) + 1
+            if self.since[sandbox] == self.after + 1:
+                self.each[sandbox] = self.each.get(sandbox, 0.0) + self.late.pop(0, 0.0)
+        return super().total(run_key, sandbox)
+
+
+def one_open_call(box, usd: float):
+    """A reader whose first call the stream makes out to cost usd, and which is still in it when it is stopped."""
+    def act(root, command):
+        def lines():
+            yield call(1, usd)
+            until(lambda: root.name in box.ended, "nobody stopped the reader")
+        return lines(), Ran(-9, b"", b"")
+    return act
+
+
+def test_a_stopped_reader_s_cost_holds_the_call_it_was_cut_off_in_once_the_meter_has_booked_it(project, box):
+    meter = LateMeter(box, {0: 1.80})
+    box.rounds += [one_open_call(box, 2.10), None]
+    run_id, result, _ = run(project_with(project, text=METERED), box, meter)
+    assert result == "failed"
+    spent = sum(each.body["cost_usd"] for each in events(project, run_id) if each.kind == "stage_finished")
+    assert spent == pytest.approx(1.80) == pytest.approx(meter.total("run"))
+
+
+def test_a_call_the_meter_never_books_is_counted_at_the_stream_s_estimate(project, box):
+    """Better too high than too low: a resumed run starts from this figure."""
+    meter = LateMeter(box, {})
+    box.rounds += [one_open_call(box, 2.10), None]
+    run_id, _, _ = run(project_with(project, text=METERED), box, meter)
+    spent = sum(each.body["cost_usd"] for each in events(project, run_id) if each.kind == "stage_finished")
+    assert spent == pytest.approx(2.10, abs=0.01)

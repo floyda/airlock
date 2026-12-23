@@ -102,7 +102,7 @@ def _sessions(summary: Summary) -> list[str]:
             cases, cost = held.get(row.iteration, (0, 0.0))
             held[row.iteration] = (max(cases, row.cases if isinstance(row.cases, int) else 0), cost + row.cost_usd)
     each = [f"{cases} case{'s' if cases != 1 else ''}, ${cost:.2f}" for cases, cost in held.values() if cases or cost]
-    return [f"reader sessions: {len(each)} ({'; '.join(each)})"] if each else []
+    return [f"reader sessions, the readers of each counted together: {len(each)} ({'; '.join(each)})"] if each else []
 
 
 STATES = {"agreed": "agreed", "not_agreed": "handed back"}

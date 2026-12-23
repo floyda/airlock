@@ -290,6 +290,25 @@ def _settle_killed(ctx: Context, events: list) -> float:
     return round(sum(costs), 6)
 
 
+def _booked_late(ctx: Context, events: list, spent: float) -> float:
+    """What the meter holds for the run beyond the ledger's sum, recorded against the last stage that was cut off, or
+    the last there was: calls it booked after the run had ended. A resumed run is held to its limit with them counted."""
+    ended = [event.body for event in events if event.kind == "stage_finished"]
+    if ctx.meter_key is None or not ended:
+        return 0.0
+    try:
+        more = round((ctx.services.meter or control.meter_client).total(ctx.run_key) - spent, 6)
+    except control.meter_client.MeterDown as exc:
+        raise control.CannotStart("meter_down", [f"the meter did not say what the run has spent ({exc}); nothing was "
+                                                 "started"]) from None
+    if more < 0.005:
+        return 0.0
+    of = next((body for body in reversed(ended) if body.get("signal") is None), ended[-1])
+    ctx.event("stage_finished", {"stage": of["stage"], "iteration": of["iteration"], "signal": None, "output": {},
+                                 "duration_s": 0.0, "cost_usd": more, "ended_by": "booked_late"})
+    return more
+
+
 def resume(config: lanes.Config, run: Run, ledger: Ledger, services: Services | None,
            usd: float | None) -> tuple[str, str]:
     """Carry on a run that stopped, was cut short or reached its limit. What had finished is kept: each checker's list,
@@ -322,6 +341,7 @@ def resume(config: lanes.Config, run: Run, ledger: Ledger, services: Services | 
     ctx = context(config, name, run.run_id, run.ticket, ledger, services, chunks)
     ctx.meter_key = key if lane.budgets.cap == "meter" else None
     spent = control.spent(events) + _settle_killed(ctx, events)
+    spent += _booked_late(ctx, ledger.events(run.run_id), spent)
     limit = ctx.limit()
     if usd is not None:
         control.raised(ledger, run.run_id, usd, max(spent, limit), lane.budgets.hard())

@@ -182,8 +182,9 @@ class Context:
         """Tell the owner, once for each limit, that the run has spent most of it, while there is time to allow more.
         `left` counts the cases still to be agreed, asked only when there is something to tell."""
         tally = self.tally
-        if spent < NEAR * max(self.lane.budgets.ticket_usd, tally.allowed, tally.warned):
-            return
+        known = max(self.lane.budgets.ticket_usd, tally.allowed)
+        if spent < NEAR * known or tally.warned >= known:
+            return   # asked at every line of a worker's output, so the ledger is read only when there may be news
         limit = self.limit()
         with tally._lock:
             if spent < NEAR * limit or tally.warned >= limit:
