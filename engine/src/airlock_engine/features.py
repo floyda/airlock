@@ -212,13 +212,15 @@ def _count(number: int) -> str:
 
 
 def notes(config: lanes.Config) -> list[str]:
-    """For `airlock check`: that the file was reviewed for an older airlock than this. Nothing without `reviewed`."""
+    """For `airlock check`: that the file was reviewed for an older airlock than this. Nothing without `reviewed`.
+    Settings not released yet wait for their release: noting them would mean noting every checkout of main, and
+    `reviewed` never names a release that can still gain settings."""
     if config.reviewed is None:
         return []
-    if release(config.reviewed) > release(newest()):
+    if release(config.reviewed) > release(__version__):
         return [f"reviewed: {config.reviewed} is later than this airlock, {__version__}; update airlock, or put right "
                 "the line"]
-    if found := newer(config):
+    if found := {key for key in newer(config) if release(SETTINGS[key].since) <= release(__version__)}:
         return [f"this airlock has {_count(len(found))} newer than reviewed: {config.reviewed}; run `airlock features "
                 f"--lanes {config.path}` to see what they do"]
     return []
@@ -240,11 +242,12 @@ def text(config: lanes.Config) -> str:
                          f"{'new: ' if use.key in fresh else ''}{setting.says}")
         lines.append("")
     if release(newest()) > release(__version__):
-        lines.append(f"This is airlock {__version__} with changes not released yet; {newest()} is the next release.")
+        lines.append(f"This is airlock {__version__} with changes not released yet. Settings of {newest()} work now, "
+                     f"and more may come before it is out: `airlock check` tells you of them all once you have {newest()}.")
     if config.reviewed is not None:
         lines.append(f"Last reviewed for {config.reviewed}: "
                      + (f"{_count(len(fresh))} newer, marked new." if fresh else "nothing here is newer."))
-    if config.reviewed is None or fresh:
-        lines.append(f"Once you have chosen, write `reviewed: {newest()}` at the top of the lane file: `airlock check` "
-                     "then says when airlock has newer settings.")
+    if config.reviewed is None or release(config.reviewed) < release(__version__):
+        lines.append(f"Once you have chosen, write `reviewed: {__version__}` at the top of the lane file: `airlock "
+                     "check` then says when airlock has newer settings.")
     return "\n".join(lines) + "\n"

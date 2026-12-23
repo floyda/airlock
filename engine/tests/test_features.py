@@ -85,6 +85,17 @@ def test_each_setting_names_a_release_in_the_changelog_or_the_one_to_come():
     assert len(to_come) <= 1 and all(features.release(each) > features.release(__version__) for each in to_come)
 
 
+# How many settings each release came with. A release that is out gains none: a new setting is of the next one, or an
+# owner who went through this one would never be told of it. The pull request that cuts a release adds its line.
+CAME_WITH = {"0.1.0": 15, "0.2.0": 2, "0.3.0": 2, "0.4.0": 22, "0.5.0": 17}
+
+
+def test_a_setting_added_after_a_release_is_never_listed_as_that_release_s():
+    out = [each.since for each in features.SETTINGS.values()
+           if features.release(each.since) <= features.release(__version__)]
+    assert {each: out.count(each) for each in out} == CAME_WITH
+
+
 def test_the_toy_s_ticket_lanes_are_shown_as_they_are():
     config = lanes.load(TOY)
     toy, gate = used(config, "lane toy:"), used(config, "lane toy-gate:")
@@ -157,7 +168,7 @@ def test_features_prints_every_lane_with_each_setting_s_state_release_and_line_a
     assert "lane agree-tests: an agreement lane\n" in out
     assert re.search(r"^  off +sabotage +0\.5\.0 +saboteurs break a passed attempt", out, re.M)
     assert re.search(r"^  default +cache: 5m +0\.5\.0 ", out, re.M)
-    assert f"write `reviewed: {features.newest()}`" in out and "new: " not in out
+    assert f"write `reviewed: {__version__}`" in out and "new: " not in out
     assert sorted(TOY.parent.rglob("*")) == before
 
 
@@ -186,7 +197,7 @@ def test_check_says_nothing_of_newer_settings_when_the_lane_file_has_no_reviewed
 
 def test_check_adds_one_note_when_airlock_has_settings_newer_than_the_lane_file_was_reviewed_for(project):
     # On a local lane, 0.5.0 added carry, sabotage, cache and network.
-    later = sum(features.release(features.SETTINGS[key].since) > (0, 5, 0) for key in
+    later = sum((0, 5, 0) < features.release(features.SETTINGS[key].since) <= features.release(__version__) for key in
                 ("Lane.lessons", "Budgets.follow_hours"))
     assert said(project, "0.4.0") == [
         f"this airlock has {4 + later} settings newer than reviewed: 0.4.0; run `airlock features --lanes "
@@ -200,8 +211,26 @@ def test_a_setting_new_to_two_lanes_counts_once(project):
     assert features.newer(written(project, "reviewed: 0.4.0\n" + two)) == one and "Lane.sabotage" in one
 
 
-def test_check_says_nothing_once_the_lane_file_is_reviewed_for_the_newest_settings(project):
-    assert said(project, features.newest()) == []
+def test_check_says_nothing_once_the_lane_file_is_reviewed_for_this_release(project):
+    assert said(project, __version__) == []
+
+
+def test_settings_added_between_releases_are_shown_at_once_and_noted_by_check_when_their_release_is_out(
+        project, monkeypatch):
+    """`reviewed` never names a release still being made, so one added to it later cannot be missed."""
+    monkeypatch.setattr(features, "__version__", "0.5.0")
+    monkeypatch.setitem(features.SETTINGS, "Lane.lessons", features.Setting("0.6.0", "the first one added"))
+    file = written(project, "reviewed: 0.5.0\n" + LANES)
+    text = features.text(file)
+    assert "new: the first one added" in text and "0.5.0 with changes not released yet" in text
+    assert "write `reviewed: 0.6.0`" not in text and features.notes(file) == []
+    (early,) = features.notes(written(project, "reviewed: 0.6.0\n" + LANES))
+    assert "later than this airlock, 0.5.0" in early
+    monkeypatch.setitem(features.SETTINGS, "Lane.carry", features.Setting("0.6.0", "added after the owner looked"))
+    monkeypatch.setattr(features, "__version__", "0.6.0")
+    file = written(project, "reviewed: 0.5.0\n" + LANES)
+    assert "newer than reviewed: 0.5.0" in features.notes(file)[0] and "write `reviewed: 0.6.0`" in features.text(file)
+    assert {"Lane.lessons", "Lane.carry"} <= features.newer(file)
 
 
 def test_a_note_about_newer_settings_never_stops_a_run(project, capsys):
@@ -214,11 +243,12 @@ def test_check_notes_a_reviewed_release_later_than_this_airlock(project):
     assert note.startswith(f"reviewed: 99.0.0 is later than this airlock, {__version__}")
 
 
-def test_features_marks_the_settings_newer_than_the_file_was_reviewed_for(project):
+def test_features_marks_the_settings_newer_than_the_file_was_reviewed_for(project, monkeypatch):
     text = features.text(written(project, "reviewed: 0.4.0\n" + LANES))
     assert re.search(r"^  off +sabotage +0\.5\.0 +new: saboteurs", text, re.M)
     assert re.search(r"^  off +protected +0\.4\.0 +paths a worker", text, re.M)
-    assert "Last reviewed for 0.4.0: " in text and f"write `reviewed: {features.newest()}`" in text
+    assert "Last reviewed for 0.4.0: " in text and f"write `reviewed: {__version__}`" in text
+    monkeypatch.setattr(features, "__version__", features.newest())   # once the next release is out
     done = features.text(written(project, f"reviewed: {features.newest()}\n" + LANES))
     assert "nothing here is newer" in done and "new: " not in done and "Once you have chosen" not in done
 
