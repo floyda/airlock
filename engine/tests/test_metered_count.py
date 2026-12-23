@@ -115,19 +115,22 @@ def until(true, what: str) -> None:
 
 
 def reads(box, meter, *calls: tuple[float, float], then=None):
-    """A reader whose calls each cost (as the stream makes out, as the meter books them once the next one begins). A tick
-    is waited for after each."""
+    """A reader whose calls each cost (as the stream makes out, as the meter books them once the next one begins). After
+    each it waits for a whole tick of its own: its second heartbeat from then, which follows the first one's answer."""
     def act(root, command):
         name = root.name
         made, last = (then or answers(BOTH, cost=sum(real for _, real in calls)))(root, command)
+
+        def own():
+            return sum(sandbox == name for sandbox, _ in list(meter.beats))
 
         def lines():
             booked = 0.0
             for number, (seen, real) in enumerate(calls):
                 meter.each[name] = booked   # the call before has ended
                 yield call(number, seen)
-                asks = meter.asked
-                until(lambda: meter.asked >= asks + 9 or name in box.ended, "the meter was not asked")
+                beats = own()
+                until(lambda: own() >= beats + 2 or name in box.ended, "the meter was not asked")
                 booked += real
             meter.each[name] = booked
             yield from made
@@ -141,9 +144,10 @@ def ticking(monkeypatch):
 
 
 def test_two_readers_whose_estimates_pass_the_limit_but_whose_real_cost_does_not_both_finish(project, box, ticking):
-    """The estimates come to $2.60 of a $2.00 limit; the meter books $1.60."""
+    """The estimates come to $2.40 of a $2.00 limit; the meter books $1.60. A call that has just ended is counted beside
+    the next until the meter is asked, so the most the two can be seen to spend is $1.92."""
     meter = FakeMeter()
-    calls = [(0.26, 0.16)] * 5
+    calls = [(0.24, 0.16)] * 5
     box.rounds += [reads(box, meter, *calls), reads(box, meter, *calls)]
     run_id, result, reason = run(project_with(project, text=METERED), box, meter)
     assert (result, reason) == ("passed", "") and box.ended == []
@@ -163,8 +167,9 @@ def test_readers_that_really_reach_the_limit_are_stopped_and_their_cost_is_the_m
 
 
 def test_an_open_call_alone_can_trip_the_limit_before_the_meter_has_booked_it(project, box, ticking):
-    box.rounds += [reads(box, FakeMeter(), (2.10, 0.0), then=hangs()), None]
-    _, result, reason = run(project_with(project, text=METERED), box, FakeMeter())
+    meter = FakeMeter()
+    box.rounds += [reads(box, meter, (2.10, 0.0), then=hangs()), None]
+    _, result, reason = run(project_with(project, text=METERED), box, meter)
     assert (result, reason) == ("failed", "over_budget: ticket_usd")
 
 
