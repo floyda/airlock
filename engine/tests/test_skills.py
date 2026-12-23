@@ -45,6 +45,20 @@ def test_the_review_spec_skill_only_reports_and_never_opens_the_cases_the_answer
         assert f"\n**{kind}.** " in text
 
 
+def test_the_review_spec_skill_closes_every_entry_of_its_lists_with_a_quotation_before_it_reports():
+    text = skills.shipped()["review-spec"]["SKILL.md"].decode()
+    assert text.index("## 3. Build the lists") < text.index("## 4. Look for five things") < text.index("## 5. Report")
+    for kind in ("Values", "Picks", "Outcomes"):
+        assert f". **{kind}.** " in text
+    assert "An entry with no quotation" in text and "Do not stop while an entry is open" in text
+
+
+def test_the_review_spec_skill_gives_one_form_of_the_git_commands_and_the_rules_that_allow_them():
+    text = skills.shipped()["review-spec"]["SKILL.md"].decode()
+    assert "\ngit -C SPEC diff COMMIT -- .\n" in text and "`Bash(git -C SPEC diff:*)`" in text
+    assert "\ngit -C SPEC status --short -- .\n" in text and "`Bash(git -C SPEC status:*)`" in text
+
+
 def test_each_shipped_skill_says_when_to_use_it_in_a_header_claude_code_can_read():
     for name, files in skills.shipped().items():
         head = yaml.safe_load(files["SKILL.md"].decode().split("---\n")[1])
