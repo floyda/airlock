@@ -45,18 +45,44 @@ def test_the_review_spec_skill_only_reports_and_never_opens_the_cases_the_answer
         assert f"\n**{kind}.** " in text
 
 
-def test_the_review_spec_skill_closes_every_entry_of_its_lists_with_a_quotation_before_it_reports():
+def test_the_review_spec_skill_says_it_is_quick_feedback_and_never_stands_in_for_the_readers():
     text = skills.shipped()["review-spec"]["SKILL.md"].decode()
-    assert text.index("## 3. Build the lists") < text.index("## 4. Look for five things") < text.index("## 5. Report")
-    for kind in ("Values", "Picks", "Outcomes"):
-        assert f". **{kind}.** " in text
-    assert "An entry with no quotation" in text and "Do not stop while an entry is open" in text
+    assert "Quick feedback on the quality of a specification" in text and "found 3 of 6 missing rules each time" in text
+    assert "It never stands in for the two readers" in text
 
 
-def test_the_review_spec_skill_gives_one_form_of_the_git_commands_and_the_rules_that_allow_them():
+@pytest.mark.parametrize("name", ["spec", "the spec"])
+def test_the_review_spec_skill_s_git_commands_show_every_change_to_the_spec_folder_and_nothing_beside_it(tmp_path, name):
+    """Run as the skill gives them, on a spec folder inside a larger repository, with and without a space in its path."""
     text = skills.shipped()["review-spec"]["SKILL.md"].decode()
-    assert "\ngit -C SPEC diff COMMIT -- .\n" in text and "`Bash(git -C SPEC diff:*)`" in text
-    assert "\ngit -C SPEC status --short -- .\n" in text and "`Bash(git -C SPEC status:*)`" in text
+    diff, status = text.split("```\n")[1].splitlines()
+    for command in (diff, status):   # the permission rule the owner is told of matches the command's beginning
+        begins = command.split("SPEC")[0] + 'SPEC" ' + command.split('SPEC" ')[1].split()[0]
+        assert f"`Bash({begins}:*)`" in text and command.startswith(begins)
+    spec = tmp_path / "a repository" / name
+    spec.mkdir(parents=True)
+    top = spec.parent
+    git(top, "init", "-q")
+    git(top, "config", "user.email", "owner@example.invalid")
+    git(top, "config", "user.name", "owner")
+    (spec / "SPEC.md").write_text("The limit is 5.\nA name is kept.\n")
+    (top / "beside.md").write_text("one\n")
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "-m", "agreed")
+    agreed = git(top, "rev-parse", "--short=12", "HEAD")
+    (spec / "SPEC.md").write_text("The limit is 6.\nA name is kept.\n")
+    git(top, "commit", "-q", "-am", "an edit, committed")
+    (spec / "SPEC.md").write_text("The limit is 6.\nA name is dropped.\n")
+    (spec / "NEW.md").write_text("not added yet\n")
+    (top / "beside.md").write_text("two\n")
+
+    def said(command: str) -> str:
+        given = command.replace("SPEC", str(spec), 1).replace("COMMIT", agreed)
+        return subprocess.run(["sh", "-c", given], cwd=tmp_path, check=True, capture_output=True, text=True).stdout
+
+    shown = said(diff)
+    assert "-The limit is 5." in shown and "+The limit is 6." in shown and "+A name is dropped." in shown
+    assert "NEW.md" in said(status) and "beside" not in shown + said(status)
 
 
 def test_each_shipped_skill_says_when_to_use_it_in_a_header_claude_code_can_read():
