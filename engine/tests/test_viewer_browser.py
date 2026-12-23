@@ -198,8 +198,9 @@ def test_an_old_run_cut_short_reads_plainly(browser, tmp_path):
     assert asked == [own]
 
 
-def an_agreement_run():
-    """Two readers of eight cases; the host finds two that disagree, one of them undecided, and hands it back."""
+def an_agreement_run(ended: bool = True):
+    """Two readers of eight cases; the host finds two that disagree, one of them undecided, and hands it back. With
+    `ended` False, the host has compared nothing yet: that was one session, and cases are left to read."""
     run = Run(run_id="chunk-01-1", ticket="chunk-01", lane="agree", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
     events = [Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "budgets": {"ticket_usd": 2},
                                                                      "agree": {"readers": ["m-1", "m-2"]}})]
@@ -215,6 +216,10 @@ def an_agreement_run():
                       "output": {"cases": 8, "disagreed": 2, "undecided": 1}}),
                Event(7, "2026-12-11T10:06:10+00:00", "graph_result",
                      {"result": "failed", "code": "graph", "fail": "not_agreed"})]
+    if not ended:
+        events[-2:] = [Event(6, "2026-12-11T10:06:00+00:00", "stage_finished",
+                             {"stage": "compare", "iteration": 1, "signal": "more",
+                              "output": {"cases": 8, "waiting": 5, "disagreed": 0, "undecided": 0}})]
     from airlock_engine.graph import Choice, Fail, Loop, StageNode
     nodes = (Loop("once", 1, (StageNode("read-1"), StageNode("read-2"), StageNode("compare")), ("compare", "agreed")),
              Choice("once", (), (Fail("not_agreed"),)))
@@ -232,6 +237,14 @@ def test_an_agreement_run_shows_its_readers_and_how_many_cases_agree_in_place_of
     assert "Criteria met" not in page.inner_text("main") and asked == [own]
     assert "Branch" not in page.inner_text(".facts") and "chunk-01" in page.inner_text(".facts")
 
+
+
+def test_an_agreement_run_between_two_sessions_says_there_is_more_to_read_and_claims_no_agreement(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, an_agreement_run(ended=False))
+    page.locator(".steps button").last.click()
+    panel = page.inner_text(".split .card")
+    assert "of 8 cases read · more to read" in panel and "agreed" not in panel
+    assert "8 cases read, more to read" in page.locator(".steps button").last.inner_text()
 
 
 def an_agreement_run_with_its_second_reader_at_work():

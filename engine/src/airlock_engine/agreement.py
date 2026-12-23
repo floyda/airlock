@@ -1,4 +1,4 @@
-"""An agreement lane's run: its readers in turn, each a worker stage in a fresh sandbox, then a comparison on the
+"""An agreement lane's run: its readers side by side, each a worker stage in a fresh sandbox, then a comparison on the
 host. A fixed graph, walked by the same runner as any other. The run is named after the chunk it reads."""
 from __future__ import annotations
 
@@ -9,12 +9,13 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import agreement_files, clarify, control, forge, lanes, notify, pool
+from . import agreement_files, clarify, control, forge, lanes, notify, pool, proof, sessions
 from .context import Context, Services
-from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
+from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
 from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
+from .scenarios import Batch
 from .specs import SPECS
 from .stages import (
     STAGES,
@@ -32,8 +33,9 @@ from .summary import summarise
 
 def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck: bool = False,
           judge: bool = False, relook: bool = False, pooled: tuple[str, ...] = (),
-          checked: tuple[str, ...] = ()) -> tuple[Node, ...]:
-    """Each reader once, then the comparison. A round that does not agree fails the run as handed back. With
+          checked: tuple[str, ...] = (), judge_all: bool = False,
+          most: int = 1) -> tuple[Node, ...]:
+    """Each reader once, side by side, then the comparison. A round that does not agree fails the run as handed back. With
     `scenarios`, an agreed chunk's scenarios are then written into the hidden tests. With `explain`, a round that does
     not agree is explained first; the explainer has one signal, so the run is handed back whatever it did. With
     `recheck`, the checker runs first and the readers read only the cases it listed; on `whole` they read them all.
@@ -43,27 +45,34 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
 
     In a pool (`pooled`, its chunks in name order), each chunk in `checked` has a checker of its own, recheck-<n>
     for the chunk's place in the pool, and a pool that is handed back is explained first and then still writes the
-    scenarios of the chunks that agreed: should writing them fail, the hand-back has been explained all the same."""
+    scenarios of the chunks that agreed: should writing them fail, the hand-back has been explained all the same.
+    With `judge_all`, earlier pools of the same `airlock run` have left scenarios to judge with, so the last one
+    judges whether or not it agrees.
+
+    Each iteration of the loop is one session: every reader once, on the same cases (sessions.py). `most` is the most
+    sessions one look at every case can take; the comparison says `more` while cases are left to read."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
     if pooled:
         checks = tuple(StageNode(f"recheck-{place}", {"chunk": chunk})
                        for place, chunk in enumerate(pooled, start=1) if chunk in checked)
         recheck = bool(checks)
+        checks = (Together(checks),) if len(checks) > 1 else checks
     else:
         checks = (StageNode("recheck"),) if recheck else ()
     written = (StageNode("scenarios"),) if scenarios else ()
+    judged = (StageNode("judge"),) if judge and scenarios else ()
     return (*checks,
-            # With recheck, a sample of the carried cases that differs reads the rest of the chunk in another
+            # A look at more cases than one session holds takes several. With recheck, a sample of the carried cases that differs reads the rest of the chunk in another
             # iteration; with relook, the cases a round split on are read by fresh readers in another. A round that
             # did not agree reads nothing more.
-            Loop("once", 1 + recheck + relook,
-                 (*reads, StageNode("compare", repeat_on=(*(("sample_differs",) if recheck else ()),
+            Loop("once", (1 + recheck + relook) * (most + 1 if most > 1 else 1),
+                 (Together(reads), StageNode("compare", repeat_on=("more", *(("sample_differs",) if recheck else ()),
                                                           *(("split",) if relook else ())),
                                     end_on=("not_agreed",))),
                  ("compare", "agreed")),
-            Choice("once", (*written, *((StageNode("judge"),) if judge and scenarios else ())),
+            Choice("once", (*written, *judged),
                    (*((StageNode("explain"),) if explain else ()), *(written if pooled else ()),
-                    Fail("not_agreed"))))
+                    *(judged if pooled and judge_all else ()), Fail("not_agreed"))))
 
 
 def stages(readers: int, pooled: int = 0) -> dict[str, Stage]:
@@ -77,7 +86,7 @@ def specs(readers: int, pooled: int = 0) -> dict[str, StageSpec]:
     # Not a worker stage to the runner: every way the checker ends goes on to the readers.
     checker = StageSpec(("touched", "whole"), continues=frozenset({"whole"}))
     return {**SPECS, **{f"read-{number}": StageSpec(("done",), worker=True) for number in range(1, readers + 1)},
-            "compare": StageSpec(("agreed", "not_agreed", "sample_differs", "split")), "scenarios": StageSpec(("written",)),
+            "compare": StageSpec(("agreed", "not_agreed", "sample_differs", "split", "more")), "scenarios": StageSpec(("written",)),
             # Not a worker stage to the runner: its own cap is checked inside it, so a spent limit cannot turn a
             # handed-back run into a failed one.
             "explain": StageSpec(("done",)),
@@ -103,29 +112,39 @@ def waiting(lane: lanes.Agreement) -> list[str]:
             if chunk in stale or not (lane.agree.answers / chunk / "latest").is_file()]
 
 
-def _size(lane: lanes.Agreement, chunk: str) -> int:
-    """The bytes of the chunk's cases, read whole. A chunk whose cases cannot be listed counts as a pool of its own:
+def _sizes(lane: lanes.Agreement, chunk: str) -> list[int]:
+    """The bytes of each of the chunk's cases. A chunk whose cases cannot be listed counts as one that fills a session:
     the readers' stage says why."""
     limit = agreement_files.limits(lane.agree)
     try:
-        return sum(path.stat().st_size for _, path in agreement_files.case_files(lane.agree.cases, chunk, limit))
+        return [path.stat().st_size for _, path in agreement_files.case_files(lane.agree.cases, chunk, limit)]
     except (agreement_files.CasesError, OSError):
-        return limit.chunk_bytes
+        return [limit.chunk_bytes]
 
 
-def pools(lane: lanes.Agreement, chunks: list[str]) -> list[tuple[str, ...]]:
-    """The chunks split into as few pools as fit the lane's chunk_kb, in name order, each chunk counted whole."""
+def _size(lane: lanes.Agreement, chunk: str) -> int:
+    return sum(_sizes(lane, chunk))
+
+
+def pools(lane: lanes.Agreement, chunks: list[str], checked: tuple[str, ...] = ()) -> list[tuple[str, ...]]:
+    """The runs that take the chunks. Every chunk in `checked` goes into the first run, however many there are: its
+    checker leaves few of its cases to read, and those are shared among the run's sessions with every other chunk's.
+    The chunks sure to be read whole are split, in name order, into as few runs as one session each can hold, so that
+    reading everything again is never held to one run's limit; the emptiest place, the last, joins the checked ones."""
     limit = agreement_files.limits(lane.agree).chunk_bytes
+    few = [chunk for chunk in chunks if chunk in checked and recheck.carries(lane.agree, chunk)]
     found: list[tuple[str, ...]] = []
     current: list[str] = []
-    size = 0
-    for chunk in chunks:
-        own = _size(lane, chunk)
-        if current and size + own > limit:
+    count = size = 0
+    for chunk in [each for each in chunks if each not in few]:
+        own = _sizes(lane, chunk)
+        if current and (size + sum(own) > limit or count + len(own) > sessions.MAX_CASES):
             found.append(tuple(current))
-            current, size = [], 0
+            current, count, size = [], 0, 0
         current.append(chunk)
-        size += own
+        count, size = count + len(own), size + sum(own)
+    if few:
+        return [tuple(sorted([*few, *current])), *found]
     return [*found, tuple(current)] if current else found
 
 
@@ -154,6 +173,7 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
     feedback round never checks the chunk it was given feedback on: the spec changed again, and every case is
     read."""
     lane = config.agree[name]
+    ctx.batch = ctx.batch or Batch()
     ctx.rounds = rounds or [1]
     if lane.budgets.cap == "meter":
         ctx.meter_key = meter_key or secrets.token_hex(8)
@@ -171,7 +191,10 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
     control._sweep(ctx)
     count = len(lane.agree.readers)
     made = graph(count, lane.agree.scenarios is not None, lane.agree.explain is not None, rechecked,
-                 lane.agree.judge, lane.agree.relook is not None, ctx.chunks, checked)
+                 lane.agree.judge and ctx.batch.last, lane.agree.relook is not None, ctx.chunks, checked,
+                 judge_all=bool(ctx.batch.done or ctx.batch.owed),
+                 most=sessions.many((size for chunk in pool.chunks(ctx) for size in _sizes(lane, chunk)),
+                                    agreement_files.limits(lane.agree).chunk_bytes))
     ctx.config = config
     places = len(ctx.chunks)
     return Runner(ctx, made, stages=stages(count, places), specs=specs(count, places), spent=spent).run()
@@ -179,12 +202,17 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
 
 def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,
           on_run: Callable[[str], None] | None = None, whole: bool = False,
-          stopping: Callable[[], bool] | None = None) -> tuple[str, str, str]:
+          stopping: Callable[[], str | None] | None = None) -> tuple[str, str, str]:
     """Agree the named chunk; with none named, every chunk never agreed or agreed on another specification, as one
     run, a pool, or as few pools as fit the lane's chunk_kb, one after another. One chunk alone runs as itself.
     Returns the run id, the result and its reason: of the first pool that did not pass, or else the last. A chunk
     agreed on an older spec, on a lane with `recheck` set, is checked first and only its touched cases read again,
-    unless `whole` says to read them all. `stopping` is asked after each pool: when it says so, no other is started."""
+    unless `whole` says to read them all. `stopping` is asked after each pool: when it says so, no other is started.
+
+    Each pool writes its scenarios. The hidden tests are tried on the stubs, and then judge the base branches, once:
+    by the last pool, on all that the pools wrote. When the last pool did not get that far, or a limit, a fault or
+    `airlock stop` ended the pools early, a run of its own does it. `airlock stop --now` skips it, and a ticket then
+    does not start until `airlock stubs` has passed."""
     lane = config.agree[name]
     control._meter_ready(lane, services)
     home = control.made_home(config)
@@ -192,27 +220,39 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
     try:
         if chunk is not None:
             return _one(config, name, ledger, (_chunk(lane, name, chunk),), services, on_run, whole)
-        found = waiting(lane)
+        found, batch = waiting(lane), Batch(owed=put_back(lane))
+        if not found and batch.owed:
+            return _finish(config, name, ledger, batch, services, on_run)
         if not found:
             raise control.CannotStart("no_ticket_waiting", [
                 f"every chunk of lane {name} is agreed on the specification as it is now; name a chunk to agree it "
                 "again"])
-        ended = None
-        for each in pools(lane, found):
-            made = _one(config, name, ledger, each, services, on_run, whole)
+        ended, asked = None, None
+        split = pools(lane, found, tuple(each for each in found if rechecks(lane, each, whole)))
+        for place, each in enumerate(split, start=1):
+            batch.last, batch.reached = place == len(split), False
+            made = _one(config, name, ledger, each, services, on_run, whole, batch)
             if ended is None or ended[1] == "passed":
                 ended = made
             if made[1] == "stopped":
                 break   # a pool stopped by a limit or a fault: the next waits for a person
-            if stopping is not None and stopping():
+            if stopping is not None and (asked := stopping()):
                 break
+        # A run that ended before its scenarios stage has left agreed chunks whose scenarios are still to be written.
+        batch.owed = [] if batch.reached else put_back(lane)
+        if (batch.untried or batch.owed) and asked != "now":
+            tried = _finish(config, name, ledger, batch, services, on_run)
+            if tried[1] != "passed" and (ended[1] == "passed" or (tried[1], ended[1]) == ("failed", "stopped")):
+                return tried   # a weak test needs the owner before the limit that stopped the pools has passed
+            if tried[1] != "passed":
+                return (*ended[:2], f"{ended[2]}; and {tried[0]} {tried[1]}: {tried[2]}")
         return ended
     finally:
         ledger.close()
 
 
 def _one(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...], services: Services | None,
-         on_run: Callable[[str], None] | None, whole: bool) -> tuple[str, str, str]:
+         on_run: Callable[[str], None] | None, whole: bool, batch: Batch | None = None) -> tuple[str, str, str]:
     """One run of the chunks: the chunk itself when there is one, a pool when there are more."""
     lane = config.agree[name]
     ticket = chunks[0] if len(chunks) == 1 else pool.TICKET
@@ -225,10 +265,47 @@ def _one(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...
     with control.locked(control.home(config) / "runs" / run_id):
         if ticket != pool.TICKET:
             ctx = context(config, name, run_id, ticket, ledger, services)
+            ctx.batch = batch
             return run_id, *go(config, name, ctx, rechecked=rechecks(lane, ticket, whole))
         ctx = context(config, name, run_id, ticket, ledger, services, chunks)
+        ctx.batch = batch
         checked = tuple(each for each in chunks if rechecks(lane, each, whole))
         return run_id, *go(config, name, ctx, checked=checked)
+
+
+def put_back(lane: lanes.Agreement) -> list[str]:
+    """The chunks agreed on the specification as it is now whose scenarios are not in the hidden tests, since a weak
+    test or another problem put them back: they are written again from the agreed answers, with nothing read."""
+    if lane.agree.scenarios is None:
+        return []
+    try:
+        now = implement.spec_hash(lane.agree.spec)
+    except implement._Unfit:
+        return []   # the readers' stage says why
+    return [chunk for chunk in agreement_files.chunks(lane.agree.cases)
+            if write_scenarios.owed(lane.agree, chunk, now)]
+
+
+def _finish(config: lanes.Config, name: str, ledger: Ledger, batch: Batch, services: Services | None,
+            on_run: Callable[[str], None] | None) -> tuple[str, str, str]:
+    """A run of its own, stubs-<n>, with no model: what is owed is written, the hidden tests are tried on the stubs,
+    and then judge the base branches."""
+    lane = config.agree[name]
+    batch.last = True
+    run_id = ledger.new_run(proof.TICKET, name, config.agree_hash(name))
+    if on_run is not None:
+        on_run(run_id)
+    with control.locked(control.home(config) / "runs" / run_id):
+        ctx = context(config, name, run_id, proof.TICKET, ledger, services)
+        ctx.batch, ctx.config, ctx.rounds = batch, config, [1]
+        if config.notify is not None:
+            ctx.notifier = notify.Notifier(config, run_id=run_id, ticket=proof.TICKET, lane=name)
+        ctx.event("run_started", {"ticket": proof.TICKET, "lane": name, "graph_hash": config.agree_hash(name),
+                                  "resumed": False, "stubs": True})
+        control._sweep(ctx)
+        made = (StageNode("stubs"), *((StageNode("judge"),) if lane.agree.judge else ()))
+        return run_id, *Runner(ctx, made, specs={"stubs": StageSpec(("written",)), "judge": StageSpec(("judged",))},
+                               stages={"stubs": Stage(write_scenarios.after), "judge": Stage(judge_bases.run)}).run()
 
 
 def handed_back(events: list) -> bool:

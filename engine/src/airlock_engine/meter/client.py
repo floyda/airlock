@@ -8,6 +8,9 @@ import urllib.parse
 import urllib.request
 
 LIMIT_S = 5
+# Why an agreement lane starts nothing, and what `airlock check` says of it.
+OLDER = ("the meter that is running is from an older airlock and cannot tell two readers' spend apart; start this one's "
+         "with `airlock meter install`, when no run is going")
 # What to do about a run the meter has stopped (reply_not_countable, meter_fault): said to the owner wherever it shows.
 STOPPED = ("look at `airlock meter status` and the meter's log, ~/.local/state/airlock/meter.err.log; the stop lasts "
            "until the meter is restarted, with `launchctl kickstart -k gui/$(id -u)/dev.airlock.meter`, "
@@ -42,9 +45,11 @@ def status() -> dict:
     return _call("/status")
 
 
-def total(run_key: str) -> float:
+def total(run_key: str, sandbox: str | None = None) -> float:
+    """What the run has spent, or with `sandbox` what it has spent in that one."""
+    asked = {"run_key": run_key, **({"sandbox": sandbox} if sandbox is not None else {})}
     try:
-        return float(_call("/total?" + urllib.parse.urlencode({"run_key": run_key}))["usd"])
+        return float(_call("/total?" + urllib.parse.urlencode(asked))["usd"])
     except (KeyError, TypeError, ValueError):
         raise MeterDown("no total in the answer") from None
 

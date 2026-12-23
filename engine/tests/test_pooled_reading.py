@@ -177,7 +177,7 @@ def test_each_chunk_is_checked_on_its_own_and_a_checker_is_handed_only_its_own_c
     assert sorted(p.name for p in (box.opened[4]["root"] / "cases" / "chunk-01").iterdir()) == ["case-2.json"]
     assert said(project, "chunk-01", run_id)["answers"]["case-2.json"] == {"exit": 0, "stdout": {"n": 2}}
     assert said(project, "chunk-02", run_id)["carried"]["cases"] == 2   # nothing touched: every answer carried
-    assert [each.body["stage"] for each in events(project, run_id) if each.kind == "stage_finished"][:2] == [
+    assert sorted([each.body["stage"] for each in events(project, run_id) if each.kind == "stage_finished"][:2]) == [
         "recheck-1", "recheck-2"]
 
 

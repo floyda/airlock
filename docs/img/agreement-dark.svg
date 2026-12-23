@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 906 778" width="906" height="778" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-  <title id="title">An agreement lane's round: with recheck set, a checker first lists the cases a spec edit could change, and only those are read; each reader in turn gets the specification, the chunk's case inputs and the answer format in a fresh sandbox of its own; the host compares their answers by one rule; with relook set, a few split cases are read once more by fresh readers; if every case agrees, the scenarios stage writes them into the hidden tests by a template and tries them on stubs, and unless judge is off each ticket lane's base branch is then judged with them; if not, an optional explainer describes the disagreement without picking an answer, the run is handed back, and once the owner has fixed the specification, airlock feedback commits the fix with a note and starts a new round of fresh readers.</title>
+  <title id="title">An agreement lane's round: with recheck set, a checker first lists the cases a spec edit could change, and only those are read; the readers work side by side, and each gets the specification, the chunk's case inputs and the answer format in a fresh sandbox of its own; the host compares their answers by one rule; with relook set, a few split cases are read once more by fresh readers; if every case agrees, the scenarios stage writes them into the hidden tests by a template and tries them on stubs, and unless judge is off each ticket lane's base branch is then judged with them; if not, an optional explainer describes the disagreement without picking an answer, the run is handed back, and once the owner has fixed the specification, airlock feedback commits the fix with a note and starts a new round of fresh readers.</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9198a1"/></marker>
     <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d29922"/></marker>
@@ -8,7 +8,6 @@
   <text x="188" y="129" fill="#4493f8" font-size="13" text-anchor="start" font-weight="600">Sandboxes</text>
   <polyline points="350,76 350,132" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="350,192 350,232" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="350,292 350,332" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="350,392 350,448" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="200,500 60,500 60,262 200,262" fill="none" stroke="#9198a1" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="500,486 600,486" fill="none" stroke="#d29922" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#w)"/>
@@ -29,7 +28,7 @@
   <text x="350" y="275" fill="#9198a1" font-size="13" text-anchor="middle">a reader in a fresh sandbox</text>
   <rect x="200" y="332" width="300" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
   <text x="350" y="358" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">read-2</text>
-  <text x="350" y="375" fill="#9198a1" font-size="13" text-anchor="middle">the next reader, the same way</text>
+  <text x="350" y="375" fill="#9198a1" font-size="13" text-anchor="middle">another, in a sandbox of its own</text>
   <rect x="200" y="448" width="300" height="76" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
   <text x="350" y="473.5" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">compare, on the host</text>
   <text x="350" y="490.5" fill="#9198a1" font-size="13" text-anchor="middle">parsed, held to the format,</text>
@@ -54,13 +53,13 @@
   <rect x="600" y="690" width="260" height="60" rx="6" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
   <text x="730" y="716" fill="#f0f6fc" font-size="14" text-anchor="middle" font-weight="600">The owner</text>
   <text x="730" y="733" fill="#9198a1" font-size="13" text-anchor="middle">decides; fixes the spec</text>
-  <text x="168" y="330" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">in turn;</text>
+  <text x="350" y="317" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">at the same time</text>
+  <text x="168" y="330" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">side by side;</text>
   <text x="168" y="347" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">neither sees</text>
   <text x="168" y="364" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">the other's</text>
   <text x="168" y="381" fill="#f0f6fc" font-size="13" text-anchor="end" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">answers</text>
   <text x="358" y="98" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">copied in</text>
   <text x="358" y="216" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">only those are read</text>
-  <text x="358" y="318" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#121e2e" stroke-width="5" stroke-linejoin="round" paint-order="stroke">then</text>
   <text x="358" y="438" fill="#f0f6fc" font-size="13" text-anchor="start" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">their answers</text>
   <text x="118" y="470" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">split on a few:</text>
   <text x="118" y="487" fill="#f0f6fc" font-size="13" text-anchor="middle" stroke="#0d1117" stroke-width="5" stroke-linejoin="round" paint-order="stroke">fresh readers,</text>

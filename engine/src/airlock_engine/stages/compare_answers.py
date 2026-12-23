@@ -8,17 +8,17 @@ import os
 from decimal import Decimal
 from pathlib import Path
 
-from .. import compare, pool
+from .. import agreement_files, compare, pool, sessions
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
 
 
-def _readers(ctx: Context) -> list[dict]:
-    """Each reader's output for this iteration, in order."""
+def _readers(ctx: Context, iteration: int) -> list[dict]:
+    """Each reader's output for that iteration, in order."""
     count = len(ctx.lane.agree.readers)
     try:
-        return [ctx.outputs[(f"read-{number}", ctx.iteration)] for number in range(1, count + 1)]
+        return [ctx.outputs[(f"read-{number}", iteration)] for number in range(1, count + 1)]
     except KeyError:
         raise Fault("misconfigured", "a reader of this round has no record; run the chunk again") from None
 
@@ -131,17 +131,25 @@ def _own(ctx: Context, chunk: str) -> str:
     return f"-{chunk}" if pool.pooled(ctx) else ""
 
 
-# The overall signal of a pool's comparison: a chunk read again in the next iteration first, then a chunk handed back.
-ORDER = ("split", "sample_differs", "not_agreed", "agreed")
+# The overall signal of a pool's comparison: a chunk read again, or read further, in the next iteration first, then a
+# chunk handed back.
+ORDER = ("split", "sample_differs", "more", "not_agreed", "agreed")
 SUMMED = ("cases", "disagreed", "undecided", "carried", *COUNTS)
 
 
-def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
-    if not pool.pooled(ctx):
-        before, earlier = pool.compared(ctx, ctx.ticket_path.name, ctx.iteration - 1)
-        if before == "not_agreed":
-            return "not_agreed", dict(earlier)   # handed back: nothing more read
-    readers = _readers(ctx)
+def _left(ctx: Context, chunk: str) -> tuple[set[str], list[int]]:
+    """The chunk's cases no reader has been handed yet in its latest look, and the iterations that read the others."""
+    given = ctx.lane.agree
+    try:
+        ids = [ident for ident, _ in agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))]
+    except agreement_files.CasesError:
+        raise Fault("misconfigured", "the chunk's cases changed while the readers read them; run the chunk "
+                                     "again") from None
+    return sessions.look(ctx, chunk, ids, ctx.iteration + 1)
+
+
+def _checked(readers: list[dict]) -> None:
+    """Hold what every reader was handed to the same specification, format and cases, over every session compared."""
     for each in readers:
         if each.get("cases") and not each.get("taken"):
             # A second guard: a reader that answered nothing has not read the spec, so it is never compared, and the
@@ -154,30 +162,56 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         raise Fault("misconfigured", "the answer format changed while the readers read it; run the chunk again")
     if not _same(readers, "chunk_hash"):
         raise Fault("misconfigured", "the chunk's cases changed while the readers read them; run the chunk again")
+
+
+def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    if not pool.pooled(ctx):
+        _, before, earlier = pool.settled(ctx, ctx.ticket_path.name, ctx.iteration)
+        if before == "not_agreed":
+            return "not_agreed", dict(earlier)   # handed back: nothing more read
+    readers = _readers(ctx, ctx.iteration)
+    _checked(readers)
+    # A chunk is compared once every case of its look has been read, over as many sessions as that took.
+    done: dict[str, dict] = {}
+    left: dict[str, tuple[set[str], list[int]]] = {}
+    for chunk in pool.chunks(ctx):
+        _, before, earlier = pool.settled(ctx, chunk, ctx.iteration)
+        if pool.pooled(ctx) and before in ("agreed", "not_agreed"):
+            done[chunk] = {"signal": before, **earlier}   # settled in an earlier iteration: nothing more read
+        else:
+            left[chunk] = _left(ctx, chunk)
+    needed = sorted({ctx.iteration, *(number for waits, read in left.values() if not waits for number in read)})
+    handed = {number: _readers(ctx, number) for number in needed}
+    _checked([each for readers in handed.values() for each in readers])
     try:
-        ids, given = _answers(ctx, readers)
+        given = {ident: answers for readers in handed.values() for ident, answers in _answers(ctx, readers)[1].items()}
     except (RuntimeError, EOFError, OSError) as exc:
         # The checker is airlock's own child, not the readers': a fault for a person, never a crash with no result.
         raise Fault("misconfigured", f"the format checker could not run on the host ({type(exc).__name__}); run the "
                                      "chunk again") from None
-    if not pool.pooled(ctx):
-        return _chunk(ctx, ctx.ticket_path.name, readers, ids, given, readers[0]["chunk_hash"])
-    # A pool: each chunk compared on its own, as if it had had a run of its own, under the pool's run id.
     states: dict[str, dict] = {}
     for chunk in pool.chunks(ctx):
-        before, earlier = pool.compared(ctx, chunk, ctx.iteration - 1)
-        if before in ("agreed", "not_agreed"):
-            states[chunk] = dict(earlier)   # settled in an earlier iteration: nothing more read
+        if chunk in done:
+            states[chunk] = done[chunk]
             continue
-        own = pool.of_chunk(ctx, chunk, ids)
+        waits, read = left[chunk]
+        if waits:
+            states[chunk] = {"signal": "more", "round": len(ctx.rounds), "waiting": len(waits), "disagreed": 0,
+                             "cases": sum(len(sessions.read_in(ctx, chunk, number)) for number in read),
+                             "undecided": 0, "report": None, "answers": None}
+            continue
+        own = sorted({ident for number in read for ident in sessions.read_in(ctx, chunk, number)})
         mine = {ident: given[pool.case_id(ctx, chunk, ident)] for ident in own}
         try:
-            hashed = readers[0]["chunk_hashes"][chunk]
+            hashed = readers[0]["chunk_hashes"][chunk] if pool.pooled(ctx) else readers[0]["chunk_hash"]
         except (KeyError, TypeError):
             raise Fault("misconfigured", "a reader of this round has no record of a chunk's cases; run the pool "
                                          "again") from None
         signal, output = _chunk(ctx, chunk, readers, own, mine, hashed)
         states[chunk] = {"signal": signal, **output}
+    if not pool.pooled(ctx):
+        output = states[ctx.ticket_path.name]
+        return output.pop("signal"), output
     signal = min((state["signal"] for state in states.values()), key=ORDER.index)
     # A count is summed; read_whole, a yes or no, becomes the number of chunks read whole.
     summed = {key: sum(int(state[key]) for state in states.values() if isinstance(state.get(key), int))
@@ -191,7 +225,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 def _chunk(ctx: Context, chunk: str, readers: list[dict], ids: list[str],
            given: dict[str, list[compare.Answer]], chunk_hash: str) -> tuple[str, dict]:
     """Compare one chunk's answers, and write its agreed answers or its report."""
-    before, earlier = pool.compared(ctx, chunk, ctx.iteration - 1)
+    _, before, earlier = pool.settled(ctx, chunk, ctx.iteration)
     result = compare.compare(given)
     round_ = len(ctx.rounds)
     models = [each["model"] for each in readers]

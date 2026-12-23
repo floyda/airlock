@@ -142,7 +142,7 @@ def test_a_reader_dropped_part_way_is_run_again_fresh_after_the_network_answers_
                    answers({"case-1": "1", "case-2": "2"})]
     run_id, result, reason = control.start(path, "agree-tests", services=services(box, net))
     assert (result, reason) == ("passed", "")
-    first, again = box.commands[1], box.commands[2]
+    first, again = [each for each in box.commands if "claude-opus-5-5" in each]   # the second reader's
     assert first == again                                         # handed exactly what it was handed before
     assert [each["role"] for each in box.opened] == ["reader"] * 3 and len({each["name"] for each in box.opened}) == 3
     said = [(kind, body.get("kind"), body.get("response"), body.get("stage")) for kind, body in
@@ -201,11 +201,11 @@ def test_compare_refuses_a_round_in_which_a_reader_took_no_answer(project, box):
 
 def test_a_stage_dropped_by_the_connection_is_run_again_at_most_twice_in_a_run(project, box):
     path = project_with(project)
-    box.rounds += [drops(), drops(), drops()]
+    box.rounds += [drops(), None, drops(), drops()]   # the reader beside it works on until it is stopped
     run_id, result, reason = control.start(path, "agree-tests", services=services(box, Net(True)))
     assert result == "stopped" and reason.startswith("connection_lost") and "2 stages again" in reason
     said = [body["response"] for kind, body in kinds(project, run_id, "fault")]
-    assert said == ["wait", "wait", "stop"] and len(box.opened) == 3
+    assert said == ["wait", "wait", "stop"] and len(box.opened) == 4
 
 
 def test_a_run_whose_network_does_not_come_back_within_the_wait_stops_and_neither_fails_nor_hands_back(project, box):
@@ -217,7 +217,8 @@ def test_a_run_whose_network_does_not_come_back_within_the_wait_stops_and_neithe
     assert sum(net.slept) >= 15 * 60 and max(net.slept) == network.PROBE_S
     assert not kinds(project, run_id, "network_back")
     assert not list((project / "answers" / "chunk-01").glob("*/disagreements-*.json"))
-    assert [body["stage"] for kind, body in kinds(project, run_id, "stage_finished")] == ["read-1"]
+    assert {body["stage"]: body["ended_by"] for kind, body in kinds(project, run_id, "stage_finished")} == {
+        "read-1": "connection", "read-2": "called_off"}   # nothing was compared
 
 
 def test_a_lane_may_set_how_long_to_wait_and_how_many_reruns(project, box):

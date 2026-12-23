@@ -677,7 +677,11 @@ def _control(store: Store, hooks: Hooks, test_clock: bool, started: float) -> ty
                 if url.path in ("/total", "/status"):
                     hooks.sweep()       # calls abandoned meanwhile are booked before any total is read
                 if url.path == "/total":
-                    return {"usd": store.run_total(parse_qs(url.query).get("run_key", [""])[0])}
+                    asked = parse_qs(url.query)
+                    key = asked.get("run_key", [""])[0]
+                    if "sandbox" in asked:
+                        return {"usd": store.sandbox_total(key, asked["sandbox"][0])}
+                    return {"usd": store.run_total(key)}
                 if url.path != "/status":
                     return None
                 try:
@@ -694,7 +698,8 @@ def _control(store: Store, hooks: Hooks, test_clock: bool, started: float) -> ty
                 # The folder tells a test's own meter from the installed one, which keeps its books in the real one.
                 # When it started, and where its code is: `meter status` says when that code changed since.
                 return {"day": store.day(), "state": str(store.folder), "today_usd": store.day_total(), "daily_usd": daily,
-                        "config_error": config_error, "runs": runs, "started": started, "code": CODE}
+                        "config_error": config_error, "runs": runs, "started": started, "code": CODE,
+                        "by_sandbox": True}   # /total answers for one sandbox: an older airlock's meter does not
 
             self._answer(act)
 

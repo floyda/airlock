@@ -21,6 +21,7 @@ WAIT_MINUTES = 15     # how long a run waits for the network before it stops: th
 RERUNS = 2            # stages run again after a drop, in one run: the lane's network.reruns
 
 LOST = "the connection was lost"
+DROP = "drop"   # what Tally counts a dropped connection under
 
 
 def reachable(host: str, timeout: float = PROBE_TIMEOUT_S) -> bool:
@@ -79,14 +80,21 @@ def wait(ctx: Context, stage: str, iteration: int) -> bool:
             ctx.event("network_back", {"stage": stage, "iteration": iteration,
                                        "waited_s": round(clock() - began, 1)})
             return True
+        ctx.check()
         if clock() - began >= minutes * 60:
             return False
         sleep(PROBE_S)
 
 
 def left(ctx: Context) -> bool:
-    """Whether the run may still run a stage again after a drop."""
-    return ctx.network_reruns < setting(ctx.lane)[1]
+    """Whether the run may still run a stage again after a drop. One drop that ended two stages side by side is one."""
+    return ctx.network_reruns < setting(ctx.lane)[1] or ctx.tally.counted(DROP, ctx)
+
+
+def count(ctx: Context) -> None:
+    """Count a stage run again after a drop, once for all the stages the same drop ended."""
+    if ctx.tally.first(DROP, ctx):
+        ctx.network_reruns += 1
 
 
 def again(ctx: Context, stage: str, *, stop: bool = True) -> bool:
@@ -99,7 +107,8 @@ def again(ctx: Context, stage: str, *, stop: bool = True) -> bool:
     elif not wait(ctx, stage, ctx.iteration):
         gone = f"{LOST}, and it did not come back within {setting(ctx.lane)[0]} minutes"
     else:
-        ctx.network_reruns += 1
+        count(ctx)
+        ctx.began = ctx.services.clock()
         return True
     if stop:
         ctx.network_gone = gone

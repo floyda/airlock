@@ -13,7 +13,7 @@ from datetime import date
 from . import agreement_files, control, lanes, lessons, person, pool, prices, tickets
 from .ledger import Chain, Event, Ledger, Run
 from .stages import draft_lessons, explain, recheck
-from .summary import StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
+from .summary import READER, StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
 from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
@@ -91,6 +91,18 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
              f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
              f"{_count(said.get('undecided'))} undecided"]
     return lines + _compared(summary.rechecked, said) + _explained(summary.explained)
+
+
+def _sessions(summary: Summary) -> list[str]:
+    """How many cases each reader session of an agreement run held, and what its readers cost together, whatever became
+    of them: whether fuller sessions split more, or cost more, is then to be seen."""
+    held: dict[int, tuple[int, float]] = {}
+    for row in summary.rows:
+        if READER.fullmatch(str(row.stage)):
+            cases, cost = held.get(row.iteration, (0, 0.0))
+            held[row.iteration] = (max(cases, row.cases if isinstance(row.cases, int) else 0), cost + row.cost_usd)
+    each = [f"{cases} case{'s' if cases != 1 else ''}, ${cost:.2f}" for cases, cost in held.values() if cases or cost]
+    return [f"reader sessions: {len(each)} ({'; '.join(each)})"] if each else []
 
 
 STATES = {"agreed": "agreed", "not_agreed": "handed back"}
@@ -217,12 +229,12 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
         if summary.pull_request is not None:
             lines.append(f"pull request: {one_line(summary.pull_request, LONG)}")
         return "\n".join(lines + _left(events)) + "\n"
-    if summary.rows:
-        row = summary.rows[-1]
+    # Stages side by side have a line each; with none at work, the one that started last.
+    for row in [each for each in summary.rows if each.open] or summary.rows[-1:]:
         where = f"stage: {_label(row)}"
         readers = _readers(events)
         if readers is not None:
-            # An agreement run: its stages are each reader in turn, then compare, once in each round.
+            # An agreement run: its stages are its readers, side by side, then compare, once in each round.
             number = row.stage.removeprefix("read-")
             if row.stage.startswith("read-") and number.isdigit():
                 where += f" (reader {number} of {readers})"
@@ -315,6 +327,8 @@ def _row(row: StageRow, *, active: bool = False) -> str:
             text += "   cold" + (f" after {clock(row.gap_s)}" if row.gap_s is not None else "")
     if row.ended_by == "killed":
         text += "   the engine was killed; counted from its trajectory"
+    elif row.ended_by == "called_off":
+        text += "   stopped, since a stage beside it ended the run"
     elif row.ended_by:
         text += f"   ended by {one_line(row.ended_by, 12)}"
     return text.rstrip()
@@ -416,7 +430,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     lines += [f"fault (no stage was running): {one_line(fault, FAULT)}" for fault in summary.faults]
     previous = 0
     for row in summary.rows:
-        active = running and row is summary.rows[-1] and summary.result is None
+        active = running and row.open and summary.result is None
         if row.iteration != previous:
             lines.append(f"iteration {row.iteration}" if row.iteration else "then")
             previous = row.iteration
@@ -433,6 +447,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += _left(events)
     notes += connection_lines(events)
     notes += _agreement(run, summary)
+    notes += _sessions(summary)
     notes += gate_lines(summary, person)
     notes += lessons_lines(summary, waiting)
     if summary.sabotage:
@@ -719,11 +734,13 @@ def breakdown(ledger: Ledger | None, *, today: date | None = None, days: int = 7
 
     for run in ledger.runs() if ledger is not None else []:
         models: dict[object, str] = {}   # a session -> the model of its first call: the model its closing line counts for
-        stage: dict | None = None        # the row of the stage being walked, and whether its closing line was seen
+        # Each stage being walked, by its name (several work side by side): its row, and whether its closing line was seen.
+        walked: dict[object, dict] = {}
         for event in ledger.events(run.run_id):
             body = event.body
+            stage = walked.get(body.get("stage"))
             if event.kind == "stage_started":
-                stage = {"row": None, "closed": False, "early": 0}
+                walked[body.get("stage")] = {"row": None, "closed": False, "early": 0}
             elif event.kind == "model_call" and recent(event):
                 mine = row(body.get("stage"), body.get("model"))
                 session = body.get("session")
@@ -752,7 +769,7 @@ def breakdown(ledger: Ledger | None, *, today: date | None = None, days: int = 7
                 if stage["row"] is not None and not stage["closed"]:
                     stage["row"]["output"] += (_count(output.get("output_tokens")) if "output_tokens" in output
                                                else stage["early"])
-                stage = None
+                walked.pop(body.get("stage"), None)
     found: list[dict] = []
     for each in rows.values():
         output = each["output"]

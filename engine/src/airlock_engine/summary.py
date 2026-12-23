@@ -10,6 +10,7 @@ from .ledger import Event
 
 CHUNK = re.compile(r"[A-Za-z0-9._-]{1,128}")
 HASH = re.compile(r"sha256:[0-9a-f]{64}")
+READER = re.compile(r"read-[1-9][0-9]*")   # an agreement lane's reader stages
 
 DETAIL = 150   # the longest fault detail kept
 
@@ -27,6 +28,7 @@ class StageRow:
     duration_s: float | None = None
     turns: int | None = None
     tool_calls: int | None = None
+    cases: int | None = None       # a reader's: how many it was handed
     summary: str | None = None     # the path of the worker's closing summary
     calls: int = 0
     input: int = 0
@@ -38,6 +40,8 @@ class StageRow:
     cold: bool = False             # resumed, and the first call read under half its input from the cache
     gap_s: float | None = None     # resumed: seconds since the conversation's previous model call
     faults: list[str] = field(default_factory=list)
+    open: bool = True              # started, and not yet ended by its signal, a fault or the run's own ending
+    beside: bool = False           # another stage started while this one was still open
 
 
 @dataclass
@@ -114,9 +118,18 @@ def chunk_state(summary: Summary, chunk: str, running: bool) -> str:
 def summarise(events: list[Event]) -> Summary:
     found = Summary()
     row: StageRow | None = None
+    # The latest row of each stage and iteration: stages that work side by side have their events between each other's.
+    latest: dict[tuple, StageRow] = {}
     last_call: dict[object, str] = {}   # conversation -> when its latest model call was recorded
     for event in events:
         body = event.body
+        if event.kind in ("stage_finished", "model_call"):
+            row = found.rows[-1] if found.rows else None
+            if row is not None and row.stage != body.get("stage"):
+                row = latest.get((body.get("stage"), body.get("iteration")), row)
+        elif event.kind in ("graph_result", "run_closed", "run_started"):
+            for each in found.rows:
+                each.open = False
         if event.kind == "stage_finished" and (body.get("stage"), body.get("signal")) == ("hand_back", "handed_back"):
             found.handed_back = True
         elif event.kind == "feedback":
@@ -131,6 +144,11 @@ def summarise(events: list[Event]) -> Summary:
         if event.kind == "stage_started":
             row = StageRow(seq=event.seq, stage=body["stage"], iteration=body["iteration"], at=event.at,
                            mode=body.get("mode"), trajectory=body.get("trajectory"))
+            if (before := latest.get((row.stage, row.iteration))) is not None:
+                before.open = False
+            for each in found.rows:
+                each.beside = each.beside or each.open
+            latest[(row.stage, row.iteration)] = row
             found.rows.append(row)
         elif event.kind == "model_call" and row is not None:
             session = body.get("session")
@@ -146,9 +164,10 @@ def summarise(events: list[Event]) -> Summary:
             last_call[session] = event.at
         elif event.kind == "stage_finished" and row is not None:
             output = body.get("output") or {}
-            row.signal, row.duration_s = body["signal"], body.get("duration_s")
+            row.signal, row.duration_s, row.open = body["signal"], body.get("duration_s"), False
             row.ended_by = body.get("ended_by")
             row.turns, row.tool_calls = output.get("turns"), output.get("tool_calls")
+            row.cases = output.get("cases") if READER.fullmatch(str(row.stage)) else None
             # The turns shown are the tool calls the engine counted as the lines went by: the closing line's
             # num_turns starts again from a reminder the session set itself, so it can count 2 for 73 calls.
             if isinstance(row.tool_calls, int) and not isinstance(row.tool_calls, bool):
@@ -198,8 +217,12 @@ def summarise(events: list[Event]) -> Summary:
             detail = detail if len(detail) <= DETAIL else detail[:DETAIL - 3] + "..."   # cut before the response is joined on
             said = f"{body['kind']}: {detail}; {body['response']}"
             # A fault raised before its stage started (the budget, a stage's `given`) belongs to no open row.
-            mine = row is not None and (row.stage, row.iteration) == (body.get("stage"), body.get("iteration"))
-            (row.faults if mine else found.faults).append(said)
+            mine = latest.get((body.get("stage"), body.get("iteration")))
+            if mine is not None:
+                mine.open = False
+                if mine is not found.rows[-1] and not mine.beside:
+                    mine = None   # that stage had ended before the latest one began: the fault is of a new start
+            (mine.faults if mine is not None else found.faults).append(said)
         elif event.kind == "run_started":
             found.result, found.reason, found.closed, found.suspect = None, "", False, None
             found.sabotage = None
