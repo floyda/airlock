@@ -36,7 +36,7 @@ uv run python tools/rehearse_release.py prepare ~/rehearsal --repo OWNER/NAME --
 
 `ADDRESS` is the commit address the worker's commits carry, such as your GitHub no-reply address. The folder then holds:
 
-- `lanes.yaml`: `toy` (with `sabotage` and `lessons`), `toy-gate` (which leaves `pipelines` out, so the repository's push workflow decides a pass, as for any GitHub lane by default), `agree-tests` (with `scenarios`, `recheck`, `relook` and `explain`), and `agree-limit`, two readers held to $0.05, which no pair can keep to, with a `hard_usd` of $2.00;
+- `lanes.yaml`: `toy` (with `sabotage` and `lessons`), `toy-gate` (which leaves `pipelines` out, so the repository's push workflow decides a pass, as for any GitHub lane by default), `agree-tests` (with `scenarios`, `recheck`, `relook` and `explain`), and `agree-limit`, two readers held to $0.03, about half of what they need, with a `hard_usd` of $2.00;
 - `lessons.md`: two lines of the owner's advice for the workers of `toy`;
 - the spec as a git checkout of its own, so `recheck` has a commit to compare with. It has an extra criterion, AC-07, that a person judges, and one planted sentence that lets a conversion to GBP round an exact half either way;
 - the toy's cases in two chunks: `chunk-01`, which the planted sentence does not touch, and `chunk-02`, two conversions to GBP whose exact result is half a penny;
@@ -54,7 +54,7 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 2 | `stubs --lane toy` | `stubs-1: passed`. One pass counts for `toy-gate` too: same hidden tests |
 | 3 | `check` | Nothing wrong; notes are fine. No note that the spec is outside a git checkout |
 | 4 | `run --lane agree-tests --once` | One pool run. Both readers start together, two sandboxes and no more, and read both chunks in one session. `chunk-01` agrees, its scenarios are written, and the stubs are tried once, at the end. `chunk-02` splits, is looked at again (relook), and is handed back after the explainer has run. A pool that hands a chunk back judges no base branch |
-| 5 | `report pool-1` | The cases that split, the explainer's account of why, and one line for the reader sessions: `1`, with its cases and cost |
+| 5 | `report pool-1` | The cases that split, the explainer's account of why, and one line for the reader sessions: `2`, the first reading and the second look (relook), each with its cases and cost |
 | 6 | `python tools/rehearse_release.py resolve ~/rehearsal`, then `feedback pool-1 ~/rehearsal/notes/resolve.md` | Accepted. `spec/CLARIFICATIONS.md` gains the note, the spec checkout gains a commit, round 2 agrees `chunk-02`, writes its scenarios and judges. The output says to agree `chunk-01` again |
 | 7 | `check` | Refused: the hidden tests hold scenarios written from 2 specs |
 | 8 | `run --lane agree-tests --once` | `chunk-01-1: passed`. The first recheck: "listed and read again" and "the checker left out read as well" in its report |
@@ -69,7 +69,7 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests --once` | A pool run of both chunks, whose checkers work two at a time and whose cases to read go to one pair of readers. For each, the checker lists the cases the change could alter, they are read again with a sample of the rest ("listed and read again", "the checker left out read as well"), and the rest are carried. Then the stubs are tried once, and the base branch of both ticket lanes is judged: every delivered criterion met |
 | 18 | `run --lane agree-limit chunk-01` | Both readers are stopped: `failed`, `over_budget`. The live view says the run was near its limit, how many cases were left, and the command that allows more. `status` says to resume it |
 | 19 | `resume chunk-01-N`, with that run's id | Refused: says what the run has spent, and that `--usd` is needed |
-| 20 | `resume chunk-01-N --usd X`, with X ten cents above what it has spent, and at once, in another terminal, `allow chunk-01-N --usd 2` | `allow` prints the old limit and the new one. The run goes past X and passes. A reader that had finished before the stop is not started again |
+| 20 | `resume chunk-01-N --usd X`, with X three cents above what it has spent, and within about five seconds, in another terminal, `allow chunk-01-N --usd 2` | `allow` prints the old limit and the new one. The run passes, and `report` shows it spent more than X (the two readers need about six cents more). If it kept within X, the raised limit was accepted and not tried: say so in the results. A reader that had finished before the stop is not started again |
 | 21 | `allow chunk-01-N --usd 2` again | Refused: the run is not going |
 | 22 | `report NAME-T1-1`, then `check --head HASH` with the hash at the end of its last line | "chain intact", and the hash's place in the chain |
 | 23 | `python tools/rehearse_release.py tamper ~/rehearsal`, then `airlock status --lanes ~/rehearsal-tampered/lanes.yaml` | "chain BROKEN", naming the event that was changed. Only the copy is changed |

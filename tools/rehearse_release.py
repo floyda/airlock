@@ -44,7 +44,7 @@ SPLIT = {"half-cent-up.json": None,
 RESOLVE_NOTE = ("Took out the sentence that let a conversion to GBP round an exact half to the even penny: every "
                 "exact half rounds up, whatever the currency.\n")
 
-LIMIT_USD = 0.05   # agree-limit's ticket_usd: less than any pair of readers costs, so its run stops at it
+LIMIT_USD = 0.03   # agree-limit's ticket_usd: about half of what its two readers need, so its run stops at it
 LESSONS = """\
 # Lessons for this project
 

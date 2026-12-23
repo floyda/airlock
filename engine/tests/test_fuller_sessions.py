@@ -2,8 +2,8 @@
 from, once every chunk has been checked (airlock-lab design note 2026-12-22-airlock-faster-agreement-design.md)."""
 import json
 import threading
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
