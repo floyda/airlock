@@ -199,6 +199,19 @@ def hangs():
     return lambda repo, command: (says()[:1], Ran(None, b"", b"", timed_out=True))
 
 
+def once_both_are_open(box, act):
+    """A round for the first of two readers that waits for the second one's sandbox, then does what act does. A reader
+    that ends the run at once can end it before the other has a sandbox: the other's round would be left for a later
+    reader."""
+    def waits(root: Path, command: list[str]):
+        until = time.monotonic() + 10
+        while len(box.opened) < 2:
+            assert time.monotonic() < until, "the second reader's sandbox was never opened"
+            time.sleep(0.002)
+        return act(root, command)
+    return waits
+
+
 def unanswered(session="s-1") -> list[bytes]:
     """What Claude Code prints when the model's host could not be reached: after its own retries, a message it made
     up itself (marked by an error field and its "<synthetic>" model), and a closing line at no cost."""

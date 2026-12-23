@@ -239,20 +239,21 @@ def _open(ctx: Context, folder: Path) -> None:
         raise Whole("sandbox_failed") from None
 
 
-def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str,
+def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, model: str,
           handed: int = 0) -> tuple[list[str], dict]:
-    """Run the checker and take its list out. Returns the list, held to the chunk's ids, and what the stage records
+    """Run the checker and take its list out. Its calls are recorded under its own stage's name, since a pool's
+    checkers work side by side. Returns the list, held to the chunk's ids, and what the stage records
     of the worker. Raises Whole with why there is no list that can be used."""
     trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
     spend = prices.Spend()
 
     def on_call(call: dict) -> None:
         spend.call(call)
-        ctx.event("model_call", {"stage": "recheck", "iteration": ctx.iteration,
+        ctx.event("model_call", {"stage": stage, "iteration": ctx.iteration,
                                  **{key: implement._clean(ctx, value) for key, value in call.items()}})
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
-                           gateway=implement._meter(ctx) is not None, stage="recheck")
+                           gateway=implement._meter(ctx) is not None, stage=stage)
     argv = worker.command(crossing.recheck_prompt(), model=model, web_search=False, max_turns=turns(handed),
                           cache=ctx.lane.cache, tools=worker.READER_TOOLS)
     ctx.stage_searches = lambda: spend.searches
@@ -287,7 +288,7 @@ def _work(ctx: Context, folder: Path, ids: list[str], cap: float, model: str,
                     "output_tokens": implement._whole(usage.get("output_tokens")) or 0}
 
 
-def _checked(ctx: Context, folder: Path, ids: list[str], handed: int) -> tuple[list[str], dict]:
+def _checked(ctx: Context, stage: str, folder: Path, ids: list[str], handed: int) -> tuple[list[str], dict]:
     """The checker, run once more when the connection dropped and came back (network.again), before the chunk is
     read whole. What the first one spent stays in the stage's cost."""
     setting = ctx.lane.agree.recheck
@@ -297,13 +298,13 @@ def _checked(ctx: Context, folder: Path, ids: list[str], handed: int) -> tuple[l
             raise Whole("budget")
         _open(ctx, folder)
         try:
-            return _work(ctx, folder, ids, setting.usd, setting.model, handed)
+            return _work(ctx, stage, folder, ids, setting.usd, setting.model, handed)
         except Whole as whole:
             if whole.reason != "connection_lost" or attempt == 2:
                 raise
             first = _cost(ctx)
             ctx.drop_session()
-            if not network.again(ctx, "recheck"):
+            if not network.again(ctx, stage):
                 raise
         finally:
             ctx.drop_session()
@@ -334,7 +335,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
         if not ctx.tally.reserve(setting.usd, ctx.limit(), ctx):
             raise Whole("budget")
-        listed, worked = _checked(ctx, folder, ids, handed)
+        listed, worked = _checked(ctx, node.stage, folder, ids, handed)
         output.update(worked)
         # A sample of what it carries is read again beside what it listed, drawn only now, from what it left off,
         # so it cannot shape the draw. The readers are handed one list and never told which cases were drawn.

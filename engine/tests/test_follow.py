@@ -14,7 +14,7 @@ from airlock_engine import cli, control, follow, forge, lanes, serve, view
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_sandbox.session import Ran
-from engine_helpers import LANES, TICKET, FakeMeter, FakeSandboxes, answers, commits, reviewed
+from engine_helpers import LANES, TICKET, FakeMeter, FakeSandboxes, answers, commits, once_both_are_open, reviewed
 from test_agreement_scenarios import AGREED, project_with
 from test_notify import RECORD, hook, received
 from test_pooled_reading import CHUNKS, SPLIT, pooled
@@ -536,7 +536,7 @@ def test_a_pool_that_is_handed_back_ends_the_follower(airlock, project, box, clo
 
 def test_an_agreement_run_stopped_by_the_usage_limit_is_carried_on_once_it_has_passed(airlock, project, box, clock):
     project_with(project)
-    box.rounds += [limited(), None, answers(AGREED), answers(AGREED)]
+    box.rounds += [once_both_are_open(box, limited()), None, answers(AGREED), answers(AGREED)]
     assert airlock("run", "--lane", "agree-tests")[0] == 0
     assert runs(project) == ["chunk-01-1"] and clock.waited == 30 * 60
 
@@ -545,7 +545,7 @@ def test_an_agreement_run_whose_specification_changed_during_the_wait_has_its_ch
         airlock, project, box, clock):
     project_with(project)
     clock.after(60, lambda: (project / "spec" / "SPEC.md").write_text("Another rule.\n"))
-    box.rounds += [limited(), None, answers(AGREED), answers(AGREED)]
+    box.rounds += [once_both_are_open(box, limited()), None, answers(AGREED), answers(AGREED)]
     assert airlock("run", "--lane", "agree-tests")[0] == 0
     assert runs(project) == ["chunk-01-1", "chunk-01-2"] and clock.waited == 30 * 60
 

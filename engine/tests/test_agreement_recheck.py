@@ -34,7 +34,7 @@ def run(path, box, chunk="chunk-01", **given):
     return control.start(path, "agree-tests", chunk, services=Services(sandboxes=box, forge=forge.Local()), **given)
 
 
-def checker(listed, *, raw: bytes | None = None, cost=0.05):
+def checker(listed, *, raw: bytes | None = None, cost=0.05, **said):
     """The checker's round: it writes its list to /sandbox/touched.json, then prints what a worker does."""
     def act(root, command):
         data = raw if raw is not None else json.dumps(listed).encode()
@@ -42,7 +42,7 @@ def checker(listed, *, raw: bytes | None = None, cost=0.05):
             (root / "touched.json").write_bytes(data)
         act.saw = {"change": (root / "change.diff").read_text(), "cases": sorted(p.name for p in (root / "cases").iterdir()),
                    "spec": sorted(p.name for p in (root / "spec").iterdir()), "prompt": "\n".join(command)}
-        return says(cost=cost), Ran(0, b"", b"")
+        return says(cost=cost, **said), Ran(0, b"", b"")
     return act
 
 

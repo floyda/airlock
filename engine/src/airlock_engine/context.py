@@ -58,9 +58,19 @@ class Tally:
         self.warned = 0.0                     # the limit the owner was last told the run is near
 
     def settle(self, usd: float, ctx: Context | None = None) -> None:
+        """A stage has ended, and spent this much. Beside others, its cost moves here from the stages at work in one
+        step, so that none of them counts it twice, or not at all."""
         with self._lock:
+            if ctx is not None and ctx.apart:
+                ctx.stage_cost = None
             self.settled += usd
             self._reserved.pop(id(ctx), None)
+
+    def spent(self, but: Context) -> float:
+        """Dollars in the stages that have ended and in those at work now, all but this one."""
+        with self._lock:
+            return self.settled + sum(float(cost()) for each in list(self.at_work)
+                                      if each is not but and (cost := each.stage_cost) is not None)
 
     def reserve(self, usd: float, limit: float, ctx: Context) -> bool:
         """Keep dollars for a stage that works under a cap of its own, when that many are left of the run's limit
@@ -223,11 +233,7 @@ class Context:
         """Dollars spent by other stages since this one began: those beside it, still at work or ended since."""
         if not self.apart:
             return 0.0
-        live = 0.0
-        for each in list(self.tally.at_work):
-            cost = each.stage_cost if each is not self else None
-            live += float(cost()) if cost is not None else 0.0
-        return self.tally.settled - self.spent + live
+        return self.tally.spent(self) - self.spent
 
     @contextmanager
     def opening(self) -> Iterator[None]:

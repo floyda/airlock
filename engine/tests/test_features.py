@@ -87,7 +87,7 @@ def test_each_setting_names_a_release_in_the_changelog_or_the_one_to_come():
 
 # How many settings each release came with. A release that is out gains none: a new setting is of the next one, or an
 # owner who went through this one would never be told of it. The pull request that cuts a release adds its line.
-CAME_WITH = {"0.1.0": 15, "0.2.0": 2, "0.3.0": 2, "0.4.0": 22, "0.5.0": 17}
+CAME_WITH = {"0.1.0": 15, "0.2.0": 2, "0.3.0": 2, "0.4.0": 22, "0.5.0": 17, "0.6.0": 3}
 
 
 def test_a_setting_added_after_a_release_is_never_listed_as_that_release_s():

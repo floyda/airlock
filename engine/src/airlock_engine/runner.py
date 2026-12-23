@@ -100,8 +100,7 @@ class Runner:
     @property
     def spent(self) -> float:
         """Dollars, over the whole run: every stage that ended, and those working beside this one now."""
-        return self.ctx.tally.settled + sum(float(cost()) for each in list(self.ctx.tally.at_work)
-                                            if each is not self.ctx and (cost := each.stage_cost) is not None)
+        return self.ctx.tally.spent(self.ctx)
 
     def run(self) -> tuple[str, str]:
         """Walk the graph to an ending. The result is recorded before any clean-up."""
@@ -361,8 +360,6 @@ class Runner:
                 self._cut_short(node, iteration, started, "error")
                 raise
             cost = output.get("cost_usd") or 0.0
-            if ctx.apart:
-                ctx.stage_cost = None   # settled from here on: a stage beside this one counts it once
             ctx.tally.settle(cost, ctx)
             ended = {"ended_by": output["ended_by"]} if output.get("ended_by") else {}
             # Set only by a worker stage, while its worker runs.

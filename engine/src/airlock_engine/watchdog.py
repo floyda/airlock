@@ -22,6 +22,7 @@ class Watchdog:
         self._over = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self.tripped: str | None = None   # budget or health, once a check has stopped the worker
+        self.reached = 0.0                   # and for budget, the spend that did it
         self.stopped = False              # the stop has worked: the worker is gone
         self.attempts = 0                 # stops tried, the one that worked included
         self._stopping = threading.Lock()   # held by the one stop in flight
@@ -38,12 +39,13 @@ class Watchdog:
 
     def spending(self) -> None:
         """Check the budget now. Called as each line of the worker's output arrives."""
-        if self._spent() >= self._limit:
+        spent = self._spent()
+        if spent >= self._limit:
             if self._more is not None:
                 self._limit = self._more()
-                if self._spent() < self._limit:
+                if (spent := self._spent()) < self._limit:
                     return
-            self._trip("budget")
+            self._trip("budget", spent)
 
     def trip(self, why: str) -> None:
         """Stop the worker for a reason of the caller's own, as a check would. Only the first trip counts."""
@@ -70,11 +72,11 @@ class Watchdog:
         if not alive:
             self._trip("health")
 
-    def _trip(self, why: str) -> None:
+    def _trip(self, why: str, spent: float = 0.0) -> None:
         with self._lock:
             if self.tripped is not None or self._over.is_set():
                 return
-            self.tripped = why
+            self.tripped, self.reached = why, spent
         self._try_stop()
 
     def _try_stop(self) -> None:

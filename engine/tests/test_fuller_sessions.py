@@ -3,6 +3,7 @@ from, once every chunk has been checked (airlock-lab design note 2026-12-22-airl
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -262,7 +263,7 @@ def test_no_checker_starts_with_less_than_its_cap_left_of_the_run_s_limit(projec
 
 def test_two_checkers_at_once_never_promise_more_than_is_left_of_the_run_s_limit():
     tally = Tally()
-    first, second = object(), object()
+    first, second = SimpleNamespace(apart=True), SimpleNamespace(apart=True)
     assert tally.reserve(0.30, 0.50, first) and not tally.reserve(0.30, 0.50, second)
     tally.settle(0.05, first)   # it ended, and spent less than was kept for it
     assert tally.reserve(0.30, 0.50, second) and tally.settled == 0.05
