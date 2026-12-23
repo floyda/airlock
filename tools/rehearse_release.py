@@ -5,6 +5,7 @@ Usage:
   rehearse_release.py prepare FOLDER --repo OWNER/NAME --email ADDRESS [--name NAME] [--no-base]
   rehearse_release.py resolve FOLDER   # takes the planted ambiguity out of the spec, uncommitted, for feedback
   rehearse_release.py reword FOLDER    # commits a change of wording to the spec, for recheck
+  rehearse_release.py tamper FOLDER    # changes one cost in the ledger of a copy, FOLDER-tampered, for check to find
 
 The steps that use it, and what each should show, are in docs/releasing.md. Nothing here starts a sandbox or calls a
 model. `prepare` pushes one new branch to the repository (the rehearsal's base branch) unless told --no-base; it
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -42,10 +44,19 @@ SPLIT = {"half-cent-up.json": None,
 RESOLVE_NOTE = ("Took out the sentence that let a conversion to GBP round an exact half to the even penny: every "
                 "exact half rounds up, whatever the currency.\n")
 
+LIMIT_USD = 0.05   # agree-limit's ticket_usd: less than any pair of readers costs, so its run stops at it
+LESSONS = """\
+# Lessons for this project
+
+- Run `sh build.sh` from a clean checkout before you commit.
+- Commit your work before you write your closing summary.
+"""
+
 LANES = """\
 # A release rehearsal, written by tools/rehearse_release.py. The steps are in docs/releasing.md.
 # toy: the ticket lane, with sabotage. toy-gate: the same product with `pipelines` left out, so the repository's own
 # push workflow decides a pass, as for any GitHub lane by default. agree-tests: every agreement setting on.
+# agree-limit: two readers on a limit they cannot keep to, so that a stopped run can be carried on.
 version: 1
 lanes:
   toy:
@@ -59,6 +70,7 @@ lanes:
     budgets:    {{iterations: 4, ticket_usd: 2.00, stage_minutes: 30}}
     graph:      default
     sabotage:   {{model: claude-sonnet-5-5, usd: 0.40, sample: 2}}
+    lessons:    {{file: lessons.md, model: claude-sonnet-5-5, usd: 0.20}}
   toy-gate:
     repo:       {{forge: github, name: {repo}, base: {base}}}
     commit:     {{name: airlock worker, email: {email}}}
@@ -82,6 +94,15 @@ lanes:
       explain:   {{model: claude-sonnet-5-5, usd: 0.50}}
     credential: {{kind: subscription, file: ~/.config/airlock/claude-token}}
     budgets:    {{ticket_usd: 2.00, stage_minutes: 30}}
+  agree-limit:
+    agree:
+      spec:      spec
+      cases:     agree/cases
+      answers:   agree/limit-answers
+      format:    agree/answer.schema.json
+      readers:   [{{model: claude-sonnet-5-5}}, {{model: claude-opus-5-5}}]
+    credential: {{kind: subscription, file: ~/.config/airlock/claude-token}}
+    budgets:    {{ticket_usd: {limit}, hard_usd: 2.00, stage_minutes: 30}}
 """
 
 TICKETS = {
@@ -202,8 +223,9 @@ def lay_out(into: Path, repo: str, email: str, name: str) -> None:
     if "\ngraphs:\n" not in toy_lanes:
         raise Refused("the toy's lane file no longer ends with its graphs as this script expects")
     graphs = "graphs:\n" + toy_lanes.split("\ngraphs:\n", 1)[1]   # the toy's default and gate graphs, as they are
-    (into / "lanes.yaml").write_text(LANES.format(repo=repo, base=f"rehearsal/{name}", email=email) + graphs,
-                                     encoding="utf-8")
+    (into / "lanes.yaml").write_text(LANES.format(repo=repo, base=f"rehearsal/{name}", email=email, limit=LIMIT_USD)
+                                     + graphs, encoding="utf-8")
+    (into / "lessons.md").write_text(LESSONS, encoding="utf-8")
     tickets = into / "tickets"
     tickets.mkdir()
     for n in TICKETS:
@@ -233,6 +255,9 @@ def lay_out(into: Path, repo: str, email: str, name: str) -> None:
     for case, body in SPLIT.items():
         if body is not None:
             (into / "agree" / "cases" / "chunk-02" / case).write_text(body, encoding="utf-8")
+
+    (into / "agree" / "limit-answers").mkdir()
+    shutil.copy2(into / "agree" / "answers" / ".gitignore", into / "agree" / "limit-answers" / ".gitignore")
 
     notes = into / "notes"
     notes.mkdir()
@@ -297,6 +322,32 @@ def reword(into: Path) -> None:
     print(f"{path}: reworded and committed. Next: airlock run --lane agree-tests --once, which rechecks the agreed chunks")
 
 
+def tamper(into: Path) -> None:
+    """Change one stage's cost in a copy's ledger, as a hand at the file would. The rehearsal's own is only read."""
+    if not (into / ".airlock" / "ledger.db").is_file():
+        raise Refused(f"{into} has no ledger yet; run a lane first")
+    copy = into.with_name(into.name + "-tampered")
+    if copy.exists():
+        raise Refused(f"{copy} is there already; delete it first")
+    copy.mkdir()
+    shutil.copy2(into / "lanes.yaml", copy / "lanes.yaml")
+    (copy / ".airlock").mkdir()
+    source = sqlite3.connect(f"file:{into / '.airlock' / 'ledger.db'}?mode=ro", uri=True)
+    ledger = sqlite3.connect(copy / ".airlock" / "ledger.db")
+    try:
+        source.backup(ledger)   # whole, whatever is still in the write-ahead log
+        row = ledger.execute("SELECT run_id, seq FROM events WHERE kind = 'stage_finished' "
+                             "AND json_extract(body, '$.cost_usd') > 0 ORDER BY rowid LIMIT 1").fetchone()
+        if row is None:
+            raise Refused(f"no stage in {into}'s ledger has cost anything yet")
+        ledger.execute("UPDATE events SET body = json_set(body, '$.cost_usd', 0.0) WHERE run_id = ? AND seq = ?", row)
+        ledger.commit()
+    finally:
+        source.close()
+        ledger.close()
+    print(f"{copy}: event {row[1]} of {row[0]} now says it cost nothing. Next: airlock status --lanes {copy / 'lanes.yaml'}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     steps = parser.add_subparsers(dest="step", required=True)
@@ -306,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     first.add_argument("--email", required=True, help="the commit address the worker's commits carry")
     first.add_argument("--name", default=f"r{version()}", help="names the base branch and the tickets (default r<version>)")
     first.add_argument("--no-base", dest="base", action="store_false", help="push no base branch")
-    for step in ("resolve", "reword"):
+    for step in ("resolve", "reword", "tamper"):
         steps.add_parser(step).add_argument("folder", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -314,8 +365,10 @@ def main(argv: list[str] | None = None) -> int:
             prepare(args.folder.expanduser(), args.repo, args.email, args.name, args.base)
         elif args.step == "resolve":
             resolve(args.folder.expanduser())
-        else:
+        elif args.step == "reword":
             reword(args.folder.expanduser())
+        else:
+            tamper(args.folder.expanduser())
     except Refused as why:
         print(f"rehearse_release: {why}", file=sys.stderr)
         return 2
