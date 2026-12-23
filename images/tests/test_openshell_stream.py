@@ -1,5 +1,6 @@
 import os
 import subprocess
+import threading
 import time
 
 import pytest
@@ -25,6 +26,26 @@ def fake_openshell(tmp_path, monkeypatch):
     return install
 
 
+@pytest.fixture
+def spoke(tmp_path, monkeypatch):
+    """A file the fake openshell touches once it has printed. The time limit counts from then, not from the start:
+    a busy machine can take longer than the limit to start a shell, and there would be no output to look for."""
+    path, timer = tmp_path / "spoke", threading.Timer
+
+    class FromWhenItSpoke(timer):
+        def run(self) -> None:
+            while not path.exists() and not self.finished.wait(0.01):
+                pass
+            super().run()
+
+    monkeypatch.setattr(openshell.threading, "Timer", FromWhenItSpoke)
+    return path
+
+
+def since(path) -> float:
+    return time.time() - path.stat().st_mtime
+
+
 def test_lines_are_handed_over_as_they_arrive(fake_openshell):
     fake_openshell("echo one; sleep 1; echo two; echo oops >&2; exit 3\n")
     seen: list[tuple[bytes, float]] = []
@@ -42,13 +63,12 @@ def test_the_command_is_passed_after_the_exec_flags(fake_openshell):
     assert seen == [b"sandbox exec -n sb-1 --no-tty --no-login-shell -- sh -c true\n"]
 
 
-def test_a_command_that_runs_too_long_is_a_timeout_and_is_ended(fake_openshell):
-    fake_openshell("echo started; exec sleep 30\n")
+def test_a_command_that_runs_too_long_is_a_timeout_and_is_ended(fake_openshell, spoke):
+    fake_openshell(f"echo started; touch {spoke}; exec sleep 30\n")
     seen: list[bytes] = []
-    started = time.monotonic()
     with pytest.raises(SandboxTimeout, match="did not finish in 1s"):
         openshell.stream("sb", ["x"], on_line=seen.append, timeout=1)
-    assert seen == [b"started\n"] and time.monotonic() - started < 10
+    assert seen == [b"started\n"] and since(spoke) < 10
 
 
 def test_a_failing_callback_ends_the_command_and_is_raised(fake_openshell):
@@ -84,22 +104,20 @@ def test_the_state_note_is_public(fake_openshell):
     assert openshell.state_note("sb") == "phase Error, exit code 143"
 
 
-def test_a_child_holding_stderr_does_not_delay_the_timeout(fake_openshell):
-    fake_openshell("echo started; sleep 25 >/dev/null &\nexec sleep 30\n")
+def test_a_child_holding_stderr_does_not_delay_the_timeout(fake_openshell, spoke):
+    fake_openshell(f"echo started; sleep 25 >/dev/null &\ntouch {spoke}\nexec sleep 30\n")
     seen: list[bytes] = []
-    started = time.monotonic()
     with pytest.raises(SandboxTimeout):
         openshell.stream("sb", ["x"], on_line=seen.append, timeout=1)
-    assert seen == [b"started\n"] and time.monotonic() - started < 10
+    assert seen == [b"started\n"] and since(spoke) < 10
 
 
-def test_a_child_holding_stdout_does_not_delay_the_timeout(fake_openshell):
-    fake_openshell("echo started; sleep 25 2>/dev/null &\nexec sleep 30\n")
+def test_a_child_holding_stdout_does_not_delay_the_timeout(fake_openshell, spoke):
+    fake_openshell(f"echo started; sleep 25 2>/dev/null &\ntouch {spoke}\nexec sleep 30\n")
     seen: list[bytes] = []
-    started = time.monotonic()
     with pytest.raises(SandboxTimeout):
         openshell.stream("sb", ["x"], on_line=seen.append, timeout=1)
-    assert seen == [b"started\n"] and time.monotonic() - started < 10
+    assert seen == [b"started\n"] and since(spoke) < 10
 
 
 def test_a_child_holding_stdout_does_not_delay_the_exit_status(fake_openshell):
@@ -158,12 +176,11 @@ def test_a_missing_openshell_is_a_sandbox_error(monkeypatch, tmp_path):
         openshell.exec("sb", ["true"])
 
 
-def test_a_timed_out_command_keeps_its_partial_output(fake_openshell):
-    fake_openshell("echo partial; echo e >&2; exec sleep 30\n")
-    started = time.monotonic()
+def test_a_timed_out_command_keeps_its_partial_output(fake_openshell, spoke):
+    fake_openshell(f"echo partial; echo e >&2; touch {spoke}; exec sleep 30\n")
     with pytest.raises(SandboxTimeout, match="did not finish in 1s") as caught:
         openshell.exec("sb", ["sleep", "9"], timeout=1)
-    assert caught.value.stdout == b"partial\n" and caught.value.stderr == b"e\n" and time.monotonic() - started < 10
+    assert caught.value.stdout == b"partial\n" and caught.value.stderr == b"e\n" and since(spoke) < 10
 
 
 def test_exec_holds_only_the_head_and_the_tail_of_output_past_the_cap(fake_openshell):
@@ -197,8 +214,8 @@ def test_a_short_log_is_whole_with_both_streams_in_it(fake_openshell, tmp_path):
     assert (tmp_path / "build.log").read_bytes() == b"out\nerr\nmore\n"
 
 
-def test_a_log_that_runs_too_long_is_still_written(fake_openshell, tmp_path):
-    fake_openshell("echo started; exec sleep 30\n")
+def test_a_log_that_runs_too_long_is_still_written(fake_openshell, spoke, tmp_path):
+    fake_openshell(f"echo started; touch {spoke}; exec sleep 30\n")
     with open(tmp_path / "build.log", "wb") as log:
         with pytest.raises(SandboxTimeout):
             openshell.exec_log("sb", ["x"], log, timeout=1)

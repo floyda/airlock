@@ -81,6 +81,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** a project's comparer would run the project's code over what readers wrote, on the host. Readers in turn are seen by the cost limit as worker stages are. A reader told which cases disagreed, or what the owner said about them, is led to an answer, and agreement then proves less.
 - [The agreement lane design](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-11-airlock-agreement-lane-design.md#comparing)
 - **Added on 16 December 2026:** a case may be as large as the lane's `case_kb` (64 KB unless set, up to 1 MB), and a chunk's cases together at most `chunk_kb` (384 KB unless set, about half a 200,000-token context). The old fixed 64 KB a case guarded nothing real, while a chunk could hold 64 MB; what a reader must hold in its context is the real limit. A worker handed cases gets one more turn for each 32 KB, since it reads a large file in parts. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-14-airlock-larger-agreement-cases-design.md)
+- **Changed on 23 December 2026:** a round's readers now work side by side, at most two at once. They ran in turn so that the cost limit could see them. Now each watches the run's whole spend, its own and the other's, and the meter tells their sandboxes apart. What a reader is given has not changed. At most two, because an owner's machine holds two sandboxes with ease and not many more. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-22-airlock-faster-agreement-design.md)
 
 ## 12. Agreed answers become hidden tests in the lane, by a template, with no model
 
@@ -154,6 +155,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** a note instead of a refusal, and keeping weak scenarios with a report (the owner chose to block, 16 and 18 December).
 - **Why:** stubs were run by hand, when someone remembered, and nothing said whether the tests a ticket was about to be judged on had ever been tried.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-stubs-for-new-hidden-tests-design.md)
+- **Changed on 23 December 2026:** one `airlock run` tries the stubs, and judges the base branches, once: after its last pool, on all that its pools wrote. Every pool used to do both, on a folder the next pool was about to change. A weak test puts back everything the run wrote, since the hidden tests are proved as a whole; putting back only the weak test's chunk was turned down, as the stubs would then have to run again. The agreed answers stay, and the next run writes the scenarios from them again with nothing read. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-22-airlock-faster-agreement-design.md)
 
 ## 22. A sample of what recheck carries is read again
 
@@ -196,6 +198,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** a separate command to agree every stale chunk (the owner, 18 December: another command that gets forgotten).
 - **Why:** readers were 92% of a week's cost, and a reader's first job in every run is to read the whole specification, so a run that read two cases cost nearly as much as one that read twenty.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-18-airlock-pooled-reading-design.md)
+- **Changed on 23 December 2026:** every chunk is checked first, and then the cases to read, from all of them, are shared among as few reader sessions as hold them, at most 300 cases each. A reader costs about the same for 20 cases as for 300, and the pools, counted by whole chunks, were handing readers about 30. Chunks sure to be read whole still take a run for each session, since one run's cost limit could not hold them all. Fewer sessions are also fewer looks at an unclear rule, so the report gives each session's size and cost, to be set against how often readers split. Turned down: more than two sandboxes at once. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-22-airlock-faster-agreement-design.md)
 
 ## 28. Model sessions ask for the five-minute cache, and readers get only their tools and a reader image
 

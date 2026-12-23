@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import math
 import os
 import re
 import stat
@@ -15,13 +16,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import carry, checks, crossing, forge, gitio, graph, lanes, notify, prices, specs, tickets, view, watch, worker
-from .context import Context, Services
+from .context import Context, Services, allowed
 from .faults import Fault
 from .ledger import Event, Ledger, Run, broken
 from .meter import client as meter_client
 from .runner import Runner, _clean_up
 from .sandboxes import Real
-from .summary import summarise
+from .summary import READER, summarise
 
 # A stop at this stage means the stage before it must run again too: a stop at filter is a fault
 # in the hidden tests, so the build is validated again once they are fixed.
@@ -133,6 +134,8 @@ def recorded(events: list[Event]) -> dict[tuple[str, int], tuple[str, dict]]:
             for key in after:
                 found.pop(key, None)
             after.clear()
+        elif event.kind == "fault" and body["response"] == "fresh_worker" and READER.fullmatch(str(body["stage"])):
+            pass   # only that reader was started again: the one beside it carried on, and what it finished is done
         elif event.kind == "iteration_restarted" or (event.kind == "fault" and body["response"] == "fresh_worker"):
             # The iteration was started again from its first stage: what its dead worker did is not done.
             for key in [key for key in found if key[1] == body["iteration"] and body["iteration"] > 0]:
@@ -221,6 +224,9 @@ def _meter_ready(lane: lanes.Lane, services: Services | None, run: str | None = 
     if said.get("config_error"):
         raise CannotStart("meter_unreadable", ["the meter cannot read its own config file, so it refuses every call; "
                            "set the limit again with `airlock meter limit --daily N`"])
+    if isinstance(lane, lanes.Agreement) and said.get("by_sandbox") is not True:
+        # Readers work side by side: an older meter would give each of them the spend of both.
+        raise CannotStart("other", [meter_client.OLDER])
     today, daily = said.get("today_usd") or 0.0, said.get("daily_usd")
     if not isinstance(today, (int, float)) or not isinstance(daily, (int, float, type(None))):
         raise CannotStart("meter_unclear", ["the meter answered with figures that are not numbers; see docs/meter.md"])
@@ -324,6 +330,19 @@ def _replayed(trajectory: Path) -> tuple[float, int, str | None] | None:
     return spend.usd, spend.searches, None
 
 
+def spent(events: list[Event]) -> float:
+    """What the run's stages have cost, as the ledger has it."""
+    return sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
+
+
+def lasted(started: Event, last: Event) -> float:
+    """The seconds between two events, or 0.0 when either has no time that can be read."""
+    try:
+        return round((datetime.fromisoformat(last.at) - datetime.fromisoformat(started.at)).total_seconds(), 1)
+    except (ValueError, TypeError):
+        return 0.0
+
+
 def _settle_killed(ctx: Context, events: list[Event]) -> float:
     """Write the end the killed engine never wrote for its running worker stage, before anything else is decided,
     and return its cost. On a metered lane it is the larger of the trajectory's count and what the meter holds for
@@ -341,13 +360,9 @@ def _settle_killed(ctx: Context, events: list[Event]) -> float:
             usd = max(usd, (ctx.services.meter or meter_client).total(ctx.run_key) - ledger_usd)
         except meter_client.MeterDown:
             pass   # the trajectory's count stands; the first worker stage's carry asks again
-    try:
-        lasted = round((datetime.fromisoformat(events[-1].at) - datetime.fromisoformat(started.at)).total_seconds(), 1)
-    except (ValueError, TypeError):
-        lasted = 0.0
     cost = round(usd, 6)
     ctx.event("stage_finished", {"stage": started.body["stage"], "iteration": started.body["iteration"],
-                                 "signal": None, "output": {}, "duration_s": lasted, "cost_usd": cost,
+                                 "signal": None, "output": {}, "duration_s": lasted(started, events[-1]), "cost_usd": cost,
                                  "ended_by": "killed", "searches": searches, **({"note": note} if note else {})})
     return cost
 
@@ -505,7 +520,7 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
 
 def _start(config_path: Path, lane: str, ticket: str | None, services: Services | None,
            on_run: Callable[[str], None] | None, known: dict, whole: bool = False,
-           stopping: Callable[[], bool] | None = None) -> tuple[str, str, str]:
+           stopping: Callable[[], str | None] | None = None) -> tuple[str, str, str]:
     config = _checked(config_path)
     _one_spec(config, lane)
     if whole and lane not in config.agree:
@@ -545,11 +560,58 @@ def _start(config_path: Path, lane: str, ticket: str | None, services: Services 
             ledger.close()
 
 
-def resume(config_path: Path, run_id: str, *, services: Services | None = None) -> tuple[str, str]:
-    """Carry a run on from the first stage that did not finish. The lane, ticket and hidden tests are read afresh."""
+def allow(config_path: Path, run_id: str, usd: float) -> tuple[float, float]:
+    """Raise the limit of an agreement run that is going, for that run alone, to usd in all: what it has spent
+    included, and never above the lane's hard_usd. The run reads it from the ledger before it would stop for spend.
+    Returns the limit before and the new one."""
+    config = lanes.load(config_path)
+    path = home(config) / "ledger.db"
+    if not path.is_file():
+        raise CannotStart("no_such_run", [f"there is no run {run_id}"])
+    if (changed := broken(path)) is not None:
+        raise CannotStart("lane_file", [changed])
+    ledger = Ledger(path)
+    try:
+        run = ledger.run(run_id)
+        if run is None:
+            raise CannotStart("no_such_run", [f"there is no run {run_id}"])
+        if run.lane not in config.agree:
+            raise CannotStart("other", [f"run {run_id} is not an agreement lane's; raise ticket_usd in the lane file for "
+                                        "a ticket's run, and resume it"])
+        if not is_locked(home(config) / "runs" / run_id):
+            raise CannotStart("other", [f"run {run_id} is not going; `airlock resume {run_id} --usd N` carries on one that "
+                                        "stopped at its limit"])
+        events = ledger.events(run_id)
+        # The run holds to the lane file as it was when it started, so its own record of the budgets is the one to ask.
+        said = next((event.body.get("budgets") for event in reversed(events) if event.kind == "run_started"), None)
+        try:
+            budgets = lanes.AgreeBudgets.model_validate(said)
+        except ValueError:
+            raise CannotStart("other", [f"run {run_id} has not recorded its budgets"]) from None
+        before = max(budgets.ticket_usd, min(allowed(events), budgets.hard()))
+        raised(ledger, run_id, usd, before, budgets.hard())
+        return before, usd
+    finally:
+        ledger.close()
+
+
+def raised(ledger: Ledger, run_id: str, usd: float, above: float, most: float) -> None:
+    """Record the owner's new limit for the run, when it is one the run can have."""
+    if not math.isfinite(usd) or usd <= above:
+        raise CannotStart("other", [f"--usd is the most the run may spend in all, and must be above ${above:.2f}; nothing "
+                                    "was changed"])
+    if usd > most:
+        raise CannotStart("other", [f"--usd cannot be above the lane's hard_usd, ${most:.2f}; nothing was changed"])
+    ledger.add(run_id, "allowed", {"usd": usd})
+
+
+def resume(config_path: Path, run_id: str, *, services: Services | None = None,
+           usd: float | None = None) -> tuple[str, str]:
+    """Carry a run on from the first stage that did not finish. The lane, ticket and hidden tests are read afresh. An
+    agreement run that stopped at its limit is given a new one, usd in all."""
     known: dict = {"run_id": run_id}
     try:
-        return _resume(config_path, run_id, services, known)
+        return _resume(config_path, run_id, services, known, usd)
     except CannotStart as exc:
         _refused(config_path, "resume", exc, known)
         raise
@@ -569,7 +631,8 @@ def _named_run(known: dict, run: Run, config: lanes.Config) -> None:
                 continue
 
 
-def _resume(config_path: Path, run_id: str, services: Services | None, known: dict) -> tuple[str, str]:
+def _resume(config_path: Path, run_id: str, services: Services | None, known: dict,
+            usd: float | None = None) -> tuple[str, str]:
     try:
         config = lanes.load(config_path)
     except lanes.LaneError as exc:
@@ -589,9 +652,12 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
         if run.lane in config.joint:
             raise CannotStart("joint_lane", [f"run {run_id} is a joint lane's and is not resumed; run the lane again"])
         if run.lane in config.agree:
-            chunk = "" if run.ticket == "pool" else f" {run.ticket}"   # a pool's chunks: a plain run of the lane
-            raise CannotStart("other", [f"run {run_id} is an agreement lane's and is not resumed; run its chunk again: "
-                                        f"airlock run --lane {run.lane}{chunk}"])
+            from . import agreement  # here, not at the top: agreement needs this module
+            with _resumable(home(config) / "runs" / run_id):
+                return agreement.resume(_checked(config_path), run, ledger, services, usd)
+        if usd is not None:
+            raise CannotStart("other", ["--usd is for an agreement lane's run; raise ticket_usd in the lane file for a "
+                                        "ticket's"])
         if _judged(ledger, run_id):
             raise CannotStart("other", [f"run {run_id} is a judge run and is not resumed; judge again: "
                                         f"airlock judge --lane {run.lane}"])

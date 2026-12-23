@@ -530,7 +530,7 @@ def agreement() -> Diagram:
         Box("inputs", cx - 20, 16, cw + 40, 60, ["Specification, one chunk of cases,"], ["and the answer format"]),
         Box("recheck", cx, 132, cw, 60, ["recheck (if set)"], ["lists cases an edit could change"]),
         Box("read1", cx, 232, cw, 60, ["read-1"], ["a reader in a fresh sandbox"]),
-        Box("read2", cx, 332, cw, 60, ["read-2"], ["the next reader, the same way"]),
+        Box("read2", cx, 332, cw, 60, ["read-2"], ["another, in a sandbox of its own"]),
         Box("compare", cx, 448, cw, 76, ["compare, on the host"], ["parsed, held to the format,", "equal as JSON values"]),
         Box("scenarios", cx, 570, cw, 76, ["scenarios (if set)"], ["agreed answers, by a template;", "tried on stubs"]),
         Box("tests", c - 65, 690, 130, 72, ["Hidden tests"], kind="tests"),
@@ -542,7 +542,6 @@ def agreement() -> Diagram:
     arrows = [
         Arrow([(c, 76), (c, 132)], Label(c + 8, 98, ["copied in"])),
         Arrow([(c, 192), (c, 232)], Label(c + 8, 216, ["only those are read"], on="zone")),
-        Arrow([(c, 292), (c, 332)], Label(c + 8, 318, ["then"], on="zone")),
         Arrow([(c, 392), (c, 448)], Label(c + 8, 438, ["their answers"])),
         Arrow([(cx, 500), (60, 500), (60, 262), (cx, 262)],
               Label(118, 470, ["split on a few:", "fresh readers,", "once (relook)"], "middle")),
@@ -557,11 +556,12 @@ def agreement() -> Diagram:
                     "middle")),
     ]
     zones = [Zone(cx - 24, 108, cw + 48, 308, "Sandboxes")]
-    labels = [Label(168, 330, ["in turn;", "neither sees", "the other's", "answers"], "end")]
+    labels = [Label(c, 317, ["at the same time"], "middle", on="zone"),
+              Label(168, 330, ["side by side;", "neither sees", "the other's", "answers"], "end")]
     return Diagram("agreement", "An agreement lane's round: with recheck set, a checker first lists the cases a "
-                   "spec edit could change, and only those are read; each reader in turn gets the specification, "
-                   "the chunk's case inputs and the answer format in a fresh sandbox of its own; the host compares "
-                   "their answers by one rule; with relook set, a few split cases are read once more by fresh "
+                   "spec edit could change, and only those are read; the readers work side by side, and each gets the "
+                   "specification, the chunk's case inputs and the answer format in a fresh sandbox of its own; the "
+                   "host compares their answers by one rule; with relook set, a few split cases are read once more by fresh "
                    "readers; if every case agrees, the scenarios stage writes them into the hidden tests by a "
                    "template and tries them on stubs, and unless judge is off each ticket lane's base branch is then "
                    "judged with them; if not, an optional explainer describes the disagreement without picking an "

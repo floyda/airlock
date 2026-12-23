@@ -24,6 +24,7 @@ FILTERED = ev(9, "stage_finished", {"stage": "filter", "iteration": 1, "signal":
                                         "failing_all": 2, "holdouts_hash": "sha256:ab", "untestable": []}})
 
 
+NEAR = ev(9, "limit_near", {"spent_usd": 4.02, "limit_usd": 5.0, "most_usd": 7.5, "cases_left": 137})
 COMPARED = ev(10, "stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed", "duration_s": 1.0,
                                      "cost_usd": 0.0, "output": {"round": 1, "cases": 8, "disagreed": 2, "undecided": 1,
                                                                  "report": "/host/answers/c/r/disagreements-1.json",
@@ -42,6 +43,7 @@ def test_each_kind_of_notification_holds_exactly_its_named_fields():
         "run_ended": view.ended(FACTS, ended({"code": ""}), [*events, ended({"code": ""})]),
         "run_refused": view.refused("run", "no_ticket_waiting", lane="toy"),
         "agreement_handed_back": view.handed_back(FACTS, COMPARED, [*events, COMPARED]),
+        "limit_near": view.limit_near(FACTS, NEAR, [*events, NEAR]),
         "follow_waiting": view.follow_waiting("merge", lane="toy", run_id="T-001-1", ticket="T-001"),
         "follow_ended": view.follow_ended("no_ticket_waiting", lane="toy", run_id=None, ticket=None),
     }

@@ -144,6 +144,7 @@ class Reader:
         self.denied = False       # the gateway's middleware refused a call
         self.reason: str | None = None    # the code it gave, when it did; only a code's form is ever kept
         self.overflow: str | None = None  # what went past a cap on the output, once one has
+        self.call: tuple[str | None, str] | None = None   # the conversation (a helper's, or None) and call of the latest line
         self._written = 0
 
     def _keep(self, data: bytes) -> None:
@@ -155,6 +156,7 @@ class Reader:
         self._file.flush()
 
     def feed(self, line: bytes) -> None:
+        self.call = None
         if len(line) > MAX_LINE_BYTES:
             self._keep(json.dumps({"type": "airlock_line_cut", "bytes": len(line)}).encode() + b"\n")
             self.overflow = self.overflow or f"a line of {len(line)} bytes, over the {MAX_LINE_BYTES}-byte cap"
@@ -244,6 +246,9 @@ class Reader:
                 if block.get("name") == "WebSearch" and self._on_search is not None:
                     self._on_search()
         ident = message.get("id")
+        if isinstance(ident, str):
+            parent = obj.get("parent_tool_use_id")   # the tool call that started the helper whose line this is
+            self.call = (parent if isinstance(parent, str) else None, ident)
         # A call that failed for good (no connection, after Claude Code's own retries) is printed as a message
         # Claude Code makes up, marked by an `error` field or a model named in angle brackets ("<synthetic>").
         made_up = not model or model.startswith("<") or isinstance(obj.get("error"), str)

@@ -55,6 +55,16 @@ def compared(ctx: Context, chunk: str, iteration: int) -> tuple[str | None, dict
     return state.get("signal"), state
 
 
+def settled(ctx: Context, chunk: str, before: int) -> tuple[int, str | None, dict]:
+    """The chunk's latest comparison before that iteration, and which iteration made it; 0, None and {} when there was
+    none. An iteration that left cases of the chunk to be read (`more`) compared nothing of it."""
+    for iteration in sorted((i for stage, i in ctx.signals if stage == "compare" and i < before), reverse=True):
+        signal, output = compared(ctx, chunk, iteration)
+        if signal not in (None, "more"):
+            return iteration, signal, output
+    return min((i for stage, i in ctx.outputs if stage == "read-1"), default=before) - 1, None, {}
+
+
 def history(ctx: Context, chunk: str, before: int) -> list[str]:
     """The chunk's comparison signals in this run's iterations before that one, in order."""
     found = []

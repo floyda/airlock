@@ -33,8 +33,9 @@ def test_an_agreement_run_exports_its_readers_and_comparison_as_counts_only(proj
     made = json.loads(exported(path, run_id, tmp_path / "run.json"))
     assert made["run"]["readers"] == 2 and made["run"]["ticket"] == "chunk-01"
     finished = [each for each in made["items"] if each["kind"] == "stage_finished"]
-    assert [each["stage"] for each in finished] == ["read-1", "read-2", "compare"]
-    assert [each["reader"] for each in finished[:2]] == [1, 2] and finished[0]["cases"] == 2
+    assert sorted(each["stage"] for each in finished[:2]) == ["read-1", "read-2"]   # they end in either order
+    assert [each["stage"] for each in finished[2:]] == ["compare"]
+    assert sorted(each["reader"] for each in finished[:2]) == [1, 2] and finished[0]["cases"] == 2
     assert (finished[2]["cases"], finished[2]["disagreed"], finished[2]["undecided"]) == (2, 1, 0)
     stages = json.dumps(made["graph"])
     assert "read-1" in stages and "read-2" in stages and "compare" in stages
@@ -64,7 +65,7 @@ def test_an_agreement_run_shows_each_reader_s_model_calls_by_stage_and_its_model
     made = json.loads(exported(path, run_id, tmp_path / "run.json"))
     assert made["run"]["models"] == ["claude-sonnet-5-5", "claude-opus-5-5"]
     calls = [each for each in made["items"] if each["kind"] == "model_call"]
-    assert [each["stage"] for each in calls] == ["read-1", "read-2"]
+    assert sorted(each["stage"] for each in calls) == ["read-1", "read-2"]
     assert all(set(each) == {"kind", "seq", "at", "stage", "iteration"} for each in calls)
     read = [each for each in made["items"] if each["kind"] == "stage_finished" and each["stage"] == "read-2"][0]
     assert (read["model"], read["turns"], read["tool_calls"]) == ("claude-opus-5-5", 3, 1)

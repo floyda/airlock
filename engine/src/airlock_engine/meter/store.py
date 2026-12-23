@@ -79,6 +79,11 @@ class Store:
         """Everything a run has spent, on every day and in every sandbox it had."""
         return self._ask("SELECT COALESCE(SUM(usd), 0) FROM spend WHERE run_key = ?", (run_key,))[0][0]
 
+    def sandbox_total(self, run_key: str, sandbox: str) -> float:
+        """What a run has spent in one of its sandboxes, on every day."""
+        return self._ask("SELECT COALESCE(SUM(usd), 0) FROM spend WHERE run_key = ? AND sandbox = ?",
+                         (run_key, sandbox))[0][0]
+
     def day_total(self) -> float:
         return self._ask("SELECT COALESCE(SUM(usd), 0) FROM spend WHERE day = ?", (self.day(),))[0][0]
 
