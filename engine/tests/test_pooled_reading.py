@@ -3,9 +3,10 @@ chunk never agreed, as one run, so that each reader reads the specification once
 checked, compared, written and handed back on its own, as if it had had a run of its own (airlock-lab design note
 2026-12-18-airlock-pooled-reading-design.md)."""
 import json
+import threading
 
 import pytest
-from airlock_engine import agreement, control, crossing, forge, lanes, report
+from airlock_engine import agreement, control, crossing, forge, lanes, report, summary
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.stages import implement
@@ -179,6 +180,33 @@ def test_each_chunk_is_checked_on_its_own_and_a_checker_is_handed_only_its_own_c
     assert said(project, "chunk-02", run_id)["carried"]["cases"] == 2   # nothing touched: every answer carried
     assert sorted([each.body["stage"] for each in events(project, run_id) if each.kind == "stage_finished"][:2]) == [
         "recheck-1", "recheck-2"]
+
+
+def test_each_checker_s_tokens_are_reported_on_its_own_line_and_spend_adds_a_pool_s_checkers_up(project, box):
+    path = project_with(project, text=RECHECK, chunks=CHUNKS[:2])
+    spec_checkout(project / "spec")
+    box.rounds += [pooled(CHUNKS[:2]), pooled(CHUNKS[:2])]
+    assert run(path, box)[:2] == ("pool-1", "passed")
+    edit_spec(project / "spec", "A job sent back to the queue keeps its place.")
+    git(project / "spec", "commit", "-q", "-am", "edit")
+    met = threading.Barrier(2, timeout=10)   # both checkers are at work before either makes its call
+
+    def beside(act):
+        def waits(root, command):
+            met.wait()
+            return act(root, command)
+        return waits
+    box.rounds += [beside(checker([], read=31314, session="s-1", message="m-1")),
+                   beside(checker([], read=33614, session="s-2", message="m-2"))]
+    assert run(path, box)[:2] == ("pool-2", "passed")
+    rows = {row.stage: row for row in summary.summarise(events(project, "pool-2")).rows}
+    assert (rows["recheck-1"].cache_read, rows["recheck-2"].cache_read) == (31314, 33614)
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    try:
+        found = [each for each in report.breakdown(ledger) if each["stage"].startswith("recheck")]
+    finally:
+        ledger.close()
+    assert [(each["stage"], each["sessions"]) for each in found] == [("recheck", 2)]
 
 
 def test_a_chunk_the_checker_sends_whole_is_read_whole_inside_the_pool(project, box):

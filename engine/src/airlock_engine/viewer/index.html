@@ -40,9 +40,10 @@ main{padding:22px 28px 40px}
 .chamber{display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;border:3px double var(--hull);border-radius:14px;background:var(--chamber)}
 .chamber .path{gap:8px}
 .arrow{color:#8A93A2}
-.crit{display:flex;gap:12px;align-items:center;padding:7px 10px;border-radius:6px;font-size:13px}
+.crit{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:center;padding:7px 10px;border-radius:6px;font-size:13px}
 .crit .id{width:120px;flex:none}
 .crit .v{width:80px;flex:none;font-weight:600}
+.crit>:nth-child(3){flex:1 1 110px;min-width:0;overflow-wrap:anywhere}
 .met{background:var(--tealbg)}.met .v{color:var(--teal)}
 .notmet{background:var(--orangebg)}.notmet .v{color:var(--orange)}
 .untested{background:var(--done)}.untested .v{color:var(--offink)}
@@ -238,8 +239,15 @@ a{color:var(--teal)}
         }));
       } else if (node.stage) after.push(node.stage);
     });
-    // Stages the run went through that the graph as declared does not name (sabotage before deliver, each chunk's
-    // recheck, judge, explain): placed where they ran, so every stage that ran has a box.
+    // A pool has a checker for each chunk where the graph as declared has one: their boxes stand in its place.
+    const checks = [...new Set(items.filter((each) => each.kind === "stage_started" && /^recheck-[0-9]+$/.test(each.stage || ""))
+      .map((each) => each.stage))].sort((a, b) => Number(a.slice(8)) - Number(b.slice(8)));
+    if (checks.length) {
+      const at = before.indexOf("recheck");
+      before.splice(at < 0 ? before.length : at, at < 0 ? 0 : 1, ...checks);
+    }
+    // Stages the run went through that the graph as declared does not name (sabotage before deliver, judge,
+    // explain): placed where they ran, so every stage that ran has a box.
     const named = new Set([...before, ...loop, ...after]);
     items.forEach((each) => {
       if (each.kind !== "stage_started" || !each.stage || named.has(each.stage)) return;

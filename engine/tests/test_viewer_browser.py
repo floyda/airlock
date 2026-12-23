@@ -727,6 +727,57 @@ def test_a_pool_shows_each_chunk_its_checker_its_sample_and_its_second_look(brow
     assert "recheck-1" in shown and asked == [own]
 
 
+def a_pool_with_two_checkers():
+    """The graph as declared has one `recheck`; the run had a checker for each of its two chunks, the second first."""
+    run = Run(run_id="pool-2", ticket="pool", lane="agree", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    events = [Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "agree": {"readers": ["m-1", "m-2"]}})]
+
+    def add(kind, stage, iteration, **more):
+        seq = len(events) + 1
+        events.append(Event(seq, f"2026-12-11T10:{seq:02d}:00+00:00", kind, {"stage": stage, "iteration": iteration, **more}))
+    for stage in ("recheck-2", "recheck-1"):
+        add("stage_started", stage, 0)
+    for number in (1, 2):
+        add("stage_finished", f"recheck-{number}", 0, signal="touched",
+            output={"chunk": f"chunk-0{number}", "cases": 5, "touched": 1, "carried": 4})
+    for stage in ("read-1", "read-2", "compare"):
+        add("stage_started", stage, 1)
+        add("stage_finished", stage, 1, signal="agreed" if stage == "compare" else "done", output={"cases": 2})
+    from airlock_engine import agreement
+    return view.export(run, events, title=None, body=None, forge=None, graph=agreement.graph(2, False, True, True),
+                       sources=view.Sources(), agreement=True)
+
+
+def test_a_pool_s_checkers_stand_first_on_the_path_in_place_of_the_one_the_graph_names(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_pool_with_two_checkers())
+    page.locator(".steps button").last.click()
+    boxes = page.locator(".path .box")
+    assert boxes.all_inner_texts()[:3] == ["recheck-1", "recheck-2", "read-1"]
+    assert "recheck" not in boxes.all_inner_texts()
+    assert "done" in boxes.nth(0).get_attribute("class") and "done" in boxes.nth(1).get_attribute("class")
+
+
+def test_the_words_in_the_criteria_column_stay_inside_their_boxes_on_a_narrow_window(browser, tmp_path):
+    carried = an_export()
+    for item in carried["items"]:
+        for verdict in item.get("verdicts") or []:
+            verdict["carried"] = True
+    for made, words in ((carried, "from earlier work"), (a_pool_with_two_checkers(), "1 read again, 4 carried")):
+        page, _, _ = opened(browser, tmp_path, made)
+        page.locator(".steps button").last.click()
+        assert words in page.inner_text(".split .card")
+        for width in (920, 1200, 1600):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.evaluate("""() => [...document.querySelectorAll('.crit')].filter((box) => {
+                const edge = box.getBoundingClientRect().right;
+                return [...box.children].some((each) => {
+                    const words = document.createRange();
+                    words.selectNodeContents(each);
+                    return words.getBoundingClientRect().right > edge;
+                });
+            }).map((box) => box.innerText)""") == [], (words, width)
+
+
 def test_the_first_screen_puts_judge_stubs_and_verdict_runs_under_checks_after_the_work(browser, project, served):
     sync = pytest.importorskip("playwright.sync_api")
     Writing(project).finish()

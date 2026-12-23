@@ -5,6 +5,7 @@ printed as plain lines cut to a length, as `watch` does it.
 """
 from __future__ import annotations
 
+import re
 import threading
 import unicodedata
 from collections.abc import Callable
@@ -739,6 +740,8 @@ def breakdown(ledger: Ledger | None, *, today: date | None = None, days: int = 7
     rows: dict[tuple[str, str], dict] = {}
 
     def row(stage: object, model: object) -> dict:
+        if isinstance(stage, str) and re.fullmatch(r"recheck-[1-9][0-9]*", stage):
+            stage = "recheck"   # a pool's checkers, one for each chunk, are one line
         key = (one_line(stage, 24) if stage else "?", one_line(model, 40) if model else "?")
         return rows.setdefault(key, {"stage": key[0], "model": key[1], "sessions": set(), "input": 0, "cache_read": 0,
                                      "cache_write": 0, "cache_write_1h": 0, "output": 0,

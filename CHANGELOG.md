@@ -36,6 +36,7 @@ airlock 0.6.0 makes agreement runs faster and cheaper, and keeps their work when
 ### Fixes
 
 - **No twin outlives its step.** A twin called just as its step ended could be missed, and ran on until it finished or reached its 30-second limit. Now it is ended with its step, or never starts. The harness changes, so base images must be built again (#73).
+- **A pool's checkers are shown as they ran.** `airlock report` gives each checker its own token counts, where two at work together used to share one line, and the run page draws them first on the path. Words in the page's left column no longer spill out of their boxes on a narrow window (#77).
 
 ## 0.5.0 (20 December 2026)
 
