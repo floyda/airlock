@@ -154,6 +154,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** a note instead of a refusal, and keeping weak scenarios with a report (the owner chose to block, 16 and 18 December).
 - **Why:** stubs were run by hand, when someone remembered, and nothing said whether the tests a ticket was about to be judged on had ever been tried.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-stubs-for-new-hidden-tests-design.md)
+- **Changed on 23 December 2026:** one `airlock run` tries the stubs, and judges the base branches, once: after its last pool, on all that its pools wrote. Every pool used to do both, on a folder the next pool was about to change. A weak test puts back everything the run wrote, since the hidden tests are proved as a whole; putting back only the weak test's chunk was turned down, as the stubs would then have to run again. The agreed answers stay, and the next run writes the scenarios from them again with nothing read. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-22-airlock-faster-agreement-design.md)
 
 ## 22. A sample of what recheck carries is read again
 

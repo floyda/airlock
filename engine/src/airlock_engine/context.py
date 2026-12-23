@@ -130,6 +130,7 @@ class Context:
         self.given: Services | None = None   # the services the run was started with, if any, for those judge runs
         self.notifier = None            # notify.Notifier when the lane file names a receiver: told of each event
         self.chunks: tuple[str, ...] = ()   # a pool's chunks, in name order; empty for a run of one chunk (pool.py)
+        self.batch = None               # scenarios.Batch: what this `airlock run` wrote into the hidden tests
         self.tally = Tally()            # the run's spend and restarts, shared by stages that work side by side
         self.began = 0.0                # when the current stage began, by services.clock
         self.called_off = False         # a stage beside this one ended the run: this one is to end too

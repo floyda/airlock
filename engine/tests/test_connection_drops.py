@@ -142,7 +142,7 @@ def test_a_reader_dropped_part_way_is_run_again_fresh_after_the_network_answers_
                    answers({"case-1": "1", "case-2": "2"})]
     run_id, result, reason = control.start(path, "agree-tests", services=services(box, net))
     assert (result, reason) == ("passed", "")
-    first, again = box.commands[1], box.commands[2]
+    first, again = [each for each in box.commands if "claude-opus-5-5" in each]   # the second reader's
     assert first == again                                         # handed exactly what it was handed before
     assert [each["role"] for each in box.opened] == ["reader"] * 3 and len({each["name"] for each in box.opened}) == 3
     said = [(kind, body.get("kind"), body.get("response"), body.get("stage")) for kind, body in

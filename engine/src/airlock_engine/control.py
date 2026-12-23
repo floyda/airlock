@@ -509,7 +509,7 @@ def start(config_path: Path, lane: str, ticket: str | None = None, *, services: 
 
 def _start(config_path: Path, lane: str, ticket: str | None, services: Services | None,
            on_run: Callable[[str], None] | None, known: dict, whole: bool = False,
-           stopping: Callable[[], bool] | None = None) -> tuple[str, str, str]:
+           stopping: Callable[[], str | None] | None = None) -> tuple[str, str, str]:
     config = _checked(config_path)
     _one_spec(config, lane)
     if whole and lane not in config.agree:

@@ -1,7 +1,8 @@
 """An agreement lane's last stage, when its `scenarios` is set: each case of the agreed chunk and its agreed answer
 become one hidden-test scenario, by the owner's template, on the host and with no model. The chunk's scenarios are
 written afresh, the hidden-tests folder is then checked as the harness checks it, and on any problem the folder is
-put back as it was. The output holds counts only; a case is named only in the run's folder."""
+put back as it was. The stubs are tried once for each `airlock run`, by its last pool's stage, on all that the run
+wrote (scenarios.Batch). The output holds counts only; a case is named only in the run's folder."""
 from __future__ import annotations
 
 import hashlib
@@ -16,6 +17,7 @@ from .. import agreement_files, faults, pool, proof, scenarios
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
+from . import recheck
 
 PROBLEMS = "scenarios-problems.txt"
 
@@ -109,66 +111,109 @@ def _made(ctx: Context, chunk: str, record: dict) -> tuple[str, dict[str, dict]]
     return spec, made
 
 
-class _Undo:
-    """Every chunk's writing, put back together: in a pool, one chunk's problem puts back every chunk's scenarios."""
+def owed(given, chunk: str, spec_hash: str) -> bool:
+    """Whether the chunk is agreed on this specification and the hidden tests do not hold its scenarios from that
+    agreement: a problem put them back. They can be written again from the agreed answers, with nothing read."""
+    try:
+        record = _latest(given, chunk)
+        listed = agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
+        if record.get("spec_hash") != spec_hash or recheck.chunk_hash(listed) != record.get("chunk_hash"):
+            return False   # to be read again, or its cases changed since: only the owner can say what is meant
+    except (OSError, TypeError, ValueError, KeyError, AssertionError, agreement_files.CasesError):
+        return False
+    folder = given.scenarios.holdouts / "scenarios"
+    return any((scenarios.written_by_stage(folder / scenarios.file_name(chunk, ident)) or {}).get("run")
+               != record["run"] for ident in record["answers"])
 
-    def __init__(self) -> None:
-        self.done: list = []
 
-    def undo(self) -> None:
-        for each in reversed(self.done):
-            each.undo()
+def _latest(given, chunk: str) -> dict:
+    run = (given.answers / chunk / "latest").read_text(encoding="utf-8").strip()
+    record = json.loads((given.answers / chunk / run / "agreed.json").read_text(encoding="utf-8"))
+    assert isinstance(record, dict) and isinstance(record["answers"], dict) and record["run"] == run
+    return record
 
 
-def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
-    given = ctx.lane.agree.scenarios
-    records = _agreed(ctx)
-    if not records:
-        return "written", {"written": 0, "removed": 0}   # a pool with every chunk handed back: nothing to write
-    done = _Undo()
+def again(ctx: Context, chunks: list[str]) -> list[tuple[str, dict]]:
+    """The agreed answers of chunks that an earlier run agreed and whose scenarios were put back."""
+    try:
+        return [(chunk, _latest(ctx.lane.agree, chunk)) for chunk in chunks]
+    except (OSError, TypeError, ValueError, KeyError, AssertionError):
+        raise Fault("misconfigured", "the agreed answers cannot be read from the answers folder") from None
+
+
+def write(ctx: Context, batch: scenarios.Batch, records: list[tuple[str, dict]]) -> dict:
+    """Write each chunk's scenarios and check that the folder loads. On any problem, what this call wrote is put back;
+    what the `airlock run` wrote before it stays. Returns the counts."""
+    holdouts, before = ctx.lane.agree.scenarios.holdouts, len(batch.done)
     try:
         for chunk, record in records:
             spec, made = _made(ctx, chunk, record)
             try:
-                done.done.append(scenarios.write_chunk(given.holdouts, chunk, ctx.run_id, spec, made,
-                                                       _carried(record)))
+                batch.done.append(scenarios.write_chunk(holdouts, chunk, record["run"], spec, made, _carried(record)))
             except (scenarios.StrayFile, scenarios.TemplateError) as exc:
                 raise _failed(ctx, [str(exc)], "nothing was written") from None
             except OSError as exc:
                 raise _failed(ctx, [f"writing the scenarios failed ({type(exc).__name__})"],
                               "nothing was written") from None
+        try:
+            load(holdouts)
+        except HoldoutsError as exc:
+            raise _failed(ctx, str(exc).splitlines(), "the hidden tests did not validate; they were put back") from None
     except BaseException:
-        done.undo()
+        batch.undo(before)
         raise
+    made = batch.done[before:]
+    batch.untried = batch.untried or bool(made)
+    return {"written": sum(len(each.written) for each in made), "removed": sum(len(each.removed) for each in made)}
+
+
+def tried(ctx: Context, batch: scenarios.Batch, before: int = 0) -> None:
+    """Try the hidden tests, as they are now, on the stubs, and record a pass by their hash: once for all that an
+    `airlock run` wrote. Every scenario must fail every stub it may not pass, or it cannot tell a real build from a
+    fake one: a weak one puts back everything the `airlock run` wrote. A check that could not run says nothing of
+    them: it puts back only what was written after `before`, so that the stage can be run again."""
     try:
-        load(given.holdouts)
-    except HoldoutsError as exc:
-        done.undo()
-        raise _failed(ctx, str(exc).splitlines(), "the hidden tests did not validate; they were put back") from None
-    except BaseException:
-        done.undo()
-        raise
-    try:
-        # Every scenario must fail every stub it may not pass, or it cannot tell a real build from a fake one.
-        record = proof.tried(ctx.services.sandboxes, given.holdouts, ctx.stage_dir() / "stubs",
+        record = proof.tried(ctx.services.sandboxes, ctx.lane.agree.scenarios.holdouts, ctx.stage_dir() / "stubs",
                              image=ctx.base_image, test_limit=ctx.lane.budgets.stage_minutes * 60,
                              on_start=lambda role, name: ctx.event("sandbox_started", {"name": name, "role": role}))
     except proof.Weak as exc:
-        done.undo()
+        batch.undo()
         (ctx.folder / proof.PROBLEMS).write_text("".join(f"{line}\n" for line in exc.lines), encoding="utf-8")
         raise Fault("scenarios_weak", f"{len(exc.lines)} scenario(s) pass a stub they may not, or could not be "
-                    f"judged on one; they were put back; see {proof.PROBLEMS} in the run's folder") from None
+                    f"judged on one; all that this `airlock run` wrote was put back; see {proof.PROBLEMS} in the "
+                    "run's folder") from None
     except NoResults as exc:
-        done.undo()
-        raise Fault("holdouts_faulty", f"the stubs check left no report ({exc.kind}); they were put back; the "
-                    "harness's words are in harness.log in the stage's stubs folder") from None
+        batch.undo(before)
+        raise Fault("holdouts_faulty", f"the stubs check left no report ({exc.kind}); what this run wrote was put "
+                    "back; the harness's words are in harness.log in the stage's stubs folder") from None
     except SandboxError as exc:
-        done.undo()
+        batch.undo(before)
         raise Fault("sandbox_failed", faults.whole(exc, "the stubs check failed")) from None
     except BaseException:
-        done.undo()
+        batch.undo(before)
         raise
+    batch.untried = False
     ctx.event(proof.EVENT, {**record, "ok": True})
-    return "written", {"written": sum(len(each.written) for each in done.done),
-                       "removed": sum(len(each.removed) for each in done.done),
-                       **({"chunks": len(records)} if pool.pooled(ctx) else {})}
+
+
+def after(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    """The `stubs` stage of a run of its own, when no pool was left to do it: an `airlock run` that ended early, or
+    one with nothing to read. Writes the scenarios that were put back, and tries all that is untried."""
+    records, before = again(ctx, ctx.batch.owed), len(ctx.batch.done)
+    output = write(ctx, ctx.batch, records)
+    tried(ctx, ctx.batch, before)
+    return "written", output
+
+
+def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    batch = ctx.batch = ctx.batch or scenarios.Batch()
+    records = _agreed(ctx)
+    counted = {"chunks": len(records)} if pool.pooled(ctx) and records else {}
+    if batch.last and batch.owed:
+        records = again(ctx, batch.owed) + records
+    before = len(batch.done)
+    output = write(ctx, batch, records)
+    if batch.last and batch.untried:
+        tried(ctx, batch, before)
+        batch.owed = []
+    return "written", {**output, **counted}

@@ -265,7 +265,7 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `daily_limit` | Stop | Resume tomorrow, or raise the limit |
 | `meter_fault` | Stop | Restart the meter; resume |
 | `carried_suspect` | Stop | Every hidden test the attempt failed was written from an answer `recheck` carried. Agree the chunks the report names whole (`airlock run --lane AGREE CHUNK --whole`), then run the ticket again |
-| `scenarios_invalid`, `scenarios_weak` | Fail (an agreement run) | The hidden tests are as they were. Read `scenarios-problems.txt` or `stubs-problems.txt` in the run's folder; fix the template, the cases or the spec; run the chunk again |
+| `scenarios_invalid`, `scenarios_weak` | Fail (an agreement run) | The hidden tests are as they were. Read `scenarios-problems.txt` or `stubs-problems.txt` in the run's folder; fix the template and run the lane again (`airlock run --lane NAME`): the agreed answers are kept, so nothing is read again. After a change to a chunk's cases, name the chunk to agree it again |
 
 A worker whose heartbeat went quiet, most often because the laptop slept, gets five fresh workers of its own a ticket before the run stops; it never fails the ticket. Sandboxes left by an engine killed outright are deleted by the next `run` or `resume`.
 

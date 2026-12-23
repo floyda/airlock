@@ -224,7 +224,7 @@ def test_a_reader_that_is_lost_is_run_again_while_the_other_carries_on(project, 
     run_id, result, _ = run(project_with(project), box)
     assert result == "passed" and len(box.opened) == 3 and box.ended == [] and box.most == 2
     started = [each.body["stage"] for each in events(project, run_id) if each.kind == "stage_started"]
-    assert started == ["read-1", "read-2", "read-2", "compare"]
+    assert sorted(started[:2]) == ["read-1", "read-2"] and started[2:] == ["read-2", "compare"]
     assert not [each for each in events(project, run_id) if each.kind == "iteration_restarted"]
 
 

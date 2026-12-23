@@ -369,6 +369,22 @@ class Written:
                 pass   # something else is in it now
 
 
+@dataclass
+class Batch:
+    """What one `airlock run` wrote into the hidden tests, over all its pools: they are tried on the stubs once, after
+    the last one, and a weak test puts back everything the run wrote."""
+    last: bool = True                                  # whether the run now going is the last: it tries the stubs
+    owed: list[str] = field(default_factory=list)      # chunks agreed by an earlier run whose scenarios were put back
+    done: list[Written] = field(default_factory=list)
+    untried: bool = False                              # something was written since the stubs were last tried
+
+    def undo(self, since: int = 0) -> None:
+        """Put back what was written, the latest first; with `since`, only what was written after that many."""
+        while len(self.done) > since:
+            self.done.pop().undo()
+        self.untried = self.untried and bool(self.done)
+
+
 def write_chunk(holdouts: Path, chunk: str, run_id: str, spec: str, scenarios: dict[str, dict],
                 carried: dict[str, tuple[str, str]] | None = None) -> Written:
     """Replace the chunk's scenarios with these, one for each case id, in the folder's scenarios/. A case named in
