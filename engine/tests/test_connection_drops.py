@@ -11,7 +11,7 @@ from airlock_engine.faults import RESPONSES, Fault
 from airlock_engine.graph import StageNode
 from airlock_engine.ledger import Ledger
 from airlock_sandbox.session import Ran
-from engine_helpers import FakeSandboxes, answers, commits, says, unanswered
+from engine_helpers import FakeSandboxes, answers, commits, once_both_are_open, says, unanswered
 from test_agreement import project_with
 from test_control import MET, events, pull_requests, stage_ends
 
@@ -201,7 +201,8 @@ def test_compare_refuses_a_round_in_which_a_reader_took_no_answer(project, box):
 
 def test_a_stage_dropped_by_the_connection_is_run_again_at_most_twice_in_a_run(project, box):
     path = project_with(project)
-    box.rounds += [drops(), None, drops(), drops()]   # the reader beside it works on until it is stopped
+    # The reader beside it works on until it is stopped.
+    box.rounds += [once_both_are_open(box, drops()), None, drops(), drops()]
     run_id, result, reason = control.start(path, "agree-tests", services=services(box, Net(True)))
     assert result == "stopped" and reason.startswith("connection_lost") and "2 stages again" in reason
     said = [body["response"] for kind, body in kinds(project, run_id, "fault")]

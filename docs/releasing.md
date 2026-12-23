@@ -69,11 +69,12 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests --once` | A pool run of both chunks, whose checkers work two at a time and whose cases to read go to one pair of readers. For each, the checker lists the cases the change could alter, they are read again with a sample of the rest ("listed and read again", "the checker left out read as well"), and the rest are carried. Then the stubs are tried once, and the base branch of both ticket lanes is judged: every delivered criterion met |
 | 18 | `run --lane agree-limit chunk-01` | Both readers are stopped: `failed`, `over_budget`. The live view says the run was near its limit, how many cases were left, and the command that allows more. `status` says to resume it |
 | 19 | `resume chunk-01-N`, with that run's id | Refused: says what the run has spent, and that `--usd` is needed |
-| 20 | `resume chunk-01-N --usd X`, with X three cents above what it has spent, and within about five seconds, in another terminal, `allow chunk-01-N --usd 2` | `allow` prints the old limit and the new one. The run passes, and `report` shows it spent more than X (the two readers need about six cents more). If it kept within X, the raised limit was accepted and not tried: say so in the results. A reader that had finished before the stop is not started again |
+| 20 | `resume chunk-01-N --usd X`, with X three cents above what it has spent, and within about five seconds, in another terminal, `allow chunk-01-N --usd 2` | `allow` prints the old limit and the new one. If it says the run is not going, it came before the run had started again: send it once more. The run passes, and `report` shows it spent more than X (the two readers need about six cents more). If it kept within X, the raised limit was accepted and not tried: say so in the results. A reader that had finished before the stop is not started again |
 | 21 | `allow chunk-01-N --usd 2` again | Refused: the run is not going |
 | 22 | `report NAME-T1-1`, then `check --head HASH` with the hash at the end of its last line | "chain intact", and the hash's place in the chain |
 | 23 | `python tools/rehearse_release.py tamper ~/rehearsal`, then `airlock status --lanes ~/rehearsal-tampered/lanes.yaml` | "chain BROKEN", naming the event that was changed. Only the copy is changed |
-| 24 | `spend` | Each lane's cost; the whole rehearsal near $2 |
+| 24 | `features`, then `check` with `reviewed: 0.5.0` added at the top of the lane file, and again with `reviewed: 0.6.0` | `features` lists each lane's optional settings as on, off or default, with the release each came in: `lessons` is on for `toy` and off for `toy-gate`. The first `check` adds a note that airlock has settings newer than 0.5.0; the second does not. Neither note stops a run |
+| 25 | `spend` | Each lane's cost; the whole rehearsal near $2 |
 
 On the dashboard, check by eye:
 
@@ -93,6 +94,7 @@ Keep one line per step: what it showed, the run id and its cost. A step that sho
 - Close any pull requests the rehearsal left open. Leave its branches: the next rehearsal takes a new name.
 - Stop the dashboard, and delete `~/rehearsal-tampered`.
 - Then follow "Cutting a release" in `CLAUDE.md`: merge the version-bump pull request, tag, and make the GitHub release.
+- On each machine that then takes the release, follow [After updating airlock](operating.md#after-updating-airlock). One of its steps is `airlock features` on each lane file there: choose what to turn on, and move `reviewed` on.
 
 ## Not covered yet
 

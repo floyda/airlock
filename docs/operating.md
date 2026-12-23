@@ -106,6 +106,7 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | Command | When to use it |
 |---|---|
 | `check` | After any change to a lane file, ticket or image, and before a run. Starts nothing. `--head HASH` looks for a hash from a notification, an export or a report in the ledger's chain |
+| `features` | After updating airlock, and now and then: every optional setting of each lane, whether it is on, and what it does. Starts nothing |
 | `init DIR --lanes FILE` | Once per project: the skeleton into `DIR`, the lane file and `tickets/` at `FILE`, outside it |
 | `images --lane NAME` | Before a lane's first run if it names `images`, and after a change to them is merged |
 | `run --lane NAME [TICKET]` | To run the lane's tickets one after another: it waits for each pull request to be merged or closed and starts the next, until something needs you ([Leaving a lane running](#leaving-a-lane-running)). `--once`, or naming a ticket, is one run; `--quiet` prints only the results; on an agreement lane with `recheck`, `--whole` reads every case of the chunk |
@@ -171,7 +172,8 @@ After `git pull` in the clone, with no run going:
    - the ledger's chain is broken: see [below](#when-the-ledgers-chain-is-broken);
    - a GitHub or GitLab lane that leaves `pipelines` out is a `gate` lane, and needs a graph with a `pipeline` stage: use the `gate` graph, or say `pipelines: ignore` (GitHub) or `on_pass` (GitLab) if the project's CI should not decide.
 3. `uv run airlock skills list`: install any skill it says is missing or not current with `airlock skills install`.
-4. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)). From 0.6.0 an agreement lane with `cap: meter` starts nothing until you have: its two readers spend at the same time, and an older meter cannot tell them apart.
+4. `uv run airlock features --lanes FILE` for each lane file. New settings come switched off, so this is how a lane gets them. Turn on what you want, then move the line `reviewed: X.Y.Z` at the top of the lane file on to the release it names (add the line if there is none). `check` then notes it when a later release has newer settings than that ([Settings a lane does not use](interfaces.md#settings-a-lane-does-not-use)).
+5. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)). From 0.6.0 an agreement lane with `cap: meter` starts nothing until you have: its two readers spend at the same time, and an older meter cannot tell them apart.
 
 What changed in each release is in [the changelog](../CHANGELOG.md). How a release is tried before it is tagged is in [Rehearsing a release](releasing.md).
 
