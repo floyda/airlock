@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Callable
 from datetime import date
 
-from . import agreement_files, control, lanes, lessons, person, pool, prices, tickets
+from . import agreement, agreement_files, control, lanes, lessons, person, pool, prices, tickets
 from .ledger import Chain, Event, Ledger, Run
 from .stages import draft_lessons, explain, recheck
 from .summary import READER, StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
@@ -102,7 +102,7 @@ def _sessions(summary: Summary) -> list[str]:
             cases, cost = held.get(row.iteration, (0, 0.0))
             held[row.iteration] = (max(cases, row.cases if isinstance(row.cases, int) else 0), cost + row.cost_usd)
     each = [f"{cases} case{'s' if cases != 1 else ''}, ${cost:.2f}" for cases, cost in held.values() if cases or cost]
-    return [f"reader sessions: {len(each)} ({'; '.join(each)})"] if each else []
+    return [f"reader sessions, the readers of each counted together: {len(each)} ({'; '.join(each)})"] if each else []
 
 
 STATES = {"agreed": "agreed", "not_agreed": "handed back"}
@@ -226,6 +226,8 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
         lines += _agreement(run, summary)
         if now == "failed" and summary.reason == "not_agreed":
             lines.append(f"give feedback: airlock feedback {run.run_id} FILE, or run the chunk again")
+        elif now == "failed" and _agreed_run(events) and agreement.carries_on(events):
+            lines.append(f"carry it on, with what had finished kept: airlock resume {run.run_id} --usd N")
         if summary.pull_request is not None:
             lines.append(f"pull request: {one_line(summary.pull_request, LONG)}")
         return "\n".join(lines + _left(events)) + "\n"
@@ -251,9 +253,9 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     lines.append(f"time: {clock(summary.duration_s)}   cost so far: ${summary.cost_usd:.2f}   model calls: {calls}"
                  f"   tokens in: {tokens:,}")
     lines += _left(events)
-    # An agreement run is not resumed: its chunk is run again, and a pool's chunks by a plain run of the lane.
+    # An agreement run that cannot be resumed is run again by its chunk, and a pool's chunks by a run of the lane.
     chunk = "" if run.ticket == pool.TICKET else f" {one_line(run.ticket, 64)}"
-    again = (f"airlock run --lane {one_line(run.lane, 64)}{chunk}" if _agreed_run(events)
+    again = (f"airlock run --lane {one_line(run.lane, 64)}{chunk}" if _agreed_run(events) and not agreement.carries_on(events)
              else f"airlock resume {run.run_id}")
     if now == "stopped":
         lines.append(f"needs a person: {one_line(summary.reason, LONG)}. Then: {again}")

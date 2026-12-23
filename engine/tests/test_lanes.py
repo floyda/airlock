@@ -719,7 +719,7 @@ def test_a_lane_file_may_name_a_receiver_and_its_events_default_to_every_kind(pr
     config = notifying(project, "[notify/hook, --quiet]")
     assert config.notify.command == ("notify/hook", "--quiet")
     assert config.notify.events == ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back",
-                                    "follow_waiting", "follow_ended")
+                                    "limit_near", "follow_waiting", "follow_ended")
     assert lanes.load(project / "lanes.yaml").notify is not None and lanes.problems(config) == []
     (project / "lanes.yaml").write_text(LANES)
     assert lanes.load(project / "lanes.yaml").notify is None

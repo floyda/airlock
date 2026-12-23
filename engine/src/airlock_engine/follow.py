@@ -286,8 +286,9 @@ class Follower:
                 ledger.close()
 
     def _settle(self, run_id: str, result: str, reason: str) -> None:
-        """Return once the next run may be looked for: the run passed, or an agreement run was stopped by a limit that
-        has passed, and its chunks are to be read again. A ticket's run stopped by a limit is carried on here."""
+        """Return once the next run may be looked for: the run passed. A run stopped by a limit is carried on here once
+        the limit has passed; an agreement run that cannot be, since what its readers are given changed meanwhile, is
+        left, and its chunks are read again in the next."""
         while True:
             self.run_id, self.result = run_id, result
             self.unanswered = 0
@@ -307,8 +308,6 @@ class Follower:
                     self._wait_for_day(run_id)
                 else:
                     raise _End("stopped")
-                if self._agrees():
-                    return   # an agreement run is never resumed
                 try:
                     result, reason = self._resume(run_id)
                     break
@@ -318,6 +317,8 @@ class Follower:
                     elif exc.code == "run_ended":
                         result = self._summary(run_id).result   # the owner resumed it while this waited
                         break
+                    elif self._agrees() and exc.code == "other":
+                        return   # it cannot be carried on: its chunks are taken by the next run
                     elif exc.code != "run_still_going":   # else the owner is resuming it: wait once more
                         control._refused(self.path, "resume", exc, exc.known)
                         raise _End("stopped", *exc.problems, refused=True) from None

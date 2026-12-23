@@ -213,7 +213,7 @@ def _explained(ctx: Context, folder: Path, already: float) -> tuple[bytes, dict]
     setting = ctx.lane.agree.explain
     first = 0.0
     for attempt in (1, 2):
-        if attempt == 2 and ctx.lane.budgets.ticket_usd - ctx.spent - already - first < setting.usd:
+        if attempt == 2 and ctx.limit() - ctx.spent - already - first < setting.usd:
             raise _No("budget")
         _open(ctx, folder)
         try:
@@ -252,7 +252,7 @@ def explain(ctx: Context, report_path: Path, dest: Path, folder: Path | None = N
     ctx.metered = None
     ctx.stage_cost = None
     try:
-        if ctx.lane.budgets.ticket_usd - ctx.spent - already < setting.usd:
+        if ctx.limit() - ctx.spent - already < setting.usd:
             raise _No("budget")
         if dest.exists():
             raise _No("already_there")

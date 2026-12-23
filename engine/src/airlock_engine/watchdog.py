@@ -13,8 +13,10 @@ TICK_S = 30   # the health check and the heartbeat share this; spend is checked 
 
 class Watchdog:
     def __init__(self, *, limit_usd: float, spent: Callable[[], float], healthy: Callable[[], bool],
-                 beat: Callable[[], None], stop: Callable[[], None], tick_s: float = TICK_S) -> None:
+                 beat: Callable[[], None], stop: Callable[[], None], tick_s: float = TICK_S,
+                 more: Callable[[], float] | None = None) -> None:
         self._limit, self._spent, self._healthy, self._beat, self._stop = limit_usd, spent, healthy, beat, stop
+        self._more = more   # the limit as it is now, asked before a stop for spend: the owner may have raised it
         self._tick_s = tick_s
         self._lock = threading.Lock()
         self._over = threading.Event()
@@ -37,6 +39,10 @@ class Watchdog:
     def spending(self) -> None:
         """Check the budget now. Called as each line of the worker's output arrives."""
         if self._spent() >= self._limit:
+            if self._more is not None:
+                self._limit = self._more()
+                if self._spent() < self._limit:
+                    return
             self._trip("budget")
 
     def trip(self, why: str) -> None:

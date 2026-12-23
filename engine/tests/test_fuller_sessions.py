@@ -325,4 +325,4 @@ def test_the_report_says_how_many_cases_each_session_held_and_what_its_readers_c
         text = report.report_text(ledger.run(run_id), ledger.events(run_id))
     finally:
         ledger.close()
-    assert "reader sessions: 2 (20 cases, $0.40; 10 cases, $0.20)" in text
+    assert "reader sessions, the readers of each counted together: 2 (20 cases, $0.40; 10 cases, $0.20)" in text

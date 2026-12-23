@@ -53,15 +53,15 @@ An agreement lane, which works out expected results with no repository, runs a f
 
 Within one `airlock run`, `scenarios.Batch` holds what its pools wrote, so that the last of them tries the stubs once for all, and a weak test puts it all back; `agreement._finish` does it when the pools ended early. `airlock stubs` (`proof.py`) runs `airlock-harness stubs` on a lane's hidden tests in a test sandbox and records a pass; `airlock judged` (`person.py`) records a person's verdict on a `by_person` criterion and starts nothing; `airlock spend` (`report.py`) only reads.
 
-`airlock resume` and `airlock feedback` are `control.resume` and `control.feedback`: both read the ledger to find where the run got to and carry it on through the same runner. `status`, `report`, `list` and `watch` (`report.py`, `summary.py`, `watch.py`) only read. `export` (`replay.py`) only reads too, and writes one file outside `.airlock`: the run's story, as `view.py` names it, alone or inside the replay page (`viewer/index.html`). `serve` (`serve.py`) only reads as well: a small server on 127.0.0.1 that lists the runs and streams a run's items as `replay.Reader` builds them, a piece at a time, to the same page in live mode.
+`airlock resume` and `airlock feedback` are `control.resume` and `control.feedback`: both read the ledger to find where the run got to and carry it on through the same runner; for an agreement run `resume` goes on in `agreement.resume`. `airlock allow` (`control.allow`) adds one event, the owner's new limit, which the running engine reads. `status`, `report`, `list` and `watch` (`report.py`, `summary.py`, `watch.py`) only read. `export` (`replay.py`) only reads too, and writes one file outside `.airlock`: the run's story, as `view.py` names it, alone or inside the replay page (`viewer/index.html`). `serve` (`serve.py`) only reads as well: a small server on 127.0.0.1 that lists the runs and streams a run's items as `replay.Reader` builds them, a piece at a time, to the same page in live mode.
 
 ## Who reads the ledger
 
-Only the commands that drive a run (`run`, `resume`, `feedback`, `explain`, `judge`, `stubs`) and `judged` write the ledger; every other command, and the dashboard, only reads it. What leaves the host about a run is built in one place, `view.py`, as every word a worker is given is built in `crossing.py`. A dashed line below is "takes its fields from".
+Only the commands that drive a run (`run`, `resume`, `feedback`, `explain`, `judge`, `stubs`), `judged` and `allow` write the ledger; every other command, and the dashboard, only reads it. What leaves the host about a run is built in one place, `view.py`, as every word a worker is given is built in `crossing.py`. A dashed line below is "takes its fields from".
 
 ```mermaid
 flowchart LR
-    runner["runner.py and the stages<br/>(run, resume, feedback, explain, judge, stubs, judged)"] -->|"appends events"| ledger[("ledger.db<br/>and run files")]
+    runner["runner.py and the stages<br/>(run, resume, feedback, explain, judge, stubs, judged, allow)"] -->|"appends events"| ledger[("ledger.db<br/>and run files")]
     runner -->|"after each event"| notify["notify.py<br/>runs your receiver"]
     ledger --> summary["summary.py, report.py, watch.py<br/>(status, report, list, watch)"]
     ledger --> replay["replay.py<br/>a run's story, a piece at a time"]

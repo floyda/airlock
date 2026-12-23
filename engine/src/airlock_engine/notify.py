@@ -123,13 +123,15 @@ class Notifier:
 
     def after(self, ctx: Context, seq: int, kind: str, body: dict) -> None:
         """Called by Context.event once the event is written. Never raises."""
-        if kind not in ("run_started", "stage_finished", "graph_result") or self.config.notify is None:
+        if kind not in ("run_started", "stage_finished", "limit_near", "graph_result") or self.config.notify is None:
             return
         try:
             events = ctx.ledger.events(self.run_id)
             event = replace(next(each for each in events if each.seq == seq), link=ctx.ledger.link(self.run_id, seq))
             if kind == "run_started":
                 payload = view.started(self.facts(), event, events)
+            elif kind == "limit_near":
+                payload = view.limit_near(self.facts(), event, events)
             elif kind == "stage_finished":
                 payload = (view.attempt(self.facts(), event, events)
                            or view.handed_back(self.facts(), event, events))
