@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from airlock_engine import control, crossing, forge, network, prices, report, summary
+from airlock_engine import checks, control, crossing, forge, network, prices, report, summary
 from airlock_engine.context import Services, Tally
 from airlock_engine.meter import client as meter_client
 from airlock_sandbox.openshell import SandboxError
@@ -206,6 +206,10 @@ def test_an_older_meter_that_cannot_tell_two_readers_apart_starts_nothing_and_sa
     with pytest.raises(control.CannotStart, match="older airlock.*airlock meter install"):
         run(project_with(project, text=METERED), box, Older())
     assert box.opened == [] and not (project / ".airlock" / "ledger.db").exists()
+    path = project / "lanes.yaml"   # and `airlock check` says so before a run is tried
+    (said,) = [each for each in checks.problems(path, meter=Older()) if "meter" in each]
+    assert "older airlock" in said and "airlock meter install" in said
+    assert not [each for each in checks.problems(path, meter=FakeMeter()) if "meter" in each]
 
 
 @pytest.mark.parametrize("lost", ["crash", "no answers"])

@@ -8,6 +8,9 @@ import urllib.parse
 import urllib.request
 
 LIMIT_S = 5
+# Why an agreement lane starts nothing, and what `airlock check` says of it.
+OLDER = ("the meter that is running is from an older airlock and cannot tell two readers' spend apart; start this one's "
+         "with `airlock meter install`, when no run is going")
 # What to do about a run the meter has stopped (reply_not_countable, meter_fault): said to the owner wherever it shows.
 STOPPED = ("look at `airlock meter status` and the meter's log, ~/.local/state/airlock/meter.err.log; the stop lasts "
            "until the meter is restarted, with `launchctl kickstart -k gui/$(id -u)/dev.airlock.meter`, "

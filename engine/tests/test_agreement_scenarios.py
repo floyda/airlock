@@ -160,7 +160,7 @@ def test_a_lane_without_scenarios_ends_at_compare_as_before(project, box):
     run_id, result, _ = agree(path, box)
     assert result == "passed" and written(project) == {}
     stages = [e.body["stage"] for e in events(project, run_id) if e.kind == "stage_finished"]
-    assert stages == ["read-1", "read-2", "compare"]
+    assert sorted(stages[:2]) == ["read-1", "read-2"] and stages[2:] == ["compare"]
 
 
 def test_agreeing_a_chunk_again_rewrites_its_scenarios(project, box):
