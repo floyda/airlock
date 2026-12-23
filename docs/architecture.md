@@ -51,6 +51,8 @@ An agreement lane, which works out expected results with no repository, runs a f
 
 `airlock skills` (`skills.py`) copies the owner's Claude Code skills, shipped in `engine/src/airlock_engine/skills/`, to `~/.claude/skills/` or a folder the lane file does not hand to a worker or a reader. It runs nothing.
 
+`airlock features` (`features.py`) prints every optional setting of each lane, from the lane file alone; `check` takes from it the note about settings newer than the file's `reviewed`.
+
 `airlock stubs` (`proof.py`) runs `airlock-harness stubs` on a lane's hidden tests in a test sandbox and records a pass; `airlock judged` (`person.py`) records a person's verdict on a `by_person` criterion and starts nothing; `airlock spend` (`report.py`) only reads.
 
 `airlock resume` and `airlock feedback` are `control.resume` and `control.feedback`: both read the ledger to find where the run got to and carry it on through the same runner. `status`, `report`, `list` and `watch` (`report.py`, `summary.py`, `watch.py`) only read. `export` (`replay.py`) only reads too, and writes one file outside `.airlock`: the run's story, as `view.py` names it, alone or inside the replay page (`viewer/index.html`). `serve` (`serve.py`) only reads as well: a small server on 127.0.0.1 that lists the runs and streams a run's items as `replay.Reader` builds them, a piece at a time, to the same page in live mode.

@@ -560,12 +560,24 @@ class Notify(_Strict):
         return value
 
 
+RELEASE = re.compile(r"(0|[1-9][0-9]{0,3})(\.(0|[1-9][0-9]{0,3})){2}")   # a release of airlock, such as 0.5.0
+
+
 class _File(_Strict):
     version: Literal[1]
+    reviewed: str | None = None     # the release whose settings the owner last went through (features.py)
     base_image: str | None = None   # the image every sandbox starts from; none: airlock-base:dev
     notify: Notify | None = None    # none: nothing is told of a run
     lanes: dict[str, Lane]
     graphs: dict[str, list] = {}
+
+    @field_validator("reviewed", mode="before")
+    @classmethod
+    def _release(cls, value: object) -> object:
+        # Before the type is checked: `reviewed: 0.5` is a number in YAML, and is told what to write instead.
+        if value is not None and not (isinstance(value, str) and RELEASE.fullmatch(value)):
+            raise ValueError("must be a release of airlock, with its three numbers, such as 0.5.0")
+        return value
 
     @field_validator("base_image")
     @classmethod
@@ -585,6 +597,7 @@ class Config:
     base_image: str | None = None   # as the file says it; nothing is set here
     notify: Notify | None = None    # the receiver of run notifications, if the file names one
     agree: dict[str, Agreement] = field(default_factory=dict)   # the agreement lanes, by name
+    reviewed: str | None = None     # the release whose settings the owner last went through; None: not said
 
     @property
     def dir(self) -> Path:
@@ -694,7 +707,8 @@ def load(path: Path) -> Config:
     if unknown:
         raise LaneError(unknown)
     return Config(path=path.resolve(), lanes=found, graphs=parsed.graphs, joint=joint, raw=raw,
-                  base_image=parsed.base_image, notify=parsed.notify, agree=agree)
+                  base_image=parsed.base_image, notify=parsed.notify, agree=agree,
+                  reviewed=parsed.reviewed)
 
 
 def _apart(listed: dict, model: type[_Strict], kind: str, says: str, faults: list[str]) -> dict:

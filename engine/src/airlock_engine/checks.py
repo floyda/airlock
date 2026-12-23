@@ -10,8 +10,8 @@ from pathlib import Path
 
 from airlock_sandbox import gitcheck, image, paths
 
-from . import (agreement_files, carry, clarify, forge, gitio, graph, lane_images, lanes, lessons, prices, scenarios,
-               tickets, words)
+from . import (agreement_files, carry, clarify, features, forge, gitio, graph, lane_images, lanes, lessons, prices,
+               scenarios, tickets, words)
 from .stages import implement
 from .ledger import Ledger, broken
 from .meter import client as meter_client
@@ -822,4 +822,4 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                          "give each a different model where the account has them")
         found += _open_credential(name, lane.credential)
     from . import skills   # here: skills reads this module for its folder checks
-    return found + _kept_inside(config) + skills.notes(config)
+    return found + _kept_inside(config) + skills.notes(config) + features.notes(config)
