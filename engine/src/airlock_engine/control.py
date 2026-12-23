@@ -221,6 +221,10 @@ def _meter_ready(lane: lanes.Lane, services: Services | None, run: str | None = 
     if said.get("config_error"):
         raise CannotStart("meter_unreadable", ["the meter cannot read its own config file, so it refuses every call; "
                            "set the limit again with `airlock meter limit --daily N`"])
+    if isinstance(lane, lanes.Agreement) and said.get("by_sandbox") is not True:
+        # Readers work side by side: an older meter would give each of them the spend of both.
+        raise CannotStart("other", ["the meter that is running is from an older airlock and cannot tell two readers' "
+                                    "spend apart; start this one's with `airlock meter install`, when no run is going"])
     today, daily = said.get("today_usd") or 0.0, said.get("daily_usd")
     if not isinstance(today, (int, float)) or not isinstance(daily, (int, float, type(None))):
         raise CannotStart("meter_unclear", ["the meter answered with figures that are not numbers; see docs/meter.md"])

@@ -84,7 +84,7 @@ On a network that intercepts TLS, that bundle must hold the authority that signs
       cases:   agree/cases                 # a folder of chunks, each a folder of case files (inputs only)
       answers: agree/answers               # agreed answers and reports are written here, on the host
       format:  agree/answer.schema.json    # the shape of one answer, as JSON Schema
-      readers: [{model: claude-sonnet-5-5}, {model: claude-opus-5-5}]   # two or more, in turn
+      readers: [{model: claude-sonnet-5-5}, {model: claude-opus-5-5}]   # two or more, side by side
       # scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}  # write each agreed chunk's scenarios
       # explain: {model: claude-sonnet-5-5, usd: 0.50}                   # explain a handed-back round
       # recheck: {model: claude-sonnet-5-5, usd: 0.30}                  # after a spec edit, read only touched cases
@@ -170,7 +170,7 @@ After `git pull` in the clone, with no run going:
    - the ledger's chain is broken: see [below](#when-the-ledgers-chain-is-broken);
    - a GitHub or GitLab lane that leaves `pipelines` out is a `gate` lane, and needs a graph with a `pipeline` stage: use the `gate` graph, or say `pipelines: ignore` (GitHub) or `on_pass` (GitLab) if the project's CI should not decide.
 3. `uv run airlock skills list`: install any skill it says is missing or not current with `airlock skills install`.
-4. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)).
+4. With the meter installed, `airlock meter status` says when its code has changed since it started. Install it again (`airlock meter install`) when no run is in flight ([the spend meter](meter.md)). From the release after 0.5.0 an agreement lane with `cap: meter` starts nothing until you have: its two readers spend at the same time, and an older meter cannot tell them apart.
 
 What changed in each release is in [the changelog](../CHANGELOG.md). How a release is tried before it is tagged is in [Rehearsing a release](releasing.md).
 

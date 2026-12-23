@@ -42,9 +42,11 @@ def status() -> dict:
     return _call("/status")
 
 
-def total(run_key: str) -> float:
+def total(run_key: str, sandbox: str | None = None) -> float:
+    """What the run has spent, or with `sandbox` what it has spent in that one."""
+    asked = {"run_key": run_key, **({"sandbox": sandbox} if sandbox is not None else {})}
     try:
-        return float(_call("/total?" + urllib.parse.urlencode({"run_key": run_key}))["usd"])
+        return float(_call("/total?" + urllib.parse.urlencode(asked))["usd"])
     except (KeyError, TypeError, ValueError):
         raise MeterDown("no total in the answer") from None
 

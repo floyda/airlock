@@ -1,13 +1,15 @@
 """Walks a lane's graph: runs each stage, records what happened, and routes on the stage's signal."""
 from __future__ import annotations
 
+import copy
+import threading
 import time
 from collections.abc import Callable, Mapping
 
 from . import lessons, network, tickets
-from .context import Context
+from .context import CalledOff, Context, Turns
 from .faults import RESPONSES, SLEEPS, Fault, Response
-from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
+from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
 from .specs import SPECS
 from .stages import STAGES, Stage
 from .stages.filter import also_met
@@ -88,11 +90,18 @@ class Runner:
         for key in [key for key in self.recorded if 0 < key[1] < self.first]:
             # An earlier round's iterations are not run again, but what they found is what crosses next.
             ctx.signals[key], ctx.outputs[key] = self.recorded.pop(key)
-        self.spent = spent                     # dollars, over the whole run
-        self.fresh_restarts = fresh_restarts
-        self.sleeps = sleeps                   # fresh workers after a heartbeat ended one: faults.SLEEPS a ticket
+        # Kept on the context's tally, which stages that work side by side share: the dollars spent over the whole run,
+        # and how often a stage was started again.
+        ctx.tally.settled = spent
+        ctx.tally.fresh_restarts, ctx.tally.sleeps = fresh_restarts, sleeps
         ctx.network_reruns = reruns            # stages run again after a dropped connection: the lane's network.reruns
         self.endings: dict[str, str] = {}      # loop name -> converged, exhausted or stuck
+
+    @property
+    def spent(self) -> float:
+        """Dollars, over the whole run: every stage that ended, and those working beside this one now."""
+        return self.ctx.tally.settled + sum(float(cost()) for each in list(self.ctx.tally.at_work)
+                                            if each is not self.ctx and (cost := each.stage_cost) is not None)
 
     def run(self) -> tuple[str, str]:
         """Walk the graph to an ending. The result is recorded before any clean-up."""
@@ -157,6 +166,8 @@ class Runner:
         for node in nodes:
             if isinstance(node, StageNode):
                 self._routed(node, 0)
+            elif isinstance(node, Together):
+                self._side_by_side(node, 0)
             elif isinstance(node, Loop):
                 self.endings[node.name] = self._loop(node)
             elif isinstance(node, Choice):
@@ -224,6 +235,9 @@ class Runner:
         """True when the loop converged, False to go round again, None when a stage's signal ended the loop."""
         until_stage, until_signal = loop.until
         for node in loop.body:
+            if isinstance(node, Together):
+                self._side_by_side(node, iteration)
+                continue
             signal = self._routed(node, iteration)
             if signal in node.end_on:
                 return None
@@ -232,6 +246,80 @@ class Runner:
             if signal in node.repeat_on:
                 return False
         return False
+
+    def _side_by_side(self, group: Together, iteration: int) -> None:
+        """Run the group's stages at the same time, each with a context of its own, and return once all have ended. A
+        stage whose fault is answered by running it again is run again while the others carry on. One that ends the
+        run has the others stopped, and what each spent is recorded, before the run's ending is raised.
+
+        Each stage has a thread. This one, which hears Ctrl-C and SIGTERM, only waits, and calls the others off when
+        it is interrupted. The threads do not outlive the process."""
+        turns = Turns(len(group.nodes))
+        made = [self.ctx.beside(turns, place) for place in range(len(group.nodes))]
+        waiting = list(range(len(group.nodes)))
+        raised: list[BaseException] = []
+        gate = threading.Lock()
+        over = threading.Semaphore(0)
+        tally = self.ctx.tally
+
+        def call_off() -> None:
+            with gate:
+                waiting.clear()
+                others = [each for each in made if not each.called_off]
+                for each in others:
+                    each.called_off = True
+            for each in others:
+                each.call_off()
+
+        def work() -> None:
+            while True:
+                with gate:
+                    if not waiting:
+                        return
+                    place = waiting.pop(0)
+                    ctx = made[place]
+                    tally.at_work.append(ctx)
+                own = copy.copy(self)
+                own.ctx = ctx
+                try:
+                    own._routed(group.nodes[place], iteration)
+                except BaseException as exc:
+                    with gate:
+                        raised.append(exc)
+                    if not isinstance(exc, CalledOff):
+                        call_off()
+                finally:
+                    turns.over(place)
+                    ctx.drop_session()
+                    with gate:
+                        tally.at_work.remove(ctx)
+
+        def body() -> None:
+            try:
+                work()
+            finally:
+                over.release()
+
+        threads = [threading.Thread(target=body, name=f"airlock-stage-{number}", daemon=True)
+                   for number in range(min(group.at_once, len(group.nodes)))]
+        try:
+            for thread in threads:
+                thread.start()
+            for _ in threads:
+                while not over.acquire(timeout=1):   # woken now and then, to hear an interrupt that sends no signal
+                    pass
+        except BaseException:
+            call_off()
+            for thread in [each for each in threads if each.is_alive()]:
+                thread.join()   # a second interrupt ends the wait: the sweep then deletes what is left
+            raise
+        finally:
+            if self.ctx.meter_last is not None:
+                self.ctx.meter_last += tally.by_sandbox
+            tally.by_sandbox = 0.0
+        # The one that ended the run came first; the others were called off because of it.
+        if (first := next((exc for exc in raised if not isinstance(exc, CalledOff)), None)) is not None:
+            raise first
 
     def _stage(self, node: StageNode, iteration: int) -> str:
         ctx, key = self.ctx, (node.stage, iteration)
@@ -242,16 +330,19 @@ class Runner:
         retries = 0
         while True:
             ctx.iteration = iteration
+            ctx.check()
             if spec.worker and self.spent >= ctx.lane.budgets.ticket_usd:
                 # A stage already running is watched as it goes; this is the check between stages.
                 detail = f"ticket_usd: ${self.spent:.2f} of ${ctx.lane.budgets.ticket_usd:.2f} spent"
                 self._respond(node, iteration, Fault("budget_spent", detail), 0)
             ctx.seq = ctx.ledger.next_seq(ctx.run_id)
-            ctx.spent, ctx.stage_cost, ctx.stage_searches = self.spent, None, None
+            ctx.spent, ctx.stage_cost, ctx.stage_searches = ctx.tally.settled, None, None
+            ctx.began = ctx.services.clock()
             started = self.clock()
             try:
                 given = stage.given(ctx, node) if stage.given else {}
-                ctx.event("stage_started", {"stage": node.stage, "iteration": iteration, **given})
+                # Beside another stage, whose events come between, the number is the one the event was given.
+                ctx.seq = ctx.event("stage_started", {"stage": node.stage, "iteration": iteration, **given})
                 started = self.clock()
                 signal, output = stage.run(ctx, node)
             except Fault as fault:
@@ -263,11 +354,16 @@ class Runner:
                 self._respond(node, iteration, fault, retries)
                 retries += 1
                 continue
+            except CalledOff:
+                self._cut_short(node, iteration, started, "called_off")
+                raise
             except BaseException:
                 self._cut_short(node, iteration, started, "error")
                 raise
             cost = output.get("cost_usd") or 0.0
-            self.spent += cost
+            if ctx.apart:
+                ctx.stage_cost = None   # settled from here on: a stage beside this one counts it once
+            ctx.tally.settle(cost)
             ended = {"ended_by": output["ended_by"]} if output.get("ended_by") else {}
             # Set only by a worker stage, while its worker runs.
             searched = {"searches": int(ctx.stage_searches())} if ctx.stage_searches is not None else {}
@@ -292,7 +388,7 @@ class Runner:
             return   # no worker had started
         try:
             cost = round(float(cost_of()), 6)
-            self.spent += cost
+            self.ctx.tally.settle(cost)
             searched = {"searches": int(count_of())} if count_of is not None else {}
             self.ctx.event("stage_finished", {"stage": node.stage, "iteration": iteration, "signal": None,
                                               "output": {}, "duration_s": round(self.clock() - started, 1),
@@ -331,7 +427,7 @@ class Runner:
         if not network.wait(ctx, node.stage, iteration):
             raise _Stop(f"connection_lost: {network.LOST}, and it did not come back within {minutes} minutes; "
                         "resume the run once it is back", at, code=code)
-        ctx.network_reruns += 1
+        network.count(ctx)
         if node.stage == "implement" and iteration > 0:
             # Resume drops this iteration's stage_finished events from before this mark, as for a lost worker.
             ctx.event("iteration_restarted", {"iteration": iteration, "reason": "connection_lost"})
@@ -355,17 +451,21 @@ class Runner:
         if response.action == "retry" and retries < response.limit and again:
             record("retry")
             return
-        if slept and response.action == "fresh_worker" and iteration > 0:
-            if self.sleeps >= SLEEPS:
+        tally = self.ctx.tally
+        if slept and response.action == "fresh_worker" and iteration > 0 and tally.first("sleep", self.ctx):
+            if tally.sleeps >= SLEEPS:
                 record("stop")
                 raise _Stop(f"{fault.kind}: {fault.detail}; that is {SLEEPS} times this ticket, so it waits "
                             "for a person (is the machine going to sleep?); resume it to go on",
                             code=fault_code(fault.kind))
-            self.sleeps += 1
-        if response.action == "fresh_worker" and iteration > 0 and (slept or self.fresh_restarts < response.limit):
+            tally.sleeps += 1
+        if response.action == "fresh_worker" and iteration > 0 and (slept or tally.fresh_restarts < response.limit):
             if not slept:
-                self.fresh_restarts += 1
+                tally.fresh_restarts += 1
             record("fresh_worker")
+            if self.ctx.apart:   # only this one is started again: the stages beside it carry on
+                self.ctx.drop_session()
+                return
             # Resume drops this iteration's stage_finished events from before this mark.
             self.ctx.event("iteration_restarted", {"iteration": iteration, "reason": fault.kind})
             self.ctx.drop_session()

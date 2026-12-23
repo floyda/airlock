@@ -10,7 +10,7 @@ from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
 from .. import contract, crossing, faults, gitio, lane_images, lessons, prices, tickets, watchdog, worker
-from ..context import Context
+from ..context import CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
 from ..lanes import inside
@@ -262,18 +262,26 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     watch is not left to run on the stream's count alone: two ticks in a row without an answer stop it.
 
     limit_usd caps this stage alone, in place of what is left of the run's ticket_usd; the caller sees that it is
-    not above what is left."""
+    not above what is left.
+
+    A worker beside others (ctx.apart) is held to what is left with what they spend counted too, and the meter is asked
+    for its own sandbox's figure, so that its cost is recorded as its own."""
     session, budget, meter = ctx.session, ctx.lane.budgets.ticket_usd, _meter(ctx)
     counted = {"base": 0.0, "now": 0.0, "unanswered": 0}
     ctx.metered = None
+
+    def booked() -> float:
+        return meter.total(ctx.run_key, session.name) if ctx.apart else meter.total(ctx.run_key)
+
     if meter is not None:
         try:
-            total = meter.total(ctx.run_key)
+            total = booked()
         except meter_client.MeterDown:
             raise Fault("meter_unreachable", "the meter did not answer before the worker started") from None
         # Counted from where the last stage's count ended, not from now: what the meter booked in between (a
         # helper left running, a reply still in flight) is this stage's. Never from above the meter's own total.
-        counted["base"] = total if ctx.meter_last is None else min(total, ctx.meter_last)
+        # A sandbox beside others is new and asked for by name: all the meter has for it is this stage's.
+        counted["base"] = 0.0 if ctx.apart else total if ctx.meter_last is None else min(total, ctx.meter_last)
 
     def running() -> float:
         return max(spend.usd, counted["now"])
@@ -286,7 +294,7 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
             if meter is not None:
                 try:
                     meter.beat(session.name, ctx.run_key)
-                    counted["now"] = max(meter.total(ctx.run_key) - counted["base"], 0.0)
+                    counted["now"] = max(booked() - counted["base"], 0.0)
                     counted["unanswered"] = 0
                 except Exception:
                     counted["unanswered"] += 1
@@ -296,8 +304,11 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
             dog.trip("supervisor")
 
     ctx.stage_cost = running
-    dog = watchdog.Watchdog(limit_usd=limit_usd if limit_usd is not None else budget - ctx.spent, spent=running, healthy=lambda: not session.state(),
-                            beat=beat, stop=_stopper(ctx, session), tick_s=watchdog.TICK_S)
+    capped = limit_usd is not None
+    dog = watchdog.Watchdog(limit_usd=limit_usd if capped else budget - ctx.spent,
+                            spent=running if capped else lambda: running() + ctx.others(),
+                            healthy=lambda: not session.state(), beat=beat, stop=_stopper(ctx, session),
+                            tick_s=watchdog.TICK_S)
 
     def on_line(line: bytes) -> None:
         reader.feed(line)
@@ -308,11 +319,15 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     ran, lost = None, None
     try:
         with dog:
+            ctx.dog = dog
+            if ctx.called_off:   # called off before there was a watchdog to stop
+                dog.trip("called_off")
             if dog.tripped is None:
                 ran = session.run(argv, timeout=ctx.lane.budgets.stage_minutes * 60, on_line=on_line)
     except SandboxError as exc:
         lost = exc
     finally:
+        ctx.dog = None
         reader.close()
         # Whatever ended the worker, what its output said of the session is kept: airlock spend reads it.
         ctx.event("session_finished", {"stage": reader.stage, "iteration": ctx.iteration,
@@ -321,15 +336,20 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     answered = True
     if meter is not None:
         try:
-            counted["now"] = max(meter.total(ctx.run_key) - counted["base"], 0.0)
+            counted["now"] = max(booked() - counted["base"], 0.0)
         except Exception:
             answered = False   # the last figure heard stands, and the stage says it is not the meter's final one
         ctx.metered = counted["now"]
-        ctx.meter_last = counted["base"] + counted["now"]
+        if ctx.apart:
+            ctx.tally.metered(counted["now"])   # added to the run's meter_last once all of them have ended
+        else:
+            ctx.meter_last = counted["base"] + counted["now"]
     # What the watchdog did comes first: it deleted the sandbox, so whatever the command reported is its doing.
     left = _unstopped(dog)
+    if dog.tripped == "called_off":
+        raise CalledOff()
     if dog.tripped == "budget":
-        raise Fault("over_budget", f"ticket_usd: ${ctx.spent + running():.2f} of ${budget:.2f} spent{left}",
+        raise Fault("over_budget", f"ticket_usd: ${ctx.spent + running() + ctx.others():.2f} of ${budget:.2f} spent{left}",
                     ended_by="budget")
     if dog.tripped == "health":
         raise Fault("worker_lost", f"the worker sandbox stopped being Ready while the worker ran{left}",

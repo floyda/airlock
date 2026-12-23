@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .faults import RESPONSES
-from .graph import Choice, Fail, Loop, StageNode
+from .graph import Choice, Fail, Loop, StageNode, Together
 from .ledger import Chain, Event
 from .summary import judge_line, lessons_short, summarise
 
@@ -607,7 +607,8 @@ def _graph(nodes: tuple | None) -> list | None:
             return {"fail": plain_title(node.reason)}
         if isinstance(node, Loop):
             return {"loop": _plain_name(node.name), "max": node.max if isinstance(node.max, int) else
-                    _plain_name(node.max), "body": [one(each) for each in node.body],
+                    _plain_name(node.max), "body": [one(each) for part in node.body
+                                                  for each in (part.nodes if isinstance(part, Together) else (part,))],
                     "until": [_plain_name(node.until[0]), _plain_name(node.until[1])]}
         if isinstance(node, Choice):
             return {"choice": _plain_name(node.loop),

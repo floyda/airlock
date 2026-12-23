@@ -1,4 +1,4 @@
-"""An agreement lane's run: its readers in turn, each a worker stage in a fresh sandbox, then a comparison on the
+"""An agreement lane's run: its readers side by side, each a worker stage in a fresh sandbox, then a comparison on the
 host. A fixed graph, walked by the same runner as any other. The run is named after the chunk it reads."""
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import agreement_files, clarify, control, forge, lanes, notify, pool
 from .context import Context, Services
-from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec
+from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
 from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
@@ -33,7 +33,7 @@ from .summary import summarise
 def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck: bool = False,
           judge: bool = False, relook: bool = False, pooled: tuple[str, ...] = (),
           checked: tuple[str, ...] = ()) -> tuple[Node, ...]:
-    """Each reader once, then the comparison. A round that does not agree fails the run as handed back. With
+    """Each reader once, side by side, then the comparison. A round that does not agree fails the run as handed back. With
     `scenarios`, an agreed chunk's scenarios are then written into the hidden tests. With `explain`, a round that does
     not agree is explained first; the explainer has one signal, so the run is handed back whatever it did. With
     `recheck`, the checker runs first and the readers read only the cases it listed; on `whole` they read them all.
@@ -57,7 +57,7 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
             # iteration; with relook, the cases a round split on are read by fresh readers in another. A round that
             # did not agree reads nothing more.
             Loop("once", 1 + recheck + relook,
-                 (*reads, StageNode("compare", repeat_on=(*(("sample_differs",) if recheck else ()),
+                 (Together(reads), StageNode("compare", repeat_on=(*(("sample_differs",) if recheck else ()),
                                                           *(("split",) if relook else ())),
                                     end_on=("not_agreed",))),
                  ("compare", "agreed")),

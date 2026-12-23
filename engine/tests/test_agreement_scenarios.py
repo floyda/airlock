@@ -176,7 +176,7 @@ def test_agreeing_a_chunk_again_rewrites_its_scenarios(project, box):
 
 def test_a_folder_that_does_not_validate_after_writing_fails_the_run_as_scenarios_invalid_and_is_put_back(project, box):
     path = project_with(project, chunks=("chunk-01", "chunk-02"))
-    agree(path, box)
+    agree(path, box, "chunk-01")
     before = written(project)
     (project / "scenarios.yaml").write_text(TEMPLATE.replace("[AC-02]", "[AC-09]"))   # not in the manifest
     run_id, result, reason = agree(path, box, "chunk-01")

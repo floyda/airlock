@@ -36,6 +36,18 @@ class StageNode:
     end_on: tuple[str, ...] = ()
 
 
+AT_ONCE = 2   # the most stages, and so the most sandboxes, that work side by side in one run
+
+
+@dataclass(frozen=True)
+class Together:
+    """Stages that work side by side, at most `at_once` of them at a time; the next node waits for them all. Each has
+    a sandbox of its own and is told nothing of the others. Only airlock's own graphs have it (an agreement lane's
+    readers); a lane file cannot."""
+    nodes: tuple[StageNode, ...]
+    at_once: int = AT_ONCE
+
+
 @dataclass(frozen=True)
 class Fail:
     reason: str
@@ -45,7 +57,7 @@ class Fail:
 class Loop:
     name: str
     max: int | str                    # a number, or the name of a budget
-    body: tuple[StageNode, ...]
+    body: tuple[StageNode | Together, ...]
     until: tuple[str, str]            # (stage, signal): the loop has converged when that stage gives that signal
 
 
@@ -62,7 +74,7 @@ class Choice:
                 *((("stuck", self.stuck),) if self.stuck is not None else ()))
 
 
-Node = StageNode | Loop | Choice | Fail
+Node = StageNode | Together | Loop | Choice | Fail
 KINDS = ("stage", "loop", "choice", "fail")
 
 

@@ -157,11 +157,12 @@ def _open(ctx: Context, folder: Path) -> None:
     # Worked out as the sandbox starts, never recorded: a lane whose readers' image is not built stops here.
     reader_image = ctx.services.sandboxes.reader_image(ctx.lane)
     try:
-        ctx.session = ctx.services.sandboxes.open_reader(
-            spec=folder / "spec", cases=folder / "cases", answer_format=folder / "answer.schema.json",
-            credential=ctx.lane.credential, on_start=named, image=reader_image,
-            meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
-            if meter is not None else None)
+        with ctx.opening():
+            ctx.session = ctx.services.sandboxes.open_reader(
+                spec=folder / "spec", cases=folder / "cases", answer_format=folder / "answer.schema.json",
+                credential=ctx.lane.credential, on_start=named, image=reader_image,
+                meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
+                if meter is not None else None)
     except meter_client.MeterDown:
         raise Fault("meter_unreachable", "the meter did not answer when the reader's sandbox was named") from None
     except SandboxError as exc:
