@@ -207,8 +207,11 @@ def provider(name: str, *, profile: Path, credential: dict[str, str]) -> None:
     _checked(*args, env=credential)
 
 
-def _create(name: str, image: str, policy: Path, env: dict[str, str], providers: Sequence[str]) -> None:
+def _create(name: str, image: str, policy: Path, env: dict[str, str], providers: Sequence[str],
+            cpus: int | None = None) -> None:
     args = ["sandbox", "create", "--name", name, "--from", image, "--policy", str(policy), "--detach", "--no-tty"]
+    if cpus is not None:
+        args += ["--cpu", str(cpus)]
     for key in env:
         args += ["--env-from", key]
     for each in providers:
@@ -273,8 +276,10 @@ def delete(name: str, *, timeout: int = 120) -> None:
 
 @contextmanager
 def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None = None,
-            providers: Sequence[str] = (), on_name: Callable[[str], None] | None = None) -> Iterator[str]:
-    """A fresh sandbox that stays up until the block ends, then is deleted whatever happened.
+            providers: Sequence[str] = (), on_name: Callable[[str], None] | None = None,
+            cpus: int | None = None) -> Iterator[str]:
+    """A fresh sandbox that stays up until the block ends, then is deleted whatever happened. cpus: how many
+    processors it has; None leaves it to OpenShell, which gives two.
 
     The name is chosen, its owner lock taken and on_name called before the sandbox is created, so a caller can
     record the name while there is still nothing to lose. A SandboxError that leaves the block says, in its
@@ -288,7 +293,7 @@ def sandbox(prefix: str, *, image: str, policy: Path, env: dict[str, str] | None
         if on_name is not None:
             on_name(name)
         try:
-            _create(name, image, policy, env or {}, providers)
+            _create(name, image, policy, env or {}, providers, *(() if cpus is None else (cpus,)))
             yield name
         except SandboxError as exc:
             # The state is gone once the sandbox is deleted, so it is read here.

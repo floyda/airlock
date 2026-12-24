@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import tempfile
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import generators, runner, sealed
 from .loader import Holdouts
-from .models import ScenarioResult, Scorecard
+from .models import Scenario, ScenarioResult, Scorecard
+
+MOST_AT_ONCE = 4   # each scenario's programs need memory of their own, and a test sandbox has little
 
 
 def holdouts_hash(root: Path) -> str:
@@ -47,29 +52,64 @@ def roll_up(criteria: list[str], results: list[ScenarioResult]) -> dict[str, str
     return status
 
 
-def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, seal: bool | None = None) -> Scorecard:
-    """seal: None seals the program under test when the kernel can; True insists, and raises Unsealable when it cannot."""
+def side_by_side(holdouts: Holdouts, sealed_: bool) -> int:
+    """How many scenarios to run at once: one for each processor the harness may use, MOST_AT_ONCE at most, and no
+    more than the manifest's at_once. One when the programs are not sealed: nothing then walls them off."""
+    if not sealed_:
+        return 1
+    processors = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    return min(processors, MOST_AT_ONCE, holdouts.manifest.at_once or MOST_AT_ONCE)
+
+
+def _outcomes(scenarios: list[Scenario], at_once: int, one: Callable[[int, bool], ScenarioResult],
+              stands: Callable[[ScenarioResult], bool]) -> list[ScenarioResult]:
+    """Every scenario's result, in order. Those that run beside others count when they pass. Any other is run again
+    with nothing beside it, and that result counts, unless `stands` says the first one does: a busy machine or a
+    neighbour can keep good work from passing, and must never decide."""
+    if at_once == 1:
+        return [one(number, False) for number in range(len(scenarios))]
+    with ThreadPoolExecutor(at_once) as pool:
+        results = list(pool.map(lambda number: one(number, True), range(len(scenarios))))
+    for number, first in enumerate(results):
+        if first.result != "pass" and not stands(first):
+            results[number] = one(number, False).model_copy(update={"beside": first.reason or first.result})
+    return results
+
+
+def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, seal: bool | None = None,
+              at_once: int | None = None, plain: bool = False) -> Scorecard:
+    """seal: None seals the program under test when the kernel can; True insists, and raises Unsealable when it cannot.
+    at_once: how many scenarios run side by side; None leaves it to side_by_side. plain: the build is one of the
+    harness's own stubs, which use nothing but their own input and output. A neighbour cannot make one fail, only
+    cut it short, so its fail counts as it is unless it was cut."""
     if seal and not sealed.available():
         version = sealed.abi()
         why = "Landlock is not available" if version < 1 else f"Landlock ABI {sealed.NEEDED} is needed; this kernel has {version}"
         raise sealed.Unsealable(0, f"cannot seal the program under test: {why}")
     seal = sealed.available() if seal is None else seal
+    at_once = side_by_side(holdouts, seal) if at_once is None else at_once
     started = datetime.now(timezone.utc)
     clock = time.monotonic()
     before = holdouts_hash(holdouts.root)
     scenarios = [*holdouts.scenarios, *generators.generate(holdouts, seed)]
 
-    results: list[ScenarioResult] = []
+    cut: set[str] = set()   # the scenarios whose program was ended from outside, or never started
     # A process the program left behind may still be writing in its folder while this one is cleared.
     with tempfile.TemporaryDirectory(prefix="airlock-", ignore_cleanup_errors=True) as tmp:
-        for number, scenario in enumerate(scenarios):
-            began = time.monotonic()
-            outcome = runner.run_scenario(scenario, holdouts, build, Path(tmp) / f"{number:05d}", seal=seal)
-            results.append(ScenarioResult(
+        def one(number: int, beside: bool) -> ScenarioResult:
+            scenario, began = scenarios[number], time.monotonic()
+            scratch = Path(tmp) / (f"{number:05d}-beside" if beside else f"{number:05d}")
+            outcome = runner.run_scenario(scenario, holdouts, build, scratch, seal=seal, beside=beside)
+            if outcome.cut:
+                cut.add(scenario.id)
+            return ScenarioResult(
                 id=scenario.id, criteria=scenario.criteria, result=outcome.result,
                 step=outcome.step, reason=outcome.reason, refused_calls=outcome.refused_calls,
                 duration_s=round(time.monotonic() - began, 3),
-            ))
+            )
+
+        results = _outcomes(scenarios, at_once, one,
+                            lambda first: plain and first.result == "fail" and first.id not in cut)
     try:
         after = holdouts_hash(holdouts.root)
     except OSError:
@@ -81,7 +121,7 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, s
 
     return Scorecard(
         harness_version=source_hash(), project=holdouts.manifest.project, holdouts_hash=before,
-        build_label=build_label, seed=seed, sealed=seal, started_at=started.isoformat(timespec="seconds"),
+        build_label=build_label, seed=seed, sealed=seal, at_once=at_once, started_at=started.isoformat(timespec="seconds"),
         duration_s=round(time.monotonic() - clock, 3), scenarios=results,
         criteria=roll_up(holdouts.manifest.criteria, results),
     )

@@ -66,6 +66,7 @@ class Summary:
     gate: dict | None = None       # the latest intake's gate: own, carried, carried_from, left_out and because
     broke: list[str] = field(default_factory=list)     # carried criteria the latest tested attempt did not meet
     without_ci: bool = False       # delivered without the project's own CI deciding the pass
+    stubs_later: int | None = None   # chunks from an older spec that the stubs wait for, when they were not tried
     judged: dict | None = None     # a judge run: what it judged (base, run) and, once read, its verdicts
     judges: list[dict] = field(default_factory=list)   # an agreement run's judge runs after its scenarios
     sabotage: list[dict] | None = None   # each criterion a saboteur tried: caught, escaped or void, with counts
@@ -195,6 +196,8 @@ def summarise(events: list[Event]) -> Summary:
                     each for each in output["verdicts"] if isinstance(each, dict) and isinstance(each.get("id"), str)
                     and NAME.fullmatch(each["id"])], "commit": output.get("commit"),
                     "holdouts_hash": output.get("holdouts_hash")}
+            if body.get("stage") in ("scenarios", "stubs") and type(output.get("later")) is int:
+                found.stubs_later = output["later"]
             if body.get("stage") == "judge" and isinstance(output.get("judged"), list):
                 found.judges = [each for each in output["judged"] if isinstance(each, dict)
                                 and isinstance(each.get("lane"), str)]

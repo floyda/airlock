@@ -11,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
@@ -28,31 +28,40 @@ class Broken(str):
     """A reason that makes the scenario an error, not a fail: a checker gave no verdict."""
 
 
+class Cut(str):
+    """A reason that is no word of the program's own: it was ended from outside (its time limit, a signal), or could
+    not be started. A busy machine can bring one about."""
+
+
 @dataclass(frozen=True)
 class Outcome:
     result: str
     step: int | None = None
     reason: str | None = None
     refused_calls: int = 0    # connections to a twin from processes other than the step's program; never judged
+    cut: bool = field(default=False, compare=False)   # a fail whose reason is a Cut
 
 
-def run_scenario(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, *, seal: bool = False) -> Outcome:
+def run_scenario(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, *, seal: bool = False,
+                 beside: bool = False) -> Outcome:
     """Never raises: a fault in the harness or a twin is an "error" outcome. With seal, the program runs under a
-    Landlock rule set: it can read the built folder and write its working folder, and nothing else of ours."""
+    Landlock rule set: it can read the built folder and write its working folder, and nothing else of ours. With
+    beside, other scenarios are running: a sealed program may then use no TCP port, since a port is the machine's and
+    not the scenario's own."""
     try:
-        return _run(scenario, holdouts, Path(build).resolve(), Path(scratch).resolve(), seal)
+        return _run(scenario, holdouts, Path(build).resolve(), Path(scratch).resolve(), seal, beside)
     except Exception as exc:
         return Outcome("error", None, f"harness: {type(exc).__name__}: {exc}")
 
 
-def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool) -> Outcome:
+def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool, beside: bool) -> Outcome:
     (scratch / "work").mkdir(parents=True)
     with recorder.Broker() as broker:
-        outcome = _steps(scenario, holdouts, build, scratch, seal, broker)
+        outcome = _steps(scenario, holdouts, build, scratch, seal, beside, broker)
         return dataclasses.replace(outcome, refused_calls=broker.refused)
 
 
-def _steps(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool,
+def _steps(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool, beside: bool,
            broker: recorder.Broker) -> Outcome:
     manifest, root = holdouts.manifest, holdouts.root.resolve()
     twins_dir = scratch / "twins"
@@ -60,7 +69,7 @@ def _steps(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, s
         broker.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
     for index, step in enumerate(scenario.steps, start=1):
         before = {name: len(broker.calls(name)) for name in manifest.twins}
-        reason = _step(step, index, holdouts, build, scratch, broker, seal)
+        reason = _step(step, index, holdouts, build, scratch, broker, seal, beside)
         if broker.unchecked:
             return Outcome("error", index, CALLER_UNCHECKED)
         for name in manifest.twins:
@@ -76,7 +85,7 @@ def _steps(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, s
         if isinstance(reason, Broken):
             return Outcome("error", index, str(reason))
         if reason is not None:
-            return Outcome("fail", index, reason)
+            return Outcome("fail", index, str(reason), cut=isinstance(reason, Cut))
     return Outcome("pass")
 
 
@@ -180,6 +189,7 @@ def _judge(where: str, match: Match, actual: bytes, holdouts: Holdouts, folder: 
 
 def _step(
     step: Step, index: int, holdouts: Holdouts, build: Path, scratch: Path, broker: recorder.Broker, seal: bool,
+    beside: bool,
 ) -> str | None:
     manifest, fixtures = holdouts.manifest, holdouts.fixtures
     work, twins_dir = scratch / "work", scratch / "twins"
@@ -206,7 +216,7 @@ def _step(
     # The broker listens on a path, not an abstract name (Landlock refuses those), in a folder the program may read.
     twins_read = [twins_dir, Path(broker.address).parent] if twins_dir.is_dir() else []
     argv = sealed.command([str(entry), *map(fill, step.args)], read=[build, *twins_read], write=[work], seal=seal,
-                          fsize=2 * OUTPUT_LIMIT, status_fd=status_write)
+                          fsize=2 * OUTPUT_LIMIT, status_fd=status_write, tcp=not beside)
     with (_create(scratch, f"stdout-{index}") as out, _create(scratch, f"stderr-{index}") as err,
           tempfile.TemporaryFile() as given):
         # Standard input from a file, not a pipe, so nothing need be fed to the program while it runs.
@@ -222,7 +232,7 @@ def _step(
             broker.end_step()
             os.close(status_read)
             os.close(status_write)
-            return f"entry point {step.run} could not be started"
+            return Cut(f"entry point {step.run} could not be started")
         # The launcher, which becomes the program when it execs. The broker checks it by its pid, which stays its
         # own until it is reaped; so it is waited for without being reaped, and reaped only after end_step.
         broker.program_started(proc)
@@ -242,11 +252,11 @@ def _step(
         if failed == b"s":
             return SEAL_FAILED
         if failed == b"x":
-            return f"entry point {step.run} could not be started"
+            return Cut(f"entry point {step.run} could not be started")
         if max(os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size) > OUTPUT_LIMIT:
             return "output too large"
         if timed_out:
-            return "timed out"
+            return Cut("timed out")
         out.seek(0)
         err.seek(0)
         stdout, stderr = out.read(), err.read()
@@ -254,9 +264,19 @@ def _step(
         with _create(work, step.save_stdout) as saved:
             saved.write(stdout)
 
-    expect = step.expect
-    if expect.exit is not None and proc.returncode != expect.exit:
-        return f"exit status {proc.returncode}, expected {expect.exit}"
+    calls = {name: broker.calls(name)[before[name]:] for name in step.expect.twin_calls}
+    why = _unmet(step, index, proc.returncode, stdout, stderr, calls, holdouts, scratch, seal)
+    return Cut(why) if why is not None and proc.returncode < 0 and not isinstance(why, Broken) else why
+
+
+def _unmet(
+    step: Step, index: int, returncode: int, stdout: bytes, stderr: bytes, calls: dict[str, list[dict]],
+    holdouts: Holdouts, scratch: Path, seal: bool,
+) -> str | None:
+    """Why what the program left behind is not what the step expects, or None when it is."""
+    work, expect = scratch / "work", step.expect
+    if expect.exit is not None and returncode != expect.exit:
+        return f"exit status {returncode}, expected {expect.exit}"
     # A checker's own folder, one for each match of the step: beside the program's, never inside it.
     folders = (scratch / f"check-{index}-{number}" for number in itertools.count(1))
     for label, match, actual in (("stdout", expect.stdout, stdout), ("stderr", expect.stderr, stderr)):
@@ -269,6 +289,6 @@ def _step(
         if why := _judge(f"file {name}", match, got, holdouts, next(folders), seal):
             return why
     for name, expected in expect.twin_calls.items():
-        if why := _calls_differ(expected, broker.calls(name)[before[name]:]):
+        if why := _calls_differ(expected, calls[name]):
             return f"twin {name}: {why}"
     return None

@@ -1,8 +1,10 @@
 """An agreement lane's last stage, when its `scenarios` is set: each case of the agreed chunk and its agreed answer
 become one hidden-test scenario, by the owner's template, on the host and with no model. The chunk's scenarios are
 written afresh, the hidden-tests folder is then checked as the harness checks it, and on any problem the folder is
-put back as it was. The stubs are tried once for each `airlock run`, by its last pool's stage, on all that the run
-wrote (scenarios.Batch). The output holds counts only; a case is named only in the run's folder."""
+put back as it was. The stubs are tried by the last pool's stage of an `airlock run`, on all that the run wrote
+(scenarios.Batch), once no chunk in the folder is from an older spec: until then no ticket may use these hidden tests,
+and the run that agrees the last such chunk, on whichever agreement lane, tries them for every run before it. The
+output holds counts only; a case is named only in the run's folder."""
 from __future__ import annotations
 
 import hashlib
@@ -17,7 +19,7 @@ from .. import agreement_files, faults, pool, proof, scenarios
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
-from . import recheck
+from . import implement, recheck
 
 PROBLEMS = "scenarios-problems.txt"
 
@@ -113,7 +115,8 @@ def _made(ctx: Context, chunk: str, record: dict) -> tuple[str, dict[str, dict]]
 
 def owed(given, chunk: str, spec_hash: str) -> bool:
     """Whether the chunk is agreed on this specification and the hidden tests do not hold its scenarios from that
-    agreement: a problem put them back. They can be written again from the agreed answers, with nothing read."""
+    agreement, since a problem put them back, or hold weak ones that a later run found (write_again).
+    They can be written again from the agreed answers, with nothing read."""
     try:
         record = _latest(given, chunk)
         listed = agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
@@ -121,9 +124,38 @@ def owed(given, chunk: str, spec_hash: str) -> bool:
             return False   # to be read again, or its cases changed since: only the owner can say what is meant
     except (OSError, TypeError, ValueError, KeyError, AssertionError, agreement_files.CasesError):
         return False
+    if (given.answers / chunk / scenarios.REWRITE).exists():
+        return True
     folder = given.scenarios.holdouts / "scenarios"
     return any((scenarios.written_by_stage(folder / scenarios.file_name(chunk, ident)) or {}).get("run")
                != record["run"] for ident in record["answers"])
+
+
+def write_again(config, holdouts: Path, idents: set[str]) -> list[str]:
+    """Mark each chunk whose scenarios in the hidden tests hold one of these, weak, to be written again from its
+    agreed answers by the next run of its lane, once the owner has mended the template. They stay in place, so that
+    no stubs check passes without them. Returns the agreement lanes concerned."""
+    lanes: list[str] = []
+    wrote = scenarios.written_from(holdouts, idents) if idents and config is not None else set()
+    for name, lane in (config.agree.items() if wrote else ()):
+        given = lane.agree
+        if given.scenarios is None or given.scenarios.holdouts.resolve() != holdouts.resolve():
+            continue
+        for chunk, run in sorted(wrote):
+            try:
+                if (given.answers / chunk / "latest").read_text(encoding="utf-8").strip() != run:
+                    continue
+                (given.answers / chunk / scenarios.REWRITE).touch()
+            except OSError:
+                continue   # not this lane's chunk
+            if name not in lanes:
+                lanes.append(name)
+    return lanes
+
+
+def said(lanes: list[str]) -> str:
+    """What the owner is to do about weak scenarios that earlier runs wrote."""
+    return f"; mend the template, then also run {', '.join(lanes)}" if lanes else ""
 
 
 def _latest(given, chunk: str) -> dict:
@@ -149,7 +181,12 @@ def write(ctx: Context, batch: scenarios.Batch, records: list[tuple[str, dict]])
         for chunk, record in records:
             spec, made = _made(ctx, chunk, record)
             try:
-                batch.done.append(scenarios.write_chunk(holdouts, chunk, record["run"], spec, made, _carried(record)))
+                done = scenarios.write_chunk(holdouts, chunk, record["run"], spec, made, _carried(record))
+                batch.done.append(done)
+                marked = ctx.lane.agree.answers / chunk / scenarios.REWRITE
+                if marked.exists():
+                    done.removed[marked] = marked.read_bytes()   # undoing the write puts the mark back too
+                    marked.unlink()
             except (scenarios.StrayFile, scenarios.TemplateError) as exc:
                 raise _failed(ctx, [str(exc)], "nothing was written") from None
             except OSError as exc:
@@ -179,9 +216,10 @@ def tried(ctx: Context, batch: scenarios.Batch, before: int = 0) -> None:
     except proof.Weak as exc:
         batch.undo()
         (ctx.folder / proof.PROBLEMS).write_text("".join(f"{line}\n" for line in exc.lines), encoding="utf-8")
-        raise Fault("scenarios_weak", f"{len(exc.lines)} scenario(s) pass a stub they may not, or could not be "
-                    f"judged on one; all that this `airlock run` wrote was put back; see {proof.PROBLEMS} in the "
-                    "run's folder") from None
+        lanes = write_again(ctx.config, ctx.lane.agree.scenarios.holdouts, exc.idents)
+        # Short enough that the lanes are not cut off the end of a run's reason.
+        raise Fault("scenarios_weak", f"{len(exc.lines)} weak scenario(s), see {proof.PROBLEMS} in the run's folder; "
+                    f"all this `airlock run` wrote was put back{said(lanes)}") from None
     except NoResults as exc:
         batch.undo(before)
         raise Fault("holdouts_faulty", f"the stubs check left no report ({exc.kind}); what this run wrote was put "
@@ -196,11 +234,23 @@ def tried(ctx: Context, batch: scenarios.Batch, before: int = 0) -> None:
     ctx.event(proof.EVENT, {**record, "ok": True})
 
 
+def later(ctx: Context) -> int:
+    """How many chunks are still to be agreed again, on any agreement lane, before the stubs are worth trying. Until
+    they are, every ticket lane refuses these hidden tests for naming two specs; and agreeing them changes the tests,
+    so that a pass now would count for nothing. 0: try them now."""
+    try:
+        return scenarios.older(ctx.lane.agree.scenarios.holdouts, implement.spec_hash(ctx.lane.agree.spec))
+    except implement._Unfit:
+        return 0
+
+
 def after(ctx: Context, node: StageNode) -> tuple[str, dict]:
     """The `stubs` stage of a run of its own, when no pool was left to do it: an `airlock run` that ended early, or
     one with nothing to read. Writes the scenarios that were put back, and tries all that is untried."""
     records, before = again(ctx, ctx.batch.owed), len(ctx.batch.done)
     output = write(ctx, ctx.batch, records)
+    if count := later(ctx):
+        return "written", {**output, "later": count}
     tried(ctx, ctx.batch, before)
     return "written", output
 
@@ -214,7 +264,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         records = again(ctx, batch.owed) + records
     before = len(batch.done)
     output = write(ctx, batch, records)
-    if batch.last and batch.untried:
-        tried(ctx, batch, before)
+    if batch.last:
         batch.owed = []
+        if batch.untried and (count := later(ctx)):
+            counted["later"] = count
+        elif batch.untried:
+            tried(ctx, batch, before)
     return "written", {**output, **counted}

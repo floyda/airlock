@@ -32,6 +32,7 @@ MAKE_REG, REFER, TRUNCATE, IOCTL_DEV = 1 << 8, 1 << 13, 1 << 14, 1 << 15
 READ = EXECUTE | READ_FILE | READ_DIR
 FILE_RIGHTS = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV   # all a rule on a single file may carry
 SCOPE_ABSTRACT_SOCKET, SCOPE_SIGNAL = 1 << 0, 1 << 1
+BIND_TCP, CONNECT_TCP = 1 << 0, 1 << 1   # from Landlock 4; refused when no rule allows a port
 # What any program needs: its interpreter and libraries, and the few device and proc files Python opens.
 SYSTEM = ("/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt/python", "/proc", "/dev/urandom")
 DEVICES = ("/dev/null",)   # read and write
@@ -110,15 +111,17 @@ def rights(wanted: int, *, is_dir: bool, version: int) -> int:
     return wanted if is_dir else wanted & FILE_RIGHTS
 
 
-def restrict(read: Sequence[Path], write: Sequence[Path]) -> None:
-    """Seal the calling process, for good. Raises Unsealable when the kernel cannot do it."""
+def restrict(read: Sequence[Path], write: Sequence[Path], *, tcp: bool = True) -> None:
+    """Seal the calling process, for good. Without tcp, it may neither open a TCP port nor connect to one. Raises
+    Unsealable when the kernel cannot do it."""
     version = abi()
     if version < 1:
         raise Unsealable(0, "Landlock is not available on this kernel")
     if version < NEEDED:
         raise Unsealable(0, f"Landlock ABI {NEEDED} is needed; this kernel has {version}")
     try:
-        attr = struct.pack("QQQ", handled(version), 0, scoped(version))[:8 if version < 4 else 16 if version < 6 else 24]
+        net = 0 if tcp else BIND_TCP | CONNECT_TCP
+        attr = struct.pack("QQQ", handled(version), net, scoped(version))[:8 if version < 4 else 16 if version < 6 else 24]
         ruleset = _syscall(CREATE_RULESET, attr, ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
         allowed = [(Path(each), READ) for each in (*SYSTEM, *interpreter([*read, *write]), *read)]
         allowed += [(Path(each), READ | WRITE_FILE) for each in DEVICES]
@@ -141,10 +144,11 @@ def restrict(read: Sequence[Path], write: Sequence[Path]) -> None:
 
 
 def command(program: Sequence[str], *, read: Sequence[Path], write: Sequence[Path], seal: bool, fsize: int,
-            status_fd: int) -> list[str]:
+            status_fd: int, tcp: bool = True) -> list[str]:
     """The command line that runs program through the launcher. -I: nothing in the program's environment or
     working folder can change what the launcher imports."""
     argv = [sys.executable, "-I", "-m", "airlock_harness.sealed"] + (["--seal"] if seal else [])
+    argv += [] if tcp else ["--no-tcp"]
     for flag, paths in (("--read", read), ("--write", write)):
         for each in paths:
             argv += [flag, str(each)]
@@ -154,6 +158,7 @@ def command(program: Sequence[str], *, read: Sequence[Path], write: Sequence[Pat
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="airlock_harness.sealed")
     parser.add_argument("--seal", action="store_true")
+    parser.add_argument("--no-tcp", action="store_true")
     parser.add_argument("--read", action="append", default=[], type=Path)
     parser.add_argument("--write", action="append", default=[], type=Path)
     parser.add_argument("--fsize", type=int, required=True)
@@ -165,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
         # The kernel stops any file the program writes at this size, so endless output ends the program early.
         resource.setrlimit(resource.RLIMIT_FSIZE, (args.fsize, args.fsize))
         if args.seal:
-            restrict(args.read, args.write)
+            restrict(args.read, args.write, tcp=not args.no_tcp)
         # Python ignores these at start-up, and an ignored signal stays ignored across exec: without them the
         # program would carry on writing past the output limit, or into a pipe nobody reads.
         for each in (signal.SIGPIPE, signal.SIGXFSZ):

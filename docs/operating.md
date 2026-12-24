@@ -71,7 +71,7 @@ On a network that intercepts TLS, that bundle must hold the authority that signs
 
 **A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it adds), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane. A run is judged on its ticket's `gate` and on every criterion an earlier passed ticket of the same product delivered, so the hidden tests are a regression suite; `leave_out: [AC-07]` with `because: <one line>` in a ticket's header sets carried criteria aside for that one run, and `carry: false` on the lane turns carrying off ([A ticket](interfaces.md#a-ticket)).
 
-**Before a ticket lane's first run, and after any change to its hidden tests**, the stubs must have passed on them as they are now: `check` and `run` refuse otherwise. An agreement lane's `scenarios` stage does it for the scenarios it writes; after writing or changing hidden tests by hand, run `airlock stubs --lane NAME`, which tries them in a test sandbox with no network ([Stubs before a ticket is judged](interfaces.md#stubs-before-a-ticket-is-judged)).
+**Before a ticket lane's first run, and after any change to its hidden tests**, the stubs must have passed on them as they are now: `check` and `run` refuse otherwise. An agreement lane's `scenarios` stage does it for the scenarios it writes, once no chunk from an older spec is left in the folder; after writing or changing hidden tests by hand, run `airlock stubs --lane NAME`, which tries them in a test sandbox with no network ([Stubs before a ticket is judged](interfaces.md#stubs-before-a-ticket-is-judged)).
 
 **A graph** is the fixed path a ticket takes ([A graph](interfaces.md#a-graph)). Use the one `airlock init` writes: its `hand_back` stage opens a draft pull request when a run does not pass. The toy's graph has none, so a failed toy run opens nothing. The model is chosen in the graph, by the `implement` stage's `model` setting (`claude-sonnet-5-5` in both).
 
@@ -270,7 +270,7 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `daily_limit` | Stop | Resume tomorrow, or raise the limit |
 | `meter_fault` | Stop | Restart the meter; resume |
 | `carried_suspect` | Stop | Every hidden test the attempt failed was written from an answer `recheck` carried. Agree the chunks the report names whole (`airlock run --lane AGREE CHUNK --whole`), then run the ticket again |
-| `scenarios_invalid`, `scenarios_weak` | Fail (an agreement run) | The hidden tests are as they were. Read `scenarios-problems.txt` or `stubs-problems.txt` in the run's folder; fix the template and run the lane again (`airlock run --lane NAME`): the agreed answers are kept, so nothing is read again. After a change to a chunk's cases, name the chunk to agree it again |
+| `scenarios_invalid`, `scenarios_weak` | Fail (an agreement run) | The hidden tests are as they were. Read `scenarios-problems.txt` or `stubs-problems.txt` in the run's folder; fix the template and run the lane again (`airlock run --lane NAME`): the agreed answers are kept, so nothing is read again. If the reason ends "then also run LANE", run those lanes too: an earlier run of theirs wrote a weak scenario. After a change to a chunk's cases, name the chunk to agree it again |
 
 A worker whose heartbeat went quiet, most often because the laptop slept, gets five fresh workers of its own a ticket before the run stops; it never fails the ticket. Sandboxes left by an engine killed outright are deleted by the next `run` or `resume`.
 

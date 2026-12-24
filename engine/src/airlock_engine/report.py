@@ -409,6 +409,9 @@ def gate_lines(summary: Summary, person: list[str] | None = None) -> list[str]:
         if unproved := [each for each in made["gate"] if each not in summary.proved]:
             lines.append(f"Not proved by stubs: {', '.join(unproved)} (a stub may pass some of "
                          f"{'its' if len(unproved) == 1 else 'their'} tests).")
+    if summary.stubs_later:
+        lines.append(f"Stubs not tried yet: the hidden tests still hold {summary.stubs_later} chunk(s) from an older "
+                     "spec; the run that agrees the last of them tries the stubs on everything.")
     if (judged := judge_line(summary)) is not None:
         lines.append(judged)
     for each in summary.judges:

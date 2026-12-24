@@ -76,6 +76,7 @@ class Manifest(Strict):
     broken_builds: list[BrokenBuild] = []
     stubs: list[Stub] = []
     may_pass: list[MayPass] = []
+    at_once: int | None = Field(default=None, ge=1)   # the most scenarios run side by side; 1: one by one
 
     def judged(self) -> list[str]:
         """The criteria the hidden tests judge: every one but the retired and those a person judges."""
@@ -159,6 +160,8 @@ class ScenarioResult(Strict):
     step: int | None = None
     reason: str | None = None
     refused_calls: int = 0
+    # Why it did not pass beside others, when it was then run again alone: `result` is the run alone's.
+    beside: str | None = None
     duration_s: float = Field(strict=False)
 
 
@@ -170,6 +173,7 @@ class Scorecard(Strict):
     build_label: str
     seed: int
     sealed: bool    # whether the program under test ran sealed: an unsealed local run is told apart by this
+    at_once: int = 1    # how many scenarios ran side by side
     started_at: str
     duration_s: float = Field(strict=False)
     scenarios: list[ScenarioResult]

@@ -71,6 +71,14 @@ def test_a_sandbox_is_created_detached_and_deleted_afterwards(fake):
     assert fake.calls[-1][0] == ["openshell", "sandbox", "delete", name]
 
 
+def test_a_sandbox_asks_for_processors_only_when_it_is_told_how_many(fake):
+    with open_sandbox(), open_sandbox(cpus=4):
+        pass
+    first, second = [call for call, _ in fake.calls if call[1:3] == ["sandbox", "create"]]
+    assert "--cpu" not in first and second[second.index("--cpu") + 1] == "4"
+    assert second.index("--cpu") < second.index("--")
+
+
 def test_each_sandbox_gets_its_own_name(fake):
     with open_sandbox() as first, open_sandbox() as second:
         assert first != second
