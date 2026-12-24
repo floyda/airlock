@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import shutil
 import json
-import os
 import re
 import tempfile
 import threading
@@ -205,12 +204,6 @@ def _build(tmp: Path, *, key: str, image: str, policy: Path, source: Path | None
     return built
 
 
-def test_cpus() -> int:
-    """How many processors a test sandbox asks for: the harness runs one scenario on each. Half of the machine's, so
-    that whatever else runs there keeps the rest; two at least, as every sandbox has, and four at most."""
-    return max(2, min(4, (os.cpu_count() or 1) // 2))
-
-
 def _test(archives: Sequence[tuple[Path, str, int, str | None, Path]], *, tmp: Path, image: str, policy: Path,
           holdouts: Path, out: Path, label: str, seed: int, mutants: bool, test_limit: int,
           on_start: Callable[[str, str], None] | None) -> int:
@@ -218,7 +211,7 @@ def _test(archives: Sequence[tuple[Path, str, int, str | None, Path]], *, tmp: P
     part's build log) in one fresh sandbox, under the harness's seal, then bring in the hidden tests and run them.
     Every archive is opened before the hidden tests arrive, so there is nothing of theirs for a member to land on."""
     pulled = tmp / "results"
-    with openshell.sandbox("airlock-test", image=image, policy=policy, cpus=test_cpus(),
+    with openshell.sandbox("airlock-test", image=image, policy=policy,
                            on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
         for built, folder, cap, part, log in archives:
             # The script removes the archive after a clean unpack, so the next one can take its place.
@@ -276,7 +269,7 @@ def stubs(*, holdouts: Path, out: Path, image: str | None = None, test_limit: in
     with tempfile.TemporaryDirectory() as tmp:
         pulled = Path(tmp) / "results"
         with openshell.sandbox("airlock-test", image=image or paths.base(), policy=paths.POLICIES / "validator.yaml",
-                               cpus=test_cpus(), on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
+                               on_name=(lambda name: on_start("test", name)) if on_start else None) as sb:
             transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
             openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
             ran = openshell.exec(sb, ["sh", "-c", STUBS], timeout=test_limit)

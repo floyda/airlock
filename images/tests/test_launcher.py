@@ -40,14 +40,13 @@ class FakeSandboxes:
         self.log.append(("provider", name, Path(profile).name, dict(credential)))
 
     @contextmanager
-    def sandbox(self, prefix, *, image, policy, env=None, providers=(), on_name=None, cpus=None):
+    def sandbox(self, prefix, *, image, policy, env=None, providers=(), on_name=None):
         name = f"{prefix}-{len(self.log)}"
         if on_name is not None:
             on_name(name)
             self.log.append(("named", prefix))
         self.log.append(("create", prefix, Path(policy).name, sorted(env or {}), list(providers)))
-        self.created.append({"prefix": prefix, "image": image, "policy": Path(policy).read_text(),
-                             "cpus": cpus})
+        self.created.append({"prefix": prefix, "image": image, "policy": Path(policy).read_text()})
         self.alive.add(name)
         try:
             yield name
@@ -796,16 +795,3 @@ def test_an_unpack_the_build_caused_is_blamed_on_its_own_part_in_its_own_log(fak
     assert b"could not be unpacked" in (tmp_path / "result" / f"build-{blamed}.log").read_bytes()
     assert b"could not be unpacked" not in (tmp_path / "result" / f"build-{spared}.log").read_bytes()
     assert ("push", "/sandbox/holdouts") not in fake.log and fake.alive == set()
-
-
-@pytest.mark.parametrize("machine, asked", [(None, 2), (2, 2), (4, 2), (6, 3), (8, 4), (16, 4)])
-def test_a_test_sandbox_asks_for_half_the_machine_s_processors_two_to_four(monkeypatch, machine, asked):
-    monkeypatch.setattr(launcher.os, "cpu_count", lambda: machine)
-    assert launcher.test_cpus() == asked
-
-
-def test_only_the_test_sandbox_asks_for_processors(fake, tmp_path, monkeypatch):
-    monkeypatch.setattr(launcher.os, "cpu_count", lambda: 8)
-    joint(tmp_path, "first", "second")
-    assert [(each["prefix"], each["cpus"]) for each in fake.created] == [
-        ("airlock-build", None), ("airlock-build", None), ("airlock-test", 4)]
