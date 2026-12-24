@@ -28,7 +28,9 @@ def _write_stub(folder: Path, script: str, holdouts: Holdouts) -> Path:
     return folder
 
 
-def check(holdouts: Holdouts, seed: int, *, seal: bool | None = None) -> dict:
+def check(holdouts: Holdouts, seed: int, *, seal: bool | None = None, at_once: int | None = None) -> dict:
+    """The project's own stubs run one scenario at a time: nearly all fail, and a fail beside others counts only once
+    the scenario has failed alone too."""
     allowed = {(entry.scenario, entry.stub) for entry in holdouts.manifest.may_pass}
     allowed |= {(scenario.id, stub) for scenario in holdouts.scenarios for stub in scenario.may_pass}
     report: dict = {"stubs": []}
@@ -39,7 +41,9 @@ def check(holdouts: Holdouts, seed: int, *, seal: bool | None = None) -> dict:
         builds = [(name, _write_stub(Path(tmp) / name, SCRIPTS[name], holdouts)) for name in BUILT_IN_STUBS]
         builds += [(stub.name, holdouts.root / stub.path) for stub in holdouts.manifest.stubs]
         for name, build in builds:
-            card = run_suite(holdouts, build, build_label=name, seed=seed, seal=seal)
+            own = name in BUILT_IN_STUBS
+            card = run_suite(holdouts, build, build_label=name, seed=seed, seal=seal, at_once=at_once if own else 1,
+                             plain=own)
             entry: dict = {"name": name, "passed": [], "errored": []}
             for result in card.scenarios:
                 if result.result == "pass":

@@ -156,6 +156,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** stubs were run by hand, when someone remembered, and nothing said whether the tests a ticket was about to be judged on had ever been tried.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-16-airlock-stubs-for-new-hidden-tests-design.md)
 - **Changed on 23 December 2026:** one `airlock run` tries the stubs, and judges the base branches, once: after its last pool, on all that its pools wrote. Every pool used to do both, on a folder the next pool was about to change. A weak test puts back everything the run wrote, since the hidden tests are proved as a whole; putting back only the weak test's chunk was turned down, as the stubs would then have to run again. The agreed answers stay, and the next run writes the scenarios from them again with nothing read. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-22-airlock-faster-agreement-design.md)
+- **Changed on 24 December 2026:** after a spec edit the stubs wait until no chunk from an older spec is left in the hidden tests, whichever agreement lane it is on. No ticket could have used the tests before then, so nothing goes untried. Taking a weak scenario of an earlier lane out of the folder was turned down: a check could then pass without it. [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-24-airlock-hidden-tests-side-by-side-design.md)
 
 ## 22. A sample of what recheck carries is read again
 
@@ -234,6 +235,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Turned down:** lessons in the specification, which would make every agreed answer stale; lessons that a worker or a model writes for the next worker, since nobody would have read them; giving them to readers, whose job is to read only the specification; only counting, with no draft (the owner, 21 December).
 - **Why:** every worker starts knowing nothing of the last, so the same CI step or refused commit can cost an attempt on ticket after ticket. The owner saw it and had nowhere to say it but in each ticket.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-21-airlock-lessons-design.md)
+
+## 33. Hidden tests run side by side, and only a pass counts there
+
+- **Chosen:** up to four scenarios run at once, one for each processor of the test sandbox. One that does not pass is run again with nothing beside it, and that result counts. Beside others, a sealed program may use no TCP port. `at_once: 1` in the hidden tests' manifest runs them one by one.
+- **Turned down:** letting a failure beside others stand, since a busy machine could then fail good work; longer time limits, which would change what a test asks; a sandbox for each scenario, since a Mac holds about two.
+- **Why:** 59 of the 141 minutes of a real build went on hidden tests run one at a time, with no model at work.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-24-airlock-hidden-tests-side-by-side-design.md)
 
 ## Every decision, by date
 

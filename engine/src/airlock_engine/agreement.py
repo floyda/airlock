@@ -15,7 +15,7 @@ from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
 from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
-from .scenarios import Batch
+from .scenarios import Batch, older
 from .specs import SPECS
 from .stages import (
     STAGES,
@@ -371,7 +371,8 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
     Each pool writes its scenarios. The hidden tests are tried on the stubs, and then judge the base branches, once:
     by the last pool, on all that the pools wrote. When the last pool did not get that far, or a limit, a fault or
     `airlock stop` ended the pools early, a run of its own does it. `airlock stop --now` skips it, and a ticket then
-    does not start until `airlock stubs` has passed."""
+    does not start until `airlock stubs` has passed. While the hidden tests still hold chunks from an older spec, on
+    this lane or another that writes to them, the stubs wait for the run that agrees the last of those."""
     lane = config.agree[name]
     control._meter_ready(lane, services)
     home = control.made_home(config)
@@ -399,7 +400,8 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
                 break
         # A run that ended before its scenarios stage has left agreed chunks whose scenarios are still to be written.
         batch.owed = [] if batch.reached else put_back(lane)
-        if (batch.untried or batch.owed) and asked != "now":
+        # Untried scenarios beside chunks from an older spec wait for the run that agrees the last of those.
+        if (batch.owed or (batch.untried and not _older(lane))) and asked != "now":
             tried = _finish(config, name, ledger, batch, services, on_run)
             if tried[1] != "passed" and (ended[1] == "passed" or (tried[1], ended[1]) == ("failed", "stopped")):
                 return tried   # a weak test needs the owner before the limit that stopped the pools has passed
@@ -430,6 +432,13 @@ def _one(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...
         ctx.batch = batch
         checked = tuple(each for each in chunks if rechecks(lane, each, whole))
         return run_id, *go(config, name, ctx, checked=checked)
+
+
+def _older(lane: lanes.Agreement) -> int:
+    try:
+        return older(lane.agree.scenarios.holdouts, implement.spec_hash(lane.agree.spec))
+    except implement._Unfit:
+        return 0
 
 
 def put_back(lane: lanes.Agreement) -> list[str]:

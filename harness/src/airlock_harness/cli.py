@@ -10,6 +10,12 @@ from pathlib import Path
 from . import __version__, generators, loader, mutants, scorecard, sealed, stubs
 
 
+def _count(text: str) -> int:
+    if (value := int(text)) < 1:
+        raise ValueError(text)
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airlock-harness")
     parser.add_argument("--version", action="version", version=f"airlock-harness {__version__}")
@@ -36,6 +42,9 @@ def _parser() -> argparse.ArgumentParser:
     proof.add_argument("--holdouts", type=Path, required=True)
     proof.add_argument("--seed", type=int, default=0)
     proof.add_argument("--seal", action="store_true", help="refuse to run if the stubs cannot be sealed")
+    for each in (run, check, proof):
+        each.add_argument("--at-once", type=_count, metavar="N",
+                          help="run at most N scenarios side by side; 1: one by one")
     return parser
 
 
@@ -58,16 +67,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "run":
             card = scorecard.run_suite(holdouts, args.build, build_label=args.build_label, seed=args.seed,
-                                       seal=True if args.seal else None)
+                                       seal=True if args.seal else None, at_once=args.at_once)
             args.out.write_text(card.model_dump_json(indent=2) + "\n", encoding="utf-8")
             judged = set(holdouts.manifest.judged())
             statuses = {status for criterion, status in card.criteria.items() if criterion in judged}
             return 2 if "error" in statuses else 0 if statuses == {"met"} else 1
         if args.command == "stubs":
-            report = stubs.check(holdouts, args.seed, seal=True if args.seal else None)
+            report = stubs.check(holdouts, args.seed, seal=True if args.seal else None, at_once=args.at_once)
             print(json.dumps(report, indent=2))
             return 2 if report["error"] else 0 if report["ok"] else 1
-        report = mutants.check(holdouts, args.good, args.seed, seal=True if args.seal else None)
+        report = mutants.check(holdouts, args.good, args.seed, seal=True if args.seal else None, at_once=args.at_once)
         print(json.dumps(report, indent=2))
         return 2 if report["error"] else 0 if report["ok"] else 1
     except loader.HoldoutsError as exc:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from airlock_harness.scorecard import holdouts_hash as _hash
 
+from . import scenarios
 from .crossing import NAME
 from .ledger import Ledger, broken
 
@@ -22,11 +23,12 @@ def holdouts_hash(holdouts: Path) -> str:
 
 
 class Weak(Exception):
-    """A scenario passed a stub it may not, or could not be judged on one. `lines` name them, for the run's folder."""
+    """A scenario passed a stub it may not, or could not be judged on one. `lines` name them, for the run's folder;
+    `idents` are their ids."""
 
-    def __init__(self, lines: list[str]) -> None:
+    def __init__(self, lines: list[str], idents: set[str] = frozenset()) -> None:
         super().__init__(f"{len(lines)} problem(s)")
-        self.lines = lines
+        self.lines, self.idents = lines, set(idents)
 
 
 def tried(sandboxes, holdouts: Path, out: Path, *, image: str | None, test_limit: int,
@@ -38,13 +40,16 @@ def tried(sandboxes, holdouts: Path, out: Path, *, image: str | None, test_limit
     status = sandboxes.stubs(holdouts=holdouts, out=out, image=image, test_limit=test_limit, on_start=on_start)
     report = json.loads((out / "stubs.json").read_text(encoding="utf-8"))
     lines: list[str] = []
+    idents: set[str] = set()
     for entry in report.get("stubs") or []:
         name = entry.get("name")
-        lines += [f"{each.get('id')} passes the stub {name}" for each in entry.get("passed") or []
-                  if not each.get("allowed")]
-        lines += [f"{each} could not be judged on the stub {name}" for each in entry.get("errored") or []]
+        passed = [str(each.get("id")) for each in entry.get("passed") or [] if not each.get("allowed")]
+        errored = [str(each) for each in entry.get("errored") or []]
+        lines += [f"{each} passes the stub {name}" for each in passed]
+        lines += [f"{each} could not be judged on the stub {name}" for each in errored]
+        idents.update(passed, errored)
     if status != 0 or not report.get("ok") or lines:
-        raise Weak(lines or [f"the stubs check ended with exit status {status}"])
+        raise Weak(lines or [f"the stubs check ended with exit status {status}"], idents)
     proved = [each for each in report.get("proved") or [] if isinstance(each, str) and NAME.fullmatch(each)]
     return {"holdouts_hash": before, "proved": proved}
 
@@ -74,8 +79,10 @@ def problem(ledger_path: Path, holdouts: Path, lane: str) -> str | None:
         finally:
             ledger.close()
     if record is None:
-        return (f"lane {lane}: no stubs run has passed on the hidden tests as they are now; run "
-                f"`airlock stubs --lane {lane}`")
+        said = f"lane {lane}: no stubs run has passed on the hidden tests as they are now; "
+        if len(scenarios.specs_named(holdouts)) > 1:
+            return said + "the run that agrees the last chunk on an older spec tries them"
+        return said + f"run `airlock stubs --lane {lane}`"
     return None
 
 
@@ -89,6 +96,7 @@ def start(config, name: str, *, services=None) -> tuple[str, str, str]:
     from .context import Services
     from .sandboxes import Real
     from . import forge
+    from .stages import write_scenarios
     if name in config.lanes:
         holdouts, limit = config.lanes[name].holdouts, config.lanes[name].budgets.stage_minutes * 60
     elif name in config.joint:
@@ -114,6 +122,7 @@ def start(config, name: str, *, services=None) -> tuple[str, str, str]:
             except Weak as exc:
                 (folder / PROBLEMS).write_text("".join(f"{line}\n" for line in exc.lines), encoding="utf-8")
                 result, reason = "failed", f"{len(exc.lines)} scenario(s) pass a stub they may not; see {PROBLEMS}"
+                reason += write_scenarios.said(write_scenarios.write_again(config, holdouts, exc.idents))
             except Exception as exc:
                 result, reason = "stopped", f"the stubs check could not run ({type(exc).__name__})"
             else:

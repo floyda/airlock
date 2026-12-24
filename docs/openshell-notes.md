@@ -31,6 +31,10 @@ The policy has to name three paths beyond the obvious folders. Without `/dev/nul
 
 Under `images/policies/worker.yaml` the read-only list names `/opt/python` and not `/opt`. In a worker sandbox `/opt/airlock` (the harness source and its virtualenv) can then be neither listed nor read, and `airlock-harness` does not run; `python3`, which lives under `/opt/python`, does. With `/opt` taken off the list altogether Python stops working.
 
+## Processors
+
+On the VM driver every sandbox has 2 processors and 2 GB of memory. `sandbox create --cpu 4` is accepted and changes nothing: the sandbox still has 2 (seen on OpenShell 0.1.11, 24 December 2026). The number is the gateway's, for every sandbox alike: `vcpus = 4` under `[openshell.drivers.vm]` in the gateway's config file, then `brew services restart openshell`, with no sandbox running. The harness runs one hidden test for each processor, four at most, so this is what makes it faster ([Side by side](interfaces.md#side-by-side)).
+
 ## Exit statuses
 
 `openshell sandbox exec -n NAME --no-tty -- sh -c 'exit 7'` exits with status 7 on the host. The launcher relies on this.

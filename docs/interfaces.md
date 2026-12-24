@@ -84,6 +84,7 @@ stubs:                            # optional: the project's own stub builds
     path: stubs/accepts-everything  # a built folder inside this folder
 may_pass:                         # optional: a written scenario that may pass a stub
   - {scenario: ac05-bad-amounts, stub: exit-2-stderr}
+at_once: 4                        # optional: the most scenarios to run side by side; 1 runs them one by one
 ```
 
 Every criterion under `criteria` must have hidden tests, unless it is listed under `retired` (no longer judged; it stays listed so that old tickets and the ledger still read) or `by_person` (judged by a person, for example by playing a game). An id under either list must also be under `criteria`, and in only one of them; a scenario may not name one (`test_validate_refuses_a_scenario_that_names_a_retired_criterion_or_one_a_person_judges`, `test_validate_refuses_a_set_aside_criterion_that_is_not_under_criteria_or_is_set_aside_twice`). `validate` runs the generators too, and refuses a criterion that neither a written nor a generated scenario names: "AC-19 has no hidden tests; write some, or list it under by_person or retired" (`test_validate_refuses_a_criterion_no_scenario_names_saying_to_write_some_or_set_it_aside`, `test_validate_accepts_a_retired_criterion_or_one_a_person_judges_with_no_scenarios`). The scorecard still gives every criterion a status, a set-aside one `not_tested`, but `run`'s exit status counts only the criteria the tests judge (`test_run_exits_0_when_every_criterion_the_tests_judge_is_met_with_a_retired_one_beside_them`).
@@ -164,11 +165,12 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
   "build_label": "abc123",
   "seed": 0,
   "sealed": true,
+  "at_once": 4,
   "started_at": "2026-12-04T10:00:00+00:00",
   "duration_s": 1.2,
   "scenarios": [
     {"id": "convert-uses-live-rate", "criteria": ["AC-04"], "result": "pass",
-     "step": null, "reason": null, "refused_calls": 0, "duration_s": 0.05}
+     "step": null, "reason": null, "refused_calls": 0, "beside": null, "duration_s": 0.05}
   ],
   "criteria": {"AC-04": "met"}
 }
@@ -178,6 +180,7 @@ A generator is run as `<generator> <seed>` with the hidden-tests folder as its c
 - `sealed` says whether the program under test ran sealed. A run without `--seal` on a machine that cannot seal (a Mac) says `false`, so it is never mistaken for a sealed one.
 - A scenario's `result` is `pass`, `fail` or `error`. `step` (counted from 1) and `reason` are set when it is not `pass`.
 - `refused_calls` counts the connections to the scenario's twins that the harness refused because they came from neither a step's program nor its descendants (see Twins). It is for the operator, and never changes a result.
+- `at_once` is how many scenarios ran side by side. `beside` is why a scenario did not pass beside others, when it was then run again alone; its `result`, `step` and `reason` are those of the run alone (see [Side by side](#side-by-side)).
 - A criterion is `not_tested` with no scenarios; `not_met` if any of its scenarios failed; otherwise `error` if any could not be judged; otherwise `met`.
 
 ## How the program under test is run
@@ -195,13 +198,23 @@ What a sealed program can still do:
 - Use up the sandbox's memory, disk or process table. The run then ends as a fault, never as a pass.
 - Kill the harness. The test stage then leaves no scorecard, which stops the run as a fault in the tests.
 
+### Side by side
+
+A sealed run tries several scenarios at once: one for each processor the sandbox has, four at most, and no more than the manifest's `at_once`. A sandbox has two unless the gateway is told otherwise ([OpenShell notes](openshell-notes.md#processors)). An unsealed run, on a Mac say, takes one at a time, since nothing would wall the programs off (`test_one_scenario_runs_for_each_processor_four_at_most_and_one_at_a_time_when_unsealed`). `--at-once N` sets the number by hand.
+
+- **Walled off.** Each scenario has its own working folder, twins and broker, as before (`test_each_scenario_has_its_own_folder_and_its_own_twins_beside_others`). A TCP port belongs to the whole sandbox, so beside others a sealed program may neither open one nor connect to one (`test_a_program_cannot_reach_a_neighbour_s_port`).
+- **A pass counts. Anything else is run again alone**, after the others, with the seal as it always was, and only that result counts. So a program that ran out of time on a busy machine, or that needs a port, is judged as it would be one by one (`test_good_work_that_did_not_pass_beside_others_passes_when_it_does_alone`, `test_a_program_that_uses_a_port_is_refused_it_beside_others_and_judged_on_its_run_alone`, `test_bad_work_fails_with_the_reason_it_gives_alone`). The scorecard says the same as one by one (`test_the_scorecard_side_by_side_is_the_one_they_give_one_by_one`), but for times, `at_once` and `beside`. A program that passes only some of the time gets a second try, which `beside` shows.
+- **Stubs.** A built-in stub uses nothing a neighbour could take, so its failure counts at once, unless it was cut short: it ran out of time, was ended by a signal, or could not be started (`test_a_built_in_stub_cut_short_beside_others_is_tried_again_alone_and_its_own_fail_counts_at_once`). A project's own stubs run one scenario at a time (`test_a_projects_own_stub_is_tried_one_scenario_at_a_time`).
+
+Twins and checkers are the owner's programs and are not kept from the network. **If a twin or a checker shares something with itself between scenarios (a fixed port, a file outside its own folder), or the program under test uses UDP, set `at_once: 1`.**
+
 ## Commands
 
 ```
 airlock-harness validate <hidden tests>
-airlock-harness run --holdouts <dir> --build <dir> --out <file> [--build-label TEXT] [--seed N] [--seal]
-airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal]
-airlock-harness stubs --holdouts <dir> [--seed N] [--seal]
+airlock-harness run --holdouts <dir> --build <dir> --out <file> [--build-label TEXT] [--seed N] [--seal] [--at-once N]
+airlock-harness mutants --holdouts <dir> --good <dir> [--seed N] [--seal] [--at-once N]
+airlock-harness stubs --holdouts <dir> [--seed N] [--seal] [--at-once N]
 ```
 
 | Command | Exit 0 | Exit 1 | Exit 2 |
@@ -597,6 +610,8 @@ Refused, with nothing started: a run whose specification, cases, answer format o
 
 **Once for each `airlock run`.** An `airlock run` whose chunks take several pools tries the stubs once. Each pool writes its scenarios and checks that the folder loads; the last one tries the stubs on the folder as it then is, and judges (`test_a_run_of_three_pools_tries_the_stubs_once_on_the_folder_the_last_pool_left`, `test_the_base_branch_is_judged_once_after_the_stubs`). The hidden tests' hash and the criteria proved are what they were when every pool tried them (`test_the_hidden_tests_and_what_stubs_proved_are_the_same_as_when_every_run_tried_the_stubs`). A weak scenario puts back every scenario the `airlock run` wrote, whichever pool wrote it, and every agreed answer stays (`test_a_weak_scenario_from_the_first_pool_puts_back_every_scenario_the_run_wrote_and_keeps_the_agreed_answers`). When the last pool does not get that far, or a limit, a fault or `airlock stop` ends the pools early, a run of its own, `stubs-<n>` on the agreement lane, tries the stubs on what was written, and judges (`test_a_run_that_ends_early_at_a_limit_still_tries_the_stubs_on_what_it_wrote`, `test_the_base_branch_is_judged_after_a_run_that_ended_early_too`). `airlock stop --now` does not wait for that (`test_airlock_stop_tries_the_stubs_on_what_was_written_and_stop_now_does_not`). An airlock killed before the stubs leaves no record, so a ticket refuses to start until `airlock stubs` has passed (`test_a_run_killed_before_the_stubs_leaves_no_record_and_a_ticket_refuses_to_start`).
 
+**Once a draft.** After a spec edit, the hidden tests hold scenarios from two specs until every chunk is agreed again, on every agreement lane that writes to the folder. No ticket may use them until then ([One spec at a time](#an-agreement-lane)), and agreeing the rest will change them. So a run that ends with chunks from an older spec still in the folder does not try the stubs, and its report says so; the run that agrees the last of them tries every scenario on every stub (`test_the_stubs_are_tried_once_after_the_last_lane_on_every_lane_s_scenarios`, `test_a_last_chunk_that_is_handed_back_leaves_the_stubs_to_the_run_that_agrees_it`, `test_a_chunk_agreed_by_name_waits_for_the_others_too`). A chunk never agreed holds nothing up (`test_a_chunk_never_agreed_holds_nothing_up`), so agree new chunks before the old ones, or the stubs run once more for them. When the last run finds a weak scenario that an earlier run wrote, that scenario stays, still refused to tickets, and its chunk is marked (a file named `rewrite` in its answers folder) to be written again. The failure names the lanes to run once the template is mended; they read nothing (`test_a_weak_scenario_of_an_earlier_lane_is_found_stays_and_is_written_again_by_that_lane_with_nothing_read`). `airlock stubs` marks chunks the same way (`test_airlock_stubs_marks_a_weak_scenario_s_chunk_to_be_written_again`).
+
 **Scenarios that were put back.** A chunk that is agreed on the specification as it is now, but whose scenarios are not in the hidden tests, is not read again. The next `airlock run --lane NAME` writes its scenarios from the agreed answers, beside those of any chunk it reads, and tries the stubs on them all. With no chunk to read, it does only that, as `stubs-<n>`, and spends nothing (`test_scenarios_that_were_put_back_are_written_again_by_the_next_run_with_nothing_read`, `test_a_run_that_still_has_a_chunk_to_read_writes_again_what_an_earlier_one_put_back`). So after a weak scenario, fix the template and run the lane again. A chunk whose cases changed since it was agreed is left alone: name it to agree it again (`test_a_chunk_whose_cases_changed_since_it_was_agreed_is_not_written_again`).
 
 **Judging after the scenarios.** Unless the lane says `judge: false`, a run whose scenarios are written goes on to one more stage, `judge`: for every ticket lane in the lane file whose hidden tests are the folder the scenarios went to, it makes a judge run of that lane's base branch ([Judging without a worker](#judging-without-a-worker)), so the owner learns at once what a spec change broke there (`test_after_the_scenarios_stage_an_agreement_lane_judges_the_base_branch_of_every_ticket_lane_using_them`). A lane that has delivered nothing is skipped, with one line saying so (`test_a_ticket_lane_that_has_delivered_nothing_is_skipped_and_the_run_says_so`); `judge: false` judges nothing (`test_with_judge_false_the_agreement_lane_judges_nothing`). The stage always gives `judged`: what the judge runs find never changes the agreement run's result (`test_the_agreement_run_s_result_does_not_depend_on_what_judging_finds`). Its output lists each lane with its judge run and result, or why it was skipped, and `report` says the same.
@@ -649,7 +664,7 @@ A hole is a mapping of `from` (`case` or `answer`) and `member` (a top-level mem
 
 ### Stubs before a ticket is judged
 
-`airlock check`, and `run`, `resume` and `feedback` of a ticket lane at their start, refuse a ticket lane whose hidden tests, as they are now, have no passed `stubs` record in the ledger: "lane NAME: no stubs run has passed on the hidden tests as they are now; run `airlock stubs --lane NAME`" (`test_check_refuses_a_ticket_lane_whose_hidden_tests_have_no_passed_stubs_record_for_their_hash`, `test_a_ticket_run_refuses_to_start_when_the_hidden_tests_changed_after_the_last_passed_stubs_record`). The record comes from an agreement lane's `scenarios` stage or from `airlock stubs`. A judge run needs none: it only reports. `intake` records the latest such record in the run, and `report` lists the gate's criteria it did not prove: "Not proved by stubs: AC-01 (a stub may pass some of its tests)." (`test_the_report_lists_the_gate_s_criteria_that_stubs_did_not_prove`). `mutants` stays an owner command.
+`airlock check`, and `run`, `resume` and `feedback` of a ticket lane at their start, refuse a ticket lane whose hidden tests, as they are now, have no passed `stubs` record in the ledger: "lane NAME: no stubs run has passed on the hidden tests as they are now; run `airlock stubs --lane NAME`", or, while chunks from an older spec are left, that the run that agrees the last of them tries them (`test_until_then_check_says_which_run_will_try_them_and_not_to_do_it_by_hand`) (`test_check_refuses_a_ticket_lane_whose_hidden_tests_have_no_passed_stubs_record_for_their_hash`, `test_a_ticket_run_refuses_to_start_when_the_hidden_tests_changed_after_the_last_passed_stubs_record`). The record comes from an agreement lane's `scenarios` stage or from `airlock stubs`. A judge run needs none: it only reports. `intake` records the latest such record in the run, and `report` lists the gate's criteria it did not prove: "Not proved by stubs: AC-01 (a stub may pass some of its tests)." (`test_the_report_lists_the_gate_s_criteria_that_stubs_did_not_prove`). `mutants` stays an owner command.
 
 ### Sabotage before delivery
 

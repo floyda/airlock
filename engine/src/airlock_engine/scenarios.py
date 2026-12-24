@@ -443,6 +443,31 @@ def unmarked_by_hand(holdouts: Path) -> list[str]:
     return found
 
 
+def older(holdouts: Path, now: str) -> int:
+    """How many chunks are still to be agreed again before a ticket could use these hidden tests: those whose
+    scenarios name another spec than `now`, when the folder holds scenarios of more than one. Otherwise 0."""
+    named = specs_named(holdouts)
+    return len({chunk for spec, chunks in named.items() if spec != now for chunk in chunks}) if len(named) > 1 else 0
+
+
+REWRITE = "rewrite"   # in a chunk's answers folder: its scenarios are to be written again, though they are in place
+
+
+def written_from(holdouts: Path, idents: set[str]) -> set[tuple[str, str]]:
+    """The chunk and run that the stage wrote each of these scenarios from. One it did not write is left out."""
+    found: set[tuple[str, str]] = set()
+    for path in sorted((holdouts / "scenarios").glob(f"{PREFIX}*.yaml")):
+        if (said := written_by_stage(path)) is None or (said["chunk"], said["run"]) in found:
+            continue
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            continue
+        if isinstance(data, dict) and data.get("id") in idents:
+            found.add((said["chunk"], said["run"]))
+    return found
+
+
 def specs_named(holdouts: Path) -> dict[str, set[str]]:
     """Each spec the stage's scenarios in the folder name, with the chunks that name it."""
     found: dict[str, set[str]] = {}
