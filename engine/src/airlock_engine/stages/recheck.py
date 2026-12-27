@@ -17,6 +17,7 @@ import math
 import random
 import re
 import secrets
+import tempfile
 import traceback
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import TOUCHED
 
-from .. import agreement_files, crossing, gitio, network, pool, prices, worker
+from .. import agreement_files, compare, crossing, gitio, network, pool, prices, worker
 from ..context import CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -46,9 +47,9 @@ REASONS = {
     "commit_gone": "the specification's checkout no longer has the commit the chunk was agreed on",
     "commit_differs": "the specification at that commit is not what the readers read",
     "cases_changed": "the chunk's cases have changed since they were agreed",
-    "format_changed": "the answer format has changed since the chunk was agreed",
+    "format_changed": "the answer format has changed since the chunk was agreed, and an agreed answer was not found to fit it",
     "unreadable": "the specification as it is now cannot be read",
-    "too_large": "the change to the specification is over 64 KB",
+    "too_large": "the change to the specification is over 128 KB",
     "budget": "less than the checker's cap was left of the run's cost limit",
     "sandbox_failed": "the checker's sandbox could not be started",
     "no_image": "the readers' image is not built; airlock check says how to build it",
@@ -67,7 +68,7 @@ REASONS = {
     "error": "the check stopped on an error in airlock",
 }
 
-MAX_CHANGE_BYTES = 64 * 1024   # a larger change is too large to check by parts: the whole chunk is agreed again
+MAX_CHANGE_BYTES = 128 * 1024   # a larger change is too large to check by parts: the whole chunk is agreed again
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -172,9 +173,26 @@ def chunk_hash(listed: list[tuple[str, Path]]) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[str], bytes, int]:
+def format_hash(schema: object) -> str:
+    """The hash of an answer format, as a reader's stage makes it."""
+    return "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+
+
+def held_to(schema: object, record: dict) -> int | None:
+    """None when the chunk was agreed on this answer format. When it was agreed on another, how many agreed answers
+    were held to this one: all of them, and every one fits. A format that has only grown so carries what was agreed
+    on it before. Raises Whole when one does not fit, or the check could not say that it does."""
+    if format_hash(schema) == record.get("format_hash"):
+        return None
+    if not compare.all_fit(schema, record["answers"].values()):
+        raise Whole("format_changed")
+    return len(record["answers"])
+
+
+def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[str], bytes, int, int | None]:
     """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases and
-    the change. Returns the chunk's ids, the change and the bytes of cases handed over. Raises Whole when the answers cannot be carried."""
+    the change. Returns the chunk's ids, the change, the bytes of cases handed over, and how many agreed answers were
+    held to a changed format (held_to). Raises Whole when the answers cannot be carried."""
     given = ctx.lane.agree
     try:
         schema = agreement_files.load_format(given.format)
@@ -184,8 +202,7 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
         raise Whole("cases_changed") from None
     if cases_hash != record.get("chunk_hash"):
         raise Whole("cases_changed")
-    if "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() != record.get("format_hash"):
-        raise Whole("format_changed")
+    fitted = held_to(schema, record)
     try:
         now = implement._copy_spec(given.spec, folder / "spec")
     except implement._Unfit:
@@ -198,20 +215,52 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
         raise Whole("too_large")
     (folder / "change.diff").write_bytes(made)
     read._copy_cases(listed, folder / "cases", agreement_files.limits(given))
-    return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed)
+    return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed), fitted
 
 
 def carries(given, chunk: str) -> bool:
-    """Whether the chunk's agreed answers could be carried at all: the same cases and answer format as when it was
-    agreed. When not, its checker says `whole` at once, so every case will be read."""
+    """Whether the chunk's agreed answers could be carried at all: the same cases as when it was agreed, and answers
+    that fit the format as it is now. When not, its checker says `whole` at once, so every case will be read."""
+    return uncarried(given, chunk) is None
+
+
+def uncarried(given, chunk: str) -> str | None:
+    """Why the chunk's agreed answers cannot be carried, one key of REASONS, before anything is checked or spent; None
+    when its checker will be asked."""
     try:
         record = agreed(given.answers, chunk)
         schema = agreement_files.load_format(given.format)
         cases = chunk_hash(agreement_files.case_files(given.cases, chunk, agreement_files.limits(given)))
-    except (Whole, agreement_files.FormatError, agreement_files.CasesError, OSError):
-        return False
-    held = "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
-    return (cases, held) == (record.get("chunk_hash"), record.get("format_hash"))
+        if cases != record.get("chunk_hash"):
+            return "cases_changed"
+        held_to(schema, record)
+    except Whole as whole:
+        return whole.reason
+    except (agreement_files.FormatError, agreement_files.CasesError, OSError):
+        return "cases_changed"
+    return None
+
+
+def change_sizes(spec: Path, records: list[dict]) -> list[int]:
+    """The bytes of each change a checker of these agreed answers would be handed, one for each specification they were
+    agreed on. One that cannot be read back is left out: the run says why."""
+    found = []
+    with tempfile.TemporaryDirectory() as made:
+        folder = Path(made)
+        try:
+            now = implement._copy_spec(spec, folder / "now")
+        except implement._Unfit:
+            return []
+        for place, (was, commit) in enumerate(sorted({(str(each.get("spec_hash")), str(each.get("spec_commit")))
+                                                      for each in records})):
+            if was == now:
+                continue
+            try:
+                old_spec(spec, commit, folder / str(place), was)
+            except Whole:
+                continue
+            found.append(len(change(folder / str(place), folder / "now")))
+    return found
 
 
 def _open(ctx: Context, folder: Path) -> None:
@@ -331,8 +380,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     try:
         record = agreed(ctx.lane.agree.answers, chunk)
         output["from_run"] = record.get("run") if isinstance(record.get("run"), str) else None
-        ids, made, handed = _given(ctx, folder, record, chunk)
-        output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
+        ids, made, handed, fitted = _given(ctx, folder, record, chunk)
+        output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made),
+                      **({"format_fits": fitted} if fitted is not None else {}))
         if not ctx.tally.reserve(setting.usd, ctx.limit(), ctx):
             raise Whole("budget")
         listed, worked = _checked(ctx, node.stage, folder, ids, handed)

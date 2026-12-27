@@ -125,7 +125,7 @@ def test_checked_chunks_whose_cases_come_to_more_than_chunk_kb_are_still_one_run
     git(project / "spec", "commit", "-q", "-am", "edit")
     lane = lanes.load(path).agree["agree-tests"]
     assert agreement.pools(lane, list(TEN[:3]), TEN[:3]) == [TEN[:3]]
-    (project / "cases" / "answer.schema.json").write_text('{"type": "object"}')   # nothing can be carried now
+    (project / "cases" / "answer.schema.json").write_text('{"type": "array"}')   # no agreed answer fits: nothing can be carried
     assert agreement.pools(lane, list(TEN[:3]), TEN[:3]) == [(chunk,) for chunk in TEN[:3]]
 
 

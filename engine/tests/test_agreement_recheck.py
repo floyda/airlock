@@ -178,9 +178,19 @@ def test_a_spec_at_its_commit_that_is_not_what_the_readers_read_runs_the_whole_c
     assert "keeps its place" not in (tmp_path / "kept" / "SPEC.md").read_text()
 
 
-def test_a_change_over_64_kb_runs_the_whole_chunk(project, box):
+def test_a_change_between_64_kb_and_128_kb_is_given_to_the_checker(project, box):
     path, _ = agreed_then_edited(project, box)
     (project / "spec" / "BIG.md").write_text("a line of the specification\n" * 3000)
+    box.rounds += [checker([])]
+    run_id, result, _ = run(path, box)
+    checked, = finished(project, run_id, "recheck")
+    assert (result, checked["signal"]) == ("passed", "touched")
+    assert 64 * 1024 < checked["output"]["change_bytes"] < 128 * 1024
+
+
+def test_a_change_over_128_kb_runs_the_whole_chunk(project, box):
+    path, _ = agreed_then_edited(project, box)
+    (project / "spec" / "BIG.md").write_text("a line of the specification\n" * 6000)
     box.rounds += [answers(AGREED), answers(AGREED)]
     run_id, result, _ = run(path, box)
     checked, = finished(project, run_id, "recheck")

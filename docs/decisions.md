@@ -243,6 +243,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** 59 of the 141 minutes of a real build went on hidden tests run one at a time, with no model at work.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-24-airlock-hidden-tests-side-by-side-design.md)
 
+## 34. An answer format that has only grown carries the agreed answers
+
+- **Chosen:** when the format has changed and every agreed answer of a chunk still fits it, checked on the host with no model, the chunk is checked and carried like any stale chunk. One that does not fit is read whole. The change to the specification may be 128 KB, and `check` says how large it is.
+- **Turned down:** a pool over several lanes, which saves the same but mixes lanes' settings and limits; no sample, or a smaller one, since the sample has caught a case the checker missed; one checker for several chunks (the owner, 23 December).
+- **Why:** any change to the format had every case read again, so a product that grew was given a lane for each new member, and each lane paid for readers of its own. One version cost $45 to check again when 19 cases were listed.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-27-airlock-one-pool-for-every-format-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.
