@@ -45,10 +45,10 @@ class Unexportable(GitError):
     """A commit whose files cannot be written out as they are: a link in it points outside the repository."""
 
 
-def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT) -> str:
+def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT, extra: dict[str, str] | None = None) -> str:
     # A session of its own, so that a timeout ends what git started too (index-pack, under a fetch).
     with subprocess.Popen(["git", *SAFE, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          stdin=subprocess.DEVNULL, env=environment(), start_new_session=True) as proc:
+                          stdin=subprocess.DEVNULL, env={**environment(), **(extra or {})}, start_new_session=True) as proc:
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -162,10 +162,11 @@ def file_lines(clone: Path, commit: str, path: str) -> int | None:
 
 def with_files_of(clone: Path, tip: str, wanted: str, identity: tuple[str, str], message: str) -> str:
     """A commit on top of tip whose files are exactly those of the commit `wanted`. Made in the clone's object store
-    alone: no work tree is written and no hook runs."""
+    alone: no work tree is written and no hook runs. The identity goes in the environment, where git looks first: a
+    name exported in the owner's shell would win over one given with -c, and end up in the product's history."""
     name, email = identity
-    return git("-c", f"user.name={name}", "-c", f"user.email={email}", "commit-tree", f"{wanted}^{{tree}}", "-p", tip,
-               "-m", message, cwd=clone)
+    return git("commit-tree", f"{wanted}^{{tree}}", "-p", tip, "-m", message, cwd=clone, extra={
+        "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email})
 
 
 def changed(clone: Path, base: str, tip: str, path: str) -> bool:

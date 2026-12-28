@@ -198,7 +198,10 @@ def test_a_worker_that_commits_nothing_when_asked_has_its_passing_attempt_delive
 
 # When the shorter version does not pass
 
-def test_when_no_later_attempt_passes_one_commit_puts_the_passing_files_back_and_that_is_delivered(project, box):
+def test_when_no_later_attempt_passes_one_commit_puts_the_passing_files_back_and_that_is_delivered(project, box, monkeypatch):
+    for role in ("AUTHOR", "COMMITTER"):   # what the owner's shell exports stays out of the product's history
+        monkeypatch.setenv(f"GIT_{role}_NAME", "somebody else")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "else@example.invalid")
     box.rounds += [commits("thing.py", long(15), text="The passing one."), tidied(thing=5, broken=3), tidied(thing=6)]
     box.cards += [MET, NOT_MET, NOT_MET]
     assert go(project, box) == ("T-001-1", "passed", "")
@@ -206,7 +209,7 @@ def test_when_no_later_attempt_passes_one_commit_puts_the_passing_files_back_and
     tree = lambda commit: git(origin, "rev-parse", f"{commit}^{{tree}}")
     assert tree("ticket/T-001-1") == tree(passing)
     assert git(origin, "rev-parse", "ticket/T-001-1^") == finished(project, "collect")[-1]["output"]["after"]
-    assert git(origin, "log", "-1", "--format=%an %s", "ticket/T-001-1") == "airlock worker Go back to the version that passed its tests"
+    assert git(origin, "log", "-1", "--format=%an, %cn: %s", "ticket/T-001-1") == "airlock worker, airlock worker: Go back to the version that passed its tests"
     body = pull_request(project)["body"]
     assert "| AC-01 | met |" in body and "> The passing one." in body and "Iterations: 3." in body
     assert "The version with it shortened did not pass, so this change goes back to the version that did." in body
