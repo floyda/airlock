@@ -330,7 +330,11 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                "tried",
                                # the drafter of lessons': how many it suggested, or why none, in one fixed word.
                                # Never a lesson or what has kept happening.
-                               "suggested", "undrafted"},
+                               "suggested", "undrafted",
+                               # the size limit's: how many of the change's files are over it, and the limit. Never a
+                               # path. And the reviewers': how many findings, or why none, in one fixed word. Never a
+                               # word of a finding, which stays on the host and in the pull request.
+                               "over", "limit", "findings", "unreviewed"},
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
@@ -348,7 +352,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "size": _ITEM | {"text"},
 }
 _BUDGETS = ("iterations", "ticket_usd", "hard_usd", "stage_minutes", "pipeline_minutes")
-_ROLES = ("worker", "build", "test", "reader", "checker", "explainer", "saboteur", "drafter")
+_ROLES = ("worker", "build", "test", "reader", "checker", "explainer", "saboteur", "drafter", "reviewer")
 
 
 @dataclass(frozen=True)
@@ -507,6 +511,15 @@ def _finished(event: Event, sources: Sources) -> dict:
         reason = output.get("reason")
         fields.update(suggested=_int(output.get("suggested")),
                       undrafted=reason if isinstance(reason, str) and reason in UNDRAFTED else None)
+    elif stage == "size":
+        files = output.get("files")
+        fields.update(over=len(files) if isinstance(files, list) else None, limit=_int(output.get("limit")))
+    elif stage in ("review", "review_whole"):
+        from . import review   # here: it goes by the lane file, which goes by this module
+        from .stages.review import REASONS as UNREVIEWED   # here: the stage's module is heavy
+        reason = output.get("reason")
+        fields.update(findings=len(review.shown(output)) if isinstance(output.get("findings"), list) else None,
+                      unreviewed=reason if isinstance(reason, str) and reason in UNREVIEWED else None)
     elif stage == "scenarios":
         fields.update(written=_int(output.get("written")), removed=_int(output.get("removed")))
     elif stage == "explain":
@@ -809,9 +822,10 @@ def _also_met(events: list[Event]) -> list[str] | None:
 
 
 # For `airlock serve` alone, on this machine: what no export, notification or replay ever holds. The explainer's
-# report quotes the spec and case inputs, so it stays on the host that wrote it. A name, kept true by a test that
-# replay.py and notify.py never ask for it.
-HOST_ONLY = frozenset({"explanation"})
+# report quotes the spec and case inputs, so it stays on the host that wrote it; a reviewer's findings speak of the
+# project's own code, and leave the host only in its pull request. Names, kept true by a test that
+# replay.py and notify.py never ask for them.
+HOST_ONLY = frozenset({"explanation", "review_notes"})
 EXPLANATION_FILE = re.compile(r"explanation-[1-9][0-9]{0,5}(?:-[1-9][0-9]{0,5})?\.md")
 NO_EXPLAINER = "This run has no explanation."
 EXPLAINING = "The explainer is still at work. Open this again in a minute."
@@ -835,3 +849,19 @@ def explanation(events: list[Event]) -> tuple[str | None, str]:
         return None, NO_EXPLAINER
     reason = said.get("reason")
     return None, f"There is no explanation: {REASONS.get(reason, 'the explainer did not finish') if isinstance(reason, str) else 'the explainer did not finish'}."
+
+
+NOT_REVIEWED = "This run has no review."
+
+
+def review_notes(events: list[Event]) -> str:
+    """The reviewer's findings on the change and, when it followed this run, on the whole project, for the live
+    dashboard only: plain text, a finding to a paragraph."""
+    from . import review   # here: it goes by the lane file, which goes by this module
+    from .stages.review import REASONS   # here: the stage's module is heavy
+    summary = summarise(events)
+    parts = []
+    for title, said in (("The change", summary.review), ("The whole project", summary.whole)):
+        if found := review.lines(said, REASONS):
+            parts.append(f"{title}:\n\n" + "\n\n".join(found))
+    return "\n\n\n".join(parts) + "\n" if parts else NOT_REVIEWED

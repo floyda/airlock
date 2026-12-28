@@ -143,18 +143,20 @@ def test_a_refused_commit_is_told_in_fixed_words_that_name_no_path_of_the_worker
     assert ".github/workflows/" in prompt and "secret" not in prompt and "No new commit" not in prompt
 
 
-def test_the_list_of_what_may_cross_to_a_worker_is_exactly_seven_things():
-    # An eighth thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
+def test_the_list_of_what_may_cross_to_a_worker_is_exactly_eight_things():
+    # A ninth thing a worker may be told must change this test. The two fixed texts carry no fields but the kind of
     # forge, which chooses between fixed words. The fifth, a red pipeline's jobs, came with pipelines: gate (issue
     # #13), agreed by the owner; on GitHub each job's failed step came with it, agreed in the GitHub gate note
     # (12 December 2026). The sixth, a refused word, was agreed in the footprint design note (issue #14). The
     # seventh, a commit that changes a protected path, naming that path, was chosen by the owner on 13 December 2026
-    # (airlock-lab design note 2026-12-14-airlock-protected-paths-design.md).
+    # (airlock-lab design note 2026-12-14-airlock-protected-paths-design.md). The eighth, a file the worker made longer
+    # than the lane allows, was agreed in the code quality note (2026-12-26, merged 28 December 2026).
     import dataclasses
     import typing
     assert [kind.__name__ for kind in typing.get_args(crossing.Crossed)] == ["Verdicts", "NoCommit", "BuildFailed",
                                                                             "Refused", "PipelineFailed", "WordRefused",
-                                                                            "ProtectedRefused"]
+                                                                            "ProtectedRefused", "SizeOver"]
+    assert [field.name for field in dataclasses.fields(crossing.SizeOver)] == ["files", "limit"]
     # A red pipeline's merged flag, which adds only the fixed MERGED_RESULT sentence, was agreed by the owner in the
     # merge request pipeline note (issue 40, 14 December 2026).
     assert [field.name for field in dataclasses.fields(crossing.PipelineFailed)] == ["jobs", "forge", "merged"]

@@ -168,6 +168,9 @@ a{color:var(--teal)}
     ["carried", "A criterion an earlier passed ticket delivered. Every later ticket is judged on it too, so the hidden tests are a regression suite."],
     ["saboteur", "A model asked to break one criterion of a passed attempt in the smallest way. Caught: the hidden tests noticed. Escaped: they did not, so a test is weak. Void: it could not be tried. Nothing a saboteur writes is kept."],
     ["lessons", "The owner's short advice on how to work on the project, given to every ticket worker of a lane. After a run, a model may draft more from what keeps happening; only the owner adopts one."],
+    ["size limit", "The most lines a source file may have, on a lane that sets one. A worker whose passed attempt made a file longer than that is sent round once to split it; the attempt is delivered either way."],
+    ["restore", "The branch went back to the attempt that had passed, because no attempt after it did. Its files are the same, so the hidden tests' verdict on them stands."],
+    ["reviewer", "A model that reads a passed change, and now and then the whole project, for what tests cannot see: code nothing needs, repeats, hidden links, misplaced work. It only reports."],
     ["proved by stubs", "A criterion where every hidden test failed on every stub. One not proved has a test a stub can pass."],
   ];
   const CHECKS = { judge: "judge", stubs: "stubs", verdict: "verdict" };
@@ -246,7 +249,7 @@ a{color:var(--teal)}
       const at = before.indexOf("recheck");
       before.splice(at < 0 ? before.length : at, at < 0 ? 0 : 1, ...checks);
     }
-    // Stages the run went through that the graph as declared does not name (sabotage before deliver, judge,
+    // Stages the run went through that the graph as declared does not name (sabotage and review before deliver, judge,
     // explain): placed where they ran, so every stage that ran has a box.
     const named = new Set([...before, ...loop, ...after]);
     items.forEach((each) => {
@@ -255,7 +258,7 @@ a{color:var(--teal)}
       if (each.iteration) loop.push(each.stage);
       else if (loop.length || after.length) {
         const at = after.findIndex((name) => name === "deliver" || name === "hand_back" || name.startsWith("stop: "));
-        if (each.stage === "sabotage" && at >= 0) after.splice(at, 0, each.stage); else after.push(each.stage);
+        if ((each.stage === "sabotage" || each.stage === "review") && at >= 0) after.splice(at, 0, each.stage); else after.push(each.stage);
       } else before.push(each.stage);
     });
     return { before, loop, after };
@@ -308,8 +311,15 @@ a{color:var(--teal)}
     if (item.stage === "compare" && item.signal === "more") return known(item.cases) ? item.cases + " cases read, more to read" : "more to read";
     if (item.stage === "compare" && known(item.cases) && known(item.disagreed)) return (item.cases - item.disagreed) + " of " + item.cases + " agree";
     if (item.stage === "scenarios" && known(item.written)) return item.written + " scenarios written, " + (item.removed ?? 0) + " removed";
+    if (item.stage === "size" && known(item.over)) return item.signal === "over" ? "Too long: " + item.over + (item.over === 1 ? " file" : " files") : item.over ? "Over the size limit, delivered" : "Within the size limit";
+    if (item.stage === "restore") return "Back to the attempt that passed";
+    if (item.stage === "review" || item.stage === "review_whole") return (item.stage === "review" ? "Review: " : "Whole project read: ") + reviewed(item);
     if (item.stage === "pipeline") return (run.forge === "github" ? "Workflow runs " : "Pipeline ") + (item.signal === "passed" ? "green" : "red");
     return (item.stage || "stage") + (item.signal ? ": " + item.signal : "") + (item.ended_by === "killed" ? " (killed)" : "");
+  }
+  function reviewed(item) {
+    return known(item.findings) ? (item.findings ? item.findings + (item.findings === 1 ? " finding" : " findings") : "nothing to report") :
+      "not done" + (item.unreviewed ? " (" + item.unreviewed.replace(/_/g, " ") + ")" : "");
   }
   const known = (n) => typeof n === "number";
 
@@ -534,6 +544,20 @@ a{color:var(--teal)}
             each.result === "escaped" ? "no hidden test failed: a weak test" : "not tried" + (each.reason ? " (" + each.reason.replace(/_/g, " ") + ")" : ""))));
       });
     }
+    const sized = last(seen, (each) => each.kind === "stage_finished" && each.stage === "size");
+    if (sized && sized.over) {
+      add(crit, el("p", "note size", sized.over + (sized.over === 1 ? " file is" : " files are") + " over the size limit of " + (known(sized.limit) ? sized.limit : "?") + " lines" +
+        (sized.signal === "over" ? "; the worker is asked, once, to split " + (sized.over === 1 ? "it" : "them") : "") + "."));
+    }
+    ["review", "review_whole"].forEach((stage) => {
+      const read = last(seen, (each) => each.kind === "stage_finished" && each.stage === stage);
+      const reading = !read && last(seen, (each) => each.kind === "stage_started" && each.stage === stage);
+      if (!read && !reading) return;
+      add(crit, add(el("div", "crit untested"), el("span", "id mono", "review"), el("span", "v", reading ? "at work" : "done"),
+        el("span", null, (stage === "review" ? "of the change: " : "of the whole project: ") + (reading ? "the reviewer reads it" : reviewed(read)))));
+    });
+    const notes = last(seen, (each) => each.kind === "stage_finished" && (each.stage === "review" || each.stage === "review_whole"));
+    if (live && openId && notes) add(crit, whyPanel(openId, notes.seq, "What the reviewer found", "review"));
     if (run.suspect && typeof run.suspect === "object" && Object.keys(run.suspect).length) {
       add(crit, el("p", "note suspect", "Every failing hidden test was carried by recheck, not read again. Agree these chunks whole: " +
         Object.keys(run.suspect).sort().map((name) => name + " (" + run.suspect[name] + (run.suspect[name] === 1 ? " test)" : " tests)")).join(", ") +
@@ -1058,6 +1082,11 @@ a{color:var(--teal)}
       return "What crossed to the worker:\n" + missed.map((v) => (v.criterion || "?") + " not met" + (known(v.failing) && known(v.checks) ? ", " + v.failing + " of " + v.checks + " checks fail." : ".")).join("\n") +
         "\nNo scenario names, inputs or outputs.";
     }
+    if (item.kind === "stage_finished" && item.stage === "size" && item.signal === "over") {
+      return "Every criterion was met, and this attempt made " + (item.over === 1 ? "a file" : item.over + " files") + " longer than the lane allows" + (known(item.limit) ? " (" + item.limit + " lines)" : "") +
+        ". The worker is told, once, which and how long, and asked to split what it added. The attempt that passed is delivered if no later one passes.";
+    }
+    if (item.kind === "stage_finished" && item.stage === "restore") return "No attempt after the one that passed did pass, so one commit puts its files back on the branch. The hidden tests' verdict on them stands.";
     if (item.kind === "stage_finished" && item.stage === "pipeline" && item.signal === "failed") {
       return run.forge === "github" ? "Every criterion was met and a workflow run the push started failed. The worker is told each failed job's name, its workflow and failed step, and the end of its log; the log stays on the host." :
         "Every criterion was met and the project's pipeline failed. The worker is told each failed job's name and stage, and the end of its log; the log stays on the host.";
@@ -1094,22 +1123,22 @@ a{color:var(--teal)}
 
   // Live: the runs on this machine, and one run followed as it goes, from airlock serve at this page's own address.
   const SAME = { cache: "no-store", credentials: "omit", redirect: "error" };
-  // "Why they disagreed": the explainer's report, on this machine only. Folded until it is opened, then asked of the
+  // "Why they disagreed": the explainer's report; "What the reviewer found": its findings. On this machine only. Folded until it is opened, then asked of the
   // server at its own address and shown as plain text: never as Markdown, never with a link. It is not in the run's
   // items, so a replay or an export never has it. The panel keeps its state across the page's redraws.
-  const why = { id: null, seq: -1, open: false, text: null, asking: false };
-  function whyPanel(id, seq) {
-    if (why.id !== id || why.seq !== seq) Object.assign(why, { id, seq, text: null, asking: false, open: why.id === id && why.open });
+  const why = { id: null, seq: -1, what: null, open: false, text: null, asking: false };
+  function whyPanel(id, seq, title = "Why they disagreed", what = "explanation") {
+    if (why.id !== id || why.seq !== seq || why.what !== what) Object.assign(why, { id, seq, what, text: null, asking: false, open: why.id === id && why.open });
     const panel = el("details", "why");
-    const body = el("pre", "whytext", why.text === null ? "Asking for the explanation." : why.text);
-    add(panel, el("summary", null, "Why they disagreed"), body);
+    const body = el("pre", "whytext", why.text === null ? "Asking for the " + what + "." : why.text);
+    add(panel, el("summary", null, title), body);
     const ask = () => {
       if (why.text !== null || why.asking) return;
       why.asking = true;
-      fetch("/runs/" + encodeURIComponent(id) + "/explanation", SAME)
-        .then((answer) => answer.text().then((text) => answer.ok ? text : "The explanation could not be shown (" + answer.status + ")."))
+      fetch("/runs/" + encodeURIComponent(id) + "/" + what, SAME)
+        .then((answer) => answer.text().then((text) => answer.ok ? text : "The " + what + " could not be shown (" + answer.status + ")."))
         .then((text) => { if (why.id === id && why.seq === seq) { why.text = text; body.textContent = text; } },
-          () => { why.asking = false; body.textContent = "The explanation could not be asked for."; });
+          () => { why.asking = false; body.textContent = "The " + what + " could not be asked for."; });
     };
     panel.open = why.open;
     panel.addEventListener("toggle", () => { why.open = panel.open; if (panel.open) ask(); });

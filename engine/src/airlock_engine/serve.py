@@ -322,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._items(found.group(1), query)
             elif (found := re.fullmatch(r"/runs/([^/]+)/explanation", path)) is not None:
                 self._explanation(found.group(1))
+            elif (found := re.fullmatch(r"/runs/([^/]+)/review", path)) is not None:
+                self._review(found.group(1))
             else:
                 self._plain(404, "There is nothing at this address.")
         except (BrokenPipeError, ConnectionResetError):
@@ -398,6 +400,22 @@ class Handler(BaseHTTPRequestHandler):
             self._json(replay.Reader(config, ledger, run, chain=chain).export(), [secret])
         finally:
             ledger.close()
+
+    def _review(self, run_id: str) -> None:
+        """What the reviewers of a ticket run found, as plain text, for the page's folded panel: one of
+        view.HOST_ONLY. Read from the ledger, and scanned for the credential as every answer is."""
+        opened = self._open(run_id)
+        if opened is None:
+            return
+        _, ledger, run, secret = opened
+        try:
+            data = view.review_notes(ledger.events(run.run_id)).encode(errors="replace")
+        finally:
+            ledger.close()
+        if secret and guard.redact(data, secret) != data:
+            self._plain(500, WITHHELD)
+            return
+        self._send(200, data)
 
     def _explanation(self, run_id: str) -> None:
         """A handed-back agreement run's latest explanation, as plain text, for the page's folded panel: one of

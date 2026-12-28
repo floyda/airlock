@@ -137,6 +137,37 @@ def touched(clone: Path, base: str, tip: str) -> list[str]:
     return [each.decode(errors="replace") for each in proc.stdout.split(b"\0") if each]
 
 
+def renames(clone: Path, base: str, tip: str) -> dict[str, str]:
+    """Each file git takes for moved between two commits: its path in the later one, and what it was in the earlier."""
+    proc = subprocess.run(["git", *SAFE, "diff", "--name-status", "-z", "-M", "--no-textconv", "--no-ext-diff",
+                           "--diff-filter=R", base, tip], cwd=clone, capture_output=True, stdin=subprocess.DEVNULL,
+                          timeout=LIMIT, env=environment())
+    if proc.returncode != 0:
+        raise GitError(f"git diff failed: {said(proc.stderr.decode(errors='replace'))}")
+    parts = [each.decode(errors="replace") for each in proc.stdout.split(b"\0")]
+    return {parts[at + 2]: parts[at + 1] for at in range(0, len(parts) - 2, 3)}
+
+
+def file_lines(clone: Path, commit: str, path: str) -> int | None:
+    """How many lines a file has at a commit, a last one with no newline counted. None when the commit has no regular
+    file there, or it is not text, or it is larger than MAX_ADDED_BYTES."""
+    listed = _read_capped(["--literal-pathspecs", "ls-tree", "-z", commit, "--", path], clone)
+    if not listed or listed.split(b" ", 1)[0] not in (b"100644", b"100755"):
+        return None
+    data = _read_capped(["cat-file", "blob", f"{commit}:{path}"], clone)
+    if data is None or b"\0" in data[:8000]:
+        return None
+    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
+def with_files_of(clone: Path, tip: str, wanted: str, identity: tuple[str, str], message: str) -> str:
+    """A commit on top of tip whose files are exactly those of the commit `wanted`. Made in the clone's object store
+    alone: no work tree is written and no hook runs."""
+    name, email = identity
+    return git("-c", f"user.name={name}", "-c", f"user.email={email}", "commit-tree", f"{wanted}^{{tree}}", "-p", tip,
+               "-m", message, cwd=clone)
+
+
 def changed(clone: Path, base: str, tip: str, path: str) -> bool:
     """Whether anything at this path differs between two commits. The path is taken literally, as the lane file
     wrote it: git decides what it names, so a folder counts for what is under it and a form like ./a still matches a."""

@@ -54,7 +54,7 @@ LESSONS = """\
 
 LANES = """\
 # A release rehearsal, written by tools/rehearse_release.py. The steps are in docs/releasing.md.
-# toy: the ticket lane, with sabotage. toy-gate: the same product with `pipelines` left out, so the repository's own
+# toy: the ticket lane, with sabotage and a reviewer. toy-gate: the same product with `pipelines` left out, so the repository's own
 # push workflow decides a pass, as for any GitHub lane by default. agree-tests: every agreement setting on.
 # agree-limit: two readers on a limit they cannot keep to, so that a stopped run can be carried on.
 version: 1
@@ -71,6 +71,9 @@ lanes:
     graph:      default
     sabotage:   {{model: claude-sonnet-5-5, usd: 0.40, sample: 2}}
     lessons:    {{file: lessons.md, model: claude-sonnet-5-5, usd: 0.20}}
+    quality:
+      size:     {{files: ["**"], file_lines: 800}}
+      review:   {{model: claude-opus-5-5, usd: 0.30, whole_every: 2, whole_usd: 0.50}}
   toy-gate:
     repo:       {{forge: github, name: {repo}, base: {base}}}
     commit:     {{name: airlock worker, email: {email}}}

@@ -522,6 +522,28 @@ def test_the_why_panel_shows_the_explanation_as_plain_text_only_once_it_is_opene
 
 
 
+def test_what_the_reviewer_found_is_counted_at_once_and_read_as_plain_text_only_once_it_is_opened(browser, project, tmp_path):
+    sync = pytest.importorskip("playwright.sync_api")
+    from engine_helpers import FakeSandboxes
+    from test_quality_review import FOUND, kept
+    box = FakeSandboxes(tmp_path / "sandboxes")
+    kept(project, box, FOUND | {"what": "Said twice " + ATTACK})
+    server = serve.make([lanes.load(project / "lanes.yaml")], port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        page, asked, base = live_page(browser, server, "#T-001-1")
+        sync.expect(page.locator("details.why summary")).to_have_text("What the reviewer found", timeout=10_000)
+        assert "of the change: 1 finding" in page.inner_text("body")
+        assert not [url for url in asked if url.endswith("/review")]
+        page.locator("details.why summary").click()
+        sync.expect(page.locator(".whytext")).to_contain_text("thing.py:1 (said twice): Said twice", timeout=10_000)
+        assert page.evaluate("window.__ran") is None and page.locator(".whytext img, .whytext script").count() == 0
+        assert [url for url in asked if url.endswith("/review")] == [f"{base}runs/T-001-1/review"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def a_gate_run(forge, more):
     """A gate lane's run whose tests all passed in cycle 1, then CI: `more` is the events after the pipeline began."""
     from airlock_engine import graph as graphs

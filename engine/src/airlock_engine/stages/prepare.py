@@ -12,6 +12,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     lessons_hash = _lessons(ctx)
     clone = ctx.folder / "clone.git"
     base = ctx.services.forge.clone(ctx.lane.repo.name, ctx.lane.repo.base, clone)
+    guidelines = ctx.lane.quality.guidelines if ctx.lane.quality is not None else None
+    if guidelines is not None and gitio.show(clone, base, guidelines) is None:
+        raise Fault("misconfigured", f"the lane's guidelines file {guidelines} is not in the repository's "
+                                     f"{ctx.lane.repo.base} branch; nothing was handed to a worker")
     branch = _branch(ctx, clone)
     gitio.set_branch(clone, branch, base)
     # The lane's images are named from the base commit in this clone, the same commit the ticket's branch starts

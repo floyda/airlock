@@ -32,6 +32,8 @@ EXPLANATION = "/sandbox/explanation.md"     # where the explainer writes its rep
 CHANGE = "/sandbox/change.diff"             # the checker's: the change to the spec, as a unified diff
 EVIDENCE = "/sandbox/evidence"              # the drafter's: what keeps happening on a lane, and what its workers said
 DRAFT = "/sandbox/lessons-draft.md"         # where the drafter writes the lessons it suggests
+TICKET = "/sandbox/ticket.md"               # the reviewer's: the ticket the change was written for
+REVIEW = "/sandbox/review.json"             # where the reviewer writes its findings
 TOUCHED = "/sandbox/touched.json"           # where the checker writes the ids of the cases the change could alter
 
 
@@ -329,6 +331,15 @@ def _opened(prefix: str, *, credential: Credential | None, image: str | None, on
     return WorkerSession(name, stack, secret, folder)
 
 
+def _clone(name: str, bundle: Path, branch: str, identity: tuple[str, str]) -> None:
+    """Put a branch, handed over as a git bundle, in the sandbox as its repository."""
+    transfer.push_file(name, bundle, BUNDLE)
+    cloned = openshell.exec(name, ["sh", "-c", CLONE, "sh", BUNDLE, branch, *identity], timeout=300)
+    if cloned.returncode != 0:
+        raise SandboxError(f"the repo could not be cloned in sandbox {name}: "
+                           f"{cloned.stderr.decode(errors='replace').strip()[-300:]}")
+
+
 def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = None, branch: str | None = None,
                 identity: tuple[str, str] | None = None, credential: Credential | None = None,
                 image: str | None = None, on_start: Callable[[str], None] | None = None,
@@ -345,16 +356,30 @@ def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = N
 
     def fill(name: str) -> None:
         if bundle is not None:
-            transfer.push_file(name, bundle, BUNDLE)
-            cloned = openshell.exec(name, ["sh", "-c", CLONE, "sh", BUNDLE, branch, *identity], timeout=300)
-            if cloned.returncode != 0:
-                raise SandboxError(f"the repo could not be cloned in sandbox {name}: "
-                                   f"{cloned.stderr.decode(errors='replace').strip()[-300:]}")
+            _clone(name, bundle, branch, identity)
         else:
             transfer.push_dir(name, repo, "/sandbox/repo")
         transfer.push_dir(name, spec, "/sandbox/spec")
 
     return _opened("airlock-worker", credential=credential, image=image, on_start=on_start, stale_after=stale_after,
+                   policy=policy, fill=fill, folder=REPO)
+
+
+def open_reviewer(*, bundle: Path, branch: str, identity: tuple[str, str], spec: Path, ticket: Path | None = None,
+                  credential: Credential | None = None, image: str | None = None,
+                  on_start: Callable[[str], None] | None = None, stale_after: int = STALE_AFTER_S,
+                  policy: str | None = None) -> WorkerSession:
+    """Start a reviewer's sandbox: a branch and its history cloned as a worker's is, the spec at /sandbox/spec and, for
+    the review of one change, the ticket at /sandbox/ticket.md. It writes /sandbox/review.json, and nothing it does to
+    the repository is taken out. There is no hidden test and no worker's word. The worker's policy and supervisor."""
+
+    def fill(name: str) -> None:
+        _clone(name, bundle, branch, identity)
+        transfer.push_dir(name, spec, "/sandbox/spec")
+        if ticket is not None:
+            transfer.push_file(name, ticket, TICKET)
+
+    return _opened("airlock-review", credential=credential, image=image, on_start=on_start, stale_after=stale_after,
                    policy=policy, fill=fill, folder=REPO)
 
 

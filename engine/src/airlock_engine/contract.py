@@ -143,13 +143,20 @@ NAMING = ("Do not name the tools used to run this work, or the acceptance criter
           "commit.")
 
 
+GUIDELINES = ("This project keeps guidelines for its code in `{}`. Read them before you start and follow them. You may "
+              "not change that file.")
+
+
 def brief(lane: lanes.Lane, entry_points: Sequence[tuple[str, str]]) -> str:
     """What the worker is told the project must provide, for this lane. The lane's own values go in as written:
     they are the owner's. The entry points are the hidden tests' and were checked plain before they got here. A
-    lane that refuses words gets one fixed sentence about them, never the list."""
+    lane that refuses words gets one fixed sentence about them, never the list; a lane with guidelines gets where
+    they are in the repository."""
     said = [text for rule in RULES if (text := rule.worker(lane, entry_points)) is not None]
     if lane.footprint is not None and (lane.footprint.words or lane.footprint.criteria):
         said.append(NAMING)
+    if lane.quality is not None and lane.quality.guidelines is not None:
+        said.append(GUIDELINES.format(lane.quality.guidelines))
     return "\n\n".join(said) + "\n"
 
 

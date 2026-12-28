@@ -112,6 +112,21 @@ def test_the_checker_s_sandbox_holds_the_spec_the_cases_and_the_change_and_nothi
     assert fake.alive == set()
 
 
+def test_a_reviewer_s_sandbox_holds_the_repository_the_spec_and_for_one_change_the_ticket_and_nothing_else(fake, tmp_path):
+    (tmp_path / "ticket.md").write_text("Write the thing.")
+    given = {"bundle": tmp_path / "b.bundle", "branch": "airlock-review", "identity": ("A", "a@example.com"),
+             "spec": tmp_path / "spec"}
+    for ticket, extra in ((tmp_path / "ticket.md", [("file", "/sandbox/ticket.md")]), (None, [])):
+        fake.log.clear()
+        sb = session.open_reviewer(**given, ticket=ticket)
+        assert sb.name.startswith("airlock-review-")
+        made = [e for e in fake.log if e[0] in ("create", "push", "file")]
+        assert made[0] == ("create", "airlock-review", "worker.yaml", [], [])
+        assert [e for e in made[1:] if "bundle" not in str(e)] == [("push", "/sandbox/spec"), *extra]
+        sb.close()
+    assert fake.alive == set()
+
+
 def test_every_sandbox_name_airlock_makes_fits_openshells_limit():
     import re
     from pathlib import Path
@@ -119,7 +134,7 @@ def test_every_sandbox_name_airlock_makes_fits_openshells_limit():
     prefixes = []
     for name in ("session.py", "launcher.py"):
         prefixes += re.findall(r'(?:_opened|openshell\.sandbox)\(\s*"([^"]+)"', (root / name).read_text())
-    assert {"airlock-worker", "airlock-reader", "airlock-why", "airlock-check", "airlock-build"} <= set(prefixes)
+    assert {"airlock-worker", "airlock-reader", "airlock-why", "airlock-check", "airlock-build", "airlock-review"} <= set(prefixes)
     for prefix in prefixes:
         assert len(f"{prefix}-abcd") <= 19, prefix
 

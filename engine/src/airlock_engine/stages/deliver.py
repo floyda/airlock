@@ -4,13 +4,14 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from .. import crossing, forge, gitio, words
+from .. import crossing, filesize, forge, gitio, words
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
 from ..lanes import Lane, Review
 from ..summary import Summary, clock, summarise
 from ..tickets import Ticket
+from . import review
 
 MAX_SUMMARY_BYTES = 16_000
 
@@ -53,6 +54,11 @@ def changes(clone: Path, base: str, tip: str, lane: Lane) -> list[str]:
     return found
 
 
+def over_size(ctx: Context) -> list[str]:
+    """A line for each file the change leaves over the lane's size limit, and why it was not shortened."""
+    return filesize.lines(filesize.final(ctx.signals, ctx.outputs))
+
+
 def specification(given: dict) -> str | None:
     """Which spec the last worker was handed, as a line for the reviewer; None for a stage that did not say."""
     digest = given.get("spec_hash")
@@ -92,7 +98,7 @@ def redacted(ctx: Context, said: str) -> str:
 
 def _plain_body(ticket: Ticket, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
                 changes: Sequence[str], spec: str | None, why: Sequence[str], feedback: Sequence[tuple[int, str]],
-                answered: str | None, pipeline: str | None) -> str:
+                answered: str | None, pipeline: str | None, notes: Sequence[str]) -> str:
     """The pull request's text with no word of the tool: totals in place of the table, the owner's feedback under
     plain headings, the summary as the author's notes, and no closing line."""
     parts = [ticket.body.rstrip(), acceptance(verdicts)]
@@ -109,6 +115,8 @@ def _plain_body(ticket: Ticket, verdicts: crossing.Verdicts | None, summary: Sum
         parts += ["## Why this needs a person", "\n\n".join(why)]
     if changes:
         parts += ["## For the reviewer", "\n\n".join(changes)]
+    if notes:
+        parts += ["## Review notes", "\n\n".join(notes)]
     if said.strip():
         quoted = "\n".join(f"> {line}".rstrip() for line in said.strip().splitlines())
         parts += ["## Notes from the author", quoted]
@@ -118,13 +126,14 @@ def _plain_body(ticket: Ticket, verdicts: crossing.Verdicts | None, summary: Sum
 def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
          changes: Sequence[str] = (), spec: str | None = None, why: Sequence[str] = (),
          feedback: Sequence[tuple[int, str]] = (), answered: str | None = None, pipeline: str | None = None,
-         *, plain: bool = False) -> str:
+         notes: Sequence[str] = (), *, plain: bool = False) -> str:
     """The pull request's text. verdicts is None when no attempt was tested; why, when given, says in fixed words
     why the run needs a person; feedback is each later round's number and the owner's words, given as written, and
-    answered a fixed sentence on what the last round did about it; pipeline the line on the pipeline run for it.
+    answered a fixed sentence on what the last round did about it; pipeline the line on the pipeline run for it;
+    notes the paragraphs of the review of the change.
     Of a scorecard only the verdicts and their counts are in it. plain gives the body with no word of the tool."""
     if plain:
-        return _plain_body(ticket, verdicts, summary, said, changes, spec, why, feedback, answered, pipeline)
+        return _plain_body(ticket, verdicts, summary, said, changes, spec, why, feedback, answered, pipeline, notes)
     parts = [ticket.body.rstrip()]
     if verdicts is not None:
         rows = "".join(f"| {ident} | {result} |\n" for ident, result in crossing.results(verdicts))
@@ -143,6 +152,8 @@ def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summar
         parts += ["## Why this needs a person", "\n\n".join(why)]
     if changes:
         parts += ["## For the reviewer", "\n\n".join(changes)]
+    if notes:
+        parts += ["## Review notes", "\n\n".join(notes)]
     if said.strip():
         # Quoted, line by line, so that no heading of the worker's can pass for one of airlock's own.
         quoted = "\n".join(f"> {line}".rstrip() for line in said.strip().splitlines())
@@ -231,16 +242,18 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     if branch == repo.base:
         raise Fault("misconfigured", "the ticket's branch is the base branch")
     last = max(iteration for stage, iteration in ctx.outputs if stage == "filter")
-    worked = ctx.outputs.get(("implement", last), {})
+    # When the branch went back to an earlier attempt, that attempt is what is delivered and whose words are given.
+    worked = ctx.outputs.get(("implement", ctx.outputs.get(("restore", last), {}).get("attempt", last)), {})
     kept = worked.get("summary")
     said = redacted(ctx, worker_said(Path(kept))) if kept else ""
     clone = Path(prepared["clone"])
-    listed = changes(clone, prepared["base_commit"], gitio.rev(clone, branch), ctx.lane)
+    listed = changes(clone, prepared["base_commit"], gitio.rev(clone, branch), ctx.lane) + over_size(ctx)
+    found = review.notes(ctx, bare=plain(ctx.lane))
     verdicts, summary = recorded(ctx.outputs[("filter", last)]), summarise(ctx.ledger.events(ctx.run_id))
 
     def text(line: str | None) -> str:
         return body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), feedback=ctx.feedback,
-                    pipeline=line, plain=plain(ctx.lane))
+                    pipeline=line, notes=found, plain=plain(ctx.lane))
 
     ctx.services.forge.push(clone, repo.name, branch)
     # After feedback the pull request is the one the run opened before: made ready, under its plain title.

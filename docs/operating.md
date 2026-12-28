@@ -29,6 +29,7 @@ lanes:
     # carry:    false                         # optional: judge each ticket on its own gate alone (default true)
     # sabotage: {model: claude-sonnet-5-5, usd: 0.40, sample: 2}   # optional: try to break a passed attempt
     # lessons:  {file: lessons.md, model: claude-sonnet-5-5, usd: 0.30}   # optional: your advice to every ticket worker, and a model that suggests more
+    # quality:  {guidelines: docs/guidelines.md, size: {files: ["src/**"], file_lines: 800}, review: {model: claude-opus-5-5, usd: 0.50}}   # optional: what tests cannot see
     # cache:    1h                            # optional: Claude Code's one-hour prompt cache (default 5m)
 ```
 

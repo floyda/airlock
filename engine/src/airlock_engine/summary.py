@@ -73,6 +73,10 @@ class Summary:
     suspect: dict[str, int] | None = None   # carried_suspect: each chunk whose carried tests alone failed, and how many
     lessons: str | None = None     # the start of the hash of the lessons the run's workers are given
     drafted: dict | None = None    # the latest drafting of lessons after the run: its output, never a lesson
+    review: dict | None = None     # the latest review of the change: its findings, or why there was none
+    whole: dict | None = None      # and of the whole project, when this run's ticket was the one it followed
+    over_size: dict | None = None  # the latest look at the lane's file size limit that found a file over it, and why
+    went_back: bool = False        # the branch went back to the attempt that passed before a file was shortened
     proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
     pooled: dict[str, str | None] = field(default_factory=dict)   # a pool's chunks, each with its latest comparison
     checks: dict[str, dict] = field(default_factory=dict)   # a pool's checkers, by chunk: output and signal
@@ -209,6 +213,12 @@ def summarise(events: list[Event]) -> Summary:
                 found.lessons = lessons_short(output.get("lessons_hash"))
             if body.get("stage") == "draft_lessons":
                 found.drafted = output
+            if body.get("stage") == "review" and body.get("signal"):
+                found.review = output
+            if body.get("stage") == "review_whole" and body.get("signal"):
+                found.whole = output
+            if body.get("stage") == "size":
+                found.over_size = output if output.get("files") else None
             if body.get("stage") == "deliver":
                 found.without_ci = output.get("waited_for_ci") is False
             if body.get("stage") == "intake" and body.get("signal") == "accepted":
@@ -253,7 +263,10 @@ def summarise(events: list[Event]) -> Summary:
         elif event.kind == "run_closed":
             found.closed = True
     found.cost_usd = sum(each.cost_usd for each in found.rows)
-    found.iterations = max((each.iteration for each in found.rows), default=0)
+    # Going back to an earlier attempt takes an iteration's number and is no attempt of its own.
+    went_back = {each.iteration for each in found.rows if each.stage == "restore"}
+    found.went_back = bool(went_back)
+    found.iterations = max((each.iteration for each in found.rows if each.iteration not in went_back), default=0)
     found.duration_s = _seconds(events[0].at, events[-1].at) if events else 0.0
     return found
 

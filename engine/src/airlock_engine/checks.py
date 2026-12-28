@@ -185,6 +185,8 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
             if "sabotage" not in {each.stage for each in stage_nodes(placed(graph.parse(config.graphs[lane.graph]), lane))}:
                 found.append(f"lane {name}: sabotage is set but graph {lane.graph} delivers nowhere after its loop, "
                              "so no attempt would be tried")
+        found += _quality_problems(name, lane, {each.stage for each in stage_nodes(
+            placed(graph.parse(config.graphs[lane.graph]), lane))})
         if lane.lessons is not None and prices.find(lane.lessons.model) is None:
             found.append(f"lane {name}: lessons.model {lane.lessons.model} has no price; add it to "
                          "airlock_engine/prices.json")
@@ -256,13 +258,16 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
     # does not have, or fail every validation as faulty hidden tests: nothing starts until it is built again.
     # Asked only when the base image is right: a layer's name follows the base, so a stale base makes every
     # layer look unbuilt, and one line saying so is enough.
+    def read_from(repo: lanes.Repo) -> Callable[[str], str | None]:
+        if files is not None:
+            return lambda path: files(repo, path)
+        return lambda path: forge.for_repo(repo).read_file(repo.name, repo.base, path)
+
+    if not starting:   # a run asks about its own lane only, in its prepare stage
+        for name, lane in config.lanes.items():
+            found += _guidelines_problems(name, lane, read_from(lane.repo))
     stale = image.stale(config.base)
     if stale is None:
-        def read_from(repo: lanes.Repo) -> Callable[[str], str | None]:
-            if files is not None:
-                return lambda path: files(repo, path)
-            return lambda path: forge.for_repo(repo).read_file(repo.name, repo.base, path)
-
         for name, lane in config.lanes.items():
             found += lane_images.resolve(f"lane {name}", lane.images, lane_images.reader(lane, read_from(lane.repo)),
                                          config.base, base_arg=lane_images.base_arg(lane), host=lane.host_images)[1]
@@ -279,6 +284,41 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
     if stale:
         found.append(stale)
     return found
+
+
+def _quality_problems(name: str, lane: lanes.Lane, stages: set[str]) -> list[str]:
+    """A part of `quality` that could never do its work: a reviewer with no price or more money than a ticket has, or
+    a graph with no place for the size limit or the reviewer."""
+    quality, found = lane.quality, []
+    if quality is None:
+        return found
+    for key, stage in (("size", "size"), ("review", "review")):
+        if getattr(quality, key) is not None and stage not in stages:
+            found.append(f"lane {name}: quality.{key} is set but graph {lane.graph} delivers nowhere after its loop, "
+                         "so it would never be used")
+    if quality.review is not None:
+        if prices.find(quality.review.model) is None:
+            found.append(f"lane {name}: quality.review.model {quality.review.model} has no price; add it to "
+                         "airlock_engine/prices.json")
+        for key in ("usd", "whole_usd") if quality.review.whole_every else ("usd",):
+            if (cap := getattr(quality.review, key)) > lane.budgets.ticket_usd:
+                found.append(f"lane {name}: quality.review.{key} (${cap:.2f}) is above ticket_usd "
+                             f"(${lane.budgets.ticket_usd:.2f}); the reviewer could never start")
+    return found
+
+
+def _guidelines_problems(name: str, lane: lanes.Lane, read: Callable[[str], str | None]) -> list[str]:
+    """A guidelines file that is not on the base branch: every run would stop before it handed anything over."""
+    guidelines = lane.quality.guidelines if lane.quality is not None else None
+    if guidelines is None:
+        return []
+    try:
+        there = read(guidelines) is not None
+    except Exception as exc:   # the forge's own words are not kept
+        return [f"lane {name}: whether the guidelines file {guidelines} is on {lane.repo.base} could not be asked "
+                f"({type(exc).__name__})"]
+    return [] if there else [f"lane {name}: the guidelines file {guidelines} is not on {lane.repo.base}; add it to "
+                             "the repository, or leave quality.guidelines out"]
 
 
 def _lessons_problems(name: str, lane: lanes.Lane, *, starting: bool) -> list[str]:
@@ -743,6 +783,18 @@ def _in_checkout(folder: Path) -> bool:
         return False
 
 
+def _same_model_note(name: str, lane: lanes.Lane, raw: object) -> list[str]:
+    """The reviewer is best a different model from the one that wrote the code: two of a kind miss the same things."""
+    try:
+        nodes = stage_nodes(graph.parse(raw))
+    except graph.GraphError:
+        return []
+    if any(node.stage == "implement" and node.settings.get("model") == lane.quality.review.model for node in nodes):
+        return [f"lane {name}: the reviewer is the worker's own model ({lane.quality.review.model}); a different one "
+                "is less likely to miss what the worker missed"]
+    return []
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
           forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded. `actions`
@@ -787,6 +839,8 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         if lane.lessons is not None and not lane.lessons.file.exists():
             found.append(f"lane {name}: the lessons file {lane.lessons.file} is not there yet; workers are given no "
                          "lessons until it is")
+        if lane.quality is not None and lane.quality.review is not None and lane.graph in config.graphs:
+            found += _same_model_note(name, lane, config.graphs[lane.graph])
         found += _carry_notes(config, name, lane)
         found += _open_credential(name, lane.credential)
         if lane.credential is not None and lane.web_search:
