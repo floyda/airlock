@@ -14,6 +14,7 @@ from airlock_engine import lanes, lessons, tickets  # noqa: E402
 from airlock_engine.ledger import Ledger, broken  # noqa: E402
 from airlock_engine.stages import recheck  # noqa: E402
 from airlock_harness.loader import load as load_holdouts  # noqa: E402
+from airlock_sandbox import gitcheck  # noqa: E402
 
 
 @pytest.fixture
@@ -119,6 +120,7 @@ def test_reword_commits_a_change_of_wording_and_refuses_before_the_ambiguity_is_
     assert committed(folder / "spec") == ""
 
 
+@pytest.mark.skipif(gitcheck.problem() is not None, reason=str(gitcheck.problem()))
 def test_reword_lengthens_the_answer_format_and_the_one_before_is_found_in_its_history(folder):
     form = folder / "agree" / "answer.schema.json"
     before = json.loads(form.read_text(encoding="utf-8"))
