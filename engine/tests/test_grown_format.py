@@ -4,7 +4,7 @@ carried as any stale chunk is, so chunks agreed on different formats are read in
 import json
 
 import pytest
-from airlock_engine import checks, compare, control, crossing, forge, lanes, report
+from airlock_engine import checks, cli, compare, control, crossing, forge, lanes, report
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.stages import recheck
@@ -200,6 +200,22 @@ def test_check_names_the_stale_chunks_that_will_be_read_whole_and_why(project, b
     new_format(project, NARROWED)
     said, = lane_notes(path)
     assert "every case will be read again of chunk-01: the answer format has changed" in said and "case-" not in said
+
+
+def test_check_says_what_the_next_run_will_read_also_when_it_refuses(project, box, monkeypatch, capsys):
+    """After a spec edit it always refuses a lane that writes scenarios, until the chunks are agreed again."""
+    path, _ = agreed_then_edited(project, box)
+    new_format(project, NARROWED)
+    (project / "spec" / "BIG.md").write_text("a line of the specification\n" * 3800)
+    monkeypatch.setattr(checks, "problems", lambda path: ["the hidden tests hold scenarios written from 2 specs"])
+    assert cli.main(["check", "--lanes", str(path)]) == 2
+    said = capsys.readouterr()
+    assert said.err == "the hidden tests hold scenarios written from 2 specs\n"
+    assert "note: lane" in said.out and "every case will be read again of chunk-01" in said.out
+    new_format(project, GROWN)
+    assert cli.main(["check", "--lanes", str(path)]) == 2
+    out, = capsys.readouterr().out.splitlines()
+    assert out.startswith("note: lane") and "near the limit of 128 KB" in out
 
 
 def test_check_says_nothing_of_a_change_when_no_chunk_is_stale(project, box):
