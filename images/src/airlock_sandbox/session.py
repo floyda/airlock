@@ -29,8 +29,8 @@ ANSWERS = "/sandbox/answers"        # where a reader writes its answers, one fil
 ANSWER_FORMAT = "/sandbox/answer.schema.json"
 DISAGREEMENTS = "/sandbox/disagreements"   # the explainer's: one file for each case that did not agree
 EXPLANATION = "/sandbox/explanation.md"     # where the explainer writes its report
-CHANGE = "/sandbox/change.diff"             # the checker's: the change to the spec, as a unified diff
-FORMAT_CHANGE = "/sandbox/format.diff"      # the checker's: the change to the answer format, when it has changed
+CHANGE = "/sandbox/change"                  # the checker's: the change to the spec, a unified diff in small parts
+FORMAT_CHANGE = "/sandbox/format-change"    # the checker's: the change to the answer format, when it has changed
 EVIDENCE = "/sandbox/evidence"              # the drafter's: what keeps happening on a lane, and what its workers said
 DRAFT = "/sandbox/lessons-draft.md"         # where the drafter writes the lessons it suggests
 TOUCHED = "/sandbox/touched.json"           # where the checker writes the ids of the cases the change could alter
@@ -383,17 +383,17 @@ def open_checker(*, spec: Path, cases: Path, change: Path, format_change: Path |
                  image: str | None = None, on_start: Callable[[str], None] | None = None,
                  stale_after: int = STALE_AFTER_S, policy: str | None = None) -> WorkerSession:
     """Start the checker's sandbox for a chunk agreed on an older spec: the new spec at /sandbox/spec, the chunk's
-    case inputs at /sandbox/cases, and the change to the spec at /sandbox/change.diff. When the answer format has changed
-    too, its change is at /sandbox/format.diff and the format at /sandbox/answer.schema.json. It writes
-    /sandbox/touched.json.
+    case inputs at /sandbox/cases, and the change to the spec at /sandbox/change, a folder of its parts. When the answer
+    format has changed too, its change is at /sandbox/format-change, in parts as well, and the format at
+    /sandbox/answer.schema.json. It writes /sandbox/touched.json.
     There is no answer, no agreed result, no hidden test and no reader's sandbox. The worker's policy and supervisor."""
 
     def fill(name: str) -> None:
         transfer.push_dir(name, spec, "/sandbox/spec")
         transfer.push_dir(name, cases, "/sandbox/cases")
-        transfer.push_file(name, change, CHANGE)
+        transfer.push_dir(name, change, CHANGE)
         if format_change is not None:
-            transfer.push_file(name, format_change, FORMAT_CHANGE)
+            transfer.push_dir(name, format_change, FORMAT_CHANGE)
         if answer_format is not None:
             transfer.push_file(name, answer_format, ANSWER_FORMAT)
 

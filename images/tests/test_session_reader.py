@@ -97,24 +97,22 @@ def test_the_explainers_sandbox_holds_the_spec_the_format_and_the_cases_that_did
 
 
 def test_the_checker_s_sandbox_holds_the_change_to_the_answer_format_and_the_format_when_it_has_changed(fake, tmp_path):
-    for name in ("change.diff", "format.diff", "answer.schema.json"):
-        (tmp_path / name).write_text("{}\n")
-    sb = session.open_checker(spec=tmp_path / "spec", cases=tmp_path / "cases", change=tmp_path / "change.diff",
-                              format_change=tmp_path / "format.diff", answer_format=tmp_path / "answer.schema.json")
+    (tmp_path / "answer.schema.json").write_text("{}\n")
+    sb = session.open_checker(spec=tmp_path / "spec", cases=tmp_path / "cases", change=tmp_path / "change",
+                              format_change=tmp_path / "format-change", answer_format=tmp_path / "answer.schema.json")
     assert [e[1] for e in fake.log if e[0] in ("push", "file")] == [
-        "/sandbox/spec", "/sandbox/cases", "/sandbox/change.diff", "/sandbox/format.diff", "/sandbox/answer.schema.json"]
+        "/sandbox/spec", "/sandbox/cases", "/sandbox/change", "/sandbox/format-change", "/sandbox/answer.schema.json"]
     sb.close()
 
 
 def test_the_checker_s_sandbox_holds_the_spec_the_cases_and_the_change_and_nothing_else(fake, tmp_path):
-    (tmp_path / "change.diff").write_text("--- a/SPEC.md\n+++ b/SPEC.md\n")
     started: list[str] = []
-    sb = session.open_checker(spec=tmp_path / "spec", cases=tmp_path / "cases", change=tmp_path / "change.diff",
+    sb = session.open_checker(spec=tmp_path / "spec", cases=tmp_path / "cases", change=tmp_path / "change",
                               on_start=started.append)
     assert started == [sb.name] and sb.name.startswith("airlock-check-")
     assert [e for e in fake.log if e[0] in ("create", "push", "file")] == [
         ("create", "airlock-check", "worker.yaml", [], []), ("push", "/sandbox/spec"), ("push", "/sandbox/cases"),
-        ("file", "/sandbox/change.diff")]
+        ("push", "/sandbox/change")]
     ran = [text for kind, text in (e[:2] for e in fake.log if e[0] == "exec")]
     assert all("/sandbox/repo" not in text and "/sandbox/answers" not in text and "answer.schema" not in text
                for text in ran)

@@ -94,7 +94,8 @@ CARRIED = "Met by earlier work: keep it met."
 SPEC_CHANGED_FOR_READERS = ("The specification may have changed since it was last read. Read it afresh, and answer "
                             "every case again.")
 FORMAT_CHANGED_FOR_CHECKERS = (
-    "The form a result is written in has changed too. That change is at /sandbox/format.diff, as a unified diff, and "
+    "The form a result is written in has changed too. That change is in the files at /sandbox/format-change, made as the "
+    "other change is, to be read as whole, part by part; and "
     "the form as it is now is at /sandbox/answer.schema.json, as JSON Schema. An earlier result was written in the "
     "older form. Where the form has a field it did not have before, or a field that has changed, find what the "
     "specification says of it, and list every case whose result should now hold it or hold it differently.")

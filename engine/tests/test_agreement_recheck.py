@@ -34,15 +34,28 @@ def run(path, box, chunk="chunk-01", **given):
     return control.start(path, "agree-tests", chunk, services=Services(sandboxes=box, forge=forge.Local()), **given)
 
 
-def checker(listed, *, raw: bytes | None = None, cost=0.05, **said):
-    """The checker's round: it writes its list to /sandbox/touched.json, then prints what a worker does."""
+def change_parts(root, folder="change"):
+    return [path.read_text() for path in sorted((root / folder).glob("part-*.diff"))]
+
+
+def shown(text: str) -> bytes:
+    """The line a worker prints when a tool call has shown it this text."""
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t-1", "content": [{"type": "text", "text": text}]}]}}).encode() + b"\n"
+
+
+def checker(listed, *, raw: bytes | None = None, cost=0.05, reads=lambda part: part, **said):
+    """The checker's round: it reads the change part by part, `reads` saying what it is shown of each, writes its list
+    to /sandbox/touched.json, then prints what a worker does."""
     def act(root, command):
         data = raw if raw is not None else json.dumps(listed).encode()
         if data != b"":
             (root / "touched.json").write_bytes(data)
-        act.saw = {"change": (root / "change.diff").read_text(), "cases": sorted(p.name for p in (root / "cases").iterdir()),
+        act.saw = {"change": "".join(change_parts(root)), "cases": sorted(p.name for p in (root / "cases").iterdir()),
                    "spec": sorted(p.name for p in (root / "spec").iterdir()), "prompt": "\n".join(command)}
-        return says(cost=cost, **said), Ran(0, b"", b"")
+        lines = says(cost=cost, **said)
+        read = [shown(reads(part)) for folder in ("change", "format-change") for part in change_parts(root, folder)]
+        return [*lines[:-1], *read, lines[-1]], Ran(0, b"", b"")
     return act
 
 
@@ -93,10 +106,10 @@ def test_the_checker_is_handed_the_new_spec_the_change_and_the_case_inputs_and_n
     box.rounds += [check, answers(CHANGED), answers(CHANGED)]
     run(path, box)
     opened = box.opened[2]
-    assert opened["role"] == "checker" and opened["files"] == ["cases", "change.diff", "spec"]
+    assert opened["role"] == "checker" and opened["files"] == ["cases", "change", "spec"]
     assert check.saw["cases"] == ["case-1.json", "case-2.json"] and check.saw["spec"] == ["SPEC.md"]
     assert "+A job sent back to the queue keeps its place." in check.saw["change"]
-    assert check.saw["change"].startswith("--- a/SPEC.md\n+++ b/SPEC.md\n")
+    assert check.saw["change"].startswith("[part 1 of 1 begins]\n--- a/SPEC.md\n+++ b/SPEC.md\n")
     seen = "".join(p.read_text() for p in opened["root"].rglob("*") if p.is_file())
     for answer in ('"n": 1', "stdout"):
         assert answer not in seen
@@ -116,7 +129,7 @@ def test_the_checker_is_given_one_more_turn_for_each_32_kb_of_cases_it_is_handed
 def test_the_checker_s_prompt_names_no_answer_and_says_to_list_a_case_when_unsure():
     from airlock_engine import crossing
     prompt = crossing.recheck_prompt()
-    assert "/sandbox/change.diff" in prompt and "/sandbox/touched.json" in prompt
+    assert "/sandbox/change:" in prompt and "/sandbox/touched.json" in prompt
     assert "When you are not sure whether the change reaches a case, list it." in prompt
     assert "answer" not in prompt.replace("You do not work out any result", "")
 
@@ -345,3 +358,49 @@ def listed(path) -> str:
     finally:
         if ledger is not None:
             ledger.close()
+
+
+def test_a_change_is_cut_into_parts_of_12_kb_that_say_which_they_are_and_lose_nothing():
+    made = "".join(f"+Rule {n}: {'word ' * 40}ends.\n" for n in range(200)).encode()
+    cut = recheck.parts(made)
+    assert len(cut) > 3 and all(len(part.encode()) <= recheck.PART_BYTES + 100 for part in cut)
+    assert cut[1].startswith(f"[part 2 of {len(cut)} begins]\n") and cut[1].endswith(f"[part 2 of {len(cut)} ends]\n")
+    assert "".join("".join(part.splitlines(keepends=True)[1:-1]) for part in cut).encode() == made
+
+
+def test_a_line_too_long_to_be_shown_whole_goes_on_in_the_next_after_the_same_mark():
+    words = " ".join(f"word{n}" for n in range(600))
+    lines = recheck.parts(f"-{words}\n+{'x' * 2500}\n".encode())[0].splitlines()[1:-1]
+    assert all(len(line) <= recheck.LINE_CHARS for line in lines)
+    taken = [line for line in lines if line[0] == "-"]
+    assert taken[0] + "".join(line.removeprefix("-~ ") for line in taken[1:]) == "-" + words
+    assert [line[:3] for line in lines if line[0] == "+"] == ["+xx", "+~ ", "+~ "]
+
+
+def test_a_checker_that_did_not_read_the_whole_change_is_run_once_more_and_its_second_list_is_used(project, box):
+    path, _ = agreed_then_edited(project, box)
+    box.rounds += [checker([], reads=lambda part: part.replace("keeps its place", "...")), checker(["case-2.json"]),
+                   answers(CHANGED), answers(CHANGED)]
+    run_id, result, _ = run(path, box)
+    checked, = finished(project, run_id, "recheck")
+    assert (result, checked["signal"], checked["output"]["touched"]) == ("passed", "touched", 1)
+    assert [each["role"] for each in box.opened[2:]] == ["checker", "checker", "reader", "reader"]
+    assert checked["output"]["cost_usd"] == pytest.approx(0.10)   # what both spent
+
+
+def test_a_checker_that_twice_did_not_read_the_whole_change_makes_the_whole_chunk_run(project, box):
+    path, _ = agreed_then_edited(project, box)
+    half = checker([], reads=lambda part: part[:60])
+    everything = CHANGED | {"case-1.json": AGREED["case-1.json"]}
+    box.rounds += [half, half, answers(everything), answers(everything)]
+    run_id, result, _ = run(path, box)
+    checked, = finished(project, run_id, "recheck")
+    assert (result, checked["signal"], checked["output"]["reason"]) == ("passed", "whole", "change_unread")
+    assert [each["cases"] for each in box.opened[4:]] == [["case-1.json", "case-2.json"]] * 2
+
+
+def test_the_checker_is_told_to_read_every_part_and_to_follow_each_case_to_its_end():
+    from airlock_engine import crossing
+    prompt = crossing.recheck_prompt()
+    assert "Read every part of the change whole, one part in each call" in prompt
+    assert "from its first step to its last" in prompt

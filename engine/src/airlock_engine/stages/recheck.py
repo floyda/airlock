@@ -68,10 +68,13 @@ REASONS = {
     "list_too_large": "the checker's list was over 256 KB",
     "not_a_list": "the checker's list is not a JSON array of case ids",
     "unknown_case": "the checker's list names a case the chunk does not have",
+    "change_unread": "the checker did not read the whole change, twice",
     "error": "the check stopped on an error in airlock",
 }
 
 MAX_CHANGE_BYTES = 128 * 1024   # a larger change is too large to check by parts: the whole chunk is agreed again
+PART_BYTES = 12 * 1024          # one part of a change: small enough to be shown whole by one tool call
+LINE_CHARS = 1000               # a longer line is broken: the tool that reads a file cuts a long one short
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -138,6 +141,49 @@ def change(old: Path, new: Path) -> bytes:
                                          else "/dev/null", tofile=f"b/{relative}" if now is not None else "/dev/null"):
             out.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
     return "".join(out).encode("utf-8")
+
+
+def parts(made: bytes) -> list[str]:
+    """The change in small parts, for a checker to read one at a time and have each shown whole. A line over LINE_CHARS
+    is broken, at a space where there is one, and goes on after the same mark and a `~`. Every part begins and ends
+    by saying which it is."""
+    lines: list[str] = []
+    for line in made.decode("utf-8").splitlines():
+        mark, rest = line[:1], line
+        while len(rest) > LINE_CHARS:
+            at = rest.rfind(" ", LINE_CHARS // 2, LINE_CHARS) + 1 or LINE_CHARS
+            lines.append(rest[:at])
+            rest = f"{mark}~ {rest[at:]}"
+        lines.append(rest)
+    found: list[list[str]] = [[]]
+    size = 0
+    for line in lines:
+        own = len(line.encode("utf-8")) + 1
+        if found[-1] and size + own > PART_BYTES:
+            found.append([])
+            size = 0
+        found[-1].append(line)
+        size += own
+    count = len(found)
+    return ["\n".join((f"[part {place} of {count} begins]", *each, f"[part {place} of {count} ends]")) + "\n"
+            for place, each in enumerate(found, start=1)]
+
+
+def _write_parts(made: bytes, folder: Path) -> None:
+    folder.mkdir()
+    for place, text in enumerate(parts(made), start=1):
+        (folder / f"part-{place:02d}.diff").write_text(text, encoding="utf-8")
+
+
+class Unread:
+    """The lines of the change that no tool call has yet shown the checker. What it was shown is only looked through."""
+
+    def __init__(self, *folders: Path) -> None:
+        self.lines = {line.rstrip() for folder in folders if folder.is_dir() for path in folder.iterdir()
+                      for line in path.read_text(encoding="utf-8").split("\n") if line.strip()}
+
+    def shown(self, text: str) -> None:
+        self.lines = {line for line in self.lines if line not in text}
 
 
 def change_hash(data: bytes) -> str:
@@ -236,6 +282,7 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
     if (held := held_to(given.format, schema, record)) is not None:
         fitted, shown = held
         (folder / "format.diff").write_bytes(shown)
+        _write_parts(shown, folder / "format-change")
         (folder / "answer.schema.json").write_text(json.dumps(schema, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     try:
         now = implement._copy_spec(given.spec, folder / "spec")
@@ -248,6 +295,7 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
     if len(made) > MAX_CHANGE_BYTES:
         raise Whole("too_large")
     (folder / "change.diff").write_bytes(made)
+    _write_parts(made, folder / "change")
     read._copy_cases(listed, folder / "cases", agreement_files.limits(given))
     return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed), fitted
 
@@ -299,7 +347,7 @@ def change_sizes(spec: Path, records: list[dict]) -> list[int]:
 
 def _open(ctx: Context, folder: Path) -> None:
     meter = implement._meter(ctx)
-    grown = {"format_change": folder / "format.diff", "answer_format": folder / "answer.schema.json"} \
+    grown = {"format_change": folder / "format-change", "answer_format": folder / "answer.schema.json"} \
         if (folder / "format.diff").exists() else {}
 
     def named(name: str) -> None:
@@ -314,7 +362,7 @@ def _open(ctx: Context, folder: Path) -> None:
     try:
         with ctx.opening():
             ctx.session = ctx.services.sandboxes.open_checker(
-                spec=folder / "spec", cases=folder / "cases", change=folder / "change.diff",
+                spec=folder / "spec", cases=folder / "cases", change=folder / "change",
                 **grown, credential=ctx.lane.credential, on_start=named, image=reader_image,
                 meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
                 if meter is not None else None)
@@ -337,8 +385,9 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
         ctx.event("model_call", {"stage": stage, "iteration": ctx.iteration,
                                  **{key: implement._clean(ctx, value) for key, value in call.items()}})
 
+    unread = Unread(folder / "change", folder / "format-change")
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
-                           gateway=implement._meter(ctx) is not None, stage=stage)
+                           gateway=implement._meter(ctx) is not None, stage=stage, on_shown=unread.shown)
     argv = worker.command(crossing.recheck_prompt((folder / "format.diff").exists()), model=model, web_search=False, max_turns=turns(handed),
                           cache=ctx.lane.cache, tools=worker.READER_TOOLS)
     ctx.stage_searches = lambda: spend.searches
@@ -367,6 +416,9 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
     total = result.get("total_cost_usd")
     if isinstance(total, (int, float)) and not isinstance(total, bool):
         ctx.stage_cost = lambda: float(total)   # the worker's own figure, as a reader's is taken
+    if unread.lines:
+        ctx.event("change_unread", {"stage": stage, "lines": len(unread.lines)})
+        raise Whole("change_unread")   # what it left out may hang on a line it never saw
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
     return listed, {"trajectory": str(trajectory), "exit": ran.exit_code,
                     "turns": implement._whole(result.get("num_turns")), "tool_calls": reader.tool_calls,
@@ -374,8 +426,8 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
 
 
 def _checked(ctx: Context, stage: str, folder: Path, ids: list[str], handed: int) -> tuple[list[str], dict]:
-    """The checker, run once more when the connection dropped and came back (network.again), before the chunk is
-    read whole. What the first one spent stays in the stage's cost."""
+    """The checker, run once more, afresh, when the connection dropped and came back (network.again) or when it had not
+    read the whole change, before the chunk is read whole. What the first one spent stays in the stage's cost."""
     setting = ctx.lane.agree.recheck
     first = 0.0
     for attempt in (1, 2):
@@ -385,11 +437,11 @@ def _checked(ctx: Context, stage: str, folder: Path, ids: list[str], handed: int
         try:
             return _work(ctx, stage, folder, ids, setting.usd, setting.model, handed)
         except Whole as whole:
-            if whole.reason != "connection_lost" or attempt == 2:
+            if whole.reason not in ("connection_lost", "change_unread") or attempt == 2:
                 raise
             first = _cost(ctx)
             ctx.drop_session()
-            if not network.again(ctx, stage):
+            if whole.reason == "connection_lost" and not network.again(ctx, stage):
                 raise
         finally:
             ctx.drop_session()

@@ -463,10 +463,11 @@ class FakeSandboxes:
         root.mkdir(parents=True)
         shutil.copytree(spec, root / "spec")
         shutil.copytree(cases, root / "cases")
-        shutil.copyfile(change, root / "change.diff")
-        for given, held in ((format_change, "format.diff"), (answer_format, "answer.schema.json")):
-            if given is not None:
-                shutil.copyfile(given, root / held)
+        shutil.copytree(change, root / "change")
+        if format_change is not None:
+            shutil.copytree(format_change, root / "format-change")
+        if answer_format is not None:
+            shutil.copyfile(answer_format, root / "answer.schema.json")
         self.opened.append({"name": name, "role": "checker", "files": sorted(p.name for p in root.iterdir()),
                             "spec": sorted(p.name for p in spec.iterdir()),
                             "cases": sorted(p.name for p in cases.iterdir()), "credential": credential,

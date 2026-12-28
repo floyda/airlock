@@ -9,7 +9,7 @@ from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.stages import recheck
 from engine_helpers import FakeSandboxes, answers, edit_spec, git, spec_checkout
-from test_agreement_recheck import CHANGED, RECHECK, agreed, agreed_then_edited, checker, run
+from test_agreement_recheck import CHANGED, RECHECK, agreed, agreed_then_edited, change_parts, checker, run
 from test_agreement_scenarios import AGREED, events, finished, project_with
 
 # A member more than the format the chunk was agreed on ("{}"), which its answers need not have.
@@ -75,9 +75,9 @@ def test_the_checker_is_shown_what_changed_in_the_answer_format_and_no_answer(pr
     box.rounds += [check, answers(CHANGED), answers(CHANGED)]
     run(path, box)
     opened = box.opened[2]
-    assert opened["files"] == ["answer.schema.json", "cases", "change.diff", "format.diff", "spec"]
-    shown = (opened["root"] / "format.diff").read_text()
-    assert shown.startswith("--- a/answer.schema.json\n+++ b/answer.schema.json\n") and '+  "note": {' in shown
+    assert opened["files"] == ["answer.schema.json", "cases", "change", "format-change", "spec"]
+    shown = "".join(change_parts(opened["root"], "format-change"))
+    assert shown.startswith("[part 1 of 1 begins]\n--- a/answer.schema.json\n+++ b/answer.schema.json\n") and '+  "note": {' in shown
     assert json.loads((opened["root"] / "answer.schema.json").read_text()) == GROWN
     assert crossing.FORMAT_CHANGED_FOR_CHECKERS in check.saw["prompt"]
     assert '"n": 1' not in "".join(p.read_text() for p in opened["root"].rglob("*") if p.is_file())
@@ -88,8 +88,8 @@ def test_a_checker_is_told_nothing_of_the_format_when_it_has_not_changed(project
     check = checker([])
     box.rounds += [check]
     run(path, box)
-    assert box.opened[2]["files"] == ["cases", "change.diff", "spec"]
-    assert "format.diff" not in check.saw["prompt"]
+    assert box.opened[2]["files"] == ["cases", "change", "spec"]
+    assert "format-change" not in check.saw["prompt"]
 
 
 def test_an_older_format_is_found_after_its_chunk_has_moved_to_another_folder(project, box):
