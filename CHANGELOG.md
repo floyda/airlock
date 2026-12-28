@@ -2,6 +2,34 @@
 
 What each release of airlock changed, newest first. Each release adds its section here in the pull request that bumps the version; the GitHub release carries the same words.
 
+## 0.7.0 (28 December 2026)
+
+airlock 0.7.0 spends less time and money on a product that keeps growing. Hidden tests run side by side. An answer format that has only gained something keeps the answers already agreed, so a product no longer needs a lane for each new feature. A new optional quality stage looks at what hidden tests cannot see: whether the next person can read the code and change it.
+
+**Before the first run on 0.7.0**, with no run going, read "After updating airlock" in `docs/operating.md`. The base image must be built again. If a twin or a checker shares a fixed port or a file between scenarios, or the program under test uses UDP, set `at_once: 1` in the hidden tests' `airlock.yaml`.
+
+### Faster hidden tests
+
+- **Hidden tests run side by side.** One runs for each processor of the test sandbox, four at most, in the stubs check, a ticket's tests and `airlock judge`. One that does not pass is run again alone, and only that result counts. On a real project's 1,935 tests the results were the same, 1.7 times faster on two processors and over three times on four. OpenShell gives each sandbox two; `docs/openshell-notes.md` says how to change that (#78).
+- **The stubs are tried once a draft.** After a spec edit they wait for the run that agrees the last chunk from the older spec, on any agreement lane. A weak scenario that an earlier run wrote is written again by its lane, with nothing read (#78).
+
+### Agreement runs on a growing product
+
+- **An answer format that has only grown keeps its agreed answers.** When every agreed answer of a chunk still fits the new format, checked with no model, the chunk goes to its checker like any other and its untouched cases are carried. It used to be read whole. **Commit a format before agreeing a chunk on it**, or its next change reads that chunk whole (#79).
+- **A checker is shown every line of a change.** It is handed the change to the specification in small parts, and a short list of what changed in the format. airlock checks that it saw them all. If not, a fresh checker tries once, and then the chunk is read whole. A checker costs more for it, about $0.25 on a large specification: raise `recheck.usd` if chunks are read whole as `over_budget` (#79).
+- **`airlock check` says what the next run will read.** It gives the size of the change to the specification, warns near the limit, and names the chunks that will be read whole and why. The limit is now 128 KB; it was 64 KB (#79).
+
+### Code that can be changed
+
+- **`quality` on a ticket lane**, off until set. Each part can be left out (#80):
+  - `guidelines`: every worker is told to follow the project's own guidelines file, and may not change it.
+  - `size`: a worker that made a file longer than the limit is sent round once to split it. This never fails a ticket.
+  - `review`: a model reads each change before delivery, and the whole project after every fifth ticket. Its findings go in the pull request, `airlock report` and the dashboard, and never stop a ticket.
+
+### Fixes
+
+- **A test that failed on a busy machine.** The test of readers stopped at a metered limit did not allow for a call counted twice, which the count is meant to do. The count itself has not changed.
+
 ## 0.6.0 (23 December 2026)
 
 airlock 0.6.0 makes agreement runs faster and cheaper, and keeps their work when a limit stops them. Both readers work at once, and after a specification edit the cases to read are shared among as few readers as hold them. `airlock run` now follows its lane from one ticket to the next. Workers can be given the owner's lessons, and the ledger shows when something else has changed it. `airlock features` lists the settings a lane does not use, and a new skill gives quick feedback on a specification.

@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,7 @@ from check_generic import BANNED  # noqa: E402
 
 from airlock_engine import lanes, lessons, tickets  # noqa: E402
 from airlock_engine.ledger import Ledger, broken  # noqa: E402
+from airlock_engine.stages import recheck  # noqa: E402
 from airlock_harness.loader import load as load_holdouts  # noqa: E402
 
 
@@ -115,6 +117,18 @@ def test_reword_commits_a_change_of_wording_and_refuses_before_the_ambiguity_is_
     rehearse_release.reword(folder)
     assert rehearse_release.REWORD[1] in (folder / "spec" / "SPEC.md").read_text(encoding="utf-8")
     assert committed(folder / "spec") == ""
+
+
+def test_reword_lengthens_the_answer_format_and_the_one_before_is_found_in_its_history(folder):
+    form = folder / "agree" / "answer.schema.json"
+    before = json.loads(form.read_text(encoding="utf-8"))
+    rehearse_release.resolve(folder)
+    subprocess.run(["git", *rehearse_release.WHO, "-C", str(folder / "spec"), "commit", "-qam", "feedback"],
+                   check=True)
+    rehearse_release.reword(folder)
+    after = json.loads(form.read_text(encoding="utf-8"))
+    assert after["properties"]["exit"]["enum"] == [*before["properties"]["exit"]["enum"], 3]
+    assert recheck.old_format(form, recheck.format_hash(before)) == before
 
 
 def test_prepare_refuses_a_folder_that_is_there_already(folder):

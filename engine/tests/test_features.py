@@ -87,7 +87,7 @@ def test_each_setting_names_a_release_in_the_changelog_or_the_one_to_come():
 
 # How many settings each release came with. A release that is out gains none: a new setting is of the next one, or an
 # owner who went through this one would never be told of it. The pull request that cuts a release adds its line.
-CAME_WITH = {"0.1.0": 15, "0.2.0": 2, "0.3.0": 2, "0.4.0": 22, "0.5.0": 17, "0.6.0": 3}
+CAME_WITH = {"0.1.0": 15, "0.2.0": 2, "0.3.0": 2, "0.4.0": 22, "0.5.0": 17, "0.6.0": 3, "0.7.0": 7}
 
 
 def test_a_setting_added_after_a_release_is_never_listed_as_that_release_s():
@@ -198,7 +198,7 @@ def test_check_says_nothing_of_newer_settings_when_the_lane_file_has_no_reviewed
 def test_check_adds_one_note_when_airlock_has_settings_newer_than_the_lane_file_was_reviewed_for(project):
     # On a local lane, 0.5.0 added carry, sabotage, cache and network.
     later = sum((0, 5, 0) < features.release(features.SETTINGS[key].since) <= features.release(__version__) for key in
-                ("Lane.lessons", "Budgets.follow_hours"))
+                ("Lane.lessons", "Budgets.follow_hours", "Lane.quality"))
     assert said(project, "0.4.0") == [
         f"this airlock has {4 + later} settings newer than reviewed: 0.4.0; run `airlock features --lanes "
         f"{(project / 'lanes.yaml').resolve()}` to see what they do"]
