@@ -18,7 +18,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # there. An intake from before carrying has none.
     carried = set(ctx.out("intake").get("carried") or ())
     try:
-        card = json.loads(Path(ctx.out("validate")["scorecard"]).read_text())
+        # An attempt the branch went back to is not tested again: its files are the same, so its scorecard stands.
+        tested = ctx.outputs.get(("restore", ctx.iteration)) or ctx.out("validate")
+        card = json.loads(Path(tested["scorecard"]).read_text())
         criteria = card["criteria"]
         if not isinstance(criteria, dict):
             raise TypeError("criteria is not a mapping")

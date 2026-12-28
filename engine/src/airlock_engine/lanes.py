@@ -1,6 +1,7 @@
 """lanes.yaml: each project's settings and the graph it runs."""
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -291,6 +292,18 @@ class Review(_Strict):
 MAX_PROTECTED = 50   # paths or patterns a lane's `protected` may list
 
 
+def _patterns(value: tuple[str, ...]) -> tuple[str, ...]:
+    """Paths or patterns inside the repository, each plain and relative."""
+    if len(value) > MAX_PROTECTED:
+        raise ValueError(f"at most {MAX_PROTECTED} paths")
+    for each in value:
+        parts = each.split("/")
+        if (not 0 < len(each) <= 200 or not each.isprintable() or "\\" in each or "`" in each
+                or each.startswith("/") or any(part in ("", ".", "..") for part in parts)):
+            raise ValueError(f"{each!r} is not a plain relative path or pattern in the repository")
+    return value
+
+
 class Sabotage(_Strict):
     """Before a passed attempt is delivered, `sample` of its own gate criteria are each handed to a saboteur, a
     worker asked to break that one criterion; the hidden tests must then catch it. Reported only, never kept."""
@@ -298,6 +311,41 @@ class Sabotage(_Strict):
     usd: float = Field(gt=0, allow_inf_nan=False)   # each saboteur's own cap; it also counts towards ticket_usd
     sample: int = Field(default=2, ge=1, le=20)
     max_turns: int = Field(default=40, ge=1, le=500)
+
+
+class FileSize(_Strict):
+    """The longest a source file may grow. A file over `file_lines` that the ticket made longer sends a passed attempt
+    round once more; it never fails a ticket."""
+    files: tuple[str, ...] = Field(min_length=1)   # patterns of the paths that are counted, such as src/**
+    skip: tuple[str, ...] = ()                     # and of those among them that are not, such as tests
+    file_lines: int = Field(ge=1, strict=True)
+
+    @field_validator("files", "skip")
+    @classmethod
+    def _plain(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return _patterns(value)
+
+
+class Reviewer(_Strict):
+    """Before a passed attempt is delivered, one model reads the change for what tests cannot see. Reported only."""
+    model: str = Field(min_length=1)
+    usd: float = Field(gt=0, allow_inf_nan=False)   # its cap; it also counts towards ticket_usd
+    whole_every: int = Field(default=5, ge=0, le=1000, strict=True)   # it reads the whole project after so many tickets
+    whole_usd: float = Field(default=1.50, gt=0, allow_inf_nan=False)   # that reading's cap, which counts there too
+
+
+class Quality(_Strict):
+    """What hidden tests cannot see: whether the next person can read the code and change it. Each part is optional."""
+    guidelines: str | None = None    # a file in the repo: what finished code should look like; a worker may not change it
+    size: FileSize | None = None
+    review: Reviewer | None = None
+
+    @field_validator("guidelines")
+    @classmethod
+    def _inside(cls, value: str | None) -> str | None:
+        if value is not None and ("`" in value or not value.isprintable() or len(value) > 200):
+            raise ValueError(f"{value!r} is not a plain path")
+        return None if value is None else _file_in_repo(value)
 
 
 class Lessons(_Strict):
@@ -332,6 +380,7 @@ class Lane(_Strict):
     protected: tuple[str, ...] = ()   # paths in the repo a worker's commit may not change: the project's own checks
     carry: bool = True                # a ticket is judged on the criteria earlier tickets delivered, too
     sabotage: Sabotage | None = None  # set: before delivery, saboteurs try to break criteria the hidden tests must catch
+    quality: Quality | None = None    # set: guidelines, a file size limit and a reviewer, for what tests cannot see
     lessons: Lessons | None = None    # set: advice on how to work here, given to every ticket worker
     cache: Literal["5m", "1h"] = "5m"   # how long what a worker writes to the prompt cache lives
     network: Network = Network()      # waiting for a dropped connection, and how many stages are run again
@@ -339,14 +388,7 @@ class Lane(_Strict):
     @field_validator("protected")
     @classmethod
     def _protected(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        if len(value) > MAX_PROTECTED:
-            raise ValueError(f"at most {MAX_PROTECTED} paths")
-        for each in value:
-            parts = each.split("/")
-            if (not 0 < len(each) <= 200 or not each.isprintable() or "\\" in each or "`" in each
-                    or each.startswith("/") or any(part in ("", ".", "..") for part in parts)):
-                raise ValueError(f"{each!r} is not a plain relative path or pattern in the repository")
-        return value
+        return _patterns(value)
 
     @field_validator("lock")
     @classmethod
@@ -395,6 +437,12 @@ class Lane(_Strict):
                 raise ValueError("images: " + "; ".join(
                     f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())) from None
         return data
+
+    @property
+    def guarded(self) -> tuple[str, ...]:
+        """The patterns of the paths a worker's commit may not change: `protected`, and the guidelines file."""
+        guidelines = self.quality.guidelines if self.quality is not None else None
+        return self.protected + ((glob.escape(guidelines),) if guidelines is not None else ())
 
     @property
     def host_images(self) -> bool:

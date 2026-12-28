@@ -106,6 +106,17 @@ class Real:
         return session.open_drafter(evidence=evidence, credential=held, on_start=on_start, policy=self.policy(meter),
                                     image=image or self.base)
 
+    def open_reviewer(self, *, bundle: Path, branch: str, identity: tuple[str, str], spec: Path, ticket: Path | None,
+                      credential: lanes.Credential | None, on_start: Callable[[str], None], meter: dict | None = None,
+                      image: str | None = None) -> session.WorkerSession:
+        """A reviewer's sandbox: the repository as a worker has it, with no package host open."""
+        held = None
+        if credential is not None:
+            held = session.Credential(credential.kind, secret(credential))
+        return session.open_reviewer(bundle=bundle, branch=branch, identity=identity, spec=spec, ticket=ticket,
+                                     credential=held, on_start=on_start, policy=self.policy(meter),
+                                     image=image or self.base)
+
     def redactor(self, credential: lanes.Credential | None) -> Callable[[bytes], bytes]:
         """What takes the credential out of data, as a worker session's redact does, for a stage with no session."""
         found = secret(credential) if credential is not None else ""

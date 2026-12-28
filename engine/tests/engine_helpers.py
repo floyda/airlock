@@ -153,6 +153,15 @@ def commits(name: str, content: str = "x", subject: str | None = None, **said):
     return act
 
 
+def finds(*findings: dict, raw: bytes | str | None = None, **said):
+    """A reviewer's round that writes these findings, or raw as the whole file."""
+    def act(repo: Path, command: list[str]):
+        data = raw if raw is not None else json.dumps({"findings": list(findings)})
+        (repo.parent / f"{repo.name}-out" / "review.json").write_bytes(data if isinstance(data, bytes) else data.encode())
+        return says(**said), Ran(0, b"", b"")
+    return act
+
+
 def answers(given: dict[str, bytes | str], **said):
     """A reader's round: it writes each answer to /sandbox/answers/<case id>.json, then prints what a worker does."""
     def act(root: Path, command: list[str]):
@@ -245,6 +254,7 @@ def searched(message: str = "m-9", *, reported: int = 2) -> bytes:
 class FakeSession:
     def __init__(self, box: "FakeSandboxes", name: str, repo: Path) -> None:
         self.box, self.name, self.repo = box, name, repo
+        self.files = repo   # the folder standing for /sandbox, which a file is taken out of
         self.round = None   # a round kept for this session when it was opened
 
     def run(self, command, *, timeout=3600, on_line=None):
@@ -286,7 +296,7 @@ class FakeSession:
         """As the real session's: one regular file from the sandbox, never a link, never more than limit bytes."""
         if self.box.lost:
             raise SandboxError("sandbox is not ready (phase: Error)")
-        path = self.repo / remote.removeprefix("/sandbox/")
+        path = self.files / remote.removeprefix("/sandbox/")
         if path.is_symlink() or not path.is_file():
             raise SandboxError(f"{remote} could not be read as one file")
         data = path.read_bytes()
@@ -491,6 +501,18 @@ class FakeSandboxes:
                             "meter": meter, "image": image, "root": root})
         self.alive.add(name)
         return FakeSession(self, name, root)
+
+    def open_reviewer(self, *, bundle, branch, identity, spec, ticket, credential, on_start, meter=None, image=None):
+        """A worker's sandbox, with the ticket beside the repository. A round's function is handed the repository, and
+        writes ../review.json as the real reviewer writes /sandbox/review.json: `finds` does."""
+        session = self.open_worker(bundle=bundle, branch=branch, identity=identity, spec=spec, credential=credential,
+                                   on_start=on_start, meter=meter, image=image)
+        self.opened[-1].update(role="reviewer", ticket=ticket.read_text() if ticket is not None else None,
+                               history=subprocess.run(["git", "log", "--format=%H"], cwd=session.repo, check=True,
+                                                      capture_output=True, text=True).stdout.split())
+        session.files = self.tmp / f"{session.name}-out"
+        session.files.mkdir()
+        return session
 
     def open_drafter(self, *, evidence, credential, on_start, meter=None, image=None):
         """What the real drafter sandbox holds, as a folder standing for /sandbox: the evidence and nothing else. A

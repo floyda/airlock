@@ -45,10 +45,10 @@ class Unexportable(GitError):
     """A commit whose files cannot be written out as they are: a link in it points outside the repository."""
 
 
-def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT) -> str:
+def git(*args: str, cwd: Path | None = None, timeout: float = LIMIT, extra: dict[str, str] | None = None) -> str:
     # A session of its own, so that a timeout ends what git started too (index-pack, under a fetch).
     with subprocess.Popen(["git", *SAFE, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          stdin=subprocess.DEVNULL, env=environment(), start_new_session=True) as proc:
+                          stdin=subprocess.DEVNULL, env={**environment(), **(extra or {})}, start_new_session=True) as proc:
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -135,6 +135,38 @@ def touched(clone: Path, base: str, tip: str) -> list[str]:
     if proc.returncode != 0:
         raise GitError(f"git diff failed: {said(proc.stderr.decode(errors='replace'))}")
     return [each.decode(errors="replace") for each in proc.stdout.split(b"\0") if each]
+
+
+def renames(clone: Path, base: str, tip: str) -> dict[str, str]:
+    """Each file git takes for moved between two commits: its path in the later one, and what it was in the earlier."""
+    proc = subprocess.run(["git", *SAFE, "diff", "--name-status", "-z", "-M", "--no-textconv", "--no-ext-diff",
+                           "--diff-filter=R", base, tip], cwd=clone, capture_output=True, stdin=subprocess.DEVNULL,
+                          timeout=LIMIT, env=environment())
+    if proc.returncode != 0:
+        raise GitError(f"git diff failed: {said(proc.stderr.decode(errors='replace'))}")
+    parts = [each.decode(errors="replace") for each in proc.stdout.split(b"\0")]
+    return {parts[at + 2]: parts[at + 1] for at in range(0, len(parts) - 2, 3)}
+
+
+def file_lines(clone: Path, commit: str, path: str) -> int | None:
+    """How many lines a file has at a commit, a last one with no newline counted. None when the commit has no regular
+    file there, or it is not text, or it is larger than MAX_ADDED_BYTES."""
+    listed = _read_capped(["--literal-pathspecs", "ls-tree", "-z", commit, "--", path], clone)
+    if not listed or listed.split(b" ", 1)[0] not in (b"100644", b"100755"):
+        return None
+    data = _read_capped(["cat-file", "blob", f"{commit}:{path}"], clone)
+    if data is None or b"\0" in data[:8000]:
+        return None
+    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
+def with_files_of(clone: Path, tip: str, wanted: str, identity: tuple[str, str], message: str) -> str:
+    """A commit on top of tip whose files are exactly those of the commit `wanted`. Made in the clone's object store
+    alone: no work tree is written and no hook runs. The identity goes in the environment, where git looks first: a
+    name exported in the owner's shell would win over one given with -c, and end up in the product's history."""
+    name, email = identity
+    return git("commit-tree", f"{wanted}^{{tree}}", "-p", tip, "-m", message, cwd=clone, extra={
+        "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email})
 
 
 def changed(clone: Path, base: str, tip: str, path: str) -> bool:

@@ -59,7 +59,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         ctx.event("repo_refused", {"reason": WORKFLOWS_REFUSED})
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "workflows"}
     # The project's own checks and build decide what passes, so a lane may keep a worker from changing them.
-    if ctx.lane.protected and (hit := _protected_path(ctx.lane.protected, clone, prepared["base_commit"], after)):
+    if ctx.lane.guarded and (hit := _protected_path(ctx.lane.guarded, clone, prepared["base_commit"], after)):
         ctx.event("repo_refused", {"reason": PROTECTED_REFUSED})
         return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "protected",
                              "path": hit}

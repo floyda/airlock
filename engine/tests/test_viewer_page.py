@@ -58,7 +58,8 @@ def test_the_why_panel_is_folded_and_fetches_nothing_until_it_is_opened():
     assert 'el("details", "why")' in made and "panel.open = why.open" in made
     assert made.index('addEventListener("toggle"') < made.index("if (why.open) ask();")
     assert made.count("fetch(") == 1 and made.index("fetch(") > made.index("const ask = () =>")
-    assert '"/explanation"' in made and "textContent" in made
+    assert 'what = "explanation"' in made and 'fetch("/runs/" + encodeURIComponent(id) + "/" + what, SAME)' in made
+    assert "textContent" in made
 
 
 def test_the_why_panel_is_drawn_only_in_live_mode():

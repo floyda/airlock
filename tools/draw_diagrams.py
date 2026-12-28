@@ -360,7 +360,7 @@ def ticket_path() -> Diagram:
     sx, sw = 210, 260                   # the spine, top to bottom
     c = sx + sw / 2
     y = {"intake": 16, "prepare": 112, "implement": 244, "collect": 344, "validate": 444, "filter": 544,
-         "pipeline": 644, "sabotage": 764, "deliver": 864}
+         "pipeline": 644, "sabotage": 764, "review": 864, "deliver": 964}
     boxes = [
         Box("intake", sx, y["intake"], sw, 60, ["intake"], ["every criterion has hidden tests"]),
         Box("prepare", sx, y["prepare"], sw, 60, ["prepare"], ["a clean clone and a branch"]),
@@ -370,6 +370,7 @@ def ticket_path() -> Diagram:
         Box("filter", sx, y["filter"], sw, 60, ["filter"], ["each criterion met or not"]),
         Box("pipeline", sx, y["pipeline"], sw, 60, ["pipeline"], ["the project's CI; gate only"]),
         Box("sabotage", sx, y["sabotage"], sw, 60, ["sabotage (if set)"], ["try to break it; report only"]),
+        Box("review", sx, y["review"], sw, 60, ["review (if set)"], ["read the change; report only"]),
         Box("deliver", sx, y["deliver"], sw, 60, ["deliver"], ["a pull request"]),
         Box("handback", 630, 394, 176, 60, ["hand back"], ["a draft pull request"], kind="warn"),
         Box("stop", 650, 16, 180, 60, ["The run stops", "for a person"], kind="pill"),
@@ -388,7 +389,8 @@ def ticket_path() -> Diagram:
         Arrow([(c, y["validate"] + 60), (c, y["filter"])], Label(c + 8, y["validate"] + 84, ["scored"], on="zone")),
         Arrow([(c, y["filter"] + 60), (c, y["pipeline"])], Label(c + 8, y["filter"] + 84, ["passed"], on="zone")),
         Arrow([(c, y["pipeline"] + 60), (c, y["sabotage"])], Label(c + 8, y["pipeline"] + 98, ["green, or no gate"])),
-        Arrow([(c, y["sabotage"] + 60), (c, y["deliver"])]),
+        Arrow([(c, y["sabotage"] + 60), (c, y["review"])]),
+        Arrow([(c, y["review"] + 60), (c, y["deliver"])]),
         Arrow([(490, 424), (630, 424)], Label(560, 373, ["iterations used,", "or no commit", "twice running"], "middle",
                                                kind="warn"), kind="warn"),
         Arrow([(sx + sw, mid["intake"]), (650, mid["intake"])], Label(560, mid["intake"] - 8, ["refused"], "middle")),
@@ -399,10 +401,11 @@ def ticket_path() -> Diagram:
                    "validate and filter, which goes round again on no commit, a failed build or a gate not passed; "
                    "under pipelines: gate, an attempt that meets every criterion is tried on the project's own CI, "
                    "and a red pipeline goes round again too; with sabotage set, saboteurs then try to break the "
-                   "passed attempt and report what the hidden tests caught; a pass is delivered as a pull request, a "
+                   "passed attempt and report what the hidden tests caught; with quality.review set, a reviewer "
+                   "then reads the change and reports what tests cannot see; a pass is delivered as a pull request, a "
                    "loop that runs out or is stuck is handed back as a draft, and a refused ticket, an untestable "
                    "gate, or an attempt that failed only hidden tests recheck carried stops the run for a person.",
-                   (846, 940), boxes, arrows, [Zone(16, 204, 474, 520, "The repair loop")])
+                   (846, 1040), boxes, arrows, [Zone(16, 204, 474, 520, "The repair loop")])
 
 
 def crossing() -> Diagram:
@@ -571,7 +574,7 @@ def agreement() -> Diagram:
 
 
 def where_it_runs() -> Diagram:
-    sandboxes = [("worker", "Worker", "or a saboteur"), ("reader", "Reader", "or a checker"),
+    sandboxes = [("worker", "Worker", "or saboteur|or reviewer"), ("reader", "Reader", "or a checker"),
                  ("explainer", "Explainer", "on a hand-back"), ("build", "Build", "one commit"),
                  ("test", "Test", "no network")]
     boxes = [
@@ -586,7 +589,7 @@ def where_it_runs() -> Diagram:
         Box("meter", 540, 276, 220, 50, ["Spend meter (optional)"]),
         Box("forge", 836, 156, 140, 80, ["GitHub", "or GitLab"], ["and its CI"]),
         Box("outside", 836, 306, 140, 64, ["Model API and", "package hosts"]),
-    ] + [Box(name, 36 + 144 * n, 426, 128, 60, [title], [sub]) for n, (name, title, sub) in enumerate(sandboxes)]
+    ] + [Box(name, 36 + 144 * n, 422, 128, 74, [title], sub.split("|")) for n, (name, title, sub) in enumerate(sandboxes)]
     arrows = [
         Arrow([(216, 91), (276, 91)], Label(246, 82, ["writes"], "middle", on="zone")),
         Arrow([(456, 91), (396, 91)], Label(426, 82, ["reads"], "middle", on="zone")),
@@ -598,18 +601,18 @@ def where_it_runs() -> Diagram:
         Arrow([(56, 126), (56, 276)], both=True),
         Arrow([(500, 301), (540, 301)]),
         Arrow([(500, 338), (836, 338)], Label(668, 362, ["token added"], "middle")),
-        Arrow([(150, 426), (150, 346)]),
-        Arrow([(270, 426), (270, 346)]),
-        Arrow([(330, 426), (330, 346)]),
-        Arrow([(490, 426), (490, 346)], Label(498, 372, ["downloads only"], on="zone")),
+        Arrow([(150, 422), (150, 346)]),
+        Arrow([(270, 422), (270, 346)]),
+        Arrow([(330, 422), (330, 346)]),
+        Arrow([(490, 422), (490, 346)], Label(498, 372, ["downloads only"], on="zone")),
     ]
     zones = [Zone(16, 16, 780, 500, "Your Mac"), Zone(24, 396, 764, 108, "Sandboxes")]
     return Diagram("where-it-runs", "What runs where: on the Mac, the airlock engine writes the ledger, which airlock "
                    "serve only reads for a browser on the same machine; the engine builds images with Docker, hands a "
                    "run's fixed fields to the owner's notify program, and reaches GitHub or GitLab only through gh or "
                    "glab; OpenShell's gateway starts every sandbox and holds the model token, asks the optional spend "
-                   "meter about each call, and is the only way out for the worker (or saboteur), reader (or checker), "
-                   "explainer and build sandboxes; the test sandbox has no network.", (992, 532), boxes, arrows, zones)
+                   "meter about each call, and is the only way out for the worker (or saboteur, or reviewer), "
+                   "reader (or checker), explainer and build sandboxes; the test sandbox has no network.", (992, 532), boxes, arrows, zones)
 
 
 DIAGRAMS: list[Diagram] = [overview(), factory(), zones(), ticket_path(), crossing(), hand_back(), agreement(),

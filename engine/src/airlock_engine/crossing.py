@@ -65,6 +65,19 @@
 - on a lane with `protected` paths: "the commit was not taken because it changes" a path the lane protects, in fixed
   words, naming the path the worker's own commit changed (never the lane's list); agreed by the owner with the
   backlog of 13 December 2026, airlock-lab design note 2026-12-14-airlock-protected-paths-design.md;
+- on a lane with `quality.guidelines`: where the project's guidelines for its code are in the repository, and to follow
+  them, in the fixed sentence contract.GUIDELINES;
+- on a lane with `quality.size`, once in a run and only after an attempt that met every criterion and, under pipelines:
+  gate, passed the project's CI: the fixed words SIZE_OVER and SIZE_ASK, with the path of each file that is over the
+  lane's limit and that the worker's own commits made longer, how many lines it has, and the limit. This and the line
+  above were agreed by the owner with airlock-lab design note 2026-12-26-airlock-code-quality-design.md, merged 28
+  December 2026;
+- to the reviewer, on a lane with `quality.review`, and to no worker or reader: the repository at the commit about to be
+  delivered, with its history, the ticket's body, the specification, and a fixed prompt (review_prompt) that names the
+  base commit and the guidelines file. For the reading of the whole project (review_whole_prompt), the same without the
+  ticket and the base commit. Never a hidden test, a
+  scenario, an answer, a scorecard, a sabotage result, the worker's summary or its conversation. What it writes is for
+  the owner, on the host and in the pull request, and reaches no worker. Agreed by the owner with the same note;
 - the name of the branch the worker works on, checked out in its sandbox: ticket/<run id>, or the lane's footprint
   branch template filled in with the ticket's id, the run id or the run's number for the ticket;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
@@ -266,7 +279,35 @@ class ProtectedRefused:
     path: str | None
 
 
-Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed | WordRefused | ProtectedRefused
+SIZE_OVER = ("Every acceptance criterion is met. These files are now longer than this project allows, and your work made "
+             "them longer:")
+SIZE_ASK = ("Split what you added, or the file, by what its parts do, so that each file is within the limit. Do not change "
+            "what the program does, and do not only squeeze the text onto fewer lines. Then commit.")
+
+
+@dataclass(frozen=True)
+class SizeOver:
+    """Every criterion was met, and files the attempt made longer are over the lane's limit: each one's path, or None
+    when it is not plain, and its lines."""
+    files: tuple[tuple[str | None, int], ...]
+    limit: int
+
+    def __post_init__(self) -> None:
+        if not self.files or not whole(self.limit):
+            raise ValueError("a size limit that is broken names its files and the limit")
+        if not all((path is None or _plain_path(path) == path) and whole(lines) for path, lines in self.files):
+            raise ValueError("a file over the limit is a plain path and a whole number of lines")
+
+
+def _size_over(output: Mapping[str, object]) -> SizeOver:
+    listed = output.get("files")
+    if not isinstance(listed, list) or not all(isinstance(each, dict) for each in listed):
+        raise ValueError("the size output has no files")
+    return SizeOver(tuple((_plain_path(each.get("path")), each.get("lines")) for each in listed),
+                    output.get("limit"))  # type: ignore[arg-type]
+
+
+Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed | WordRefused | ProtectedRefused | SizeOver
 
 
 def _job_line(text: str) -> str:
@@ -498,6 +539,10 @@ def _said(crossed: Crossed) -> str:
         if crossed.before is not None:
             text += f"After the attempt before this one, {crossed.before} failed.\n"
         return text
+    if isinstance(crossed, SizeOver):
+        files = "".join(f"- {f'`{path}`' if path else 'a file'}: {lines} lines; the limit is {crossed.limit}\n"
+                        for path, lines in crossed.files)
+        return f"{SIZE_OVER}\n\n{files}\n{SIZE_ASK}\n"
     if isinstance(crossed, NoCommit):
         return "No new commit was found on the branch. Only committed work is tested.\n"
     if isinstance(crossed, WordRefused):
@@ -603,6 +648,47 @@ def sabotage_prompt(criterion: str, build_command: str) -> str:
     return re.sub(r"@(CRITERION|BUILD)@", lambda found: values[found.group(1)], (PROMPTS / "sabotage.md").read_text())
 
 
+# What the reviewer is asked, and the few words each question goes by where its findings are shown.
+QUESTIONS: tuple[tuple[str, str], ...] = (
+    ("nothing needs it", "Is there code that nothing needs any more: left behind, never called, or kept for a case that "
+                         "cannot happen?"),
+    ("said twice", "Does something repeat what the project already has: a rule, a number, a helper, a piece of text?"),
+    ("hidden link", "Does one part now depend on something in another part that could change without any test noticing?"),
+    ("wrong place", "Is something in the wrong place, or is one file, function or type doing several jobs?"),
+    ("hard to use", "Can someone who calls this code understand its interface and its error messages without reading "
+                    "how it works inside?"),
+)
+REVIEW_FORMAT = """The file is JSON and holds nothing else:
+
+{"findings": [{"file": "path/in/the/repository", "line": 12, "question": 2, "what": "...", "why": "..."}]}
+
+`file` and `line` say where to look in the checkout as it is now, `question` is the number of the question above, `what` \
+says in one or two plain sentences what is wrong, and `why` says in one sentence what it will cost. Write no links and \
+mention nobody."""
+
+
+def _review(template: str, most: int, guidelines: str | None, base: str = "") -> str:
+    values = {"BASE": base, "MOST": str(most), "FORMAT": REVIEW_FORMAT,
+              "QUESTIONS": "\n".join(f"{n}. {asked}" for n, (_, asked) in enumerate(QUESTIONS, start=1)),
+              "GUIDELINES": f"- The project's own guidelines for its code are in `{guidelines}`. Hold the code to them.\n"
+              if guidelines is not None else ""}
+    return re.sub(r"@(BASE|MOST|FORMAT|QUESTIONS|GUIDELINES)@", lambda found: values[found.group(1)],
+                  (PROMPTS / template).read_text())
+
+
+def review_prompt(base: str, most: int, guidelines: str | None = None) -> str:
+    """What the reviewer of a change is told: fixed words, the base commit and where the project's guidelines are.
+    Nothing of the hidden tests, or of what any stage found, is put in."""
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+        raise ValueError("the base is not a commit id")
+    return _review("review.md", most, guidelines, base)
+
+
+def review_whole_prompt(most: int, guidelines: str | None = None) -> str:
+    """What the reviewer of the whole project is told: the same questions, and no ticket."""
+    return _review("review_whole.md", most, guidelines)
+
+
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",
                   feedback: Feedback | None = None, lessons: str = "") -> str:
     """The prompt for a worker that follows an earlier attempt. crossed is None only after feedback, when nothing is
@@ -639,6 +725,8 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
              iteration: int, *, forge: str = "github") -> Crossed | None:
     """What crosses to the worker from that iteration, or None when there is nothing. forge is the lane's kind of
     forge, for a refusal when the run recorded no CI rule."""
+    if signals.get(("size", iteration)) == "over":
+        return _size_over(outputs.get(("size", iteration), {}))
     if signals.get(("pipeline", iteration)) == "failed":
         # Every criterion was met; what crosses is the pipeline's, and nothing more of the filter's.
         return from_pipeline(outputs.get(("pipeline", iteration), {}), forge)

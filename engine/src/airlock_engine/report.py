@@ -11,14 +11,16 @@ import unicodedata
 from collections.abc import Callable
 from datetime import date
 
-from . import agreement, agreement_files, control, lanes, lessons, person, pool, prices, tickets
+from . import agreement, agreement_files, control, filesize, lanes, lessons, person, pool, prices, review, tickets
 from .ledger import Chain, Event, Ledger, Run
 from .stages import draft_lessons, explain, recheck
+from .stages import review as reviewer
 from .summary import READER, StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
 from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
 FAULT = 260         # the longest fault shown: its kind, a cut detail and its response
+REVIEWED = 1_400     # the longest of a reviewer's findings shown: its place and its two texts
 MAX_SUMMARY = 20_000    # the most of a worker's closing summary that is read
 MAX_SUMMARY_LINES = 60  # the most lines of it that are shown
 METER_LIMIT_S = 2       # the longest a report waits for the meter's total
@@ -346,6 +348,7 @@ def _whose(stage: str) -> str:
     if stage == "recheck" or stage.startswith("recheck-"):
         return "The checker's"
     return {"explain": "The explainer's", "sabotage": "The saboteur's",
+            "review": "The reviewer's", "review_whole": "The reviewer's",
             "draft_lessons": "The drafter's"}.get(stage, "Worker's")
 
 
@@ -360,6 +363,29 @@ def _closing(row: StageRow) -> list[str]:
     shown = lines[:MAX_SUMMARY_LINES]
     return ["", f"{_whose(row.stage)} closing summary (iteration {row.iteration}):", *shown,
             *([f"... {len(lines) - len(shown)} more lines not shown"] if len(lines) > len(shown) else [])]
+
+
+def quality_lines(summary: Summary, events: list[Event]) -> list[str]:
+    """What the lane's `quality` found: the files delivered over the size limit and why, the reviewer's findings on the
+    change, and those on the whole project when it was read after this run."""
+    lines = []
+    if summary.result == "passed":
+        signals, outputs = {}, {}
+        for event in events:
+            if event.kind == "stage_finished" and event.body.get("signal") is not None:
+                key = (event.body["stage"], event.body["iteration"])
+                signals[key], outputs[key] = event.body["signal"], event.body.get("output") or {}
+        lines += [one_line(each, LONG) for each in filesize.lines(filesize.final(signals, outputs))]
+        if summary.went_back:
+            lines.append("What was delivered is the attempt that passed before the worker was asked to shorten a file: "
+                         "no attempt after it passed.")
+    for title, said in (("Review of the change", summary.review), ("Review of the whole project", summary.whole)):
+        found = review.lines(said, reviewer.REASONS)
+        if len(found) == 1:
+            lines.append(f"{title}: {one_line(found[0], REVIEWED)}")
+        elif found:
+            lines += [f"{title}:", *(f"  {n}. {one_line(each, REVIEWED)}" for n, each in enumerate(found, start=1))]
+    return lines
 
 
 def lessons_lines(summary: Summary, waiting: int = 0) -> list[str]:
@@ -458,6 +484,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += _sessions(summary)
     notes += gate_lines(summary, person)
     notes += lessons_lines(summary, waiting)
+    notes += quality_lines(summary, events)
     if summary.sabotage:
         notes.append("Sabotage: " + "; ".join(sabotage_lines(summary)) + ".")
         if any(each["result"] == "escaped" for each in summary.sabotage):

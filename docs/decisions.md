@@ -252,6 +252,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** any change to the format had every case read again, so a product that grew was given a lane for each new member, and each lane paid for readers of its own. One version cost $45 to check again when 19 cases were listed.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-27-airlock-one-pool-for-every-format-design.md)
 
+## 35. Code quality is reported by a reader, and only a file's length sends work back
+
+- **Chosen:** on a lane with `quality`, three parts, each optional. A file of guidelines in the repository, which every worker is told to follow and may not change. A limit on a source file's lines, which sends a passed attempt round once and never fails a ticket. A model that reads each change before it is delivered, and the whole project after every fifth ticket, and only reports.
+- **Turned down:** a score for quality, which would be argued with or worked towards; a check for copied blocks, which fired on none of 26 past tickets of the third worked example, where the length limit would have fired on 15; airlock running lint, types and unused-code tools itself, since it names no language and the project's own check script is already part of the gate; letting the reviewer send work back, until its findings have been judged on ten or so tickets.
+- **Why:** code can meet every hidden test and still be a mess the next person cannot change. In the third worked example one file grew to 1,879 lines a little at a time, and no single change looked wrong.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-26-airlock-code-quality-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

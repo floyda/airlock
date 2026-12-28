@@ -106,6 +106,24 @@ The repository holds a build command that leaves the program in one folder, and 
 
 The host builds both images from the base branch. A worker's change to one takes effect only once merged and built, so a tool the ticket asks for, such as a linter, must be in the dev image before the run.
 
+## Code the next person can change
+
+Hidden tests say nothing about whether the code can be read. Three things do, in this order.
+
+**The project's own check script**, run by its CI, which is part of the gate. airlock names no language and runs no such tool itself. A check script should hold, as far as the language has a tool for it:
+
+- lint and formatting;
+- types, set to strict;
+- a limit on how complex one function may be;
+- unused code, both unused names inside a file and exports that nothing uses, which many linters do not look for;
+- copied code.
+
+Name the script, the build and the tools' settings under `protected`, so that a worker cannot loosen them.
+
+**A file of guidelines** in the repository, named in `quality.guidelines`: what finished code should look like, for the things that need judgement and no tool can check. Keep it short, and let each rule say which real problem it would have prevented. When you have acted on the same kind of review finding twice, it is worth a rule. The file is on the base branch, every worker is told to follow it, and none may change it. It is not the `lessons` file: lessons say how to go about the work.
+
+**A length limit and a reviewer**, `quality.size` and `quality.review` ([Quality, for what tests cannot see](interfaces.md#quality-for-what-tests-cannot-see)). Try a limit on the project's past changes before you set it.
+
 ## Repository guidelines
 
 Today a project's guidelines reach the worker only through the ticket. Say them there: what to ignore, which linter, formatter and type checker to run, the layout, the style. The ticket decides only what the tests cannot see. A ticket whose whole body was one line passed all 185 hidden scenarios, and lost the linter, the type checker and the worker's own 65 tests that the fuller ticket had asked for ([the tickets](https://github.com/floyda/airlock-lab/blob/main/docs/spikes/2026-12-08-piece5-licence-demo.md#the-tickets)).

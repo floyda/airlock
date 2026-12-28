@@ -31,6 +31,7 @@ def test_prepare_writes_a_lane_file_airlock_accepts_with_every_rehearsed_setting
     assert set(config.lanes) == {"toy", "toy-gate"} and set(config.agree) == {"agree-tests", "agree-limit"}
     assert all(lane.graph in config.graphs for lane in config.lanes.values())
     assert config.lanes["toy"].sabotage is not None and config.lanes["toy"].lessons is not None
+    assert config.lanes["toy"].quality.review is not None and config.lanes["toy"].quality.size is not None
     assert config.lanes["toy"].repo.base == "rehearsal/r9.9.9"
     assert config.raw["lanes"]["toy-gate"]["repo"].get("pipelines") is None
     assert config.lanes["toy-gate"].repo.pipelines == "gate"

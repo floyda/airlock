@@ -36,7 +36,7 @@ uv run python tools/rehearse_release.py prepare ~/rehearsal --repo OWNER/NAME --
 
 `ADDRESS` is the commit address the worker's commits carry, such as your GitHub no-reply address. The folder then holds:
 
-- `lanes.yaml`: `toy` (with `sabotage` and `lessons`), `toy-gate` (which leaves `pipelines` out, so the repository's push workflow decides a pass, as for any GitHub lane by default), `agree-tests` (with `scenarios`, `recheck`, `relook` and `explain`), and `agree-limit`, two readers held to $0.03, about half of what they need, with a `hard_usd` of $2.00;
+- `lanes.yaml`: `toy` (with `sabotage`, `lessons`, and `quality` with a length limit and a reviewer that reads the whole project after every second ticket), `toy-gate` (which leaves `pipelines` out, so the repository's push workflow decides a pass, as for any GitHub lane by default), `agree-tests` (with `scenarios`, `recheck`, `relook` and `explain`), and `agree-limit`, two readers held to $0.03, about half of what they need, with a `hard_usd` of $2.00;
 - `lessons.md`: two lines of the owner's advice for the workers of `toy`;
 - the spec as a git checkout of its own, so `recheck` has a commit to compare with. It has an extra criterion, AC-07, that a person judges, and one planted sentence that lets a conversion to GBP round an exact half either way;
 - the toy's cases in two chunks: `chunk-01`, which the planted sentence does not touch, and `chunk-02`, two conversions to GBP whose exact result is half a penny;
@@ -60,10 +60,10 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 8 | `run --lane agree-tests --once` | `chunk-01-1: passed`. The first recheck: "listed and read again" and "the checker left out read as well" in its report |
 | 9 | `check` | Nothing wrong. If it asks for stubs, `stubs --lane toy` |
 | 10 | `run --lane toy`, in a terminal of its own | It follows the lane. `NAME-T1-1: passed`, a pull request opened, then "waiting for" that pull request. Leave it running |
-| 11 | `report NAME-T1-1` | The sabotage stage's line, and "The workers were given the owner's lessons" |
+| 11 | `report NAME-T1-1` | The sabotage stage's line, "Review of the change", and "The workers were given the owner's lessons". The pull request has "Review notes" |
 | 12 | Person: merge that pull request into `rehearsal/NAME` | Within a minute or so the command in step 10 starts `NAME-T2` with nothing typed. It passes and waits again |
 | 13 | `stop --lane toy` | The command in step 10 ends, and says it was asked to stop. Without this it would start `NAME-T3`, which is for `toy-gate` |
-| 14 | `report NAME-T2-1` | "Judged on 6 criteria: 1 its own, 5 carried from NAME-T1", and AC-07 listed for a person to judge |
+| 14 | `report NAME-T2-1` | "Judged on 6 criteria: 1 its own, 5 carried from NAME-T1", and AC-07 listed for a person to judge. "Review of the whole project" too, since this is the second ticket |
 | 15 | Person: merge that pull request too. Then `judge --lane toy`, and `judged --lane toy AC-07 met "rehearsal verdict"` with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0="airlock rehearsal"` before it so the verdict is not in your name | Every criterion met on the base branch, and a verdict kept; the dashboard's run list shows it under people |
 | 16 | `run --lane toy-gate NAME-T3` | Waits for the push workflow on each attempt that meets every criterion; passes once the workflow is green. `report` says "Judged on 5 criteria: 1 its own, 4 carried" and names AC-06 as left out, with its reason. A worker that commits nothing in two iterations running ends the run (`stuck`, then `attempts_exhausted`): T3 asks for a new file so that it cannot |
 | 17 | `python tools/rehearse_release.py reword ~/rehearsal`, then `run --lane agree-tests --once` | A pool run of both chunks, whose checkers work two at a time and whose cases to read go to one pair of readers. For each, the checker lists the cases the change could alter, they are read again with a sample of the rest ("listed and read again", "the checker left out read as well"), and the rest are carried. Then the stubs are tried once, and the base branch of both ticket lanes is judged: every delivered criterion met |
@@ -75,12 +75,12 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 23 | `python tools/rehearse_release.py tamper ~/rehearsal`, then `airlock status --lanes ~/rehearsal-tampered/lanes.yaml` | "chain BROKEN", naming the event that was changed. Only the copy is changed |
 | 24 | `features`, then `check` with `reviewed: 0.5.0` added at the top of the lane file, and again with `reviewed: 0.6.0` | `features` lists each lane's optional settings as on, off or default, with the release each came in: `lessons` is on for `toy` and off for `toy-gate`. The first `check` adds a note that airlock has settings newer than 0.5.0; the second does not. A note never stops a run |
 | 25 | `list` | Under `agree-tests`, the commit of the specification each chunk was last agreed on: after step 17, one commit for both |
-| 26 | `spend` | Each lane's cost; the whole rehearsal near $2 |
+| 26 | `spend` | Each lane's cost; the whole rehearsal near $2, and up to about $1 more for the reviewer |
 
 On the dashboard, check by eye:
 
 - the run list folds each ticket's and chunk's runs into one row, and its key says what each name means;
-- a ticket run's page shows the sabotage box, no stop box on a pass, and carried criteria marked "from earlier work";
+- a ticket run's page shows the sabotage and review boxes, the reviewer's findings behind their button, no stop box on a pass, and carried criteria marked "from earlier work";
 - the first pool run's page opens on its last round; step back to "explain: done" to see the hand-back, the second look and why the readers disagreed. The second pool run's page shows the recheck for each chunk;
 - after a hard reload the page is the new code.
 
