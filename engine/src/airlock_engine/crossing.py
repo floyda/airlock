@@ -37,7 +37,10 @@
   test. What the explainer writes goes to the owner on the host and to no worker, reader, notification or export;
 - to the checker of a chunk agreed on an older specification, and to no reader or build worker: the specification as
   it is now, one chunk's case inputs (as a reader is handed them), the change to the specification as a unified diff
-  of its files made on the host, and the fixed checker prompt (recheck_prompt). Never an answer, an agreed result, a
+  of its files made on the host, and the fixed checker prompt (recheck_prompt). When the answer format has changed
+  since the chunk was agreed, also a list, made on the host, of what changed in it, the format as it is now (which a
+  reader is handed)
+  and one more fixed paragraph (agreed by the owner, 28 December 2026). Never an answer, an agreed result, a
   hidden test, the owner's feedback or which reader said what. What it writes is a list of case ids, checked on the
   host against the chunk's own and given to no model. Agreed by the owner with airlock-lab design note
   2026-12-14-airlock-recheck-touched-cases-design.md, merged 14 December 2026;
@@ -91,6 +94,13 @@ NOTHING_BEFORE = "Nothing is known about the last attempt."
 CARRIED = "Met by earlier work: keep it met."
 SPEC_CHANGED_FOR_READERS = ("The specification may have changed since it was last read. Read it afresh, and answer "
                             "every case again.")
+FORMAT_CHANGED_FOR_CHECKERS = (
+    "The form a result is written in has changed too. What changed in it is listed in the "
+    "files at /sandbox/format-change, to be read as whole, part by part: each place that changed, and under it, set in, "
+    "what changed there. Something new is given there by its fields alone, with a ? after a field it need not have; "
+    "the form as it is now is at /sandbox/answer.schema.json, as JSON Schema. An earlier result was written in the "
+    "older form. Where the form has a field it did not have before, or a field that has changed, find what the "
+    "specification says of it, and list every case whose result should now hold it or hold it differently.")
 POOLED_FOR_READERS = ("The cases are in folders by chunk; answer every case in every folder, the case in "
                       "/sandbox/cases/<chunk>/<case id> at /sandbox/answers/<chunk>/<case id>.json.")
 
@@ -571,10 +581,12 @@ def explainer_prompt() -> str:
     return (PROMPTS / "explain.md").read_text()
 
 
-def recheck_prompt() -> str:
-    """What the checker of a chunk agreed on an older spec is told: fixed words, the same every time. Nothing of the
-    lane, the cases or the change is put in: it reads them from its sandbox."""
-    return (PROMPTS / "recheck.md").read_text()
+def recheck_prompt(format_changed: bool = False) -> str:
+    """What the checker of a chunk agreed on an older spec is told: fixed words, the same every time, and one fixed
+    paragraph more when the answer format has changed too. Nothing of the lane, the cases or the change is put in: it
+    reads them from its sandbox."""
+    text = (PROMPTS / "recheck.md").read_text()
+    return text.rstrip("\n") + "\n\n" + FORMAT_CHANGED_FOR_CHECKERS + "\n" if format_changed else text
 
 
 def drafter_prompt() -> str:

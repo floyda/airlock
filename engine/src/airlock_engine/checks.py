@@ -743,6 +743,38 @@ def _in_checkout(folder: Path) -> bool:
         return False
 
 
+def _recheck_notes(name: str, given: lanes.Agree) -> list[str]:
+    """What the next run of a lane with `recheck` will read, before it is paid for: the stale chunks it will read
+    whole, and how large the change to the specification is. Never a case."""
+    from . import agreement   # here: it reads this module, and the stage is heavy
+    from .stages import recheck
+    if given.recheck is None or not given.cases.is_dir():
+        return []
+    try:
+        stale = agreement.stale_chunks(given, implement.spec_hash(given.spec))
+    except implement._Unfit:
+        return []   # the readers' stage says why
+    found, records = [], []
+    whole: dict[str, list[str]] = {}
+    for chunk in stale:
+        if (why := recheck.uncarried(given, chunk)) is not None:
+            whole.setdefault(why, []).append(chunk)
+        else:
+            records.append(recheck.agreed(given.answers, chunk))
+    found += [f"lane {name}: every case will be read again of {', '.join(chunks)}: {recheck.REASONS[why]}"
+              for why, chunks in whole.items()]
+    size, limit = max(recheck.change_sizes(given.spec, records), default=0), recheck.MAX_CHANGE_BYTES
+    if size:
+        said = f"lane {name}: the change to the specification its checkers will be handed is {size / 1024:.0f} KB"
+        if size > limit:
+            said += (f", over the limit of {limit // 1024} KB, so every case will be read again; make the change "
+                     "smaller, or in parts, to have only the touched cases read")
+        elif size > limit * 3 // 4:
+            said += (f", near the limit of {limit // 1024} KB; over it, every case is read again")
+        found.append(said)
+    return found
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
           forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded. `actions`
@@ -805,6 +837,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         if lane.agree.recheck is not None and not _in_checkout(lane.agree.spec):
             found.append(f"lane {name}: recheck is set, but the spec folder is not in a git checkout, so the agreed "
                          "answers name no commit of it and recheck reads every case; commit the spec in a checkout")
+        found += _recheck_notes(name, lane.agree)
         if lane.budgets.cap == "meter":
             found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a run")
         else:

@@ -12,7 +12,7 @@ from airlock_engine.context import Context, Services, Tally
 from airlock_engine.ledger import Ledger
 from airlock_sandbox.session import Ran
 from engine_helpers import FakeSandboxes, edit_spec, git, says, spec_checkout
-from test_agreement_recheck import SAMPLED
+from test_agreement_recheck import SAMPLED, checker
 from test_agreement_scenarios import events, project_with
 
 TEN = tuple(f"chunk-{number:02d}" for number in range(1, 11))
@@ -54,10 +54,7 @@ def reads(changed: dict | None = None, cost: float = 0.01, handed: list | None =
 
 
 def checks(*listed: str, cost: float = 0.05):
-    def act(root: Path, command: list[str]):
-        (root / "touched.json").write_text(json.dumps(list(listed)))
-        return says(cost=cost), Ran(0, b"", b"")
-    return act
+    return checker(list(listed), cost=cost)
 
 
 def edited(project, box, chunks=TEN, cases: int = 10, text=SAMPLED):
@@ -125,7 +122,7 @@ def test_checked_chunks_whose_cases_come_to_more_than_chunk_kb_are_still_one_run
     git(project / "spec", "commit", "-q", "-am", "edit")
     lane = lanes.load(path).agree["agree-tests"]
     assert agreement.pools(lane, list(TEN[:3]), TEN[:3]) == [TEN[:3]]
-    (project / "cases" / "answer.schema.json").write_text('{"type": "object"}')   # nothing can be carried now
+    (project / "cases" / "answer.schema.json").write_text('{"type": "array"}')   # no agreed answer fits: nothing can be carried
     assert agreement.pools(lane, list(TEN[:3]), TEN[:3]) == [(chunk,) for chunk in TEN[:3]]
 
 
