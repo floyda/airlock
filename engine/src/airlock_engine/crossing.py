@@ -38,7 +38,8 @@
 - to the checker of a chunk agreed on an older specification, and to no reader or build worker: the specification as
   it is now, one chunk's case inputs (as a reader is handed them), the change to the specification as a unified diff
   of its files made on the host, and the fixed checker prompt (recheck_prompt). When the answer format has changed
-  since the chunk was agreed, also that change as a unified diff, the format as it is now (which a reader is handed)
+  since the chunk was agreed, also a list, made on the host, of what changed in it, the format as it is now (which a
+  reader is handed)
   and one more fixed paragraph (agreed by the owner, 28 December 2026). Never an answer, an agreed result, a
   hidden test, the owner's feedback or which reader said what. What it writes is a list of case ids, checked on the
   host against the chunk's own and given to no model. Agreed by the owner with airlock-lab design note
