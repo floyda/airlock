@@ -26,7 +26,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import TOUCHED
 
-from .. import agreement_files, compare, crossing, gitio, network, pool, prices, worker
+from .. import agreement_files, compare, crossing, format_change, gitio, network, pool, prices, worker
 from ..context import CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -169,10 +169,10 @@ def parts(made: bytes) -> list[str]:
             for place, each in enumerate(found, start=1)]
 
 
-def _write_parts(made: bytes, folder: Path) -> None:
+def _write_parts(made: bytes, folder: Path, ending: str = ".diff") -> None:
     folder.mkdir()
     for place, text in enumerate(parts(made), start=1):
-        (folder / f"part-{place:02d}.diff").write_text(text, encoding="utf-8")
+        (folder / f"part-{place:02d}{ending}").write_text(text, encoding="utf-8")
 
 
 class Unread:
@@ -249,17 +249,14 @@ def old_format(form: Path, wanted: object) -> object:
 
 def held_to(form: Path, schema: object, record: dict) -> tuple[int, bytes] | None:
     """None when the chunk was agreed on this answer format. When it was agreed on another, how many agreed answers
-    were held to this one, all of them, and every one fits; and the change from that format to this one, as a unified
-    diff, which the checker is shown. A format that has only grown so carries what was agreed on it before. Raises
+    were held to this one, all of them, and every one fits; and what changed from that format to this one, as a
+    list (format_change.py), which the checker is shown. A format that has only grown so carries what was agreed on it before. Raises
     Whole when an answer does not fit, or the check could not say that it does, or there is no change to show."""
     if format_hash(schema) == record.get("format_hash"):
         return None
     if not compare.all_fit(schema, record["answers"].values()):
         raise Whole("format_changed")
-    before, after = (json.dumps(each, indent=1, sort_keys=True).splitlines(keepends=True)
-                     for each in (old_format(form, record.get("format_hash")), schema))
-    made = "".join(line if line.endswith("\n") else line + "\n" for line in difflib.unified_diff(
-        before, after, fromfile=f"a/{form.name}", tofile=f"b/{form.name}")).encode("utf-8")
+    made = format_change.listed(old_format(form, record.get("format_hash")), schema).encode("utf-8")
     if len(made) > MAX_CHANGE_BYTES:
         raise Whole("too_large")
     return len(record["answers"]), made
@@ -281,8 +278,7 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
     fitted = None
     if (held := held_to(given.format, schema, record)) is not None:
         fitted, shown = held
-        (folder / "format.diff").write_bytes(shown)
-        _write_parts(shown, folder / "format-change")
+        _write_parts(shown, folder / "format-change", ".txt")
         (folder / "answer.schema.json").write_text(json.dumps(schema, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     try:
         now = implement._copy_spec(given.spec, folder / "spec")
@@ -348,7 +344,7 @@ def change_sizes(spec: Path, records: list[dict]) -> list[int]:
 def _open(ctx: Context, folder: Path) -> None:
     meter = implement._meter(ctx)
     grown = {"format_change": folder / "format-change", "answer_format": folder / "answer.schema.json"} \
-        if (folder / "format.diff").exists() else {}
+        if (folder / "format-change").exists() else {}
 
     def named(name: str) -> None:
         ctx.event("sandbox_started", {"name": name, "role": "checker"})
@@ -388,7 +384,7 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
     unread = Unread(folder / "change", folder / "format-change")
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
                            gateway=implement._meter(ctx) is not None, stage=stage, on_shown=unread.shown)
-    argv = worker.command(crossing.recheck_prompt((folder / "format.diff").exists()), model=model, web_search=False, max_turns=turns(handed),
+    argv = worker.command(crossing.recheck_prompt((folder / "format-change").exists()), model=model, web_search=False, max_turns=turns(handed),
                           cache=ctx.lane.cache, tools=worker.READER_TOOLS)
     ctx.stage_searches = lambda: spend.searches
     ctx.stage_cost = lambda: spend.usd

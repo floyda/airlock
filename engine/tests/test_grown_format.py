@@ -77,7 +77,7 @@ def test_the_checker_is_shown_what_changed_in_the_answer_format_and_no_answer(pr
     opened = box.opened[2]
     assert opened["files"] == ["answer.schema.json", "cases", "change", "format-change", "spec"]
     shown = "".join(change_parts(opened["root"], "format-change"))
-    assert shown.startswith("[part 1 of 1 begins]\n--- a/answer.schema.json\n+++ b/answer.schema.json\n") and '+  "note": {' in shown
+    assert '"note": {"type": "string"}' in shown
     assert json.loads((opened["root"] / "answer.schema.json").read_text()) == GROWN
     assert crossing.FORMAT_CHANGED_FOR_CHECKERS in check.saw["prompt"]
     assert '"n": 1' not in "".join(p.read_text() for p in opened["root"].rglob("*") if p.is_file())
@@ -117,7 +117,7 @@ def test_a_chunk_whose_older_format_is_in_no_commit_is_read_whole(project, box):
 
 def test_a_change_to_the_format_over_128_kb_reads_the_chunk_whole(project, box):
     path, _ = agreed_then_edited(project, box)
-    new_format(project, GROWN | {"description": "\n".join(["a line"] * 20000)})
+    new_format(project, GROWN | {f"x-a-longer-name-{n}": n for n in range(5000)})
     assert recheck.uncarried(lanes.load(path).agree["agree-tests"].agree, "chunk-01") == "too_large"
 
 

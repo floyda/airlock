@@ -35,7 +35,7 @@ def run(path, box, chunk="chunk-01", **given):
 
 
 def change_parts(root, folder="change"):
-    return [path.read_text() for path in sorted((root / folder).glob("part-*.diff"))]
+    return [path.read_text() for path in sorted((root / folder).glob("part-*"))]
 
 
 def shown(text: str) -> bytes:
