@@ -11,6 +11,7 @@ output holds counts, hashes and a path, never a case: the list is kept in the ru
 from __future__ import annotations
 
 import difflib
+import glob
 import hashlib
 import json
 import math
@@ -49,7 +50,9 @@ REASONS = {
     "cases_changed": "the chunk's cases have changed since they were agreed",
     "format_changed": "the answer format has changed since the chunk was agreed, and an agreed answer was not found to fit it",
     "unreadable": "the specification as it is now cannot be read",
-    "too_large": "the change to the specification is over 128 KB",
+    "format_gone": "the answer format the chunk was agreed on is in no commit of its checkout, so the checker could not be "
+                   "shown what changed",
+    "too_large": "the change to the specification, or to the answer format, is over 128 KB",
     "budget": "less than the checker's cap was left of the run's cost limit",
     "sandbox_failed": "the checker's sandbox could not be started",
     "no_image": "the readers' image is not built; airlock check says how to build it",
@@ -178,20 +181,47 @@ def format_hash(schema: object) -> str:
     return "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
 
 
-def held_to(schema: object, record: dict) -> int | None:
+def old_format(form: Path, wanted: object) -> object:
+    """The answer format with this hash, from the history of the checkout that `form` is in: any file of its name, in
+    any folder, on any branch, so that a format is still found when its chunks have moved to another lane's folder."""
+    try:
+        listed = gitio.git("log", "--all", "--format=", "--raw", "--no-abbrev", "--no-renames", "--",
+                           f":(top,glob)**/{glob.escape(form.name)}", cwd=form.parent)
+        for blob in dict.fromkeys(line.split()[3] for line in listed.splitlines() if line.startswith(":")):
+            if not blob.strip("0"):
+                continue   # the commit took the file away
+            try:
+                schema = json.loads(gitio.git("cat-file", "blob", blob, cwd=form.parent))
+            except (ValueError, RecursionError):
+                continue
+            if format_hash(schema) == wanted:
+                return schema
+    except (gitio.GitError, OSError):
+        pass
+    raise Whole("format_gone")
+
+
+def held_to(form: Path, schema: object, record: dict) -> tuple[int, bytes] | None:
     """None when the chunk was agreed on this answer format. When it was agreed on another, how many agreed answers
-    were held to this one: all of them, and every one fits. A format that has only grown so carries what was agreed
-    on it before. Raises Whole when one does not fit, or the check could not say that it does."""
+    were held to this one, all of them, and every one fits; and the change from that format to this one, as a unified
+    diff, which the checker is shown. A format that has only grown so carries what was agreed on it before. Raises
+    Whole when an answer does not fit, or the check could not say that it does, or there is no change to show."""
     if format_hash(schema) == record.get("format_hash"):
         return None
     if not compare.all_fit(schema, record["answers"].values()):
         raise Whole("format_changed")
-    return len(record["answers"])
+    before, after = (json.dumps(each, indent=1, sort_keys=True).splitlines(keepends=True)
+                     for each in (old_format(form, record.get("format_hash")), schema))
+    made = "".join(line if line.endswith("\n") else line + "\n" for line in difflib.unified_diff(
+        before, after, fromfile=f"a/{form.name}", tofile=f"b/{form.name}")).encode("utf-8")
+    if len(made) > MAX_CHANGE_BYTES:
+        raise Whole("too_large")
+    return len(record["answers"]), made
 
 
 def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[str], bytes, int, int | None]:
-    """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases and
-    the change. Returns the chunk's ids, the change, the bytes of cases handed over, and how many agreed answers were
+    """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases, the
+    change and, when the answer format has changed, its change and the format as it is now. Returns the chunk's ids, the change, the bytes of cases handed over, and how many agreed answers were
     held to a changed format (held_to). Raises Whole when the answers cannot be carried."""
     given = ctx.lane.agree
     try:
@@ -202,7 +232,11 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
         raise Whole("cases_changed") from None
     if cases_hash != record.get("chunk_hash"):
         raise Whole("cases_changed")
-    fitted = held_to(schema, record)
+    fitted = None
+    if (held := held_to(given.format, schema, record)) is not None:
+        fitted, shown = held
+        (folder / "format.diff").write_bytes(shown)
+        (folder / "answer.schema.json").write_text(json.dumps(schema, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     try:
         now = implement._copy_spec(given.spec, folder / "spec")
     except implement._Unfit:
@@ -233,7 +267,7 @@ def uncarried(given, chunk: str) -> str | None:
         cases = chunk_hash(agreement_files.case_files(given.cases, chunk, agreement_files.limits(given)))
         if cases != record.get("chunk_hash"):
             return "cases_changed"
-        held_to(schema, record)
+        held_to(given.format, schema, record)
     except Whole as whole:
         return whole.reason
     except (agreement_files.FormatError, agreement_files.CasesError, OSError):
@@ -265,6 +299,8 @@ def change_sizes(spec: Path, records: list[dict]) -> list[int]:
 
 def _open(ctx: Context, folder: Path) -> None:
     meter = implement._meter(ctx)
+    grown = {"format_change": folder / "format.diff", "answer_format": folder / "answer.schema.json"} \
+        if (folder / "format.diff").exists() else {}
 
     def named(name: str) -> None:
         ctx.event("sandbox_started", {"name": name, "role": "checker"})
@@ -279,7 +315,7 @@ def _open(ctx: Context, folder: Path) -> None:
         with ctx.opening():
             ctx.session = ctx.services.sandboxes.open_checker(
                 spec=folder / "spec", cases=folder / "cases", change=folder / "change.diff",
-                credential=ctx.lane.credential, on_start=named, image=reader_image,
+                **grown, credential=ctx.lane.credential, on_start=named, image=reader_image,
                 meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
                 if meter is not None else None)
     except meter_client.MeterDown:
@@ -303,7 +339,7 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
                            gateway=implement._meter(ctx) is not None, stage=stage)
-    argv = worker.command(crossing.recheck_prompt(), model=model, web_search=False, max_turns=turns(handed),
+    argv = worker.command(crossing.recheck_prompt((folder / "format.diff").exists()), model=model, web_search=False, max_turns=turns(handed),
                           cache=ctx.lane.cache, tools=worker.READER_TOOLS)
     ctx.stage_searches = lambda: spend.searches
     ctx.stage_cost = lambda: spend.usd

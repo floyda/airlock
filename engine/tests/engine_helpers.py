@@ -450,8 +450,10 @@ class FakeSandboxes:
             return says()[:1], Ran(-9, b"", b"")
         return act
 
-    def open_checker(self, *, spec, cases, change, credential, on_start, meter=None, image=None):
-        """What the real checker sandbox holds, as a folder standing for /sandbox: the spec, the cases and the change.
+    def open_checker(self, *, spec, cases, change, credential, on_start, meter=None, image=None, format_change=None,
+                     answer_format=None):
+        """What the real checker sandbox holds, as a folder standing for /sandbox: the spec, the cases and the change,
+        and the change to the answer format with the format when that has changed too.
         A round's function is handed that folder, and writes touched.json in it."""
         if self.fail_open:
             raise SandboxError("openshell sandbox create failed: no capacity")
@@ -462,6 +464,9 @@ class FakeSandboxes:
         shutil.copytree(spec, root / "spec")
         shutil.copytree(cases, root / "cases")
         shutil.copyfile(change, root / "change.diff")
+        for given, held in ((format_change, "format.diff"), (answer_format, "answer.schema.json")):
+            if given is not None:
+                shutil.copyfile(given, root / held)
         self.opened.append({"name": name, "role": "checker", "files": sorted(p.name for p in root.iterdir()),
                             "spec": sorted(p.name for p in spec.iterdir()),
                             "cases": sorted(p.name for p in cases.iterdir()), "credential": credential,

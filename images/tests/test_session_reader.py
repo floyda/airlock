@@ -96,6 +96,16 @@ def test_the_explainers_sandbox_holds_the_spec_the_format_and_the_cases_that_did
     assert fake.alive == set()
 
 
+def test_the_checker_s_sandbox_holds_the_change_to_the_answer_format_and_the_format_when_it_has_changed(fake, tmp_path):
+    for name in ("change.diff", "format.diff", "answer.schema.json"):
+        (tmp_path / name).write_text("{}\n")
+    sb = session.open_checker(spec=tmp_path / "spec", cases=tmp_path / "cases", change=tmp_path / "change.diff",
+                              format_change=tmp_path / "format.diff", answer_format=tmp_path / "answer.schema.json")
+    assert [e[1] for e in fake.log if e[0] in ("push", "file")] == [
+        "/sandbox/spec", "/sandbox/cases", "/sandbox/change.diff", "/sandbox/format.diff", "/sandbox/answer.schema.json"]
+    sb.close()
+
+
 def test_the_checker_s_sandbox_holds_the_spec_the_cases_and_the_change_and_nothing_else(fake, tmp_path):
     (tmp_path / "change.diff").write_text("--- a/SPEC.md\n+++ b/SPEC.md\n")
     started: list[str] = []

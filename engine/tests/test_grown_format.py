@@ -4,7 +4,7 @@ carried as any stale chunk is, so chunks agreed on different formats are read in
 import json
 
 import pytest
-from airlock_engine import checks, compare, control, forge, lanes, report
+from airlock_engine import checks, compare, control, crossing, forge, lanes, report
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.stages import recheck
@@ -23,8 +23,15 @@ def box(tmp_path):
     return FakeSandboxes(tmp_path / "sandboxes")
 
 
-def new_format(project, schema):
-    (project / "cases" / "answer.schema.json").write_text(json.dumps(schema))
+def new_format(project, schema, *, history=True):
+    """Change the lane's answer format, with the one before it in the history of the cases' checkout."""
+    cases = project / "cases"
+    if history and not (cases / ".git").exists():
+        git(cases, "init", "-q")
+    if history:
+        git(cases, "add", "-A")
+        git(cases, "commit", "-q", "--allow-empty", "-m", "before")
+    (cases / "answer.schema.json").write_text(json.dumps(schema))
 
 
 def lane_notes(path):
@@ -59,6 +66,59 @@ def test_a_chunk_with_one_agreed_answer_that_does_not_fit_the_changed_format_is_
     checked, = finished(project, run_id, "recheck")
     assert (result, checked["signal"], checked["output"]["reason"]) == ("passed", "whole", "format_changed")
     assert [each["cases"] for each in box.opened[2:]] == [["case-1.json", "case-2.json"]] * 2
+
+
+def test_the_checker_is_shown_what_changed_in_the_answer_format_and_no_answer(project, box):
+    path, _ = agreed_then_edited(project, box)
+    new_format(project, GROWN)
+    check = checker(["case-2.json"])
+    box.rounds += [check, answers(CHANGED), answers(CHANGED)]
+    run(path, box)
+    opened = box.opened[2]
+    assert opened["files"] == ["answer.schema.json", "cases", "change.diff", "format.diff", "spec"]
+    shown = (opened["root"] / "format.diff").read_text()
+    assert shown.startswith("--- a/answer.schema.json\n+++ b/answer.schema.json\n") and '+  "note": {' in shown
+    assert json.loads((opened["root"] / "answer.schema.json").read_text()) == GROWN
+    assert crossing.FORMAT_CHANGED_FOR_CHECKERS in check.saw["prompt"]
+    assert '"n": 1' not in "".join(p.read_text() for p in opened["root"].rglob("*") if p.is_file())
+
+
+def test_a_checker_is_told_nothing_of_the_format_when_it_has_not_changed(project, box):
+    path, _ = agreed_then_edited(project, box)
+    check = checker([])
+    box.rounds += [check]
+    run(path, box)
+    assert box.opened[2]["files"] == ["cases", "change.diff", "spec"]
+    assert "format.diff" not in check.saw["prompt"]
+
+
+def test_an_older_format_is_found_after_its_chunk_has_moved_to_another_folder(project, box):
+    path, _ = agreed_then_edited(project, box)
+    cases = project / "cases"
+    git(cases, "init", "-q")
+    (cases / "old-lane").mkdir()
+    (cases / "answer.schema.json").rename(cases / "old-lane" / "answer.schema.json")
+    git(cases, "add", "-A")
+    git(cases, "commit", "-q", "-m", "a lane of its own")
+    git(cases, "rm", "-q", "-r", "old-lane")
+    git(cases, "commit", "-q", "-m", "one lane")
+    new_format(project, GROWN)
+    assert recheck.uncarried(lanes.load(path).agree["agree-tests"].agree, "chunk-01") is None
+
+
+def test_a_chunk_whose_older_format_is_in_no_commit_is_read_whole(project, box):
+    path, _ = agreed_then_edited(project, box)
+    new_format(project, GROWN, history=False)
+    box.rounds += [answers(CHANGED | {"case-1.json": AGREED["case-1.json"]})] * 2
+    run_id, result, _ = run(path, box)
+    checked, = finished(project, run_id, "recheck")
+    assert (result, checked["signal"], checked["output"]["reason"]) == ("passed", "whole", "format_gone")
+
+
+def test_a_change_to_the_format_over_128_kb_reads_the_chunk_whole(project, box):
+    path, _ = agreed_then_edited(project, box)
+    new_format(project, GROWN | {"description": "\n".join(["a line"] * 20000)})
+    assert recheck.uncarried(lanes.load(path).agree["agree-tests"].agree, "chunk-01") == "too_large"
 
 
 @pytest.mark.parametrize("broken", ["does not start", "runs over"])
