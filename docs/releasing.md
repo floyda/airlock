@@ -1,6 +1,6 @@
 # Rehearsing a release
 
-Before a release is tagged, every feature it adds is tried for real once, on the toy, on the owner's Mac. This page is that rehearsal, step by step. It takes a little over an hour. The 0.5.0 rehearsal cost $0.94 at API prices; the steps added since should bring it to near $3. It is run from the version-bump pull request's branch, before that pull request merges, so a defect it finds is fixed before the tag.
+Before a release is tagged, every feature it adds is tried for real once, on the toy, on the owner's Mac. This page is that rehearsal, step by step. It takes a little over an hour. The 0.7.0 rehearsal cost $1.20 at API prices. It is run from the version-bump pull request's branch, before that pull request merges, so a defect it finds is fixed before the tag.
 
 Most of it runs unattended. Three steps need a person: merging two pull requests into the rehearsal's own base branch, and keeping one verdict on a criterion a person judges.
 
@@ -75,7 +75,7 @@ Every command is run from the release worktree with `uv run airlock ... --lanes 
 | 23 | `python tools/rehearse_release.py tamper ~/rehearsal`, then `airlock status --lanes ~/rehearsal-tampered/lanes.yaml` | "chain BROKEN", naming the event that was changed. Only the copy is changed |
 | 24 | `features`, then `check` with `reviewed: 0.6.0` added at the top of the lane file, and again with `reviewed: 0.7.0` | `features` lists each lane's optional settings as on, off or default, with the release each came in: `lessons` is on for `toy` and off for `toy-gate`. The first `check` adds a note that airlock has settings newer than 0.6.0; the second does not. A note never stops a run |
 | 25 | `list` | Under `agree-tests`, the commit of the specification each chunk was last agreed on: after step 17, one commit for both |
-| 26 | `spend` | Each lane's cost; the whole rehearsal near $2, and up to about $1 more for the reviewer |
+| 26 | `spend` | Each lane's cost; the whole rehearsal under $2 |
 
 On the dashboard, check by eye:
 
