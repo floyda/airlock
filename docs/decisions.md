@@ -243,7 +243,16 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** 59 of the 141 minutes of a real build went on hidden tests run one at a time, with no model at work.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-24-airlock-hidden-tests-side-by-side-design.md)
 
-## 34. Code quality is reported by a reader, and only a file's length sends work back
+## 34. An answer format that has only grown carries the agreed answers
+
+- **Chosen:** when the format has changed and every agreed answer of a chunk still fits it, checked on the host with no model, the chunk is checked and carried like any stale chunk, and its checker is shown what changed in the format. One that does not fit is read whole. The change to the specification may be 128 KB, and `check` says how large it is.
+- **Added on 28 December:** the checker is handed the change in small parts, and the host checks that it was shown every line. What changed in the format is a list of places, not a diff, which was up to five times as long. On a trial with planted changes a checker left out a case because it never saw the line that changed it.
+- **Turned down:** a pool over several lanes, which saves the same but mixes lanes' settings and limits; no sample, or a smaller one, since the sample has caught a case the checker missed; one checker for several chunks (the owner, 23 December).
+- **Left out on 28 December:** a default value the host puts into older answers that lack a new member. No reader would have agreed it, and it could hide an answer that should be another. It can come back with a design note, if a project needs a new member in every answer.
+- **Why:** any change to the format had every case read again, so a product that grew was given a lane for each new member, and each lane paid for readers of its own. One version cost $45 to check again when 19 cases were listed.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-27-airlock-one-pool-for-every-format-design.md)
+
+## 35. Code quality is reported by a reader, and only a file's length sends work back
 
 - **Chosen:** on a lane with `quality`, three parts, each optional. A file of guidelines in the repository, which every worker is told to follow and may not change. A limit on a source file's lines, which sends a passed attempt round once and never fails a ticket. A model that reads each change before it is delivered, and the whole project after every fifth ticket, and only reports.
 - **Turned down:** a score for quality, which would be argued with or worked towards; a check for copied blocks, which fired on none of 26 past tickets of the third worked example, where the length limit would have fired on 15; airlock running lint, types and unused-code tools itself, since it names no language and the project's own check script is already part of the gate; letting the reviewer send work back, until its findings have been judged on ten or so tickets.

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -100,6 +101,16 @@ def parse(data: bytes | None) -> Answer:
             and 0 < len(value["undecided"]) <= UNDECIDED_MAX):
         return Undecided(value["undecided"])
     return Value(value, canon, exact)
+
+
+def all_fit(schema: object, answers: Iterable[object]) -> bool:
+    """Whether every one of these agreed answers, as JSON values, is in the format. False when the checker cannot
+    run, or one answer's check runs past its time: an answer is only ever said to fit when it was found to."""
+    try:
+        with FormatChecker(schema) as checker:
+            return all(isinstance(checker.check(Value(each)), Value) for each in answers)
+    except (RuntimeError, EOFError, OSError, RecursionError):
+        return False
 
 
 def dumps(value: object) -> str:

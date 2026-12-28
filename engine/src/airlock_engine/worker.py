@@ -117,12 +117,13 @@ class Reader:
     def __init__(self, trajectory: Path, on_call: Callable[[dict], None],
                  on_printed: Callable[[str | None, int], None] | None = None,
                  on_search: Callable[[], None] | None = None, *, gateway: bool = False,
-                 stage: str | None = None) -> None:
+                 stage: str | None = None, on_shown: Callable[[str], None] | None = None) -> None:
         trajectory.parent.mkdir(parents=True, exist_ok=True)
         self._file = open(trajectory, "ab")
         self._on_call = on_call
         self._on_printed = on_printed
         self._on_search = on_search
+        self._on_shown = on_shown   # told the text of each tool call's result: what the worker was shown
         self.stage = stage      # the stage whose worker this is, for the session_finished event
         self._gateway = gateway   # a middleware at the gateway may refuse this worker's calls: a lane with cap: meter
         self._seen: set[str] = set()
@@ -201,12 +202,18 @@ class Reader:
             self.reminder = True
 
     def _results(self, obj: dict) -> None:
-        """A tool call's result, read for one field only: whether it came back marked as an error."""
+        """A tool call's result, read for whether it came back marked as an error and, for a caller that asked, for
+        the text the worker was shown."""
         message = obj.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         for block in content if isinstance(content, list) else []:
             if not (isinstance(block, dict) and block.get("type") == "tool_result"):
                 continue
+            if self._on_shown is not None:
+                shown = block.get("content")
+                for each in shown if isinstance(shown, list) else [{"text": shown}]:
+                    if isinstance(each, dict) and isinstance(each.get("text"), str):
+                        self._on_shown(each["text"])
             name = self._called.pop(block.get("tool_use_id"), None) if isinstance(block.get("tool_use_id"), str) else None
             if block.get("is_error") is True:
                 name = name or "other"

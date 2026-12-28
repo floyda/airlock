@@ -177,6 +177,8 @@ def _rechecked(checked: dict | None, compared: dict) -> list[str]:
     touched = checked.get("touched")
     lines = [f"rechecked: {_count(touched)} {'case' if touched == 1 else 'cases'} listed and read again, "
              f"{_count(carried)} carried; checker {spent}"]
+    if checked.get("format_fits") is not None:
+        lines.append(f"answer format changed: all {_count(checked['format_fits'])} agreed answers fit it")
     sampled = compared.get("sampled", checked.get("sampled"))
     if isinstance(sampled, int) and not isinstance(sampled, bool) and sampled > 0:
         differed = compared.get("differed")

@@ -11,12 +11,14 @@ output holds counts, hashes and a path, never a case: the list is kept in the ru
 from __future__ import annotations
 
 import difflib
+import glob
 import hashlib
 import json
 import math
 import random
 import re
 import secrets
+import tempfile
 import traceback
 from pathlib import Path
 
@@ -24,7 +26,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import TOUCHED
 
-from .. import agreement_files, crossing, gitio, network, pool, prices, worker
+from .. import agreement_files, compare, crossing, format_change, gitio, network, pool, prices, worker
 from ..context import CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -46,9 +48,11 @@ REASONS = {
     "commit_gone": "the specification's checkout no longer has the commit the chunk was agreed on",
     "commit_differs": "the specification at that commit is not what the readers read",
     "cases_changed": "the chunk's cases have changed since they were agreed",
-    "format_changed": "the answer format has changed since the chunk was agreed",
+    "format_changed": "the answer format has changed since the chunk was agreed, and an agreed answer was not found to fit it",
     "unreadable": "the specification as it is now cannot be read",
-    "too_large": "the change to the specification is over 64 KB",
+    "format_gone": "the answer format the chunk was agreed on is in no commit of its checkout, so the checker could not be "
+                   "shown what changed",
+    "too_large": "the change to the specification, or to the answer format, is over 128 KB",
     "budget": "less than the checker's cap was left of the run's cost limit",
     "sandbox_failed": "the checker's sandbox could not be started",
     "no_image": "the readers' image is not built; airlock check says how to build it",
@@ -64,10 +68,13 @@ REASONS = {
     "list_too_large": "the checker's list was over 256 KB",
     "not_a_list": "the checker's list is not a JSON array of case ids",
     "unknown_case": "the checker's list names a case the chunk does not have",
+    "change_unread": "the checker did not read the whole change, twice",
     "error": "the check stopped on an error in airlock",
 }
 
-MAX_CHANGE_BYTES = 64 * 1024   # a larger change is too large to check by parts: the whole chunk is agreed again
+MAX_CHANGE_BYTES = 128 * 1024   # a larger change is too large to check by parts: the whole chunk is agreed again
+PART_BYTES = 12 * 1024          # one part of a change: small enough to be shown whole by one tool call
+LINE_CHARS = 1000               # a longer line is broken: the tool that reads a file cuts a long one short
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -136,6 +143,49 @@ def change(old: Path, new: Path) -> bytes:
     return "".join(out).encode("utf-8")
 
 
+def parts(made: bytes) -> list[str]:
+    """The change in small parts, for a checker to read one at a time and have each shown whole. A line over LINE_CHARS
+    is broken, at a space where there is one, and goes on after the same mark and a `~`. Every part begins and ends
+    by saying which it is."""
+    lines: list[str] = []
+    for line in made.decode("utf-8").splitlines():
+        mark, rest = line[:1], line
+        while len(rest) > LINE_CHARS:
+            at = rest.rfind(" ", LINE_CHARS // 2, LINE_CHARS) + 1 or LINE_CHARS
+            lines.append(rest[:at])
+            rest = f"{mark}~ {rest[at:]}"
+        lines.append(rest)
+    found: list[list[str]] = [[]]
+    size = 0
+    for line in lines:
+        own = len(line.encode("utf-8")) + 1
+        if found[-1] and size + own > PART_BYTES:
+            found.append([])
+            size = 0
+        found[-1].append(line)
+        size += own
+    count = len(found)
+    return ["\n".join((f"[part {place} of {count} begins]", *each, f"[part {place} of {count} ends]")) + "\n"
+            for place, each in enumerate(found, start=1)]
+
+
+def _write_parts(made: bytes, folder: Path, ending: str = ".diff") -> None:
+    folder.mkdir()
+    for place, text in enumerate(parts(made), start=1):
+        (folder / f"part-{place:02d}{ending}").write_text(text, encoding="utf-8")
+
+
+class Unread:
+    """The lines of the change that no tool call has yet shown the checker. What it was shown is only looked through."""
+
+    def __init__(self, *folders: Path) -> None:
+        self.lines = {line.rstrip() for folder in folders if folder.is_dir() for path in folder.iterdir()
+                      for line in path.read_text(encoding="utf-8").split("\n") if line.strip()}
+
+    def shown(self, text: str) -> None:
+        self.lines = {line for line in self.lines if line not in text}
+
+
 def change_hash(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
@@ -172,9 +222,50 @@ def chunk_hash(listed: list[tuple[str, Path]]) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[str], bytes, int]:
-    """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases and
-    the change. Returns the chunk's ids, the change and the bytes of cases handed over. Raises Whole when the answers cannot be carried."""
+def format_hash(schema: object) -> str:
+    """The hash of an answer format, as a reader's stage makes it."""
+    return "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
+
+
+def old_format(form: Path, wanted: object) -> object:
+    """The answer format with this hash, from the history of the checkout that `form` is in: any file of its name, in
+    any folder, on any branch, so that a format is still found when its chunks have moved to another lane's folder."""
+    try:
+        listed = gitio.git("log", "--all", "--format=", "--raw", "--no-abbrev", "--no-renames", "--",
+                           f":(top,glob)**/{glob.escape(form.name)}", cwd=form.parent)
+        for blob in dict.fromkeys(line.split()[3] for line in listed.splitlines() if line.startswith(":")):
+            if not blob.strip("0"):
+                continue   # the commit took the file away
+            try:
+                schema = json.loads(gitio.git("cat-file", "blob", blob, cwd=form.parent))
+            except (ValueError, RecursionError):
+                continue
+            if format_hash(schema) == wanted:
+                return schema
+    except (gitio.GitError, OSError):
+        pass
+    raise Whole("format_gone")
+
+
+def held_to(form: Path, schema: object, record: dict) -> tuple[int, bytes] | None:
+    """None when the chunk was agreed on this answer format. When it was agreed on another, how many agreed answers
+    were held to this one, all of them, and every one fits; and what changed from that format to this one, as a
+    list (format_change.py), which the checker is shown. A format that has only grown so carries what was agreed on it before. Raises
+    Whole when an answer does not fit, or the check could not say that it does, or there is no change to show."""
+    if format_hash(schema) == record.get("format_hash"):
+        return None
+    if not compare.all_fit(schema, record["answers"].values()):
+        raise Whole("format_changed")
+    made = format_change.listed(old_format(form, record.get("format_hash")), schema).encode("utf-8")
+    if len(made) > MAX_CHANGE_BYTES:
+        raise Whole("too_large")
+    return len(record["answers"]), made
+
+
+def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[str], bytes, int, int | None]:
+    """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases, the
+    change and, when the answer format has changed, its change and the format as it is now. Returns the chunk's ids, the change, the bytes of cases handed over, and how many agreed answers were
+    held to a changed format (held_to). Raises Whole when the answers cannot be carried."""
     given = ctx.lane.agree
     try:
         schema = agreement_files.load_format(given.format)
@@ -184,8 +275,11 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
         raise Whole("cases_changed") from None
     if cases_hash != record.get("chunk_hash"):
         raise Whole("cases_changed")
-    if "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest() != record.get("format_hash"):
-        raise Whole("format_changed")
+    fitted = None
+    if (held := held_to(given.format, schema, record)) is not None:
+        fitted, shown = held
+        _write_parts(shown, folder / "format-change", ".txt")
+        (folder / "answer.schema.json").write_text(json.dumps(schema, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     try:
         now = implement._copy_spec(given.spec, folder / "spec")
     except implement._Unfit:
@@ -197,25 +291,60 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
     if len(made) > MAX_CHANGE_BYTES:
         raise Whole("too_large")
     (folder / "change.diff").write_bytes(made)
+    _write_parts(made, folder / "change")
     read._copy_cases(listed, folder / "cases", agreement_files.limits(given))
-    return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed)
+    return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed), fitted
 
 
 def carries(given, chunk: str) -> bool:
-    """Whether the chunk's agreed answers could be carried at all: the same cases and answer format as when it was
-    agreed. When not, its checker says `whole` at once, so every case will be read."""
+    """Whether the chunk's agreed answers could be carried at all: the same cases as when it was agreed, and answers
+    that fit the format as it is now. When not, its checker says `whole` at once, so every case will be read."""
+    return uncarried(given, chunk) is None
+
+
+def uncarried(given, chunk: str) -> str | None:
+    """Why the chunk's agreed answers cannot be carried, one key of REASONS, before anything is checked or spent; None
+    when its checker will be asked."""
     try:
         record = agreed(given.answers, chunk)
         schema = agreement_files.load_format(given.format)
         cases = chunk_hash(agreement_files.case_files(given.cases, chunk, agreement_files.limits(given)))
-    except (Whole, agreement_files.FormatError, agreement_files.CasesError, OSError):
-        return False
-    held = "sha256:" + hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
-    return (cases, held) == (record.get("chunk_hash"), record.get("format_hash"))
+        if cases != record.get("chunk_hash"):
+            return "cases_changed"
+        held_to(given.format, schema, record)
+    except Whole as whole:
+        return whole.reason
+    except (agreement_files.FormatError, agreement_files.CasesError, OSError):
+        return "cases_changed"
+    return None
+
+
+def change_sizes(spec: Path, records: list[dict]) -> list[int]:
+    """The bytes of each change a checker of these agreed answers would be handed, one for each specification they were
+    agreed on. One that cannot be read back is left out: the run says why."""
+    found = []
+    with tempfile.TemporaryDirectory() as made:
+        folder = Path(made)
+        try:
+            now = implement._copy_spec(spec, folder / "now")
+        except implement._Unfit:
+            return []
+        for place, (was, commit) in enumerate(sorted({(str(each.get("spec_hash")), str(each.get("spec_commit")))
+                                                      for each in records})):
+            if was == now:
+                continue
+            try:
+                old_spec(spec, commit, folder / str(place), was)
+            except Whole:
+                continue
+            found.append(len(change(folder / str(place), folder / "now")))
+    return found
 
 
 def _open(ctx: Context, folder: Path) -> None:
     meter = implement._meter(ctx)
+    grown = {"format_change": folder / "format-change", "answer_format": folder / "answer.schema.json"} \
+        if (folder / "format-change").exists() else {}
 
     def named(name: str) -> None:
         ctx.event("sandbox_started", {"name": name, "role": "checker"})
@@ -229,8 +358,8 @@ def _open(ctx: Context, folder: Path) -> None:
     try:
         with ctx.opening():
             ctx.session = ctx.services.sandboxes.open_checker(
-                spec=folder / "spec", cases=folder / "cases", change=folder / "change.diff",
-                credential=ctx.lane.credential, on_start=named, image=reader_image,
+                spec=folder / "spec", cases=folder / "cases", change=folder / "change",
+                **grown, credential=ctx.lane.credential, on_start=named, image=reader_image,
                 meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
                 if meter is not None else None)
     except meter_client.MeterDown:
@@ -252,9 +381,10 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
         ctx.event("model_call", {"stage": stage, "iteration": ctx.iteration,
                                  **{key: implement._clean(ctx, value) for key, value in call.items()}})
 
+    unread = Unread(folder / "change", folder / "format-change")
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call,
-                           gateway=implement._meter(ctx) is not None, stage=stage)
-    argv = worker.command(crossing.recheck_prompt(), model=model, web_search=False, max_turns=turns(handed),
+                           gateway=implement._meter(ctx) is not None, stage=stage, on_shown=unread.shown)
+    argv = worker.command(crossing.recheck_prompt((folder / "format-change").exists()), model=model, web_search=False, max_turns=turns(handed),
                           cache=ctx.lane.cache, tools=worker.READER_TOOLS)
     ctx.stage_searches = lambda: spend.searches
     ctx.stage_cost = lambda: spend.usd
@@ -282,6 +412,9 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
     total = result.get("total_cost_usd")
     if isinstance(total, (int, float)) and not isinstance(total, bool):
         ctx.stage_cost = lambda: float(total)   # the worker's own figure, as a reader's is taken
+    if unread.lines:
+        ctx.event("change_unread", {"stage": stage, "lines": len(unread.lines)})
+        raise Whole("change_unread")   # what it left out may hang on a line it never saw
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
     return listed, {"trajectory": str(trajectory), "exit": ran.exit_code,
                     "turns": implement._whole(result.get("num_turns")), "tool_calls": reader.tool_calls,
@@ -289,8 +422,8 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
 
 
 def _checked(ctx: Context, stage: str, folder: Path, ids: list[str], handed: int) -> tuple[list[str], dict]:
-    """The checker, run once more when the connection dropped and came back (network.again), before the chunk is
-    read whole. What the first one spent stays in the stage's cost."""
+    """The checker, run once more, afresh, when the connection dropped and came back (network.again) or when it had not
+    read the whole change, before the chunk is read whole. What the first one spent stays in the stage's cost."""
     setting = ctx.lane.agree.recheck
     first = 0.0
     for attempt in (1, 2):
@@ -300,11 +433,11 @@ def _checked(ctx: Context, stage: str, folder: Path, ids: list[str], handed: int
         try:
             return _work(ctx, stage, folder, ids, setting.usd, setting.model, handed)
         except Whole as whole:
-            if whole.reason != "connection_lost" or attempt == 2:
+            if whole.reason not in ("connection_lost", "change_unread") or attempt == 2:
                 raise
             first = _cost(ctx)
             ctx.drop_session()
-            if not network.again(ctx, stage):
+            if whole.reason == "connection_lost" and not network.again(ctx, stage):
                 raise
         finally:
             ctx.drop_session()
@@ -331,8 +464,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     try:
         record = agreed(ctx.lane.agree.answers, chunk)
         output["from_run"] = record.get("run") if isinstance(record.get("run"), str) else None
-        ids, made, handed = _given(ctx, folder, record, chunk)
-        output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made))
+        ids, made, handed, fitted = _given(ctx, folder, record, chunk)
+        output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made),
+                      **({"format_fits": fitted} if fitted is not None else {}))
         if not ctx.tally.reserve(setting.usd, ctx.limit(), ctx):
             raise Whole("budget")
         listed, worked = _checked(ctx, node.stage, folder, ids, handed)
