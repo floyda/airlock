@@ -29,6 +29,7 @@ airlock 0.7.0 spends less time and money on a product that keeps growing. Hidden
 ### Fixes
 
 - **A test that failed on a busy machine.** The test of readers stopped at a metered limit did not allow for a call counted twice, which the count is meant to do. The count itself has not changed.
+- **A run could be given a number the ledger already held**, and then stopped before it began. It happened after an agreement run had been numbered past an answers folder from another ledger. Nothing was spent or lost.
 
 ## 0.6.0 (23 December 2026)
 
