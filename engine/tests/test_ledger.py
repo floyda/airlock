@@ -26,6 +26,15 @@ def test_a_run_id_is_the_ticket_and_a_counter_and_is_never_reused(tmp_path):
     assert ledger.run("T-001-2").graph_hash == "sha256:b" and ledger.run("T-009-1") is None
 
 
+def test_a_run_after_one_numbered_past_a_used_id_gets_a_number_of_its_own(tmp_path):
+    ledger = Ledger(tmp_path / "ledger.db")
+    used = {"chunk-01-1"}
+    assert ledger.new_run("chunk-01", "agree", "h", taken=used.__contains__) == "chunk-01-2"
+    # One run in this ledger, so counting gives 2 again. Its answers folder may be there, or not (it was stopped).
+    assert ledger.new_run("chunk-01", "agree", "h", taken=used.__contains__) == "chunk-01-3"
+    assert ledger.new_run("chunk-01", "agree", "h") == "chunk-01-4"
+
+
 def test_events_are_numbered_from_one_and_come_back_in_order(tmp_path):
     ledger = Ledger(tmp_path / "ledger.db", now=ticking())
     run = ledger.new_run("T-001", "toy", "sha256:a")

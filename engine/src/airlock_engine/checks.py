@@ -827,6 +827,16 @@ def _recheck_notes(name: str, given: lanes.Agree) -> list[str]:
     return found
 
 
+def reading(path: Path) -> list[str]:
+    """Of the notes, what the next agreement runs will read. `check` says these also when it refuses: a spec edit always
+    has it refuse a lane that writes scenarios, and it is then that the owner wants to know before paying."""
+    try:
+        config = lanes.load(path)
+    except lanes.LaneError:
+        return []
+    return [said for name, lane in config.agree.items() for said in _recheck_notes(name, lane.agree)]
+
+
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
           forges: Callable[[lanes.Repo], forge.Forge] | None = None) -> list[str]:
     """Things a person should know that do not stop a run. Empty when the lane file cannot be loaded. `actions`

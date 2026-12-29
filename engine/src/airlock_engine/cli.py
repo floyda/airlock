@@ -569,7 +569,10 @@ def _main(args: argparse.Namespace) -> int:
             else:
                 found.append(said)
         if found:
-            return _fail(*found)
+            code = _fail(*found)
+            for note in checks.reading(args.lanes):
+                _say(f"note: {note}")
+            return code
         _say(f"{args.lanes}: nothing wrong")
         for note in checks.notes(args.lanes):
             _say(f"note: {note}")

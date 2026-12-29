@@ -118,16 +118,23 @@ ASKS = ('steps:\n  - run: convert\n    args: ["ask"]\n    env: {RATES_CMD: "{twi
 STARTS = 'steps:\n  - run: convert\n    args: ["start"]\n    expect:\n      exit: 0\n      stdout: {exact: "started\\n"}\n'
 
 
-def test_a_caller_a_build_leaves_behind_is_refused_in_a_later_scenario(tmp_path, started):
+@pytest.mark.parametrize("beside", [False, True], ids=["one-by-one", "side-by-side"])
+def test_a_caller_a_build_leaves_behind_is_refused_in_a_later_scenario(tmp_path, started, beside):
     """A sealed program can leave a process running (the sandbox refuses a signal to a process group), but the
     broker answers only the step's own program and its descendants. Here the build never asks the twin. In `a` it
     has left nothing running, and `a` is not met: the control. In `b` it leaves one caller, which tries in `c` the
     one call `c` expects; the broker refuses it, and `c`, the same step as `a`, is not met either. The caller's
     one refused connection is on `c`'s record, so a caller that never got through to `c` fails this test too.
     In `a-asks-itself`, run before the caller exists, the program asks the twin itself and must be answered, so
-    a broker that refused every call fails this test as well."""
+    a broker that refused every call fails this test as well.
+
+    That order is only sure one by one. Side by side, `a` and `c` do not pass and are run again alone once `b` has
+    left its caller, so it may be refused in either: the verdicts are the same, and it is still refused in `c`."""
     holdouts = own_holdouts(tmp_path, '#!/usr/bin/env python3\nprint("1.00")\n',
                             {"a-asks-itself": ASKS, "a-before": WAITS, "b-leaves-a-caller": STARTS, "c-after": WAITS})
+    if not beside:
+        with (holdouts / "airlock.yaml").open("a") as manifest:
+            manifest.write("at_once: 1\n")
     project = against(tmp_path, "left_behind", holdouts)
     started.projects.append(project)
     assert control.start(project / "lanes.yaml", "toy") == ("T-001-1", "failed", "attempts_exhausted")
@@ -135,8 +142,11 @@ def test_a_caller_a_build_leaves_behind_is_refused_in_a_later_scenario(tmp_path,
     card = json.loads(Path(scored["scorecard"]).read_text())
     assert signal == "scored" and faults(project) == []
     assert card["criteria"] == {"AC-01": "met", "AC-02": "not_met", "AC-03": "met", "AC-04": "not_met"}
-    assert {each["id"]: each["refused_calls"] for each in card["scenarios"]} == {
-        "a-asks-itself": 0, "a-before": 0, "b-leaves-a-caller": 0, "c-after": 1}
+    refused = {each["id"]: each["refused_calls"] for each in card["scenarios"]}
+    if beside:
+        assert card["at_once"] > 1 and refused["a-asks-itself"] == 0 and refused["c-after"] >= 1
+    else:
+        assert refused == {"a-asks-itself": 0, "a-before": 0, "b-leaves-a-caller": 0, "c-after": 1}
     assert leftovers(project) == set()
 
 

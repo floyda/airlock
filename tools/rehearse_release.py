@@ -4,7 +4,7 @@
 Usage:
   rehearse_release.py prepare FOLDER --repo OWNER/NAME --email ADDRESS [--name NAME] [--no-base]
   rehearse_release.py resolve FOLDER   # takes the planted ambiguity out of the spec, uncommitted, for feedback
-  rehearse_release.py reword FOLDER    # commits a change of wording to the spec, for recheck
+  rehearse_release.py reword FOLDER    # commits a change of wording to the spec and a longer answer format, for recheck
   rehearse_release.py tamper FOLDER    # changes one cost in the ledger of a copy, FOLDER-tampered, for check to find
 
 The steps that use it, and what each should show, are in docs/releasing.md. Nothing here starts a sandbox or calls a
@@ -43,6 +43,10 @@ SPLIT = {"half-cent-up.json": None,
                                 '"rates_command": {"stdout": "0.045", "exit": 0}}\n'}
 RESOLVE_NOTE = ("Took out the sentence that let a conversion to GBP round an exact half to the even penny: every "
                 "exact half rounds up, whatever the currency.\n")
+
+# What reword also does to the answer format: one more exit code, which the spec gives to nothing, so every agreed answer
+# still fits and no answer should change.
+GROWN = ('"exit": {"enum": [0, 1, 2]}', '"exit": {"enum": [0, 1, 2, 3]}')
 
 LIMIT_USD = 0.03   # agree-limit's ticket_usd: about half of what its two readers need, so its run stops at it
 LESSONS = """\
@@ -259,6 +263,14 @@ def lay_out(into: Path, repo: str, email: str, name: str) -> None:
         if body is not None:
             (into / "agree" / "cases" / "chunk-02" / case).write_text(body, encoding="utf-8")
 
+    # A checkout of its own, so that the format the chunks were agreed on is in its history once reword has changed it.
+    agree = into / "agree"
+    if GROWN[0] not in (agree / "answer.schema.json").read_text(encoding="utf-8"):
+        raise Refused("the toy's answer format no longer lists its exit codes as this script expects")
+    git(agree, "init", "--quiet", "--initial-branch=main")
+    git(agree, "add", "answer.schema.json")
+    git(agree, "commit", "--quiet", "-m", "The toy's answer format")
+
     (into / "agree" / "limit-answers").mkdir()
     shutil.copy2(into / "agree" / "answers" / ".gitignore", into / "agree" / "limit-answers" / ".gitignore")
 
@@ -322,7 +334,10 @@ def reword(into: Path) -> None:
         raise Refused(f"{spec} has uncommitted changes; recheck needs the spec committed")
     path.write_text(text.replace(REWORD[0], REWORD[1]), encoding="utf-8")
     git(spec, "commit", "--quiet", "-am", "Say that halves round up whatever the currency")
-    print(f"{path}: reworded and committed. Next: airlock run --lane agree-tests --once, which rechecks the agreed chunks")
+    form = into / "agree" / "answer.schema.json"
+    form.write_text(form.read_text(encoding="utf-8").replace(*GROWN), encoding="utf-8")
+    git(form.parent, "commit", "--quiet", "-m", "Allow one more exit code", "--", form.name)
+    print(f"{path} reworded, {form} grown, both committed. Next: airlock run --lane agree-tests --once, which rechecks the agreed chunks")
 
 
 def tamper(into: Path) -> None:

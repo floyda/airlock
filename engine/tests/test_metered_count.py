@@ -165,9 +165,9 @@ def test_readers_that_really_reach_the_limit_are_stopped_and_cost_what_was_booke
     assert (result, reason) == ("failed", "over_budget: ticket_usd")
     done = ends(project, run_id)
     booked, cost = sum(meter.each.values()), sum(done[f"read-{n}"][0]["cost_usd"] for n in (1, 2))
-    # This meter never books the call a reader was stopped in, so the stream's $0.50 for it stays, and $0.10 more when
-    # the call before it had ended since the last tick.
-    assert booked <= cost + 0.001 and cost <= booked + 2 * 0.601
+    # This meter never books the call a reader was stopped in, so the stream's $0.50 for it stays. The call before it is
+    # counted twice, another $0.50, when it ended while the meter was being asked: in the figure, and still as open.
+    assert booked <= cost + 0.001 and cost <= booked + 2 * 1.001
     detail = next(each.body["detail"] for each in events(project, run_id) if each.kind == "fault")
     assert float(detail.split("$")[1].split(" ")[0]) >= 2.0   # what the watchdog saw as it stopped them
 

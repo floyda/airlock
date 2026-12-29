@@ -161,17 +161,21 @@ class Ledger:
     def new_run(self, ticket: str, lane: str, graph_hash: str,
                 taken: Callable[[str], bool] | None = None) -> str:
         """A new run of the ticket, numbered after its runs in this ledger, and after any id `taken` says is in use
-        outside it (an agreement lane's answers folder can hold runs from another ledger)."""
+        outside it (an agreement lane's answers folder can hold runs from another ledger). Such an id leaves a gap in
+        the numbers, so the count alone can give one that this ledger already holds: those are passed over too."""
         with self._transaction():
             (count,) = self._db.execute("SELECT COUNT(*) FROM runs WHERE ticket = ?", (ticket,)).fetchone()
             number = count + 1
-            while taken is not None and taken(f"{ticket}-{number}"):
+            while self._holds(f"{ticket}-{number}") or (taken is not None and taken(f"{ticket}-{number}")):
                 number += 1
             run_id = f"{ticket}-{number}"
             values = (run_id, ticket, lane, graph_hash, self._stamp())
             self._db.execute("INSERT INTO runs VALUES (?, ?, ?, ?, ?)", values)
             self._add_link(run_id, 0, _row(RUN_ROW, values))
         return run_id
+
+    def _holds(self, run_id: str) -> bool:
+        return self._db.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone() is not None
 
     def next_seq(self, run_id: str) -> int:
         with self._lock:
