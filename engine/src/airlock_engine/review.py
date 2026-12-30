@@ -134,10 +134,10 @@ NOTHING = "Nothing to report."
 HEAD = ("A model read this change for what tests do not show. Its notes are not checked, and none of them held the "
         "change back.")
 PLAIN_HEAD = "Notes from a reading of this change. They are not checked, and none of them held the change back."
-FAULTS = ("A model that read this change says that it does the wrong thing here. The acceptance tests do not show it, and "
-          "the model can be wrong. Look at each before you merge.")
-PLAIN_FAULTS = ("A reading of this change found that it does the wrong thing here. The acceptance tests do not show it, and "
-                "the reading can be wrong. Look at each before you merge.")
+OPEN = ("A model that read this change found these, and they have not been put right. The acceptance tests do not show "
+        "them, and the model can be wrong. Look at each before you merge.")
+PLAIN_OPEN = ("A reading of this change found these, and they have not been put right. The acceptance tests do not show "
+              "them, and the reading can be wrong. Look at each before you merge.")
 UNREAD = "The file has changed since, and was not read again."
 DISPUTED = "These were raised in the review, and left as they are when the change was worked on again."
 ELSEWHERE = ("A reading of the whole project found these faults in lines this change did not touch. They are not checked, "
@@ -147,7 +147,7 @@ ELSEWHERE = ("A reading of the whole project found these faults in lines this ch
 @dataclass(frozen=True)
 class Parts:
     """A pull request's paragraphs on its review, each part empty when there is nothing under its heading."""
-    faults: tuple[str, ...] = ()      # goes first, before the ticket
+    open: tuple[str, ...] = ()        # goes first, before the ticket
     notes: tuple[str, ...] = ()
     disputed: tuple[str, ...] = ()
     elsewhere: tuple[str, ...] = ()

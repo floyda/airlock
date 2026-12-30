@@ -27,9 +27,10 @@ SPECS: dict[str, StageSpec] = {
     "size": StageSpec(("passed", "over"), settings=frozenset({"attempts"})),
     # Run by the engine when no attempt after that passed: the branch goes back to the files of the one that did.
     "restore": StageSpec(("restored",), settings=frozenset({"attempt"})),
-    # Placed at the end of the build loop on a lane with `quality.review`, where send_back sends the worker round; before
+    # Placed at the end of the build loop on a lane with `quality.review`, where send_back sends the worker round and held ends
+    # the loop, for a person, with a finding still open; before
     # deliver when the lane has it only report. The whole project is read just before it, after every so many tickets.
-    "review": StageSpec(("done", "send_back"), settings=frozenset({"attempts"})),
+    "review": StageSpec(("done", "send_back", "held"), settings=frozenset({"attempts"})),
     "review_whole": StageSpec(("done",)),
     # Placed by the engine before deliver on a lane with `sabotage`; it never stops the ticket.
     "sabotage": StageSpec(("done",)),
@@ -57,7 +58,7 @@ def _held(loop: Loop, quality: object) -> Loop:
     if quality.size is not None:
         more, until = [StageNode("size", {"attempts": loop.max})], ("size", "passed")
     if _sends(quality):
-        more += [*_reads(quality), StageNode("review", {"attempts": loop.max})]
+        more += [*_reads(quality), StageNode("review", {"attempts": loop.max}, end_on=("held",))]
         until = ("review", "done")
     stage, signal = loop.until
     body: list = []

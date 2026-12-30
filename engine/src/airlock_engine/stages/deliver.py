@@ -97,8 +97,8 @@ def redacted(ctx: Context, said: str) -> str:
     return text
 
 
-def _faults(read: Parts) -> list[str]:
-    return ["## Faults still open", *read.faults] if read.faults else []
+def _open(read: Parts) -> list[str]:
+    return ["## Findings still open", *read.open] if read.open else []
 
 
 def _notes(read: Parts) -> list[str]:
@@ -112,7 +112,7 @@ def _plain_body(ticket: Ticket, verdicts: crossing.Verdicts | None, summary: Sum
                 answered: str | None, pipeline: str | None, read: Parts) -> str:
     """The pull request's text with no word of the tool: totals in place of the table, the owner's feedback under
     plain headings, the summary as the author's notes, and no closing line."""
-    parts = [*_faults(read), ticket.body.rstrip(), acceptance(verdicts)]
+    parts = [*_open(read), ticket.body.rstrip(), acceptance(verdicts)]
     if pipeline is not None:
         parts.append(pipeline)
     parts.append(f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}.")
@@ -140,12 +140,12 @@ def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summar
     """The pull request's text. verdicts is None when no attempt was tested; why, when given, says in fixed words
     why the run needs a person; feedback is each later round's number and the owner's words, given as written, and
     answered a fixed sentence on what the last round did about it; pipeline the line on the pipeline run for it;
-    read the paragraphs of the review of the change: a fault still open goes first of all, so that whoever merges
+    read the paragraphs of the review of the change: a finding still open goes first of all, so that whoever merges
     cannot miss it.
     Of a scorecard only the verdicts and their counts are in it. plain gives the body with no word of the tool."""
     if plain:
         return _plain_body(ticket, verdicts, summary, said, changes, spec, why, feedback, answered, pipeline, read)
-    parts = [*_faults(read), ticket.body.rstrip()]
+    parts = [*_open(read), ticket.body.rstrip()]
     if verdicts is not None:
         rows = "".join(f"| {ident} | {result} |\n" for ident, result in crossing.results(verdicts))
         parts += ["## Verdict", f"| Criterion | Result |\n|---|---|\n{rows}".rstrip()]

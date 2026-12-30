@@ -328,7 +328,7 @@ class FileSize(_Strict):
 
 class Reviewer(_Strict):
     """One model reads each passed attempt for what tests cannot see. What it finds at or above the risk `send_back`
-    names goes back to the worker; the rest is reported. It never fails a ticket."""
+    names goes back to the worker; the rest is reported. While one that goes back is open, nothing is delivered."""
     model: str = Field(min_length=1)
     usd: float = Field(gt=0, allow_inf_nan=False)   # its cap; it also counts towards ticket_usd
     whole_every: int = Field(default=5, ge=0, le=1000, strict=True)   # it reads the whole project after so many tickets

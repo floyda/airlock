@@ -379,6 +379,9 @@ def quality_lines(summary: Summary, events: list[Event]) -> list[str]:
         if summary.went_back:
             lines.append("What was delivered is an earlier attempt that had passed, before the worker was sent round to "
                          "shorten a file or for the reviewer's findings: no attempt after it passed.")
+    elif summary.review is not None and raised.record(events).open():
+        lines.append("Not delivered while what the review found is open: see \"Why this needs a person\" in the draft "
+                     "pull request.")
     for title, said in (("Review of the change", summary.review), ("Review of the whole project", summary.whole)):
         found = review.lines(said, reviewer.REASONS)
         if len(found) == 1:

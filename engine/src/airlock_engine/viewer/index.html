@@ -170,7 +170,7 @@ a{color:var(--teal)}
     ["lessons", "The owner's short advice on how to work on the project, given to every ticket worker of a lane. After a run, a model may draft more from what keeps happening; only the owner adopts one."],
     ["size limit", "The most lines a source file may have, on a lane that sets one. A worker whose passed attempt made a file longer than that is sent round to split it, until it is within the limit or the attempts or money run out; the attempt is delivered either way."],
     ["restore", "The branch went back to the attempt that had passed, because no attempt after it did. Its files are the same, so the hidden tests' verdict on them stands."],
-    ["reviewer", "A model that reads a passed change, and now and then the whole project, for what tests cannot see: code nothing needs, repeats, hidden links, misplaced work, and a fault it comes upon. Findings of a high or medium risk go back to the worker, unless the lane says otherwise. It never fails a ticket."],
+    ["reviewer", "A model that reads a passed change, and now and then the whole project, for what tests cannot see: code nothing needs, repeats, hidden links, misplaced work, and a fault it comes upon. Findings of a high or medium risk go back to the worker, unless the lane says otherwise. While one of them is open, the ticket is not delivered: with no attempt or money left it is handed back to a person."],
     ["proved by stubs", "A criterion where every hidden test failed on every stub. One not proved has a test a stub can pass."],
   ];
   const CHECKS = { judge: "judge", stubs: "stubs", verdict: "verdict" };
@@ -318,7 +318,7 @@ a{color:var(--teal)}
     return (item.stage || "stage") + (item.signal ? ": " + item.signal : "") + (item.ended_by === "killed" ? " (killed)" : "");
   }
   function reviewed(item) {
-    return known(item.findings) ? (item.findings ? item.findings + (item.findings === 1 ? " finding" : " findings") : "nothing to report") + (item.sent_back ? ", " + item.sent_back + " sent back" : "") :
+    return known(item.findings) ? (item.findings ? item.findings + (item.findings === 1 ? " finding" : " findings") : "nothing to report") + (item.sent_back ? ", " + item.sent_back + " sent back" : "") + (item.signal === "held" ? ", handed back" : "") :
       "not done" + (item.unreviewed ? " (" + item.unreviewed.replace(/_/g, " ") + ")" : "");
   }
   const known = (n) => typeof n === "number";
@@ -1087,7 +1087,10 @@ a{color:var(--teal)}
         ". The worker is told which and how long, and asked to split what it added. The attempt that passed is delivered if no later one passes.";
     }
     if (item.kind === "stage_finished" && item.stage === "review" && item.signal === "send_back" && item.sent_back) {
-      return "Every criterion was met, and the reviewer found something to put right. The worker is told where, how much of a risk it is, and the reviewer's own sentences on it, and that the reviewer may be mistaken. The last attempt that passed is delivered if no later one passes.";
+      return "Every criterion was met, and the reviewer found something to put right. The worker is told where, how much of a risk it is, and the reviewer's own sentences on it, and that the reviewer may be mistaken. Nothing is delivered until it is put right or the worker disputes it.";
+    }
+    if (item.kind === "stage_finished" && item.stage === "review" && item.signal === "held") {
+      return "Every criterion was met, and what the reviewer found is still open with no way left to put it right in this run. Nothing is delivered: the ticket is handed back to a person, with the findings at the top of a draft pull request.";
     }
     if (item.kind === "stage_finished" && item.stage === "restore") return "No attempt after the one that passed did pass, so one commit puts its files back on the branch. The hidden tests' verdict on them stands.";
     if (item.kind === "stage_finished" && item.stage === "pipeline" && item.signal === "failed") {

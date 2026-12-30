@@ -6,9 +6,10 @@ whole project.
 The reviewer is given the repository, the specification and, for a change, the ticket: never a hidden test or what one
 found. Its file comes out as capped bytes and is only ever parsed (review.py). The host decides what goes back to the
 worker: findings at or above the lane's `send_back` risk that the worker has not disputed, while an attempt and the
-money for one are left. Nothing here fails a ticket: a review that comes to nothing, or a finding still open when the
-limits are reached, has the attempt delivered and the owner told. The output holds the findings, or a reason in fixed
-words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md and
+money for one are left. When one such finding is still open and no round can be started, or the review that was to look at
+its repair came to nothing, the signal is `held`: nothing is delivered, and the ticket is handed back to a person. Any
+other review that comes to nothing fails no ticket: the attempt is delivered and the owner told. The output holds the
+findings, or a reason in fixed words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md and
 2026-12-30-airlock-review-sends-faults-back-design.md)."""
 from __future__ import annotations
 
@@ -261,8 +262,9 @@ def parts(ctx: Context, *, bare: bool) -> review.Parts:
     return raised.parts(ctx.ledger.events(ctx.run_id), REASONS, bare=bare)
 
 
-def _decided(ctx: Context, node: StageNode, output: dict, disputed: list[dict]) -> tuple[str, dict]:
-    """Whether the worker is sent round, and with what."""
+def _decided(ctx: Context, node: StageNode, output: dict, disputed: list[dict], before: list[dict]) -> tuple[str, dict]:
+    """Whether the worker is sent round, and with what, or the ticket is held for a person. before is what the reviews
+    before this one left open."""
     setting = ctx.lane.quality.review
     whole = ctx.outputs.get((review.WHOLE, ctx.iteration))
     found = review.shown(output)
@@ -273,26 +275,29 @@ def _decided(ctx: Context, node: StageNode, output: dict, disputed: list[dict]) 
         output["ours"] = ours
     if setting.send_back == "none":
         return "done", output
-    sent = sorted((each for each in found + ours if review.goes_back(each, setting.send_back)
-                   and not raised.silenced(each, disputed)), key=review.rank)[:crossing.MOST_SENT]
-    if not sent and ctx.signals.get(("size", ctx.iteration)) != "over":
+    if "reason" in output and before:   # what was sent back may be put right, and nobody has looked
+        return "held", {**output, "held": before, "why": "unreviewed"}
+    left = sorted((each for each in found + ours if review.goes_back(each, setting.send_back)
+                   and not raised.silenced(each, disputed)), key=review.rank)
+    if not left and ctx.signals.get(("size", ctx.iteration)) != "over":
         return "done", output
     if (why := rounds.why_not(ctx, node, now=output["cost_usd"], keep=setting.usd)) is not None:
-        return "done", {**output, "why": why}
-    return "send_back", {**output, "sent": sent}
+        return ("held", {**output, "held": left, "why": why}) if left else ("done", {**output, "why": why})
+    return "send_back", {**output, "sent": left[:crossing.MOST_SENT]}
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     earlier: list[tuple[dict, str]] = []
     answered: list[str] = []
     disputed: list[dict] = []
+    before: list[dict] = []
     try:
         found, prepared = raised.record(ctx.ledger.events(ctx.run_id)), ctx.out("prepare")
         clone = Path(prepared["clone"])
         answered = _answered(ctx, clone, gitio.rev(clone, prepared["branch"]), found)
         for each, end in zip(found.last, answered):
             each.end = end
-        disputed = found.disputed()
+        disputed, before = found.disputed(), found.open()
         earlier = [(each.finding, each.end) for each in found.last]
         earlier += [(each, "disputed") for each in disputed if each not in [finding for finding, _ in earlier]]
     except Exception as exc:   # what went before cannot be read: the change is reviewed as if it were the first time
@@ -301,10 +306,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     if answered:
         output["answered"] = answered
     try:
-        return _decided(ctx, node, output, disputed)
+        return _decided(ctx, node, output, disputed, before)
     except Exception as exc:
         ctx.event("review_failed", {"error": type(exc).__name__})
-        return "done", {**output, "why": "error"}
+        if ctx.lane.quality.review.send_back == "none" or not (before or output.get("findings")):
+            return "done", output
+        return "held", {**output, "held": before or output["findings"], "why": "error"}   # never past what was found
 
 
 def run_whole(ctx: Context, node: StageNode) -> tuple[str, dict]:

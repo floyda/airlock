@@ -32,11 +32,17 @@ class Record:
     last: list[Raised] = field(default_factory=list)      # those the latest review to send any back sent
     reviews: list[dict] = field(default_factory=list)     # each review of the change's output
     whole: dict | None = None                             # the reading of the whole project made in this run
+    left: list[dict] = field(default_factory=list)        # what the last review to be made had to have put right
 
     def disputed(self) -> list[dict]:
         """The findings whose latest end is that the worker left them."""
         ends = {_key(each.finding): each for each in self.raised}
         return [each.finding for each in ends.values() if each.end == "disputed"]
+
+    def open(self) -> list[dict]:
+        """The findings no review has seen put right and the worker has not disputed: nothing is delivered over them."""
+        disputed = self.disputed()
+        return [each for each in self.left if not silenced(each, disputed)]
 
 
 def _key(finding: dict) -> tuple[str, int]:
@@ -82,6 +88,8 @@ def record(events: Iterable[Event]) -> Record:
                     each.end = end if end in ENDS else "open"
             found.last = [Raised(each) for each in review.shown(output, "sent")]
             found.raised += found.last
+            if "reason" not in output:   # a review that was not done has settled nothing
+                found.left = [*review.shown(output, "sent"), *review.shown(output, "held")]
             tried = finished = False
     if finished and not tried:
         for each in found.last:
@@ -91,8 +99,8 @@ def record(events: Iterable[Event]) -> Record:
 
 @dataclass
 class Standing:
-    """What a reviewer has to say of the attempt that is delivered."""
-    faults: list[tuple[dict, bool]] = field(default_factory=list)   # still open; True: changed since, and not read again
+    """What a reviewer has to say of the attempt that is delivered or handed back."""
+    open: list[tuple[dict, bool]] = field(default_factory=list)     # still open; True: changed since, and not read again
     notes: list[dict] = field(default_factory=list)
     disputed: list[dict] = field(default_factory=list)
     elsewhere: list[dict] = field(default_factory=list)             # the whole reading's faults outside the ticket's lines
@@ -108,8 +116,8 @@ def standing(found: Record) -> Standing:
         end = next((sent.end for sent in reversed(found.raised) if sent.finding == each), None)
         if silenced(each, disputed):
             said.disputed.append(each)
-        elif review.is_fault(each):
-            said.faults.append((each, end == "changed"))
+        elif review.is_fault(each) or each in found.left:
+            said.open.append((each, end == "changed"))
         elif not later or made < 0:
             said.notes.append(each)   # a note on code that has changed since, and was not read again, says little
     said.elsewhere = [each for each in review.shown(found.whole) if review.is_fault(each) and not each.get("ours")]
@@ -134,10 +142,10 @@ def parts(events: Iterable[Event], reasons: dict[str, str], *, bare: bool = Fals
     elif said.notes:
         notes = under(review.PLAIN_HEAD if bare else review.HEAD, [(each, "") for each in said.notes])
     else:
-        notes = () if said.faults or said.disputed else (review.NOTHING,)
+        notes = () if said.open or said.disputed else (review.NOTHING,)
     return review.Parts(
-        faults=under(review.PLAIN_FAULTS if bare else review.FAULTS,
-                     [(each, f" {review.UNREAD}" if unread else "") for each, unread in said.faults]),
+        open=under(review.PLAIN_OPEN if bare else review.OPEN,
+                     [(each, f" {review.UNREAD}" if unread else "") for each, unread in said.open]),
         notes=notes, disputed=under(review.DISPUTED, [(each, "") for each in said.disputed]),
         elsewhere=under(review.ELSEWHERE, [(each, "") for each in said.elsewhere]))
 
@@ -152,7 +160,7 @@ def kinds(events: Iterable[Event]) -> list[tuple[str, str, bool]]:
     """Each finding a run sent back and the worker did not dispute: its label, its file, and whether it was put right:
     changed, and not found again by the last review."""
     found = record(events)
-    still = [each for each, _ in standing(found).faults] + standing(found).notes
+    still = [each for each, _ in standing(found).open] + standing(found).notes
     return [(review.label(each.finding), each.finding["file"],
              each.end == "changed" and not any(_key(other) == _key(each.finding) for other in still))
             for each in found.raised if each.end != "disputed"]

@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 
-from . import crossing, lessons, network, review, tickets
+from . import crossing, lessons, network, raised, review, tickets
 from .context import CalledOff, Context, Turns
 from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
@@ -226,8 +226,8 @@ class Runner:
         limit = loop.max if isinstance(loop.max, int) else getattr(self.ctx.lane.budgets, loop.max)
         for iteration in range(self.first, self.first + limit):
             # Set once an attempt passed and the worker was sent round only for the length of a file or what its reviewer
-            # found: the last such attempt is delivered when no later one passes, whatever ends the loop but a person
-            # being needed.
+            # found. The last such attempt is delivered when no later one passes, whatever ends the loop but a person
+            # being needed, unless a finding on it is still open: then the ticket is handed back.
             kept = self._kept(iteration)
             if kept is not None and ("restore", iteration + 1) in self.recorded:
                 return self._go_back(loop, kept, iteration)   # a resumed run that had gone back already
@@ -238,17 +238,18 @@ class Runner:
                 except _Restart:
                     continue
                 except _Failed:
-                    if kept is None:
+                    if kept is None or self._open():
                         raise
                     return self._go_back(loop, kept, iteration)
             if converged:
                 return "converged"
-            if kept is not None and (converged is None or iteration == self.first + limit - 1
-                                     or self._no_commit(iteration) and (self._left_it(iteration, kept)
-                                                                        or self._no_commit(iteration - 1))):
-                return self._go_back(loop, kept, iteration)
             if converged is None:
                 return "exhausted"   # a stage ended the loop: no iteration left is run
+            if kept is not None and (iteration == self.first + limit - 1
+                                     or self._no_commit(iteration) and (self._left_it(iteration, kept)
+                                                                        or self._no_commit(iteration - 1))
+                                     ) and not self._open():
+                return self._go_back(loop, kept, iteration)
             # Counted again at each round: the feedback is something new to try.
             if iteration > self.first and self._no_commit(iteration) and self._no_commit(iteration - 1):
                 # The worker has nothing more to try: the iterations left are not spent asking it again.
@@ -260,6 +261,10 @@ class Runner:
         file's length, or for what its reviewer found."""
         return next((each for each in range(iteration - 1, self.first - 1, -1) if crossing.sent_round(self.ctx.signals, each)),
                     None)
+
+    def _open(self) -> bool:
+        """Whether the reviewer found something in the run's work that has been neither put right nor disputed."""
+        return bool(raised.record(self.ctx.ledger.events(self.ctx.run_id)).open())
 
     def _left_it(self, iteration: int, kept: int) -> bool:
         """The worker sent round just before finished with nothing to commit: it leaves the attempt as it is. One that
@@ -528,7 +533,8 @@ class Runner:
             raise _Restart()
         if response.action == "fail":
             # An attempt that had passed is delivered all the same (_go_back), so the record does not say it failed.
-            record("go_back" if iteration > 0 and self._kept(iteration) is not None else "fail")
+            record("go_back" if iteration > 0 and self._kept(iteration) is not None and not self._open()
+                   else "fail")
             # The reason names the limit, not the figures after it; a gateway's refusal carries only its code.
             raise _Failed(f"{fault.kind}: {fault.detail if fault.ended_by == 'denied' else fault.detail.split(':')[0]}",
                           fault.kind, code=fault_code(fault.kind))

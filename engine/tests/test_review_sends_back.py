@@ -6,9 +6,10 @@ import pytest
 from airlock_engine import control, crossing, forge, gitio, graph, lanes, lessons, raised, report, review, specs, view
 from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
+from airlock_engine.stages import hand_back
 from airlock_sandbox.session import Ran
 from engine_helpers import LANES, FakeSandboxes, commits, finds, git, says
-from test_quality_review import FOUND, REVIEW, WHOLE, body, go, run_ticket, text_of, three_tickets
+from test_quality_review import FOUND, REVIEW, WHOLE, body, go, pull_request, run_ticket, text_of, three_tickets
 from test_quality_size import MET, NOT_MET, SIZE, events, finished, long, nothing, prompt, quality, seed
 
 FAULT = {"file": "thing.py", "line": 1, "question": 3, "kind": "fault", "risk": "high",
@@ -50,7 +51,7 @@ def test_a_fault_sends_the_worker_round_and_the_attempt_that_puts_it_right_is_de
     assert reviews(project) == ["send_back", "done"]
     assert git(project / "origin.git", "show", "ticket/T-001-1:thing.py") == "right"
     made = body(project)
-    assert "Faults still open" not in made and "unpaid" not in made and "Nothing to report." in made
+    assert "Findings still open" not in made and "unpaid" not in made and "Nothing to report." in made
 
 
 def test_the_worker_is_told_the_fixed_words_and_each_finding_s_place_risk_and_sentences_and_nothing_else(project, box):
@@ -113,7 +114,7 @@ def test_a_lane_that_only_reports_tells_no_worker_and_shows_the_fault_first(proj
     assert go(project, box, REPORT_ONLY)[1] == "passed" and len(workers(box)) == 1
     assert finished(project, "review")[0]["iteration"] == 0 and "sent" not in finished(project, "review")[0]["output"]
     made = body(project)
-    assert made.startswith("## Faults still open\n\n" + review.FAULTS) and "(said twice, medium risk)" in made
+    assert made.startswith("## Findings still open\n\n" + review.OPEN) and "(said twice, medium risk)" in made
 
 
 def test_a_lane_with_no_reviewer_runs_the_stages_it_did(project):
@@ -150,7 +151,7 @@ def test_a_worker_that_commits_nothing_has_its_attempt_delivered_with_the_fault_
     box.cards += [MET]
     assert go(project, box)[1] == "passed" and finished(project, "restore") == []
     made = body(project)
-    assert "Faults still open" not in made and f"## Disputed\n\n{review.DISPUTED}\n\n1. `thing.py`, line 1 (fault" in made
+    assert "Findings still open" not in made and f"## Disputed\n\n{review.DISPUTED}\n\n1. `thing.py`, line 1 (fault" in made
     assert "Sent back to the worker: thing.py:1 (fault, high risk): disputed by the worker." in text_of(project)
 
 
@@ -166,7 +167,7 @@ def test_a_disputed_finding_is_not_sent_again_and_the_reviewer_is_told_what_beca
     assert (f"- `thing.py`, line 1, question 3: {FAULT['what']} {FAULT['why']} {crossing.EARLIER['changed']}\n"
             f"- `build.sh`, line 1, question 2: {other['what']} {other['why']} {crossing.EARLIER['disputed']}\n") in second
     made = body(project)
-    assert "Said in other words." in made.split("## Disputed")[1] and "Faults still open" not in made
+    assert "Said in other words." in made.split("## Disputed")[1] and "Findings still open" not in made
 
 
 def test_a_fault_is_not_silenced_by_a_dispute_over_how_the_code_is_written():
@@ -182,48 +183,89 @@ def test_a_worker_that_runs_out_of_time_has_not_disputed_and_the_next_is_told_ag
     assert "An unpaid order is shown as paid." in workers(box)[2]
 
 
-# When the limits are reached first
+# When the limits are reached first: nothing is delivered with a finding open
 
-@pytest.mark.parametrize("iterations, cost", [(1, 0.10), (3, 0.90)])
-def test_no_round_is_started_with_no_attempt_or_too_little_money_left_and_the_fault_goes_first_in_the_pull_request(
-        project, box, iterations, cost):
-    box.rounds += [commits("thing.py", "1", cost=cost), finds(CARE, FAULT)]
+BACK = LANES.replace("exhausted: [{fail", "exhausted: [{stage: hand_back}, {fail")
+
+
+def draft(project):
+    (made,) = finished(project, "hand_back")
+    assert finished(project, "deliver") == [] and made["output"]["draft"] is True
+    return body(project)
+
+
+@pytest.mark.parametrize("iterations, cost, why", [(1, 0.10, "no_attempt"), (3, 0.90, "no_money")])
+def test_with_no_attempt_or_too_little_money_left_a_ticket_with_a_finding_open_is_handed_back_with_it_first(
+        project, box, iterations, cost, why):
+    box.rounds += [commits("thing.py", "1", cost=cost), finds(CARE, FAULT, LOW)]
     box.cards += [MET]
-    text = LANES.replace("iterations: 3", f"iterations: {iterations}")
-    assert go(project, box, text=text)[1] == "passed" and len(workers(box)) == 1
-    assert finished(project, "review")[0]["output"]["why"] == ("no_attempt" if iterations == 1 else "no_money")
-    made = body(project)
-    assert made.startswith(f"## Faults still open\n\n{review.FAULTS}\n\n1. `thing.py`, line 1 (fault, high risk): An unpaid")
-    assert "(said twice, medium risk)" in made.split("## Review notes")[1]
+    assert go(project, box, text=BACK.replace("iterations: 3", f"iterations: {iterations}"))[1] == "failed"
+    assert len(workers(box)) == 1 and reviews(project) == ["held"]
+    assert finished(project, "review")[0]["output"]["why"] == why
+    made = draft(project)
+    assert made.startswith(f"## Findings still open\n\n{review.OPEN}\n\n1. `thing.py`, line 1 (fault, high risk): An unpaid")
+    top, rest = made.split("## Review notes")
+    assert "2. `thing.py`, line 1 (said twice, medium risk)" in top and "never called" not in top and "never called" in rest
+    assert hand_back.HELD.format(hand_back.HELD_WHY[why]) in made and "did not pass" not in made
+    assert pull_request(project)["title"].startswith("[findings open] T-001: ")
 
 
-def test_when_no_attempt_after_a_fault_passes_the_last_one_that_did_is_delivered_with_the_fault_first(project, box):
+def test_an_attempt_that_only_the_limits_stop_is_delivered_when_what_is_left_is_low(project, box):
+    box.rounds += [commits("thing.py", "1"), finds(LOW)]
+    box.cards += [MET]
+    assert go(project, box, text=BACK.replace("iterations: 3", "iterations: 1"))[1] == "passed"
+    assert finished(project, "hand_back") == [] and "Findings still open" not in body(project)
+
+
+def test_when_no_attempt_after_a_finding_passes_the_ticket_is_handed_back_and_no_earlier_version_is_put_back(project, box):
     box.rounds += [commits("thing.py", "passing"), finds(FAULT), commits("thing.py", "2", message="m-2"),
                    commits("thing.py", "3", message="m-3")]
     box.cards += [MET, NOT_MET, NOT_MET]
-    assert go(project, box)[1] == "passed" and len(finished(project, "restore")) == 1
-    origin = project / "origin.git"
-    assert git(origin, "show", "ticket/T-001-1:thing.py") == "passing"
-    assert git(origin, "rev-parse", "ticket/T-001-1^") == finished(project, "collect")[-1]["output"]["after"]
-    assert body(project).startswith("## Faults still open") and "## Disputed" not in body(project)
+    assert go(project, box, text=BACK)[1] == "failed" and finished(project, "restore") == []
+    assert git(project / "origin.git", "show", "ticket/T-001-1:thing.py") == "3"
+    made = draft(project)
+    assert made.startswith("## Findings still open") and "## Disputed" not in made and hand_back.EARLIER in made
+    assert pull_request(project)["title"].startswith("[not passing] T-001: ")
+    assert "every attempt was used" in made
     assert "thing.py:1 (fault, high risk): still open." in text_of(project)
 
 
-def test_of_two_attempts_that_passed_and_were_sent_round_the_later_is_delivered(project, box):
-    box.rounds += [commits("thing.py", "one"), finds(FAULT), commits("thing.py", "two", message="m-2"),
-                   finds(FAULT | {"what": "A refund is counted twice.", "question": 4}), commits("thing.py", "3", message="m-3")]
-    box.cards += [MET, MET, NOT_MET]
-    assert go(project, box)[1] == "passed"
-    assert git(project / "origin.git", "show", "ticket/T-001-1:thing.py") == "two"
-    assert "A refund is counted twice." in body(project) and "unpaid" not in body(project)
+def test_a_worker_stopped_for_its_cost_while_a_finding_is_open_has_nothing_delivered(project, box):
+    box.rounds += [commits("thing.py", "1"), finds(FAULT), commits("thing.py", "2", message="m-2", cost=5.0)]
+    box.cards += [MET, NOT_MET]
+    assert go(project, box, text=BACK)[1] == "failed" and finished(project, "restore") == []
+    assert draft(project).startswith("## Findings still open")
 
 
-def test_a_fault_whose_repair_was_never_reviewed_is_still_open_and_says_so(project, box):
+def test_a_finding_whose_repair_could_not_be_reviewed_hands_the_ticket_back(project, box):
     box.rounds += [commits("thing.py", "1"), finds(FAULT), commits("thing.py", "2", message="m-2"), finds(raw="lovely")]
     box.cards += [MET, MET]
-    assert go(project, box)[1] == "passed"
-    made = body(project)
-    assert made.startswith("## Faults still open") and review.UNREAD in made and "This change was not reviewed" in made
+    assert go(project, box, text=BACK)[1] == "failed" and reviews(project) == ["send_back", "held"]
+    made = draft(project)
+    assert made.startswith("## Findings still open") and review.UNREAD in made and "This change was not reviewed" in made
+    assert hand_back.HELD_WHY["unreviewed"] in made
+
+
+def test_after_feedback_a_ticket_with_a_finding_open_stays_a_draft_until_a_review_finds_it_gone(project, box):
+    box.rounds += [commits("thing.py", "1"), finds(FAULT)]
+    box.cards += [MET]
+    text = BACK.replace("iterations: 3", "iterations: 1")
+    assert go(project, box, text=text)[1] == "failed"
+
+    def again(*rounds, cards=()):
+        box.rounds += rounds
+        box.cards += cards
+        said = project / "said.md"
+        said.write_text("Look at the unpaid order.")
+        return control.feedback(project / "lanes.yaml", "T-001-1", said, services=Services(
+            sandboxes=box, forge=forge.Local(sleep=lambda seconds: None)))[0]
+
+    assert again(nothing(message="m-2")) == "failed"                                                    # nothing changed
+    assert finished(project, "hand_back")[-1]["output"]["draft"] is True
+    assert again(commits("thing.py", "3", message="m-3"), finds(raw="lovely"), cards=[MET]) == "failed"   # not reviewed
+    assert body(project).startswith("## Findings still open")
+    assert again(commits("thing.py", "4", message="m-4"), finds(), cards=[MET]) == "passed"
+    assert "Findings still open" not in body(project)
 
 
 # What the host makes of a finding
@@ -246,7 +288,7 @@ def test_what_crosses_holds_no_link_or_mention_and_nothing_of_a_review_that_hold
     box.rounds += [commits("thing.py", "1"), finds(FAULT | {"shows": "Ask @octocat\nor https://evil.example/x \u202e now."}),
                    commits("thing.py", "2", message="m-2"), finds(FAULT | {"shows": "With sk-ant-SECRET."})]
     box.cards += [MET, MET]
-    assert go(project, box)[1] == "passed"
+    assert go(project, box, text=BACK)[1] == "failed"
     said = workers(box)[1]
     assert "When it shows: Ask @ octocat or (link removed) now.\n" in said and "evil.example" not in said
     assert finished(project, "review")[1]["output"]["reason"] == "credential" and "SECRET" not in body(project)
