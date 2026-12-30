@@ -3,7 +3,9 @@ nothing over the network. Marked `browser`: it needs Playwright's Chromium, so i
 (`uv run pytest -m browser`). AIRLOCK_CHROMIUM names a Chromium to use instead of Playwright's own."""
 import os
 import re
+from pathlib import Path
 
+import chromium
 import pytest
 
 from airlock_engine import replay, view
@@ -40,19 +42,23 @@ def an_export(**change):
 
 
 @pytest.fixture
-def browser():
-    """Playwright's Chromium, or the one AIRLOCK_CHROMIUM names. With none on this machine the tests are skipped,
-    saying why: installing a browser is the owner's call, never a test's."""
-    sync = pytest.importorskip("playwright.sync_api")
+def browser(request):
+    """The Chromium AIRLOCK_CHROMIUM names, Playwright's, or one that another Playwright downloaded. With none on this
+    machine the tests fail when they were asked for by name, saying where they looked: installing a browser is the
+    owner's call, never a test's."""
+    asked = request.config.getoption("markexpr") or ""
+    try:
+        import playwright.sync_api as sync
+    except ImportError:
+        chromium.missing(asked, "Playwright is not installed: run `uv sync`")
     with sync.sync_playwright() as driver:
-        given = os.environ.get("AIRLOCK_CHROMIUM")
-        try:
-            launched = driver.chromium.launch(**({"executable_path": given} if given else {}))
-        except sync.Error as error:
-            if "Executable doesn't exist" not in str(error) and not (given and not os.path.exists(given)):
-                raise
-            pytest.skip("no Chromium for Playwright here: run `uv run playwright install chromium`, or name one "
-                        "with AIRLOCK_CHROMIUM")
+        found, looked = chromium.look(Path.home(), os.environ, driver.chromium.executable_path)
+        if found is None:
+            chromium.missing(asked, f"no Chromium here: looked in {', '.join(looked)}; run `uv run playwright install "
+                                    "chromium`, or name one with AIRLOCK_CHROMIUM")
+        # Playwright's own is started as Playwright likes: with no window, that is its headless build.
+        own = found == driver.chromium.executable_path
+        launched = driver.chromium.launch(**({} if own else {"executable_path": found}))
         yield launched
         launched.close()
 
@@ -267,7 +273,7 @@ def test_an_agreement_run_between_two_sessions_says_there_is_more_to_read_and_cl
     assert "8 cases read, more to read" in page.locator(".steps button").last.inner_text()
 
 
-def an_agreement_run_with_its_second_reader_at_work():
+def an_agreement_run_with_its_second_reader_at_work(more=()):
     """Reader 1 has read eight cases; reader 2 has begun and called its model three times. Nothing compared yet."""
     run = Run(run_id="chunk-03-1", ticket="chunk-03", lane="agree", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
     events = [Event(1, "2026-12-11T10:00:00+00:00", "run_started", {"resumed": False, "budgets": {"ticket_usd": 5},
@@ -283,6 +289,7 @@ def an_agreement_run_with_its_second_reader_at_work():
               Event(7, "2026-12-11T10:01:03+00:00", "sandbox_started", {"name": "s-2", "role": "reader"})]
     events += [Event(8 + n, f"2026-12-11T10:01:{20 + 10 * n}+00:00", "model_call",
                      {"stage": "read-2", "iteration": 1, "input": 9}) for n in range(3)]
+    events += more
     from airlock_engine.graph import Choice, Fail, Loop, StageNode
     nodes = (Loop("once", 1, (StageNode("read-1"), StageNode("read-2"), StageNode("compare")), ("compare", "agreed")),
              Choice("once", (), (Fail("not_agreed"),)))
@@ -307,6 +314,18 @@ def test_a_reader_at_work_shows_its_time_and_model_calls_and_the_case_count_show
                  "reader 1 done: 8 of 8 answered · m-1 · 1 min 00 s · $0.04 · 5 turns · 7 tool calls"):
         assert line in log, line
     assert asked == [own]
+
+
+def test_while_the_answers_are_compared_the_strip_says_so_in_plain_words(browser, tmp_path):
+    made = an_agreement_run_with_its_second_reader_at_work(more=[
+        Event(11, "2026-12-11T10:02:00+00:00", "stage_finished",
+              {"stage": "read-2", "iteration": 1, "signal": "done", "cost_usd": 0.04, "duration_s": 58.0,
+               "output": {"reader": 2, "model": "m-2", "cases": 8, "taken": 8, "missing": 0}}),
+        Event(12, "2026-12-11T10:02:01+00:00", "stage_started", {"stage": "compare", "iteration": 1})])
+    page, asked, own = opened(browser, tmp_path, made)
+    page.locator(".steps button").last.click()
+    strip = page.inner_text(".progress")
+    assert "compare · the readers' answers are being compared" in strip and "comparing" not in strip
 
 
 # ---------------------------------------------------------------------------------------------------------------------

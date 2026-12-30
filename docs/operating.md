@@ -70,7 +70,7 @@ additional_ca_bundle = "~/.config/openshell/<bundle>.pem"
 
 On a network that intercepts TLS, that bundle must hold the authority that signs the intercepted chain for the model host. An authority in `images/extra-ca/` but not in this bundle does not help: the connection fails in the supervisor, before the sandbox sees it. Put the setting in the file the gateway actually loads, which may not be the one you expect: the gateway names it in its log at start-up, on the line `Gateway configuration loaded from base file and drop-in configs files=[...]`. Then restart the gateway (`brew services restart openshell` for a Homebrew service). Its log then says `Network supervisor additional destination trust configured` with one more certificate than before. To check the bundle from the host, `openssl s_client -connect api.anthropic.com:443 -CAfile <the bundle>` must end with `Verify return code: 0 (ok)`. Without it, sandboxes start, but every model call fails, and a stage can end with `$0.00` spent. The gateway's configuration is a setting on that machine, and airlock does not make it.
 
-**A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it adds), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane. A run is judged on its ticket's `gate` and on every criterion an earlier passed ticket of the same product delivered, so the hidden tests are a regression suite; `leave_out: [AC-07]` with `because: <one line>` in a ticket's header sets carried criteria aside for that one run, and `carry: false` on the lane turns carrying off ([A ticket](interfaces.md#a-ticket)).
+**A ticket** is a Markdown file: a header with `id`, `title` and `gate` (the criteria it adds), then a body the worker is given as written. The next ticket is the first file, in name order, with no run on that lane, after the last one the ledger shows as delivered: a ledger can be newer than a lane's first tickets, so those before it are taken as done, and run only when named. A run is judged on its ticket's `gate` and on every criterion an earlier passed ticket of the same product delivered, so the hidden tests are a regression suite; `leave_out: [AC-07]` with `because: <one line>` in a ticket's header sets carried criteria aside for that one run, and `carry: false` on the lane turns carrying off ([A ticket](interfaces.md#a-ticket)).
 
 **Before a ticket lane's first run, and after any change to its hidden tests**, the stubs must have passed on them as they are now: `check` and `run` refuse otherwise. An agreement lane's `scenarios` stage does it for the scenarios it writes, once no chunk from an older spec is left in the folder; after writing or changing hidden tests by hand, run `airlock stubs --lane NAME`, which tries them in a test sandbox with no network ([Stubs before a ticket is judged](interfaces.md#stubs-before-a-ticket-is-judged)).
 
@@ -104,7 +104,7 @@ For quick feedback on the quality of a specification, above all after an edit, r
 
 Each takes `--lanes FILE` (default `./lanes.yaml`). `RUN` is a run id such as `T-001-1`.
 
-The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so that a repository's promisor settings can never make git run a command, and older git does not know that flag. `check` says so when git is older, and a run checks the same list before it starts (shown by `test_checks.py`). The test suite skips the tests that need git on such a machine, with the same reason.
+The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so that a repository's promisor settings can never make git run a command, and older git does not know that flag. `check` says so first when git is older, and that it left out what such a git cannot answer; a run checks the same list before it starts (shown by `test_checks.py`). The test suite skips the tests that need git on such a machine, with the same reason.
 
 | Command | When to use it |
 |---|---|
@@ -128,7 +128,8 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `export [RUN] [--html]` | To keep or show a run later: its story as JSON, or as a page that opens from disk |
 | `serve [--lanes FILE]...` | To watch runs in a browser on this machine, as they go |
 | `notify --test --lane NAME` | To try the lane file's notification receiver with one made-up event |
-| `judged --lane NAME CRITERION met\|not_met "LINE"` | To keep a person's verdict on a criterion listed under `by_person`; reports then say where each one stands |
+| `judged --lane NAME CRITERION met\|not_met "LINE"` | To keep a person's verdict on a criterion listed under `by_person`; reports then say where each one stands. It counts for that lane only; `--also-lane NAME` counts it for another lane of the same repository too |
+| `--version` | To see airlock's and the harness's versions, and the harness's hash that base images must be built for |
 | `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `review-spec`, `fix-agreement-spec`, `record-verdict` and `add-lesson` |
 | `meter ...` | The optional spend meter (below) |
 

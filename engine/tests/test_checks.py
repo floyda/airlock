@@ -707,3 +707,153 @@ def test_a_ticket_with_no_criterion_or_refused_word_gets_no_note(project):
 def test_a_lane_without_a_plain_body_gets_no_note_for_a_criterion_in_a_ticket(project):
     (project / "tickets" / "T-001.md").write_text(TICKET.replace("Write the thing described", "Meet AC-01. Write the thing described"))
     assert not [each for each in checks.notes(project / "lanes.yaml") if "plain pull request body" in each]
+
+
+def many_tests(project, count):
+    """Hidden tests about as long as a real product's, in the project's hidden-tests folder."""
+    steps = "".join(f"  - run: thing\n    args: [play, '{n}']\n    stdin: '{{\"day\": {n}, \"moves\": [1, 2, 3]}}'\n    expect:\n"
+                    f"      exit: 0\n      stdout:\n        json_has:\n          cash: {n}\n          day: {n}\n"
+                    for n in range(40))
+    for number in range(count):
+        (project / "holdouts" / "scenarios" / f"many-{number:04d}.yaml").write_text(
+            f"# hand-written: one of many\nid: many-{number:04d}\ncriteria: [AC-01]\nsteps:\n{steps}")
+
+
+def test_check_on_a_lane_with_4000_hidden_tests_takes_less_than_20_seconds(project):
+    import time
+    many_tests(project, 4000)
+    (project / ".airlock").mkdir()
+    from airlock_engine.ledger import Ledger
+    Ledger(project / ".airlock" / "ledger.db").close()   # so that the notes look at the hidden tests too
+    began = time.monotonic()
+    assert checks.problems(project / "lanes.yaml") == []
+    checks.notes(project / "lanes.yaml")
+    assert time.monotonic() - began < 20
+
+
+def test_a_hidden_test_is_parsed_once_and_again_when_it_changes(project, monkeypatch):
+    from airlock_engine import tickets
+    parsed = []
+    load = tickets.yaml.load
+    monkeypatch.setattr(tickets.yaml, "load", lambda text, Loader: parsed.append(text) or load(text, Loader=Loader))
+    file = project / "holdouts" / "scenarios" / "once.yaml"
+    file.write_text("id: once\ncriteria: [AC-01]   # test_a_hidden_test_is_parsed_once\n")
+    assert "AC-09" not in tickets.written_criteria(project / "holdouts")[0]
+    tickets.written_criteria(project / "holdouts")
+    assert sum("is_parsed_once" in each for each in parsed) == 1
+    file.write_text("id: once\ncriteria: [AC-09]   # test_a_hidden_test_is_parsed_once\n")
+    assert "AC-09" in tickets.written_criteria(project / "holdouts")[0]
+
+
+def test_on_an_old_git_check_says_so_first_and_makes_no_finding_it_could_not_work_out(project, monkeypatch, capsys):
+    """git here is a new one that refuses --no-lazy-fetch, as an older one does."""
+    from airlock_engine import cli, gitio
+    from airlock_sandbox import gitcheck
+    from test_agreement_scenarios import project_with
+    path = project_with(project)
+    path.write_text(path.read_text().replace("readers:", "recheck: {model: claude-sonnet-5-5, usd: 0.30}\n      readers:", 1))
+    stale = project / "answers" / "chunk-01" / "run-1"
+    stale.mkdir(parents=True)
+    (stale / "agreed.json").write_text('{"spec_hash": "sha256:00", "answers": {}}')
+    (stale.parent / "latest").write_text("run-1")
+    monkeypatch.setattr(gitcheck, "version", lambda: (2, 43))
+    monkeypatch.setattr(gitio, "SAFE", ["--no-such-flag", *gitio.SAFE])
+    assert cli.main(["check", "--lanes", str(path)]) == 2
+    said = capsys.readouterr()
+    assert said.err.splitlines()[0].startswith("git 2.43 is too old")
+    assert said.out == f"note: {checks.SKIPPED}\n"
+    assert checks.notes(path)[0] == checks.SKIPPED
+    for line in [*said.err.splitlines(), *checks.notes(path)]:
+        assert "every case will be read again" not in line and "not in a git checkout" not in line
+
+
+def ledgered(project, *results):
+    """Tickets T-001 to T-007, and a run in the ledger for each (ticket, result) given."""
+    from airlock_engine.ledger import Ledger
+    for number in range(1, 8):
+        (project / "tickets" / f"T-00{number}.md").write_text(TICKET.replace("T-001", f"T-00{number}"))
+    (project / ".airlock").mkdir(exist_ok=True)
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    for ticket, result in results:
+        run_id = ledger.new_run(ticket, "toy", "sha256:graph")
+        ledger.add(run_id, "stage_finished", {"stage": "intake", "iteration": 0, "signal": "accepted",
+                                              "output": {"id": ticket, "gate": ["AC-03"]}})
+        ledger.add(run_id, "graph_result", {"result": result, "reason": ""})
+    ledger.close()
+
+
+def placed(project):
+    return [each for each in checks.notes(project / "lanes.yaml")
+            if "next ticket" in each or "taken as done" in each or "not been delivered" in each]
+
+
+def test_check_names_the_ticket_after_the_last_one_delivered_as_the_next(project):
+    ledgered(project, ("T-005", "passed"))
+    assert placed(project) == [
+        "lane toy: 4 tickets with no run in this ledger (T-001 to T-004) come before the last one delivered, and are "
+        "taken as done; name one to run it",
+        "lane toy: the next ticket (T-006) carries 1 criterion from 1 delivered ticket"]
+
+
+def test_a_ticket_after_the_last_delivered_that_was_tried_is_named_as_not_delivered(project):
+    ledgered(project, ("T-001", "passed"), ("T-002", "failed"))
+    assert placed(project) == [
+        "lane toy: T-002 ran and has not been delivered; `airlock run` starts such a ticket again only when it is named",
+        "lane toy: the next ticket (T-003) carries 1 criterion from 1 delivered ticket"]
+
+
+@pytest.mark.parametrize("results, wanted", [([], "T-001"), ([("T-005", "passed")], "T-006"),
+                                             ([("T-005", "failed")], "T-001"),
+                                             ([("T-002", "passed"), ("T-003", "failed")], "T-004"),
+                                             ([("T-007", "passed")], None)])
+def test_airlock_run_starts_the_ticket_check_names(project, results, wanted):
+    from airlock_engine import carry, control, lanes
+    from airlock_engine.ledger import Ledger
+    ledgered(project, *results)
+    lane = lanes.load(project / "lanes.yaml").lanes["toy"]
+    ledger = Ledger(project / ".airlock" / "ledger.db", readonly=True)
+    try:
+        assert carry.next_ticket([f"T-00{n}" for n in range(1, 8)], ledger, "toy").ticket == wanted
+        if wanted is None:
+            with pytest.raises(control.CannotStart, match="6 before the last one delivered never ran here"):
+                control._ticket_file(lane, "toy", None, ledger)
+        else:
+            assert control._ticket_file(lane, "toy", None, ledger).name == f"{wanted}.md"
+    finally:
+        ledger.close()
+
+
+class Base:
+    """A forge whose base branch holds these files."""
+
+    def __init__(self, files):
+        self.files, self.asked = files, []
+
+    def read_file(self, name, base, path):
+        self.asked.append(path)
+        return self.files.get(path)
+
+
+SIZED = LANES.replace("    graph:      default\n", "    graph:      default\n    protected:  [check.sh, 'scripts/*']\n"
+                      "    quality:    {size: {files: ['src/**'], skip: ['src/table.ts'], file_lines: 10}}\n")
+
+
+def test_check_notes_a_file_over_the_limit_that_a_protected_file_names(project):
+    (project / "lanes.yaml").write_text(SIZED)
+    base = Base({"check.sh": "test --exclude='src/page.ts' ./src/short.ts src/table.ts src/gone.ts src/ ../src/up.ts\n",
+                 "src/page.ts": "line\n" * 11, "src/short.ts": "line\n" * 10, "src/table.ts": "line\n" * 99})
+    said = [each for each in checks.notes(project / "lanes.yaml", forges=lambda repo: base) if "quality.size" in each]
+    assert said == ["lane toy: src/page.ts is 11 lines long, over quality.size's limit of 10, and check.sh, which is "
+                    "protected, names it; a worker sent back to shorten it may not be able to split it: list it under "
+                    "quality.size's skip"]
+    assert base.asked == ["check.sh", "src/page.ts", "src/short.ts", "src/gone.ts"]
+
+
+def test_a_base_branch_that_cannot_be_read_is_said_and_stops_nothing(project):
+    (project / "lanes.yaml").write_text(SIZED)
+
+    class Down(Base):
+        def read_file(self, name, base, path):
+            raise OSError("secret words")
+    said = [each for each in checks.notes(project / "lanes.yaml", forges=lambda repo: Down({})) if "quality.size" in each]
+    assert said == ["lane toy: whether a protected file names a file over quality.size's limit could not be asked (OSError)"]

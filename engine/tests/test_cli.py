@@ -650,3 +650,15 @@ def test_notify_test_refuses_a_lane_file_with_no_receiver_or_a_refused_one(airlo
     (project / "notify" / "hook").symlink_to(moved)
     code, out, err = airlock("notify", "--test", "--lane", "toy")
     assert code == 2 and "inside a lane's spec folder" in err and out == ""
+
+
+def test_version_gives_both_versions_and_the_harness_s_hash(capsys):
+    import airlock_engine
+    import airlock_harness
+    from airlock_harness.scorecard import source_hash
+    with pytest.raises(SystemExit) as ended:
+        cli.main(["--version"])
+    assert ended.value.code == 0
+    assert capsys.readouterr().out == (
+        f"airlock {airlock_engine.__version__}\nharness {airlock_harness.__version__}\n"
+        f"harness hash {source_hash()} (base images must be built for this one)\n")

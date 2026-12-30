@@ -21,7 +21,7 @@ The default suite needs nothing but the checkout, `uv` and git 2.44 or newer. On
 | `meter` | The same, and the spend meter installed at the gateway (`uv run airlock meter install`). The tests stop the installed meter while they run and put it back; `engine/tests/test_meter_sandbox.py` says the whole file takes about twenty minutes. No model is called | `uv run pytest -m meter` |
 | `real` | A credential, a `gh` login, and the GitHub repository the example lane names. It runs a real worker, spends money and opens a pull request | `uv run pytest -m real`, and only when that is meant |
 | `docker` | Docker. Builds and runs small local images | `uv run pytest -m docker` |
-| `browser` | Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming a Chromium. Opens the replay page and the live dashboard in a real browser; skipped, saying why, without one | `uv run pytest -m browser` |
+| `browser` | Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming a Chromium. Opens the replay page and the live dashboard in a real browser; without one they fail, saying where they looked | `uv run pytest -m browser` |
 
 A test file name must be unique across the three packages (`tools/test_unique_test_names.py`). Test names are sentences that say what must hold.
 
