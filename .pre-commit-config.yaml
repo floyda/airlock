@@ -1,12 +1,9 @@
-# Checks run before each commit: `pre-commit install` once, or `pre-commit run --all-files` by hand.
+# Checks run before each commit: `uv run pre-commit install` once in each clone, or `uv run pre-commit run --all-files` by hand.
 repos:
   - repo: https://github.com/gitleaks/gitleaks
     rev: 43fae355e6fe4d99d2a7b240a224b85e2903aeb4  # frozen: v8.21.2
     hooks:
-      - id: gitleaks-docker
-        # The hook's own entry names the image without a tag; pin it to the same release, by digest too.
-        entry: zricethezav/gitleaks:v8.21.2@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46 protect --verbose --redact --staged
-        pass_filenames: false
+      - id: gitleaks   # built from source with Go, so it needs no Docker and works in a git worktree
   - repo: local
     hooks:
       - id: check-generic

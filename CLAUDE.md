@@ -9,6 +9,14 @@ A software factory: a worker codes a ticket in a sandbox, and hidden tests it ne
 - `harness/src/airlock_harness/`: runs hidden tests inside the test sandbox and writes a scorecard.
 - `tools/`: `check_generic.py`, `check_docs.py` and their tests.
 
+## Before your first commit in a clone
+
+```
+uv run pre-commit install
+```
+
+It runs a secret scan (gitleaks) and the two checks before each commit. Git does not copy hooks with a clone, so every new clone needs it, a cloud session's too. A git worktree uses its clone's hooks. Never commit with `--no-verify`: fix what the hook found.
+
 ## Before you say a change is done
 
 ```
@@ -16,14 +24,14 @@ uv run pytest                          # default suite; the engine part takes lo
 uv run pytest -q harness images tools  # the quick part
 uv run python tools/check_generic.py
 uv run python tools/check_docs.py
-pre-commit run --all-files             # gitleaks on what is staged, and the two checks
+uv run pre-commit run --all-files      # gitleaks on what is staged, and the two checks
 ```
 
 The replay page's browser tests are marked `browser` and run only when asked: `uv run pytest -m browser` (they need a Chromium that Playwright downloaded, or `AIRLOCK_CHROMIUM` naming one, and fail without either).
 
 airlock needs git 2.44 or newer. On an older git the tests that need git are skipped with that reason, so a run that skips the engine has not tested it: get a newer git rather than report "the same failures as main".
 
-In a git worktree the gitleaks hook cannot see the repository (its `.git` is outside the folder Docker is given): run it from a clone. CI runs the checks and the default suite on every pull request, drafts included, and on every push to `main`; a branch with no pull request is not checked.
+CI runs the checks and the default suite on every pull request, drafts included, and on every push to `main`; a branch with no pull request is not checked.
 
 After changing `engine/src/airlock_engine/contract.py`: `uv run python -m airlock_engine.contract > docs/project-contract.md`.
 
