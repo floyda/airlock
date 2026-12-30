@@ -140,6 +140,7 @@ OPEN = ("A model that read this change found these, and they have not been put r
 PLAIN_OPEN = ("A reading of this change found these, and they have not been put right. The acceptance tests do not show "
               "them, and the reading can be wrong. Look at each before you merge.")
 UNREAD = "The file has changed since, and was not read again."
+LEFT = "It was looked at, and left as it was."
 DISPUTED = "These were raised in the review, and left as they are when the change was worked on again."
 ELSEWHERE = ("A reading of the whole project found these faults in lines this change did not touch. They are not checked, "
              "and nothing was done about them.")

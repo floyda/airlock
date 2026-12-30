@@ -15,9 +15,12 @@ from test_quality_size import MET, NOT_MET, SIZE, events, finished, long, nothin
 FAULT = {"file": "thing.py", "line": 1, "question": 3, "kind": "fault", "risk": "high",
          "what": "An unpaid order is shown as paid.", "why": "The owner would ship it for nothing.",
          "shows": "An order whose payment was refused."}
+MEDIUM = FAULT | {"risk": "medium"}
 CARE = FOUND | {"kind": "care", "risk": "medium"}
 LOW = FOUND | {"question": 1, "kind": "care", "risk": "low", "what": "The helper is never called."}
 REPORT_ONLY = REVIEW.replace("}", ", send_back: none}")
+
+BACK = LANES.replace("exhausted: [{fail", "exhausted: [{stage: hand_back}, {fail")
 
 
 @pytest.fixture
@@ -40,6 +43,12 @@ def readers(box):
 
 def times_out(repo, command):
     return says(message="m-t")[:-1], Ran(124, b"", b"", timed_out=True)
+
+
+def draft(project):
+    (made,) = finished(project, "hand_back")
+    assert finished(project, "deliver") == [] and made["output"]["draft"] is True
+    return body(project)
 
 
 # Going round
@@ -146,13 +155,48 @@ def test_a_file_too_long_and_a_fault_in_the_same_attempt_go_back_in_one_round(pr
 
 # What the worker disputes
 
-def test_a_worker_that_commits_nothing_has_its_attempt_delivered_with_the_fault_under_disputed(project, box):
-    box.rounds += [commits("thing.py", "right", text="The passing one."), finds(FAULT), nothing(message="m-2")]
+def test_a_worker_that_commits_nothing_has_its_attempt_delivered_with_a_medium_finding_under_disputed(project, box):
+    box.rounds += [commits("thing.py", "right", text="The passing one."), finds(MEDIUM), nothing(message="m-2")]
     box.cards += [MET]
     assert go(project, box)[1] == "passed" and finished(project, "restore") == []
     made = body(project)
     assert "Findings still open" not in made and f"## Disputed\n\n{review.DISPUTED}\n\n1. `thing.py`, line 1 (fault" in made
-    assert "Sent back to the worker: thing.py:1 (fault, high risk): disputed by the worker." in text_of(project)
+    assert "Sent back to the worker: thing.py:1 (fault, medium risk): disputed by the worker." in text_of(project)
+
+
+def test_a_high_risk_that_the_worker_disputes_by_committing_nothing_hands_the_ticket_back_at_once(project, box):
+    box.rounds += [commits("thing.py", "1"), finds(FAULT, CARE), nothing(message="m-2")]
+    box.cards += [MET]
+    assert go(project, box, text=BACK)[1] == "failed" and len(workers(box)) == 2
+    made = draft(project)
+    top, rest = made.split("## Disputed")
+    assert top.startswith("## Findings still open") and "An unpaid order" in top and review.LEFT in top
+    assert "The price is written here" in rest and "An unpaid order" not in rest
+    assert hand_back.HELD.format(hand_back.HELD_WHY["disputed"]) in made
+    assert pull_request(project)["title"].startswith("[findings open] T-001: ")
+
+
+@pytest.mark.parametrize("again, ends", [([FAULT], "failed"), ([], "passed"), ([MEDIUM], "passed")])
+def test_a_high_risk_left_while_another_file_was_changed_comes_back_unless_the_reviewer_withdraws_or_lowers_it(
+        project, box, again, ends):
+    other = CARE | {"file": "build.sh"}
+    box.rounds += [commits("thing.py", "1"), finds(FAULT, other), commits("build.sh", "mkdir -p out # 2\n", message="m-2"),
+                   finds(*again)]
+    box.cards += [MET, MET]
+    assert go(project, box, text=BACK)[1] == ends
+    assert reviews(project) == ["send_back", "held" if ends == "failed" else "done"] and len(workers(box)) == 2
+    assert body(project).startswith("## Findings still open") == (ends == "failed")
+    assert ("## Disputed" in body(project)) == (again == [MEDIUM])
+
+
+def test_a_disputed_high_risk_is_not_forgotten_when_a_later_round_is_for_something_else(project, box):
+    new = CARE | {"question": 4, "file": "build.sh"}
+    box.rounds += [commits("thing.py", "1"), finds(FAULT, CARE | {"file": "build.sh"}),
+                   commits("build.sh", "mkdir -p out # 2\n", message="m-2"), finds(FAULT, new), nothing(message="m-3")]
+    box.cards += [MET, MET]
+    assert go(project, box, text=BACK)[1] == "failed" and reviews(project) == ["send_back", "send_back"]
+    assert "An unpaid order" not in workers(box)[2]   # it is not sent again
+    assert "An unpaid order" in draft(project).split("## Disputed")[0]
 
 
 def test_a_disputed_finding_is_not_sent_again_and_the_reviewer_is_told_what_became_of_each(project, box):
@@ -184,15 +228,6 @@ def test_a_worker_that_runs_out_of_time_has_not_disputed_and_the_next_is_told_ag
 
 
 # When the limits are reached first: nothing is delivered with a finding open
-
-BACK = LANES.replace("exhausted: [{fail", "exhausted: [{stage: hand_back}, {fail")
-
-
-def draft(project):
-    (made,) = finished(project, "hand_back")
-    assert finished(project, "deliver") == [] and made["output"]["draft"] is True
-    return body(project)
-
 
 @pytest.mark.parametrize("iterations, cost, why", [(1, 0.10, "no_attempt"), (3, 0.90, "no_money")])
 def test_with_no_attempt_or_too_little_money_left_a_ticket_with_a_finding_open_is_handed_back_with_it_first(

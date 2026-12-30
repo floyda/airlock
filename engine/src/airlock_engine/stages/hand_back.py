@@ -32,6 +32,7 @@ HELD = "Every criterion is met, and what the review found, at the top, is still 
 HELD_WHY = {"no_attempt": "no attempt was left to put it right",
             "no_money": "too little of the cost limit was left to put it right",
             "unreviewed": "the last change was to put it right, and could not be reviewed",
+            "disputed": "it was looked at and left as it was, and a high risk is for a person to settle",
             "error": "what to do about it could not be worked out"}
 EARLIER = ("An earlier attempt met every criterion. It was not delivered, because what the review found in it, at the top, "
            "is still open.")
@@ -110,8 +111,15 @@ def _ended(ending: str) -> str:
 def held(ctx: Context) -> str | None:
     """Why the last tested attempt was held back by its review, when it met every criterion; else None."""
     tested = max((iteration for stage, iteration in ctx.signals if stage == "filter"), default=0)
-    if ctx.ending != "exhausted" or ctx.signals.get(("review", tested)) != "held":
+    if ctx.ending not in ENDED or tested < ctx.rounds[-1]:
         return None
+    if ctx.signals.get(("review", tested)) != "held":
+        # The worker sent round after it may have committed nothing, and so disputed what it was told.
+        found = raised.record(ctx.ledger.events(ctx.run_id))
+        disputed, still = found.disputed(), found.open()
+        left = (ctx.signals.get(("review", tested)) == "send_back" and _taken(ctx.signals) <= tested
+                and still and all(raised.silenced(each, disputed) for each in still))
+        return HELD_WHY["disputed"] if left else None
     return HELD_WHY.get(ctx.outputs[("review", tested)].get("why"), HELD_WHY["error"])
 
 

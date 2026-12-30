@@ -7,9 +7,10 @@ The reviewer is given the repository, the specification and, for a change, the t
 found. Its file comes out as capped bytes and is only ever parsed (review.py). The host decides what goes back to the
 worker: findings at or above the lane's `send_back` risk that the worker has not disputed, while an attempt and the
 money for one are left. When one such finding is still open and no round can be started, or the review that was to look at
-its repair came to nothing, the signal is `held`: nothing is delivered, and the ticket is handed back to a person. So is
-one whose review the model declined, by the fault `review_refused`. Any other review that comes to nothing fails no ticket: the attempt is delivered and the owner told. The output holds the
-findings, or a reason in fixed words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md and
+its repair came to nothing, or the worker disputed one of a high risk that still stands, the signal is `held`: nothing is
+delivered, and the ticket is handed back to a person. So is one whose review the model declined, by the fault
+`review_refused`. Any other review that comes to nothing fails no ticket: the attempt is delivered and the owner told. The
+output holds the findings, or a reason in fixed words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md and
 2026-12-30-airlock-review-sends-faults-back-design.md)."""
 from __future__ import annotations
 
@@ -282,6 +283,12 @@ def _decided(ctx: Context, node: StageNode, output: dict, disputed: list[dict], 
         return "held", {**output, "held": before, "why": "unreviewed"}
     left = sorted((each for each in found + ours if review.goes_back(each, setting.send_back)
                    and not raised.silenced(each, disputed)), key=review.rank)
+    # One of a high risk that the worker disputed and this review reports again: a person settles it.
+    stood = [each for each in found + ours if raised.silenced(each, disputed) and raised.stands(each, disputed)]
+    if stood and not left:
+        return "held", {**output, "held": stood, "why": "disputed"}
+    if stood:
+        output["stood"] = stood
     if not left and ctx.signals.get(("size", ctx.iteration)) != "over":
         return "done", output
     if (why := rounds.why_not(ctx, node, now=output["cost_usd"], keep=setting.usd)) is not None:
