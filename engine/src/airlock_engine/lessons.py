@@ -160,6 +160,7 @@ KINDS = {
     "first_build": "the first attempt did not build",
     "fault": "an attempt was ended by the same fault",
     "feedback": "the owner gave the same feedback",
+    "review": "the reviewer sent back the same kind of finding, and the worker did not dispute it",
 }
 NOT_TICKETS = frozenset({"judge", "stubs", "verdict"})   # what a lane's runs with no worker are named after
 MAX_REPEATS = 10       # the most repeats one draft is given; the rest wait for the next
@@ -229,6 +230,9 @@ def _happened(events: list[Event], folder: Path) -> dict[tuple[str, str], str]:
             saw("fault", body["kind"])
     for _, text in feedback_given(events, folder):
         saw("feedback", text)
+    from . import raised   # here: it goes by this module
+    for label, file, _ in raised.kinds(events):
+        saw("review", f"{label}: {file}")
     return found
 
 

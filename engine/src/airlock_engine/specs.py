@@ -23,13 +23,14 @@ SPECS: dict[str, StageSpec] = {
     "take": StageSpec(("taken", "no_merge")),
     "try_build": StageSpec(("scored", "build_failed")),
     "judgement": StageSpec(("met", "not_met", "untestable")),
-    # Placed by the engine at the end of the build loop on a lane with `quality.size`: over sends the worker round once.
+    # Placed by the engine at the end of the build loop on a lane with `quality.size`: over sends the worker round.
     "size": StageSpec(("passed", "over"), settings=frozenset({"attempts"})),
     # Run by the engine when no attempt after that passed: the branch goes back to the files of the one that did.
     "restore": StageSpec(("restored",), settings=frozenset({"attempt"})),
-    # Placed before deliver on a lane with `quality.review`, and run after the delivery of every so many tickets. Both
-    # only report.
-    "review": StageSpec(("done",)),
+    # Placed at the end of the build loop on a lane with `quality.review`, where send_back sends the worker round and held ends
+    # the loop, for a person, with a finding still open; before
+    # deliver when the lane has it only report. The whole project is read just before it, after every so many tickets.
+    "review": StageSpec(("done", "send_back", "held"), settings=frozenset({"attempts"})),
     "review_whole": StageSpec(("done",)),
     # Placed by the engine before deliver on a lane with `sabotage`; it never stops the ticket.
     "sabotage": StageSpec(("done",)),
@@ -43,28 +44,47 @@ PLACED_STAGES = {"sabotage": "sabotage", "draft_lessons": "lessons", "size": "qu
                  "review": "quality", "review_whole": "quality"}
 
 
-def _sized(loop: Loop) -> Loop:
-    """A build loop that ends on the size limit: its own last stage goes on to it, and any other signal of that stage
-    starts the next attempt, as it did when the loop ended there."""
+def _reads(quality: object) -> tuple[StageNode, ...]:
+    """The reviewer's stages: the whole project's reading, which the runner passes over unless it is due, and the
+    change's."""
+    return (StageNode("review_whole"),) if quality.review.whole_every else ()
+
+
+def _held(loop: Loop, quality: object) -> Loop:
+    """A build loop that ends on what `quality` holds an attempt to: its own last stage goes on to that, and any other
+    signal of that stage starts the next attempt, as it did when the loop ended there. A review follows a size limit
+    that is broken too, so that one round can carry both."""
+    more, until = [], loop.until
+    if quality.size is not None:
+        more, until = [StageNode("size", {"attempts": loop.max})], ("size", "passed")
+    if _sends(quality):
+        more += [*_reads(quality), StageNode("review", {"attempts": loop.max}, end_on=("held",))]
+        until = ("review", "done")
     stage, signal = loop.until
     body: list = []
     for node in loop.body:
         if isinstance(node, StageNode) and node.stage == stage:
             again = tuple(each for each in SPECS[stage].signals if each != signal
                           and each not in node.stop_on and each not in node.end_on)
-            body += [replace(node, repeat_on=again), StageNode("size", {"attempts": loop.max})]
+            body += [replace(node, repeat_on=again), *more]
         else:
             body.append(node)
-    return replace(loop, body=tuple(body), until=("size", "passed"))
+    return replace(loop, body=tuple(body), until=until)
+
+
+def _sends(quality: object) -> bool:
+    """Whether a review can send work back: it then ends the build loop, and otherwise only comes before delivery."""
+    return quality.review is not None and quality.review.send_back != "none"
 
 
 def placed(nodes: tuple, lane: object) -> tuple:
     """A ticket lane's graph as it runs. Just before each deliver in a choice's converged branch: a sabotage stage with
-    `sabotage` set, and a review stage with `quality.review`. With `quality.size`, a size stage at the end of each loop
-    whose converged branch delivers."""
+    `sabotage` set, and a review with a `quality.review` that only reports. At the end of each loop whose converged
+    branch delivers: a size stage with `quality.size`, then a review that can send work back."""
     quality = getattr(lane, "quality", None)
     before = (*((StageNode("sabotage"),) if getattr(lane, "sabotage", None) is not None else ()),
-              *((StageNode("review"),) if quality is not None and quality.review is not None else ()))
+              *((*_reads(quality), StageNode("review")) if quality is not None and quality.review is not None
+                and not _sends(quality) else ()))
 
     def delivers(branch: tuple) -> bool:
         return any(isinstance(node, StageNode) and node.stage == "deliver" for node in branch)
@@ -77,9 +97,9 @@ def placed(nodes: tuple, lane: object) -> tuple:
             out.append(node)
         return tuple(out)
     built = {node.loop for node in nodes if isinstance(node, Choice) and delivers(node.converged)}
-    sized = quality is not None and quality.size is not None
+    holds = quality is not None and (quality.size is not None or _sends(quality))
     return tuple(replace(node, converged=put(node.converged)) if isinstance(node, Choice)
-                 else _sized(node) if sized and isinstance(node, Loop) and node.name in built else node for node in nodes)
+                 else _held(node, quality) if holds and isinstance(node, Loop) and node.name in built else node for node in nodes)
 
 
 def _count(value: object) -> bool:

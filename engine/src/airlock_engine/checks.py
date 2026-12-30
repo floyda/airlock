@@ -10,7 +10,7 @@ from pathlib import Path
 
 from airlock_sandbox import gitcheck, image, paths
 
-from . import (agreement_files, carry, clarify, features, forge, gitio, graph, lane_images, lanes, lessons, prices,
+from . import (agreement_files, carry, clarify, features, filesize, forge, gitio, graph, lane_images, lanes, lessons, prices,
                scenarios, tickets, words)
 from .stages import implement
 from .ledger import Ledger, broken
@@ -141,9 +141,9 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
         config = lanes.load(path)
     except lanes.LaneError as exc:
         return exc.problems
-    found = lanes.problems(config, starting=starting) + _model_host_problems(config)
-    if (old_git := gitcheck.problem()) is not None:
-        found.append(old_git)
+    old_git = gitcheck.problem()   # first: every other finding that asks git is then left out, since it cannot be known
+    found = [old_git] if old_git is not None else []
+    found += lanes.problems(config, starting=starting) + _model_host_problems(config)
     if (changed := broken(config.dir / ".airlock" / "ledger.db")) is not None:   # control.home imports this module
         found.append(changed)
     for name, raw in config.graphs.items():
@@ -265,14 +265,19 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
 
     if not starting:   # a run asks about its own lane only, in its prepare stage
         for name, lane in config.lanes.items():
-            found += _guidelines_problems(name, lane, read_from(lane.repo))
+            if not _unasked(lane.repo, old_git):
+                found += _guidelines_problems(name, lane, read_from(lane.repo))
     stale = image.stale(config.base)
     if stale is None:
         for name, lane in config.lanes.items():
+            if _unasked(lane.repo, old_git) and not lane.host_images:
+                continue
             found += lane_images.resolve(f"lane {name}", lane.images, lane_images.reader(lane, read_from(lane.repo)),
                                          config.base, base_arg=lane_images.base_arg(lane), host=lane.host_images)[1]
         for name, lane in config.joint.items():
             for key, each in lane.inputs.items():
+                if _unasked(each.repo, old_git):
+                    continue
                 found += lane_images.resolve(f"lane {name}: input {key}", each.images, read_from(each.repo),
                                               config.base)[1]
         # The drafter of lessons starts from airlock's reader layer; one line says it is missing, for every lane.
@@ -284,6 +289,17 @@ def problems(path: Path, *, meter: object | None = None, ask_meter: bool = True,
     if stale:
         found.append(stale)
     return found
+
+
+# Said by `check` beside the refusal of a git too old for airlock: what it left out, and why.
+SKIPPED = ("git is too old for airlock, so what needs a newer one was not looked at: which chunks will be read again and "
+           "why, whether a folder is inside a checkout of a lane's repository, and what is on a local repository's "
+           "base branch; run `airlock check` again with a newer git")
+
+
+def _unasked(repo: lanes.Repo, old_git: str | None) -> bool:
+    """Whether the repo's base branch cannot be read: git alone reads a local one, and this git is too old."""
+    return old_git is not None and repo.forge == "local"
 
 
 def _quality_problems(name: str, lane: lanes.Lane, stages: set[str]) -> list[str]:
@@ -301,8 +317,11 @@ def _quality_problems(name: str, lane: lanes.Lane, stages: set[str]) -> list[str
             found.append(f"lane {name}: quality.review.model {quality.review.model} has no price; add it to "
                          "airlock_engine/prices.json")
         for key in ("usd", "whole_usd") if quality.review.whole_every else ("usd",):
-            if (cap := getattr(quality.review, key)) > lane.budgets.ticket_usd:
-                found.append(f"lane {name}: quality.review.{key} (${cap:.2f}) is above ticket_usd "
+            # The whole project is read only when what is left would pay for the review of the change too.
+            beside = quality.review.usd if key == "whole_usd" else 0.0
+            if (cap := getattr(quality.review, key)) + beside > lane.budgets.ticket_usd:
+                found.append(f"lane {name}: quality.review.{key} (${cap:.2f}{', with usd beside it' if beside else ''}) "
+                             "is above ticket_usd "
                              f"(${lane.budgets.ticket_usd:.2f}); the reviewer could never start")
     return found
 
@@ -754,9 +773,10 @@ def _carry_notes(config: lanes.Config, name: str, lane: lanes.Lane) -> list[str]
         return found
     ledger = Ledger(db, readonly=True)
     try:
-        ran = {run.ticket for run in ledger.runs() if run.lane == name}
-        waiting = next((ticket for ticket in map(tickets.load, tickets.load_all(lane.tickets))
-                        if ticket.id not in ran), None)
+        loaded = [tickets.load(file) for file in tickets.load_all(lane.tickets)]
+        place = carry.next_ticket([ticket.id for ticket in loaded], ledger, name)
+        found += _place_notes(name, place)
+        waiting = next((ticket for ticket in loaded if ticket.id == place.ticket), None)
         if waiting is None or stand is None:
             return found
         delivered = {each: by for each, by in carry.delivered(ledger, carry.same_product(config, name),
@@ -772,6 +792,53 @@ def _carry_notes(config: lanes.Config, name: str, lane: lanes.Lane) -> list[str]
                      f"criteri{'on' if len(delivered) == 1 else 'a'} from {len(sources)} delivered "
                      f"ticket{'' if len(sources) == 1 else 's'}")
     return found
+
+
+def _place_notes(name: str, place: carry.Next) -> list[str]:
+    """The tickets the lane's next run passes over: those taken as done, and those tried and not delivered."""
+    found = []
+    if count := len(place.untried):
+        ends = place.untried[0] if count == 1 else f"{place.untried[0]} to {place.untried[-1]}"
+        found.append(f"lane {name}: {count} ticket{'' if count == 1 else 's'} with no run in this ledger ({ends}) "
+                     f"come{'s' if count == 1 else ''} before the last one delivered, and "
+                     f"{'is' if count == 1 else 'are'} taken as done; name one to run it")
+    if place.undelivered:
+        found.append(f"lane {name}: {', '.join(place.undelivered)} ran and {'has' if len(place.undelivered) == 1 else 'have'} "
+                     "not been delivered; `airlock run` starts such a ticket again only when it is named")
+    return found
+
+
+WORD = re.compile(r"[A-Za-z0-9_@+./-]+")   # what may be a path in a script or a settings file
+MOST_NAMED = 40                             # the most files a protected file names that are asked about
+
+
+def _size_notes(name: str, lane: lanes.Lane, forges: Callable[[lanes.Repo], forge.Forge]) -> list[str]:
+    """Each file over `quality.size`'s limit whose path a protected file holds: a worker sent back to shorten it may not
+    be able to, since it cannot change the file that names it. Both are read from the base branch as text. A protected
+    pattern is not looked into: only a path is asked for."""
+    limit = lane.quality.size if lane.quality is not None else None
+    if limit is None or not lane.protected:
+        return []
+    by: dict[str, str] = {}
+    try:
+        lab = forges(lane.repo)
+        for path in lane.protected:
+            if any(mark in path for mark in "*?[") or (text := lab.read_file(lane.repo.name, lane.repo.base, path)) is None:
+                continue
+            for word in WORD.findall(text):
+                each = word.removeprefix("./").rstrip(".")
+                if any(part in ("", ".", "..") for part in each.split("/")):
+                    continue   # a folder, an address or half of a pattern: no path to a file
+                if filesize.matches(each, limit.files) and not filesize.matches(each, limit.skip):
+                    by.setdefault(each, path)
+        long = {each: text.count("\n") + (not text.endswith("\n")) for each in list(by)[:MOST_NAMED]
+                if (text := lab.read_file(lane.repo.name, lane.repo.base, each))}
+    except Exception as exc:   # the forge's own words are not kept
+        return [f"lane {name}: whether a protected file names a file over quality.size's limit could not be asked "
+                f"({type(exc).__name__})"]
+    return [f"lane {name}: {each} is {lines} lines long, over quality.size's limit of {limit.file_lines}, and {by[each]}, "
+            "which is protected, names it; a worker sent back to shorten it may not be able to split it: list it under "
+            "quality.size's skip" for each, lines in long.items() if lines > limit.file_lines]
 
 
 def _in_checkout(folder: Path) -> bool:
@@ -808,8 +875,8 @@ def _recheck_notes(name: str, given: lanes.Agree) -> list[str]:
         return []   # the readers' stage says why
     found, records = [], []
     whole: dict[str, list[str]] = {}
-    for chunk in stale:
-        if (why := recheck.uncarried(given, chunk)) is not None:
+    for chunk, why in recheck.uncarried_each(given, stale).items():
+        if why is not None:
             whole.setdefault(why, []).append(chunk)
         else:
             records.append(recheck.agreed(given.answers, chunk))
@@ -829,11 +896,14 @@ def _recheck_notes(name: str, given: lanes.Agree) -> list[str]:
 
 def reading(path: Path) -> list[str]:
     """Of the notes, what the next agreement runs will read. `check` says these also when it refuses: a spec edit always
-    has it refuse a lane that writes scenarios, and it is then that the owner wants to know before paying."""
+    has it refuse a lane that writes scenarios, and it is then that the owner wants to know before paying. On a git too
+    old to ask, that they were not looked at, never a guess."""
     try:
         config = lanes.load(path)
     except lanes.LaneError:
         return []
+    if gitcheck.problem() is not None:
+        return [SKIPPED]
     return [said for name, lane in config.agree.items() for said in _recheck_notes(name, lane.agree)]
 
 
@@ -845,7 +915,8 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         config = lanes.load(path)
     except lanes.LaneError:
         return []
-    found: list[str] = []
+    old_git = gitcheck.problem() is not None
+    found: list[str] = [SKIPPED] if old_git else []
     for name, lane in config.lanes.items():
         if lane.budgets.cap == "meter":
             found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a ticket")
@@ -884,6 +955,8 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         if lane.quality is not None and lane.quality.review is not None and lane.graph in config.graphs:
             found += _same_model_note(name, lane, config.graphs[lane.graph])
         found += _carry_notes(config, name, lane)
+        if not (old_git and lane.repo.forge == "local"):
+            found += _size_notes(name, lane, forges or forge.for_repo)
         found += _open_credential(name, lane.credential)
         if lane.credential is not None and lane.web_search:
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
@@ -898,10 +971,11 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                      "hidden tests")
         if lane.agree.recheck is not None and lane.agree.recheck.sample == 0:
             found.append(f"lane {name}: recheck has sample: 0, so what recheck carries is never checked")
-        if lane.agree.recheck is not None and not _in_checkout(lane.agree.spec):
+        if lane.agree.recheck is not None and not old_git and not _in_checkout(lane.agree.spec):
             found.append(f"lane {name}: recheck is set, but the spec folder is not in a git checkout, so the agreed "
                          "answers name no commit of it and recheck reads every case; commit the spec in a checkout")
-        found += _recheck_notes(name, lane.agree)
+        if not old_git:
+            found += _recheck_notes(name, lane.agree)
         if lane.budgets.cap == "meter":
             found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a run")
         else:
@@ -920,4 +994,4 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
                          "give each a different model where the account has them")
         found += _open_credential(name, lane.credential)
     from . import skills   # here: skills reads this module for its folder checks
-    return found + _kept_inside(config) + skills.notes(config) + features.notes(config)
+    return found + ([] if old_git else _kept_inside(config)) + skills.notes(config) + features.notes(config)

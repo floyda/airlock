@@ -19,7 +19,7 @@ uv run python tools/check_docs.py
 pre-commit run --all-files             # gitleaks on what is staged, and the two checks
 ```
 
-The replay page's browser tests are marked `browser` and run only when asked: `uv run pytest -m browser` (they need Playwright's Chromium, or `AIRLOCK_CHROMIUM` naming one, and are skipped without either).
+The replay page's browser tests are marked `browser` and run only when asked: `uv run pytest -m browser` (they need a Chromium that Playwright downloaded, or `AIRLOCK_CHROMIUM` naming one, and fail without either).
 
 airlock needs git 2.44 or newer. On an older git the tests that need git are skipped with that reason, so a run that skips the engine has not tested it: get a newer git rather than report "the same failures as main".
 

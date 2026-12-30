@@ -1,23 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 846 1040" width="846" height="1040" role="img" aria-labelledby="title" font-family='-apple-system, "Segoe UI", Helvetica, Arial, sans-serif'>
-  <title id="title">One ticket's path: intake, prepare, then the repair loop of implement, collect, validate and filter, which goes round again on no commit, a failed build or a gate not passed; under pipelines: gate, an attempt that meets every criterion is tried on the project's own CI, and a red pipeline goes round again too; with sabotage set, saboteurs then try to break the passed attempt and report what the hidden tests caught; with quality.review set, a reviewer then reads the change and reports what tests cannot see; a pass is delivered as a pull request, a loop that runs out or is stuck is handed back as a draft, and a refused ticket, an untestable gate, or an attempt that failed only hidden tests recheck carried stops the run for a person.</title>
+  <title id="title">One ticket's path: intake, prepare, then the repair loop of implement, collect, validate and filter, which goes round again on no commit, a failed build or a gate not passed; under pipelines: gate, an attempt that meets every criterion is tried on the project's own CI, and a red pipeline goes round again too; with quality.review set, a reviewer then reads the passed attempt, and what it finds of a high or medium risk goes round again; with sabotage set, saboteurs then try to break the passed attempt and report what the hidden tests caught; a pass is delivered as a pull request, a loop that runs out or is stuck is handed back as a draft, and a refused ticket, an untestable gate, or an attempt that failed only hidden tests recheck carried stops the run for a person.</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#59636e"/></marker>
     <marker id="w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a6700"/></marker>
   </defs>
-  <rect x="16" y="204" width="474" height="520" rx="10" fill="#f0f6fd" stroke="#0969da" stroke-width="1.5"/>
+  <rect x="16" y="204" width="474" height="620" rx="10" fill="#f0f6fd" stroke="#0969da" stroke-width="1.5"/>
   <text x="28" y="225" fill="#0969da" font-size="13" text-anchor="start" font-weight="600">The repair loop</text>
-  <polyline points="210,374 120,374 120,294 210,294" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="210,474 90,474 90,280 210,280" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="210,574 60,574 60,266 210,266" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="210,674 30,674 30,252 210,252" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="210,374 124,374 124,298 210,298" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="210,474 100,474 100,286 210,286" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="210,574 76,574 76,274 210,274" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="210,674 52,674 52,262 210,262" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="210,774 28,774 28,250 210,250" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,76 340,112" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,172 340,244" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,304 340,344" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,404 340,444" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,504 340,544" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,604 340,644" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="340,704 340,764" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
-  <polyline points="340,824 340,864" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="340,704 340,744" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+  <polyline points="340,804 340,864" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="340,924 340,964" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
   <polyline points="490,424 630,424" fill="none" stroke="#9a6700" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#w)"/>
   <polyline points="470,46 650,46" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
@@ -43,12 +44,12 @@
   <rect x="210" y="644" width="260" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
   <text x="340" y="670" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">pipeline</text>
   <text x="340" y="687" fill="#59636e" font-size="13" text-anchor="middle">the project's CI; gate only</text>
-  <rect x="210" y="764" width="260" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
-  <text x="340" y="790" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">sabotage (if set)</text>
-  <text x="340" y="807" fill="#59636e" font-size="13" text-anchor="middle">try to break it; report only</text>
+  <rect x="210" y="744" width="260" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="340" y="770" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">review (if set)</text>
+  <text x="340" y="787" fill="#59636e" font-size="13" text-anchor="middle">read what tests cannot see</text>
   <rect x="210" y="864" width="260" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
-  <text x="340" y="890" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">review (if set)</text>
-  <text x="340" y="907" fill="#59636e" font-size="13" text-anchor="middle">read the change; report only</text>
+  <text x="340" y="890" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">sabotage (if set)</text>
+  <text x="340" y="907" fill="#59636e" font-size="13" text-anchor="middle">try to break it; report only</text>
   <rect x="210" y="964" width="260" height="60" rx="6" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
   <text x="340" y="990" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">deliver</text>
   <text x="340" y="1007" fill="#59636e" font-size="13" text-anchor="middle">a pull request</text>
@@ -58,14 +59,16 @@
   <rect x="650" y="16" width="180" height="60" rx="30" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
   <text x="740" y="42" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">The run stops</text>
   <text x="740" y="59" fill="#1f2328" font-size="14" text-anchor="middle" font-weight="600">for a person</text>
-  <text x="165" y="366" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">no commit</text>
-  <text x="150" y="466" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">build failed</text>
-  <text x="135" y="566" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">not passed</text>
-  <text x="120" y="666" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">pipeline red</text>
+  <text x="167" y="366" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">no commit</text>
+  <text x="155" y="466" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">build failed</text>
+  <text x="143" y="566" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">not passed</text>
+  <text x="131" y="666" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">pipeline red</text>
+  <text x="119" y="766" fill="#1f2328" font-size="13" text-anchor="middle" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">to put right</text>
   <text x="348" y="428" fill="#1f2328" font-size="13" text-anchor="start" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">new commit</text>
   <text x="348" y="528" fill="#1f2328" font-size="13" text-anchor="start" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">scored</text>
   <text x="348" y="628" fill="#1f2328" font-size="13" text-anchor="start" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">passed</text>
-  <text x="348" y="742" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">green, or no gate</text>
+  <text x="348" y="728" fill="#1f2328" font-size="13" text-anchor="start" stroke="#f0f6fd" stroke-width="5" stroke-linejoin="round" paint-order="stroke">green, or no gate</text>
+  <text x="348" y="842" fill="#1f2328" font-size="13" text-anchor="start" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">nothing to send back</text>
   <text x="560" y="373" fill="#9a6700" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">iterations used,</text>
   <text x="560" y="390" fill="#9a6700" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">or no commit</text>
   <text x="560" y="407" fill="#9a6700" font-size="13" text-anchor="middle" stroke="#ffffff" stroke-width="5" stroke-linejoin="round" paint-order="stroke">twice running</text>

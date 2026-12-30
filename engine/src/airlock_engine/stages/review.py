@@ -1,22 +1,28 @@
-"""On a lane with `quality.review`. Before an attempt that passed is delivered, one model in a fresh sandbox reads the
-change and writes at most five findings about what tests cannot see: code nothing needs, repeats, hidden links,
-misplaced work, interfaces a caller cannot follow. After every `whole_every`th ticket delivered, once the run has ended,
-the same is asked of the whole project.
+"""On a lane with `quality.review`. One model in a fresh sandbox reads each attempt that passed and writes at most five
+findings about what tests cannot see: code nothing needs, repeats, hidden links, misplaced work, interfaces a caller
+cannot follow, and a fault it comes upon. At every `whole_every`th ticket, just before that, the same is asked of the
+whole project.
 
 The reviewer is given the repository, the specification and, for a change, the ticket: never a hidden test or what one
-found. Its file comes out as capped bytes and is only ever parsed (review.py). It decides nothing: a finding, a fault
-or no money left never stops, fails or changes the ticket. The output holds the findings, or a reason in fixed words
-(airlock-lab design note 2026-12-26-airlock-code-quality-design.md)."""
+found. Its file comes out as capped bytes and is only ever parsed (review.py). The host decides what goes back to the
+worker: findings at or above the lane's `send_back` risk that the worker has not disputed, while an attempt and the
+money for one are left. When one such finding is still open and no round can be started, or the review that was to look at
+its repair came to nothing, or the worker disputed one of a high risk that still stands, the signal is `held`: nothing is delivered, and the ticket is handed back to a person. Any
+other review that comes to nothing fails no ticket: the attempt is delivered and the owner told. The output holds the
+findings, or a reason in fixed words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md and
+2026-12-30-airlock-review-sends-faults-back-design.md)."""
 from __future__ import annotations
 
 import traceback
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import REVIEW
 
-from .. import crossing, gitio, lane_images, network, prices, review, worker, words
+from .. import crossing, gitio, lane_images, network, prices, raised, review, rounds, worker, words
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -134,16 +140,19 @@ def _work(ctx: Context, folder: Path, stage: str, text: str, usd: float) -> tupl
                   "output_tokens": implement._whole(usage.get("output_tokens")) or 0}
 
 
-def _reviewed(ctx: Context, folder: Path, stage: str, clone: Path, tip: str, usd: float) -> tuple[list[dict], int, dict]:
+def _reviewed(ctx: Context, folder: Path, stage: str, clone: Path, tip: str, usd: float,
+              earlier: Sequence[tuple[dict, str]]) -> tuple[list[dict], int, dict]:
     """The findings, how many were dropped, and what is recorded of the worker. Run once more when the connection
     dropped and came back."""
     prepared, whole = ctx.out("prepare"), stage == review.WHOLE
     guidelines = ctx.lane.quality.guidelines
     text = (crossing.review_whole_prompt(review.MOST_WHOLE, guidelines) if whole
-            else crossing.review_prompt(prepared["base_commit"], review.MOST, guidelines))
+            else crossing.review_prompt(prepared["base_commit"], review.MOST, guidelines, earlier))
+    # The change's own review comes after the whole project's: what it may cost is kept for it.
+    keep = ctx.lane.quality.review.usd if whole else 0.0
     first = 0.0
     for attempt in (1, 2):
-        if ctx.lane.budgets.ticket_usd - ctx.spent - first < usd:
+        if ctx.lane.budgets.ticket_usd - ctx.spent - first < usd + keep:
             raise _No("budget")
         try:
             _open(ctx, folder, clone, tip, prepared, whole)
@@ -177,25 +186,44 @@ def _cost(ctx: Context) -> float:
     return round(cost, 6)
 
 
-def _run(ctx: Context, stage: str, usd: float) -> tuple[str, dict]:
+@contextmanager
+def _worker_aside(ctx: Context) -> Iterator[None]:
+    """The worker's sandbox and conversation, put aside while the reviewer works in a sandbox of its own, and put back
+    for the worker to go on with if it is sent round. The reviewer never meets them."""
+    kept = ctx.session, ctx.session_id, ctx.session_cost, ctx.session_rounds
+    ctx.session = None
+    try:
+        yield
+    finally:
+        ctx.drop_session()
+        ctx.session, ctx.session_id, ctx.session_cost, ctx.session_rounds = kept
+
+
+def _run(ctx: Context, stage: str, usd: float, earlier: Sequence[tuple[dict, str]] = ()) -> dict:
+    with _worker_aside(ctx):
+        return _read(ctx, stage, usd, earlier)
+
+
+def _read(ctx: Context, stage: str, usd: float, earlier: Sequence[tuple[dict, str]]) -> dict:
     output: dict = {"model": ctx.lane.quality.review.model}
-    ctx.drop_session()   # the reviewer never meets the worker's sandbox
     ctx.metered = None
     folder = ctx.stage_dir()
 
-    def no(reason: str) -> tuple[str, dict]:
-        return "done", {**output, "reason": reason, "settled": reason in SETTLED, "cost_usd": _cost(ctx)}
+    def no(reason: str) -> dict:
+        return {**output, "reason": reason, "settled": reason in SETTLED, "cost_usd": _cost(ctx)}
 
     try:
         prepared = ctx.out("prepare")
         clone = Path(prepared["clone"])
         output["commit"] = tip = gitio.rev(clone, prepared["branch"])
         try:
-            kept, dropped, worked = _reviewed(ctx, folder, stage, clone, tip, usd)
+            kept, dropped, worked = _reviewed(ctx, folder, stage, clone, tip, usd, earlier)
+            if stage == review.WHOLE:
+                _mark_ours(clone, prepared["base_commit"], tip, kept)
         finally:
             if gitio.has_branch(clone, BRANCH):
                 gitio.git("update-ref", "-d", f"refs/heads/{BRANCH}", cwd=clone)
-        return "done", {**output, **worked, "findings": kept, "dropped": dropped, "settled": True, "cost_usd": _cost(ctx)}
+        return {**output, **worked, "findings": kept, "dropped": dropped, "settled": True, "cost_usd": _cost(ctx)}
     except _No as why:
         return no(why.reason)
     except Fault as fault:   # the credential, or an image that is not built
@@ -207,21 +235,90 @@ def _run(ctx: Context, stage: str, usd: float) -> tuple[str, dict]:
         except Exception:
             pass   # the reason alone is kept
         return no("error")
-    finally:
-        ctx.drop_session()
 
 
-def notes(ctx: Context, *, bare: bool) -> list[str]:
-    """The pull request's "Review notes" from the run's latest review, as the ledger has it: after feedback that
-    changed nothing, the pull request is written again and the review it had still stands."""
-    said = [event.body.get("output") for event in ctx.ledger.events(ctx.run_id)
-            if event.kind == "stage_finished" and event.body.get("stage") == "review" and event.body.get("signal")]
-    return review.section(said[-1], REASONS, bare=bare) if said else []
+def _mark_ours(clone: Path, base: str, tip: str, findings: list[dict]) -> None:
+    """Mark each fault the reading of the whole project found in a line that the ticket added or changed."""
+    faults = [each for each in findings if review.is_fault(each)]
+    moved = gitio.renames(clone, base, tip) if faults else {}
+    for each in faults:
+        lines = gitio.added_lines(clone, base, tip, each["file"], moved.get(each["file"]))
+        if any(first <= each["line"] <= last for first, last in lines):
+            each["ours"] = True
+
+
+def _answered(ctx: Context, clone: Path, tip: str, found: raised.Record) -> list[str]:
+    """What became of each finding the last review sent back, now that a later attempt has passed: changed when the file
+    it names differs from what was reviewed, else disputed."""
+    if not found.last:
+        return []
+    before = next(each["commit"] for each in reversed(found.reviews) if each.get("sent"))
+    differs = {path: gitio.changed(clone, before, tip, path) for path in {each.finding["file"] for each in found.last}}
+    return ["changed" if differs[each.finding["file"]] else "disputed" for each in found.last]
+
+
+def parts(ctx: Context, *, bare: bool) -> review.Parts:
+    """The pull request's paragraphs on the run's review."""
+    return raised.parts(ctx.ledger.events(ctx.run_id), REASONS, bare=bare)
+
+
+def _decided(ctx: Context, node: StageNode, output: dict, disputed: list[dict], before: list[dict]) -> tuple[str, dict]:
+    """Whether the worker is sent round, and with what, or the ticket is held for a person. before is what the reviews
+    before this one left open."""
+    setting = ctx.lane.quality.review
+    whole = ctx.outputs.get((review.WHOLE, ctx.iteration))
+    found = review.shown(output)
+    ours = [each for each in review.shown(whole) if each.get("ours") is True
+            and not any(review.is_fault(other) and (other["file"], other["line"]) == (each["file"], each["line"])
+                        for other in found)]
+    if ours:
+        output["ours"] = ours
+    if setting.send_back == "none":
+        return "done", output
+    if "reason" in output and before:   # what was sent back may be put right, and nobody has looked
+        return "held", {**output, "held": before, "why": "unreviewed"}
+    left = sorted((each for each in found + ours if review.goes_back(each, setting.send_back)
+                   and not raised.silenced(each, disputed)), key=review.rank)
+    # One of a high risk that the worker disputed and this review reports again: a person settles it.
+    stood = [each for each in found + ours if raised.silenced(each, disputed) and raised.stands(each, disputed)]
+    if stood and not left:
+        return "held", {**output, "held": stood, "why": "disputed"}
+    if stood:
+        output["stood"] = stood
+    if not left and ctx.signals.get(("size", ctx.iteration)) != "over":
+        return "done", output
+    if (why := rounds.why_not(ctx, node, now=output["cost_usd"], keep=setting.usd)) is not None:
+        return ("held", {**output, "held": left, "why": why}) if left else ("done", {**output, "why": why})
+    return "send_back", {**output, "sent": left[:crossing.MOST_SENT]}
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
-    return _run(ctx, "review", ctx.lane.quality.review.usd)
+    earlier: list[tuple[dict, str]] = []
+    answered: list[str] = []
+    disputed: list[dict] = []
+    before: list[dict] = []
+    try:
+        found, prepared = raised.record(ctx.ledger.events(ctx.run_id)), ctx.out("prepare")
+        clone = Path(prepared["clone"])
+        answered = _answered(ctx, clone, gitio.rev(clone, prepared["branch"]), found)
+        for each, end in zip(found.last, answered):
+            each.end = end
+        disputed, before = found.disputed(), found.open()
+        earlier = [(each.finding, each.end) for each in found.last]
+        earlier += [(each, "disputed") for each in disputed if each not in [finding for finding, _ in earlier]]
+    except Exception as exc:   # what went before cannot be read: the change is reviewed as if it were the first time
+        ctx.event("review_failed", {"error": type(exc).__name__})   # the type only: the words could hold anything
+    output = _run(ctx, "review", ctx.lane.quality.review.usd, earlier)
+    if answered:
+        output["answered"] = answered
+    try:
+        return _decided(ctx, node, output, disputed, before)
+    except Exception as exc:
+        ctx.event("review_failed", {"error": type(exc).__name__})
+        if ctx.lane.quality.review.send_back == "none" or not (before or output.get("findings")):
+            return "done", output
+        return "held", {**output, "held": before or output["findings"], "why": "error"}   # never past what was found
 
 
 def run_whole(ctx: Context, node: StageNode) -> tuple[str, dict]:
-    return _run(ctx, review.WHOLE, ctx.lane.quality.review.whole_usd)
+    return "done", _run(ctx, review.WHOLE, ctx.lane.quality.review.whole_usd)

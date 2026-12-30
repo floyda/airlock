@@ -1,12 +1,13 @@
 """A person's verdict on a criterion only a person can judge (`by_person` in the manifest), kept in the ledger:
 `airlock judged --lane NAME AC-24 met|not_met "<one line>"`. It runs nothing and calls no model. Reports then say
 where each such criterion stands, and when the base branch has moved past the commit it was judged on. A verdict
-never reaches a worker and never stops a run (airlock-lab design note 2026-12-18-airlock-person-verdicts-design.md)."""
+never reaches a worker and never stops a run. It counts for its own lane only, unless whoever records it names other
+lanes that build the same repository (airlock-lab design note 2026-12-18-airlock-person-verdicts-design.md)."""
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from . import gitio, lanes, tickets
@@ -46,22 +47,25 @@ def _identity() -> str | None:
 
 
 def record(config: lanes.Config, name: str, criterion: str, verdict: str, line: str, *,
-           commit: str | None = None, forges: Callable[[lanes.Repo], object] | None = None,
+           commit: str | None = None, also: Sequence[str] = (), forges: Callable[[lanes.Repo], object] | None = None,
            identity: Callable[[], str | None] = _identity) -> str:
-    """Keep one verdict as a run of its own, verdict-N. Refused unless the criterion is the lane's by_person."""
+    """Keep one verdict as a run of its own, verdict-N, and one more on each lane in `also`, which says the lane it was
+    first given on. Refused unless the criterion is by_person on each of them, and nothing is then kept. Returns the
+    first run's id."""
     from . import control, forge
     if name not in config.lanes:
         raise Refused(f"there is no ticket lane {name}")
     lane = config.lanes[name]
     if verdict not in VERDICTS:
         raise Refused("a verdict is met or not_met")
-    try:
-        stand = tickets.standing(lane.holdouts)
-    except tickets.TicketError:
-        raise Refused("the hidden tests' manifest cannot be read") from None
-    if not NAME.fullmatch(criterion) or criterion not in stand.by_person:
-        raise Refused(f"{criterion if NAME.fullmatch(criterion) else 'that'} is not listed under by_person in the "
-                      "hidden tests' manifest: every other criterion is judged by hidden tests")
+    others = [each for each in dict.fromkeys(also) if each != name]
+    for other in others:
+        if other not in config.lanes:
+            raise Refused("--also-lane names no ticket lane of this lane file; nothing was recorded")
+        if _repository(config.lanes[other]) != _repository(lane):
+            raise Refused("--also-lane names a lane that builds another repository; nothing was recorded")
+    for each in (name, *others):
+        _by_person(config.lanes[each], criterion, "" if each == name else f" of lane {each}")
     said = _line(line)
     if commit is None:
         try:
@@ -77,15 +81,33 @@ def record(config: lanes.Config, name: str, criterion: str, verdict: str, line: 
         raise Refused(changed)
     ledger = Ledger(home / "ledger.db")
     try:
-        run_id = ledger.new_run(TICKET, name, "sha256:" + "0" * 64)
-        ledger.add(run_id, "run_started", {"ticket": TICKET, "lane": name, "resumed": False, "verdict": True})
-        ledger.add(run_id, EVENT, {"criterion": criterion, "verdict": verdict, "line": said, "commit": commit,
-                                   "by": identity()})
-        ledger.add(run_id, "graph_result", {"result": "passed", "reason": "", "stopped_at": None, "code": ""})
-        ledger.add(run_id, "run_closed", {})
+        who, kept = identity(), []
+        for each in (name, *others):
+            run_id = ledger.new_run(TICKET, each, "sha256:" + "0" * 64)
+            ledger.add(run_id, "run_started", {"ticket": TICKET, "lane": each, "resumed": False, "verdict": True})
+            ledger.add(run_id, EVENT, {"criterion": criterion, "verdict": verdict, "line": said, "commit": commit,
+                                       "by": who, **({"given_on": name} if others else {})})
+            ledger.add(run_id, "graph_result", {"result": "passed", "reason": "", "stopped_at": None, "code": ""})
+            ledger.add(run_id, "run_closed", {})
+            kept.append(run_id)
     finally:
         ledger.close()
-    return run_id
+    return kept[0]
+
+
+def _repository(lane: lanes.Lane) -> tuple:
+    return lane.repo.forge, lane.repo.host, lane.repo.name
+
+
+def _by_person(lane: lanes.Lane, criterion: str, whose: str) -> None:
+    """Refuses a criterion the lane's hidden tests judge."""
+    try:
+        stand = tickets.standing(lane.holdouts)
+    except tickets.TicketError:
+        raise Refused(f"the hidden tests' manifest{whose} cannot be read") from None
+    if not NAME.fullmatch(criterion) or criterion not in stand.by_person:
+        raise Refused(f"{criterion if NAME.fullmatch(criterion) else 'that'} is not listed under by_person in the "
+                      f"hidden tests' manifest{whose}: every other criterion is judged by hidden tests")
 
 
 def latest(ledger: Ledger | None, name: str) -> dict[str, tuple[Event, dict]]:
@@ -138,11 +160,13 @@ def lines(config: lanes.Config, ledger: Ledger | None, name: str,
         event, body = kept[criterion]
         commit = str(body.get("commit"))[:7]
         word = "met" if body["verdict"] == "met" else "NOT MET"
+        given = body.get("given_on")
+        first = f", first given on lane {given}" if isinstance(given, str) and given != name else ""
         if isinstance(tip, str) and tip != body.get("commit"):
-            said.append(f"{criterion}: {word} on {commit}; {lane.repo.base} has moved since; judge it again")
+            said.append(f"{criterion}: {word} on {commit}{first}; {lane.repo.base} has moved since; judge it again")
             continue
         who = body.get("by") if isinstance(body.get("by"), str) else "?"
-        said.append(f'{criterion}: {word} ({who}, {_when(event.at)}, on {commit}): "{body.get("line")}"')
+        said.append(f'{criterion}: {word} ({who}, {_when(event.at)}, on {commit}{first}): "{body.get("line")}"')
     return said
 
 

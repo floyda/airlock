@@ -12,10 +12,11 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import airlock_harness
 import yaml
-from airlock_sandbox import layers
+from airlock_sandbox import image, layers
 
-from . import checks, contract, control, forge, lane_images, lanes, lessons, person, report, tickets, view, watch
+from . import checks, contract, control, forge, lane_images, lanes, lessons, person, raised, report, tickets, view, watch
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
@@ -27,10 +28,22 @@ HASH = re.compile("[0-9a-f]{64}")
 POLL_S = 0.1                        # how often a resume looks for its first new event
 
 
+class _Version(argparse.Action):
+    """airlock's version, the harness's, and the hash of the harness that base images must hold. Worked out when asked."""
+
+    def __call__(self, parser: argparse.ArgumentParser, *given: object) -> None:
+        from . import __version__
+        print(f"airlock {__version__}\nharness {airlock_harness.__version__}\n"
+              f"harness hash {image.harness_hash()} (base images must be built for this one)")
+        parser.exit()
+
+
 def _parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--lanes", type=Path, default=Path("lanes.yaml"), help="the lane file (default: ./lanes.yaml)")
     parser = argparse.ArgumentParser(prog="airlock")
+    parser.add_argument("--version", action=_Version, nargs=0,
+                        help="the engine's and the harness's versions, and the harness's hash")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", parents=[common], help="check the lane file, its graphs, its tickets and the ledger's chain; "
                         "start nothing").add_argument(
@@ -76,6 +89,9 @@ def _parser() -> argparse.ArgumentParser:
     judged.add_argument("verdict", choices=("met", "not_met"))
     judged.add_argument("line", help="one line: what the verdict rests on")
     judged.add_argument("--commit", help="the commit judged; the base branch's tip if none is named")
+    judged.add_argument("--also-lane", action="append", default=[], metavar="NAME",
+                        help="the verdict counts for this lane too, which builds the same repository; may be given more "
+                             "than once. Without it the verdict counts for its own lane only")
     stubbed = commands.add_parser("stubs", parents=[common],
                                   help="try a lane's hidden tests against stub programs and record a pass")
     stubbed.add_argument("--lane", required=True)
@@ -608,10 +624,13 @@ def _main(args: argparse.Namespace) -> int:
         forges = (lambda repo: SERVICES.forge) if SERVICES is not None else forge.for_repo
         try:
             run_id = person.record(config, args.lane, args.criterion, args.verdict, args.line, commit=args.commit,
-                                   forges=forges)
+                                   also=args.also_lane, forges=forges)
         except person.Refused as exc:
             return _fail(str(exc))
         _say(f"recorded {args.criterion}: {args.verdict} ({run_id})")
+        others = [each for each in dict.fromkeys(args.also_lane) if each != args.lane]
+        _say(f"it counts for lanes {', '.join([args.lane, *others])}" if others else
+             f"it counts for lane {args.lane} only; --also-lane NAME counts it for another lane of the same repository")
         return 0
     if args.command == "stubs":
         from . import proof
@@ -789,7 +808,8 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
         events = ledger.events(run.run_id)
         said = person.lines(config, ledger, run.lane, forges) if summarise(events).by_person else None
         print(report.report_text(run, events, running=running, meter_total=meter.total, person=said,
-                                 waiting=lessons.waiting(control.home(config), run.lane)), end="")
+                                 waiting=lessons.waiting(control.home(config), run.lane),
+                                 sent_back=raised.lane_lines(ledger, run.lane)), end="")
         if chain.problem is None:
             _say(report.chain_text(chain, head=True))
         return 0

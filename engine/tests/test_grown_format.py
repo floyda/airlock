@@ -224,3 +224,29 @@ def test_check_says_nothing_of_a_change_when_no_chunk_is_stale(project, box):
     box.rounds += [answers(AGREED)] * 2
     assert run(path, box)[1] == "passed"
     assert lane_notes(path) == []
+
+
+def test_many_chunks_looked_at_side_by_side_give_what_each_gives_alone(project, box):
+    """One checker is shared by chunks looked at one after another, and one that fails is started again for the next."""
+    path, _ = agreed_then_edited(project, box)
+    new_format(project, GROWN)
+    given = next(iter(lanes.load(path).agree.values())).agree
+    kept = given.answers / "chunk-01"
+    record = json.loads((kept / (kept / "latest").read_text().strip() / "agreed.json").read_text())
+    for number in range(2, 12):
+        (given.cases / f"chunk-{number:02d}").mkdir()
+        for case in (given.cases / "chunk-01").iterdir():
+            (given.cases / f"chunk-{number:02d}" / case.name).write_bytes(case.read_bytes())
+        made = given.answers / f"chunk-{number:02d}" / "run-1"
+        made.mkdir(parents=True)
+        (made.parent / "latest").write_text("run-1")
+        changed = {"exit": "no number"} if number % 3 == 0 else {"exit": 0}
+        (made / "agreed.json").write_text(json.dumps({**record, "answers": {"case-1.json": changed},
+                                                      **({"format_hash": "sha256:gone"} if number == 5 else {})}))
+    chunks = [f"chunk-{number:02d}" for number in range(1, 13)]   # the last was never agreed
+    found = recheck.uncarried_each(given, chunks)
+    assert found == {chunk: recheck.uncarried(given, chunk) for chunk in chunks}
+    assert list(found) == chunks
+    assert (found["chunk-01"], found["chunk-03"], found["chunk-05"], found["chunk-12"]) == (
+        None, "format_changed", "format_gone", "never_agreed")
+    assert recheck.uncarried_each(given, []) == {}

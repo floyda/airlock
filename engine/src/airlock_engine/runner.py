@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 
-from . import lessons, network, review, tickets
+from . import crossing, lessons, network, raised, review, tickets
 from .context import CalledOff, Context, Turns
 from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
@@ -121,8 +121,6 @@ class Runner:
                                             **also})
             if result in ("passed", "failed"):
                 self._suggest_lessons()
-            if result == "passed":
-                self._read_whole()
         except BaseException:
             # A bug is not a result: the run stays open to be resumed, but nothing it started is left running.
             self.ctx.drop_session()
@@ -145,18 +143,20 @@ class Runner:
         except Exception as exc:
             ctx.event("lessons_failed", {"error": type(exc).__name__})   # the type only: the words could hold anything
 
-    def _read_whole(self) -> None:
-        """On a ticket lane with `quality.review`, after the run's result is recorded: when enough of the lane's
-        tickets have been delivered since the last time, have the whole project read. It changes nothing."""
+    def _passed_over(self, node: StageNode, iteration: int) -> bool:
+        """The reading of the whole project has a place in the graph and is made only when it is due: once a run at most,
+        and when enough of the lane's tickets have been delivered since the last. Asking can never fail the ticket."""
         ctx = self.ctx
-        quality = getattr(ctx.lane, "quality", None)
-        if quality is None or quality.review is None or ctx.judging or ("deliver", 0) not in ctx.outputs:
-            return
+        if node.stage != review.WHOLE or (node.stage, iteration) in self.recorded:
+            return False
+        if any(stage == review.WHOLE for stage, _ in ctx.outputs):
+            return True
         try:
-            if review.whole_due(ctx.ledger, ctx.ledger.run(ctx.run_id).lane, quality.review.whole_every):
-                self._stage(StageNode(review.WHOLE), 0)
+            run = ctx.ledger.run(ctx.run_id)
+            return not review.whole_due(ctx.ledger, run.lane, ctx.lane.quality.review.whole_every, run.ticket)
         except Exception as exc:
             ctx.event("review_failed", {"error": type(exc).__name__})   # the type only: the words could hold anything
+            return True
 
     def _also_met(self) -> dict:
         """For a passed run that was tested, the criteria outside its gate that the work also meets, for the owner's
@@ -180,7 +180,8 @@ class Runner:
     def _walk(self, nodes: tuple[Node, ...]) -> None:
         for node in nodes:
             if isinstance(node, StageNode):
-                self._routed(node, 0)
+                if not self._passed_over(node, 0):
+                    self._routed(node, 0)
             elif isinstance(node, Together):
                 self._side_by_side(node, 0)
             elif isinstance(node, Loop):
@@ -224,8 +225,9 @@ class Runner:
     def _loop(self, loop: Loop) -> str:
         limit = loop.max if isinstance(loop.max, int) else getattr(self.ctx.lane.budgets, loop.max)
         for iteration in range(self.first, self.first + limit):
-            # Set once an attempt passed and the worker was sent round only for the length of a file: that attempt is
-            # delivered when no later one passes, whatever ends the loop but a person being needed.
+            # Set once an attempt passed and the worker was sent round only for the length of a file or what its reviewer
+            # found. The last such attempt is delivered when no later one passes, whatever ends the loop but a person
+            # being needed, unless a finding on it is still open: then the ticket is handed back.
             kept = self._kept(iteration)
             if kept is not None and ("restore", iteration + 1) in self.recorded:
                 return self._go_back(loop, kept, iteration)   # a resumed run that had gone back already
@@ -236,17 +238,21 @@ class Runner:
                 except _Restart:
                     continue
                 except _Failed:
-                    if kept is None:
+                    if kept is None or self._open():
                         raise
                     return self._go_back(loop, kept, iteration)
             if converged:
                 return "converged"
-            if kept is not None and (converged is None or iteration == self.first + limit - 1
-                                     or self._no_commit(iteration) and (iteration == kept + 1
-                                                                        or self._no_commit(iteration - 1))):
-                return self._go_back(loop, kept, iteration)
             if converged is None:
                 return "exhausted"   # a stage ended the loop: no iteration left is run
+            if kept is not None and (iteration == self.first + limit - 1
+                                     or self._no_commit(iteration) and (self._left_it(iteration, kept)
+                                                                        or self._no_commit(iteration - 1))
+                                     ):
+                if not self._open():
+                    return self._go_back(loop, kept, iteration)
+                if self._no_commit(iteration) and self._left_it(iteration, kept):
+                    return "exhausted"   # the worker disputes a finding of a high risk: a person settles it
             # Counted again at each round: the feedback is something new to try.
             if iteration > self.first and self._no_commit(iteration) and self._no_commit(iteration - 1):
                 # The worker has nothing more to try: the iterations left are not spent asking it again.
@@ -254,9 +260,20 @@ class Runner:
         return "exhausted"
 
     def _kept(self, iteration: int) -> int | None:
-        """The attempt of this round, before that iteration, that passed and was sent round only for a file's length."""
-        return next((each for (stage, each), signal in self.ctx.signals.items()
-                     if stage == "size" and signal == "over" and self.first <= each < iteration), None)
+        """The last attempt of this round, before that iteration, that passed and was sent round all the same: for a
+        file's length, or for what its reviewer found."""
+        return next((each for each in range(iteration - 1, self.first - 1, -1) if crossing.sent_round(self.ctx.signals, each)),
+                    None)
+
+    def _open(self) -> bool:
+        """Whether the reviewer found something in the run's work that has not been put right, and that
+        the worker's word does not settle."""
+        return bool(raised.record(self.ctx.ledger.events(self.ctx.run_id)).open())
+
+    def _left_it(self, iteration: int, kept: int) -> bool:
+        """The worker sent round just before finished with nothing to commit: it leaves the attempt as it is. One that
+        ran out of time has not said so, and is told again."""
+        return iteration == kept + 1 and self.ctx.signals.get(("implement", iteration)) != "timeout"
 
     def _go_back(self, loop: Loop, kept: int, iteration: int) -> str:
         """No attempt after the one kept has passed: end the loop on that one. When nothing was committed since, the
@@ -283,6 +300,8 @@ class Runner:
         for node in loop.body:
             if isinstance(node, Together):
                 self._side_by_side(node, iteration)
+                continue
+            if self._passed_over(node, iteration):
                 continue
             signal = self._routed(node, iteration)
             if signal in node.end_on:
@@ -518,7 +537,8 @@ class Runner:
             raise _Restart()
         if response.action == "fail":
             # An attempt that had passed is delivered all the same (_go_back), so the record does not say it failed.
-            record("go_back" if iteration > 0 and self._kept(iteration) is not None else "fail")
+            record("go_back" if iteration > 0 and self._kept(iteration) is not None and not self._open()
+                   else "fail")
             # The reason names the limit, not the figures after it; a gateway's refusal carries only its code.
             raise _Failed(f"{fault.kind}: {fault.detail if fault.ended_by == 'denied' else fault.detail.split(':')[0]}",
                           fault.kind, code=fault_code(fault.kind))

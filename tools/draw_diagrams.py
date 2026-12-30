@@ -360,7 +360,7 @@ def ticket_path() -> Diagram:
     sx, sw = 210, 260                   # the spine, top to bottom
     c = sx + sw / 2
     y = {"intake": 16, "prepare": 112, "implement": 244, "collect": 344, "validate": 444, "filter": 544,
-         "pipeline": 644, "sabotage": 764, "review": 864, "deliver": 964}
+         "pipeline": 644, "review": 744, "sabotage": 864, "deliver": 964}
     boxes = [
         Box("intake", sx, y["intake"], sw, 60, ["intake"], ["every criterion has hidden tests"]),
         Box("prepare", sx, y["prepare"], sw, 60, ["prepare"], ["a clean clone and a branch"]),
@@ -369,16 +369,17 @@ def ticket_path() -> Diagram:
         Box("validate", sx, y["validate"], sw, 60, ["validate"], ["build, then run the hidden tests"]),
         Box("filter", sx, y["filter"], sw, 60, ["filter"], ["each criterion met or not"]),
         Box("pipeline", sx, y["pipeline"], sw, 60, ["pipeline"], ["the project's CI; gate only"]),
+        Box("review", sx, y["review"], sw, 60, ["review (if set)"], ["read what tests cannot see"]),
         Box("sabotage", sx, y["sabotage"], sw, 60, ["sabotage (if set)"], ["try to break it; report only"]),
-        Box("review", sx, y["review"], sw, 60, ["review (if set)"], ["read the change; report only"]),
         Box("deliver", sx, y["deliver"], sw, 60, ["deliver"], ["a pull request"]),
         Box("handback", 630, 394, 176, 60, ["hand back"], ["a draft pull request"], kind="warn"),
         Box("stop", 650, 16, 180, 60, ["The run stops", "for a person"], kind="pill"),
     ]
     mid = {name: top + 30 for name, top in y.items()}
     back = []   # the repair loop: each way round goes left, up and into implement, nested so none crosses another
-    for name, lane, entry, words in (("collect", 120, 294, "no commit"), ("validate", 90, 280, "build failed"),
-                                     ("filter", 60, 266, "not passed"), ("pipeline", 30, 252, "pipeline red")):
+    for name, lane, entry, words in (("collect", 124, 298, "no commit"), ("validate", 100, 286, "build failed"),
+                                     ("filter", 76, 274, "not passed"), ("pipeline", 52, 262, "pipeline red"),
+                                     ("review", 28, 250, "to put right")):
         back.append(Arrow([(sx, mid[name]), (lane, mid[name]), (lane, entry), (sx, entry)],
                           Label((lane + sx) / 2, mid[name] - 8, [words], "middle", on="zone")))
     arrows = back + [
@@ -388,9 +389,9 @@ def ticket_path() -> Diagram:
         Arrow([(c, y["collect"] + 60), (c, y["validate"])], Label(c + 8, y["collect"] + 84, ["new commit"], on="zone")),
         Arrow([(c, y["validate"] + 60), (c, y["filter"])], Label(c + 8, y["validate"] + 84, ["scored"], on="zone")),
         Arrow([(c, y["filter"] + 60), (c, y["pipeline"])], Label(c + 8, y["filter"] + 84, ["passed"], on="zone")),
-        Arrow([(c, y["pipeline"] + 60), (c, y["sabotage"])], Label(c + 8, y["pipeline"] + 98, ["green, or no gate"])),
-        Arrow([(c, y["sabotage"] + 60), (c, y["review"])]),
-        Arrow([(c, y["review"] + 60), (c, y["deliver"])]),
+        Arrow([(c, y["pipeline"] + 60), (c, y["review"])], Label(c + 8, y["pipeline"] + 84, ["green, or no gate"], on="zone")),
+        Arrow([(c, y["review"] + 60), (c, y["sabotage"])], Label(c + 8, y["review"] + 98, ["nothing to send back"])),
+        Arrow([(c, y["sabotage"] + 60), (c, y["deliver"])]),
         Arrow([(490, 424), (630, 424)], Label(560, 373, ["iterations used,", "or no commit", "twice running"], "middle",
                                                kind="warn"), kind="warn"),
         Arrow([(sx + sw, mid["intake"]), (650, mid["intake"])], Label(560, mid["intake"] - 8, ["refused"], "middle")),
@@ -400,12 +401,12 @@ def ticket_path() -> Diagram:
     return Diagram("ticket-path", "One ticket's path: intake, prepare, then the repair loop of implement, collect, "
                    "validate and filter, which goes round again on no commit, a failed build or a gate not passed; "
                    "under pipelines: gate, an attempt that meets every criterion is tried on the project's own CI, "
-                   "and a red pipeline goes round again too; with sabotage set, saboteurs then try to break the "
-                   "passed attempt and report what the hidden tests caught; with quality.review set, a reviewer "
-                   "then reads the change and reports what tests cannot see; a pass is delivered as a pull request, a "
+                   "and a red pipeline goes round again too; with quality.review set, a reviewer then reads the "
+                   "passed attempt, and what it finds of a high or medium risk goes round again; with sabotage set, "
+                   "saboteurs then try to break the passed attempt and report what the hidden tests caught; a pass is delivered as a pull request, a "
                    "loop that runs out or is stuck is handed back as a draft, and a refused ticket, an untestable "
                    "gate, or an attempt that failed only hidden tests recheck carried stops the run for a person.",
-                   (846, 1040), boxes, arrows, [Zone(16, 204, 474, 520, "The repair loop")])
+                   (846, 1040), boxes, arrows, [Zone(16, 204, 474, 620, "The repair loop")])
 
 
 def crossing() -> Diagram:

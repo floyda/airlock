@@ -1,11 +1,12 @@
 """What a reviewer's findings become on the host: parsed as data, held to the commit they are about, cleaned, and put
-in fixed words for the owner. Nothing here reaches a worker."""
+in fixed words for the owner. What of them goes back to a worker is built in crossing.py."""
 from __future__ import annotations
 
 import json
 import re
 import unicodedata
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import crossing, gitio, words
@@ -14,7 +15,8 @@ from .lessons import NOT_TICKETS
 
 MOST, MOST_WHOLE = 5, 10    # findings kept: of one change, and of the whole project
 LOOKED_AT = 40              # findings read at most, however many are listed
-LONGEST = 500               # characters of each of a finding's two texts
+LONGEST = 500               # characters of each of a finding's texts
+RISKS = ("high", "medium", "low")
 WHOLE = "review_whole"      # the stage that reads the whole project
 LINK = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://\S*|\bwww\.\S+|\bmailto:\S+")
 
@@ -37,8 +39,13 @@ def plain(text: str) -> str:
 
 def findings(data: bytes, clone: Path, commit: str, most: int, redact: Callable[[bytes], bytes],
              matcher: words.Matcher) -> tuple[list[dict], int]:
-    """The findings kept, in the reviewer's order, and how many were dropped: one whose file or line is not in the
-    commit, one with a part missing, and any past `most`. The lane's refused words are taken out of the rest."""
+    """The findings kept, the highest risk first and otherwise in the reviewer's order, and how many were dropped: one
+    whose file or line is not in the commit, one with a part missing, and any past `most`. The lane's refused words are
+    taken out of the rest.
+
+    Two rules are the host's. A fault is never low: leaving wrong behaviour is not cheap. A finding with no risk that
+    can be read is low, so that a careless answer is reported and not sent round. A fault that does not say when it
+    shows is kept as an ordinary finding."""
     try:
         said = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):
@@ -51,9 +58,10 @@ def findings(data: bytes, clone: Path, commit: str, most: int, redact: Callable[
     for each in listed[:LOOKED_AT]:
         if not isinstance(each, dict) or not all(isinstance(each.get(key), str) for key in ("file", "what", "why")):
             continue
-        texts = [each["file"], plain(each["what"]), plain(each["why"])]
+        when = each["shows"] if isinstance(each.get("shows"), str) else ""
+        texts = [each["file"], plain(each["what"]), plain(each["why"]), plain(when)]
         if any(redact(text.encode(errors="replace")) != text.encode(errors="replace")
-               for text in (*texts, each["what"], each["why"])):
+               for text in (*texts, each["what"], each["why"], when)):
             raise HoldsCredential()
         path = crossing._plain_path(each["file"].removeprefix("/sandbox/repo/").removeprefix("./"))
         line, question = each.get("line"), each.get("question")
@@ -64,23 +72,54 @@ def findings(data: bytes, clone: Path, commit: str, most: int, redact: Callable[
             lengths[path] = gitio.file_lines(clone, commit, path)
         if lengths[path] is None or line > lengths[path]:
             continue
-        kept.append({"file": path, "line": line, "question": question,
-                     **{key: matcher.redact(text)[0] if matcher else text for key, text in zip(("what", "why"), texts[1:])}})
+        what, why, shows = (matcher.redact(text)[0] if matcher else text for text in texts[1:])
+        fault = each.get("kind") == "fault" and bool(shows)
+        risk = each["risk"] if each.get("risk") in RISKS else "low"
+        kept.append({"file": path, "line": line, "question": question, "kind": "fault" if fault else "care",
+                     "risk": "medium" if fault and risk == "low" else risk, "what": what, "why": why,
+                     **({"shows": shows} if fault else {})})
+    kept.sort(key=rank)
     return kept[:most], len(listed) - min(len(kept), most)
 
 
-def shown(output: object) -> list[dict]:
-    """The findings a review stage recorded, each checked again as it is read back from the ledger."""
-    listed = output.get("findings") if isinstance(output, dict) else None
+def rank(finding: dict) -> int:
+    """Where a finding's risk stands, the highest first. One recorded by airlock 0.7.0 has none, and is last."""
+    return RISKS.index(finding["risk"]) if finding.get("risk") in RISKS else len(RISKS)
+
+
+def is_fault(finding: dict) -> bool:
+    return finding.get("kind") == "fault"
+
+
+def goes_back(finding: dict, lowest: str) -> bool:
+    """Whether a finding's risk is at or above the lowest that the lane sends back."""
+    return lowest in RISKS and rank(finding) <= RISKS.index(lowest)
+
+
+def shown(output: object, key: str = "findings") -> list[dict]:
+    """The findings a review stage recorded, each checked again as it is read back from the ledger: all of them, or
+    those under another key: `sent` to the worker, or `ours`, the whole reading's faults in the ticket's own lines."""
+    listed = output.get(key) if isinstance(output, dict) else None
     return [each for each in listed if isinstance(each, dict) and isinstance(each.get("file"), str)
             and type(each.get("line")) is int and type(each.get("question")) is int
             and 1 <= each["question"] <= len(crossing.QUESTIONS)
-            and isinstance(each.get("what"), str) and isinstance(each.get("why"), str)] if isinstance(listed, list) else []
+            and isinstance(each.get("what"), str) and isinstance(each.get("why"), str)
+            and isinstance(each.get("shows", ""), str)] if isinstance(listed, list) else []
 
 
 def label(finding: dict) -> str:
-    """The few words the finding's question goes by."""
-    return crossing.QUESTIONS[finding["question"] - 1][0]
+    """The few words the finding goes by: that it is a fault, or its question's."""
+    return crossing.FAULT if is_fault(finding) else crossing.QUESTIONS[finding["question"] - 1][0]
+
+
+def marked(finding: dict) -> str:
+    """Its label, and its risk when it was given one."""
+    return f"{label(finding)}, {finding['risk']} risk" if finding.get("risk") in RISKS else label(finding)
+
+
+def told(finding: dict) -> str:
+    """The finding's own words, as one text."""
+    return f"{finding['what']} {finding['why']}" + (f" When it shows: {finding['shows']}" if finding.get("shows") else "")
 
 
 def _quoted(text: str) -> str:
@@ -94,40 +133,49 @@ def _quoted(text: str) -> str:
 NOTHING = "Nothing to report."
 HEAD = ("A model read this change for what tests do not show. Its notes are not checked, and none of them held the "
         "change back.")
-
-
 PLAIN_HEAD = "Notes from a reading of this change. They are not checked, and none of them held the change back."
+OPEN = ("A model that read this change found these, and they have not been put right. The acceptance tests do not show "
+        "them, and the model can be wrong. Look at each before you merge.")
+PLAIN_OPEN = ("A reading of this change found these, and they have not been put right. The acceptance tests do not show "
+              "them, and the reading can be wrong. Look at each before you merge.")
+UNREAD = "The file has changed since, and was not read again."
+LEFT = "It was looked at, and left as it was."
+DISPUTED = "These were raised in the review, and left as they are when the change was worked on again."
+ELSEWHERE = ("A reading of the whole project found these faults in lines this change did not touch. They are not checked, "
+             "and nothing was done about them.")
 
 
-def section(output: object, reasons: dict[str, str], *, bare: bool = False) -> list[str]:
-    """The paragraphs of the pull request's "Review notes", or none when no review was made. bare gives them with no
-    word of the tool, for a plain body."""
-    if not isinstance(output, dict):
-        return []
-    if "reason" in output and bare:
-        return ["This change was not reviewed."]
-    if "reason" in output:
-        return [f"This change was not reviewed: {reasons.get(output['reason'], 'the review did not finish')}."]
-    kept = shown(output)
-    if not kept:
-        return [NOTHING]
-    return [PLAIN_HEAD if bare else HEAD, "\n".join(f"{n}. `{each['file']}`, line {each['line']} ({label(each)}): {_quoted(each['what'])} "
-                            f"{_quoted(each['why'])}" for n, each in enumerate(kept, start=1))]
+@dataclass(frozen=True)
+class Parts:
+    """A pull request's paragraphs on its review, each part empty when there is nothing under its heading."""
+    open: tuple[str, ...] = ()        # goes first, before the ticket
+    notes: tuple[str, ...] = ()
+    disputed: tuple[str, ...] = ()
+    elsewhere: tuple[str, ...] = ()
+
+
+def numbered(findings: list[tuple[dict, str]]) -> str:
+    return "\n".join(f"{n}. `{each['file']}`, line {each['line']} ({marked(each)}): {_quoted(told(each))}{after}"
+                     for n, (each, after) in enumerate(findings, start=1))
 
 
 def lines(output: object, reasons: dict[str, str]) -> list[str]:
-    """The same for the terminal and the dashboard: one line for each finding, or why there is none."""
+    """A review for the terminal and the dashboard: one line for each finding, or why there is none."""
     if not isinstance(output, dict):
         return []
     if "reason" in output:
         return [f"not done: {reasons.get(output['reason'], 'the reviewer did not finish')}"]
-    return [f"{each['file']}:{each['line']} ({label(each)}): {each['what']} {each['why']}"
-            for each in shown(output)] or ["nothing to report"]
+    return [line(each) for each in shown(output)] or ["nothing to report"]
 
 
-def whole_due(ledger: Ledger, lane: str, every: int) -> bool:
-    """Whether `every` of the lane's tickets have been delivered since the whole project was last read. A ticket counts
-    once, at its first delivery; one that later goes round again on feedback does not count again."""
+def line(finding: dict) -> str:
+    return f"{finding['file']}:{finding['line']} ({marked(finding)}): {told(finding)}"
+
+
+def whole_due(ledger: Ledger, lane: str, every: int, ticket: str) -> bool:
+    """Whether, with the ticket about to be delivered, `every` of the lane's tickets have been delivered since the whole
+    project was last read. A ticket counts once, at its first delivery; one that later goes round again on feedback
+    does not count again. The ticket whose run read the project is behind that reading, though it is delivered after."""
     if every < 1:
         return False
     delivered: dict[str, tuple] = {}
@@ -144,4 +192,5 @@ def whole_due(ledger: Ledger, lane: str, every: int) -> bool:
                 delivered[run.ticket] = min(when, delivered.get(run.ticket, when))
             elif body.get("stage") == WHOLE and (body.get("output") or {}).get("settled") is True:
                 read = max(read, when)
-    return sum(1 for when in delivered.values() if when > read) >= every
+    since = sum(1 for when in delivered.values() if when > read and (not read[0] or when[1] != read[1]))
+    return since + (ticket not in delivered) >= every

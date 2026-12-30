@@ -17,7 +17,7 @@ from airlock_sandbox import openshell
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import DRAFT
 
-from .. import crossing, lanes, lessons, network, prices, worker
+from .. import crossing, lanes, lessons, network, prices, raised, worker
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -88,6 +88,8 @@ def _given(ctx: Context, repeats: list[lessons.Repeat], evidence: Path) -> None:
                 (out / f"attempt-{event.body['iteration']}-summary.md").write_text(said, encoding="utf-8")
         for iteration, told in lessons.crossed(events, ctx.lane.repo.forge):
             (out / f"attempt-{iteration}-told.md").write_text(told, encoding="utf-8")
+        if ends := raised.run_lines(events):
+            (out / "sent-back.md").write_text("\n".join(ends) + "\n", encoding="utf-8")
         for number, text in lessons.feedback_given(events, home):
             (out / f"feedback-{number}.md").write_text(text, encoding="utf-8")
 

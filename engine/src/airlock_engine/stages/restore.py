@@ -1,4 +1,4 @@
-"""When the round that was to shorten a file never got back to passing: puts the branch back to the attempt that did
+"""When no attempt passed after one that was sent round for a file's length or a reviewer's findings: puts the branch back to the attempt that did
 pass, by one commit on top whose files are exactly that attempt's. The branch may be pushed already and airlock never
 forces a push. The hidden tests' verdict is on those files, so it stands, and filter reads it again from that attempt's
 scorecard; the project's own CI runs again on the new commit."""
@@ -17,7 +17,7 @@ MESSAGE = "Go back to the version that passed its tests"
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     prepared, kept = ctx.out("prepare"), node.settings["attempt"]
     clone, branch = Path(prepared["clone"]), prepared["branch"]
-    wanted = ctx.outputs[("size", kept)]["commit"]
+    wanted = next(ctx.outputs[(stage, kept)]["commit"] for stage in ("size", "review") if (stage, kept) in ctx.outputs)
     tip = gitio.rev(clone, branch)
     if gitio.git("rev-parse", f"{tip}^{{tree}}", cwd=clone) != gitio.git("rev-parse", f"{wanted}^{{tree}}", cwd=clone):
         if not gitio.is_ancestor(clone, wanted, tip):

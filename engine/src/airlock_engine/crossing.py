@@ -54,7 +54,8 @@
   merged 18 December 2026 ("as long as its only a report back and nothing is kept");
 - to the drafter, on a lane with `lessons`, after a run has ended and to no worker or reader: what has happened on two
   or more of the lane's tickets, and for the runs it happened in the worker's closing summaries, the words above as
-  their workers were given them (told) and the owner's feedback; the lessons as they are; and the fixed prompt
+  their workers were given them (told), what became of each finding a reviewer sent back (raised.run_lines) and the
+  owner's feedback; the lessons as they are; and the fixed prompt
   (drafter_prompt). Never a hidden test, a scorecard, the specification, the repository or a trajectory. What it
   writes waits on the host for the owner and reaches no worker unless the owner copies it into the lessons file. Agreed
   by the owner with the same design note;
@@ -67,17 +68,31 @@
   backlog of 13 December 2026, airlock-lab design note 2026-12-14-airlock-protected-paths-design.md;
 - on a lane with `quality.guidelines`: where the project's guidelines for its code are in the repository, and to follow
   them, in the fixed sentence contract.GUIDELINES;
-- on a lane with `quality.size`, once in a run and only after an attempt that met every criterion and, under pipelines:
+- on a lane with `quality.size`, only after an attempt that met every criterion and, under pipelines:
   gate, passed the project's CI: the fixed words SIZE_OVER and SIZE_ASK, with the path of each file that is over the
   lane's limit and that the worker's own commits made longer, how many lines it has, and the limit. This and the line
   above were agreed by the owner with airlock-lab design note 2026-12-26-airlock-code-quality-design.md, merged 28
-  December 2026;
-- to the reviewer, on a lane with `quality.review`, and to no worker or reader: the repository at the commit about to be
-  delivered, with its history, the ticket's body, the specification, and a fixed prompt (review_prompt) that names the
+  December 2026, which said once in a run; since 30 December 2026, by the note named next, until the file is within it;
+- on a lane with `quality.review` that can send work back (`send_back` is not none), after such an attempt that the
+  reviewer read and found something new in: the fixed words REVIEW_FAULT and REVIEW_ASK (and REVIEW_BOTH, when a file's
+  length goes back in the same round), and at most MOST_SENT findings at or above the lane's risk, the highest first:
+  each one's file, line and risk, its kind or question in the fixed words of FAULT or QUESTIONS, and the reviewer's own
+  sentences on what is wrong, why, and for a fault when it shows. **These are one model's words told to another.** They
+  come from the reviewer's file as review.py cleaned it: one line each, at most 500 characters, no link, no mention, no
+  refused word, and nothing at all of a file that holds the credential. The reviewer never had a hidden test, a
+  scenario, an answer, a scorecard or a sabotage result (below), so none can be in them. Never how many findings there
+  were, one below the lane's risk, one the worker disputed before, or anything the reading of the whole project found
+  outside the lines the ticket changed. Agreed by the owner, by name, with airlock-lab design note
+  2026-12-30-airlock-review-sends-faults-back-design.md, merged 30 December 2026;
+- to the reviewer, on a lane with `quality.review`, and to no worker or reader: the repository at the commit that
+  passed, with its history, the ticket's body, the specification, and a fixed prompt (review_prompt) that names the
   base commit and the guidelines file. For the reading of the whole project (review_whole_prompt), the same without the
   ticket and the base commit. Never a hidden test, a
-  scenario, an answer, a scorecard, a sabotage result, the worker's summary or its conversation. What it writes is for
-  the owner, on the host and in the pull request, and reaches no worker. Agreed by the owner with the same note;
+  scenario, an answer, a scorecard, a sabotage result, the worker's summary or its conversation. From a ticket's second
+  review on, also the findings that were sent back before, in its own words as they were kept, each with one of the
+  fixed sentences EARLIER: the file was changed since, or it was left. What it writes is for the owner, on the host and
+  in the pull request, and what of it reaches a worker is the line above. Agreed by the owner with the notes of 26 and
+  30 December;
 - the name of the branch the worker works on, checked out in its sandbox: ticket/<run id>, or the lane's footprint
   branch template filled in with the ticket's id, the run id or the run's number for the ticket;
 - the project contract's brief (contract.brief): the lane's build command, built folder, size cap, package hosts, lock file path and image definition paths, which are the owner's, and the names and paths of the hidden tests' entry points, checked plain by tickets.entry_points.
@@ -307,7 +322,73 @@ def _size_over(output: Mapping[str, object]) -> SizeOver:
                     output.get("limit"))  # type: ignore[arg-type]
 
 
-Crossed = Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed | WordRefused | ProtectedRefused | SizeOver
+MOST_SENT = 5
+MAX_SENTENCES = 500   # characters of each of a finding's texts, as review.py cuts them
+FAULT = "fault"       # what a finding that the code does the wrong thing goes by
+REVIEW_FAULT = ("Every acceptance criterion is met. A reviewer then read your change, and thinks that these things in it are "
+                "wrong or should be put right. The reviewer may be mistaken:")
+REVIEW_ASK = ("Check each one in the code, against the ticket and the specification. If it is real, put it right, keep every "
+              "criterion met, and commit. If it is not, leave that code as it is and say why in your summary. If none of "
+              "them is real, commit nothing.")
+REVIEW_BOTH = ("What follows is apart from the length of those files: to put it right, what the program does may have to "
+               "change.")
+
+
+@dataclass(frozen=True)
+class SentFinding:
+    """One of the reviewer's findings as it crosses. The words are the reviewer's, cleaned by review.py; this holds
+    them to one line and a length again."""
+    file: str
+    line: int
+    risk: str
+    about: str               # FAULT, or the few fixed words of the finding's question
+    what: str
+    why: str
+    shows: str | None = None
+
+    def __post_init__(self) -> None:
+        if _plain_path(self.file) != self.file or not whole(self.line) or self.risk not in ("high", "medium", "low"):
+            raise ValueError("a finding has a plain path, a line and a risk")
+        if self.about != FAULT and self.about not in [short for short, _ in QUESTIONS]:
+            raise ValueError("a finding is a fault or answers one of the questions")
+        for text in (self.what, self.why) + (() if self.shows is None else (self.shows,)):
+            if not isinstance(text, str) or not 0 < len(text) <= 2 * MAX_SENTENCES or any(   # room for what is put in
+                    unicodedata.category(char)[0] == "C" or char in "\u2028\u2029" for char in text):
+                raise ValueError("a finding's words are one plain line")
+
+
+@dataclass(frozen=True)
+class SentBack:
+    """Every criterion was met, and the reviewer found things to put right; with them the size limit, when the same
+    attempt broke that too."""
+    findings: tuple[SentFinding, ...]
+    size: SizeOver | None = None
+
+    def __post_init__(self) -> None:
+        if not 0 < len(self.findings) <= MOST_SENT or not all(isinstance(each, SentFinding) for each in self.findings):
+            raise ValueError(f"what goes back is from 1 to {MOST_SENT} findings")
+
+
+def _unmentioned(text: str) -> str:
+    """No @ that begins a name: a worker may copy the words into a commit message."""
+    return re.sub(r"@(?=\S)", "@ ", text)
+
+
+def _sent_back(output: Mapping[str, object], size: SizeOver | None) -> SentBack:
+    listed = output.get("sent")
+    if not isinstance(listed, list) or not all(isinstance(each, dict) for each in listed):
+        raise ValueError("the review output has nothing that was sent back")
+    found = []
+    for each in listed:
+        fault = each.get("kind") == FAULT
+        found.append(SentFinding(each["file"], each["line"], each["risk"],
+                                 FAULT if fault else QUESTIONS[each["question"] - 1][0], _unmentioned(each["what"]),
+                                 _unmentioned(each["why"]), _unmentioned(each["shows"]) if fault else None))
+    return SentBack(tuple(found), size)
+
+
+Crossed = (Verdicts | NoCommit | BuildFailed | Refused | PipelineFailed | WordRefused | ProtectedRefused | SizeOver
+           | SentBack)
 
 
 def _job_line(text: str) -> str:
@@ -543,6 +624,12 @@ def _said(crossed: Crossed) -> str:
         files = "".join(f"- {f'`{path}`' if path else 'a file'}: {lines} lines; the limit is {crossed.limit}\n"
                         for path, lines in crossed.files)
         return f"{SIZE_OVER}\n\n{files}\n{SIZE_ASK}\n"
+    if isinstance(crossed, SentBack):
+        listed = "".join(f"- `{each.file}`, line {each.line} ({each.about}, {each.risk} risk): {each.what} {each.why}"
+                         + (f" When it shows: {each.shows}" if each.shows is not None else "") + "\n"
+                         for each in crossed.findings)
+        before = f"{_said(crossed.size)}\n{REVIEW_BOTH}\n\n" if crossed.size is not None else ""
+        return f"{before}{REVIEW_FAULT}\n\n{listed}\n{REVIEW_ASK}\n"
     if isinstance(crossed, NoCommit):
         return "No new commit was found on the branch. Only committed work is tested.\n"
     if isinstance(crossed, WordRefused):
@@ -660,28 +747,62 @@ QUESTIONS: tuple[tuple[str, str], ...] = (
 )
 REVIEW_FORMAT = """The file is JSON and holds nothing else:
 
-{"findings": [{"file": "path/in/the/repository", "line": 12, "question": 2, "what": "...", "why": "..."}]}
+{"findings": [{"file": "path/in/the/repository", "line": 12, "question": 2, "kind": "care", "risk": "medium", \
+"what": "...", "why": "..."}]}
 
-`file` and `line` say where to look in the checkout as it is now, `question` is the number of the question above, `what` \
-says in one or two plain sentences what is wrong, and `why` says in one sentence what it will cost. Write no links and \
-mention nobody."""
+`file` and `line` say where to look in the checkout as it is now. `question` is the number of the question above, or for \
+a fault the one it comes nearest to. `what` says in one or two plain sentences what is wrong, and `why` says in one \
+sentence what it will cost. Write no links and mention nobody.
+
+`kind` is one of these:
+
+- "fault": the code does, or would do, the wrong thing against the specification or the ticket. A fault also has \
+`"shows"`: one sentence that says when it shows, with an input, a step or a state. If you cannot say when it shows, it is \
+not a fault.
+- "care": the code works, and costs the next person work.
+
+`risk` is what leaving it as it is would cost:
+
+- "high": it will cause wrong behaviour, lost data or a security hole, or make the next change in that part likely to \
+break something.
+- "medium": it will cost the next person real work, or hide a mistake later.
+- "low": worth knowing, but leaving it costs little."""
+EARLIER = {
+    "changed": "The file has been changed since.",
+    "disputed": "The one who wrote the change looked at it and left it as it was.",
+}
+EARLIER_HEAD = ("An earlier version of this change was reviewed before you, and these findings were sent back to the one who "
+                "wrote it:")
+EARLIER_ASK = ("Check each of them in the code as it is now. Leave out one that has been put right, and one that you now see "
+               "was mistaken. Report again one that still stands, with the same file and question. Then look for what is new.")
 
 
-def _review(template: str, most: int, guidelines: str | None, base: str = "") -> str:
-    values = {"BASE": base, "MOST": str(most), "FORMAT": REVIEW_FORMAT,
+def _earlier(findings: Sequence[tuple[Mapping[str, object], str]]) -> str:
+    """The findings sent back before, each with its end, or nothing when there are none."""
+    if not findings:
+        return ""
+    said = "".join(f"- `{each['file']}`, line {each['line']}, question {each['question']}: {each['what']} {each['why']} "
+                   f"{EARLIER[end]}\n" for each, end in findings)
+    return f"{EARLIER_HEAD}\n\n{said}\n{EARLIER_ASK}\n\n"
+
+
+def _review(template: str, most: int, guidelines: str | None, base: str = "", earlier: str = "") -> str:
+    values = {"BASE": base, "EARLIER": earlier, "MOST": str(most), "FORMAT": REVIEW_FORMAT,
               "QUESTIONS": "\n".join(f"{n}. {asked}" for n, (_, asked) in enumerate(QUESTIONS, start=1)),
               "GUIDELINES": f"- The project's own guidelines for its code are in `{guidelines}`. Hold the code to them.\n"
               if guidelines is not None else ""}
-    return re.sub(r"@(BASE|MOST|FORMAT|QUESTIONS|GUIDELINES)@", lambda found: values[found.group(1)],
+    return re.sub(r"@(BASE|MOST|FORMAT|QUESTIONS|GUIDELINES|EARLIER)@", lambda found: values[found.group(1)],
                   (PROMPTS / template).read_text())
 
 
-def review_prompt(base: str, most: int, guidelines: str | None = None) -> str:
-    """What the reviewer of a change is told: fixed words, the base commit and where the project's guidelines are.
-    Nothing of the hidden tests, or of what any stage found, is put in."""
+def review_prompt(base: str, most: int, guidelines: str | None = None,
+                  earlier: Sequence[tuple[Mapping[str, object], str]] = ()) -> str:
+    """What the reviewer of a change is told: fixed words, the base commit, where the project's guidelines are, and what
+    an earlier review of the same ticket sent back, each with whether the worker changed or disputed it. Nothing of
+    the hidden tests, or of what any other stage found, is put in."""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise ValueError("the base is not a commit id")
-    return _review("review.md", most, guidelines, base)
+    return _review("review.md", most, guidelines, base, _earlier(earlier))
 
 
 def review_whole_prompt(most: int, guidelines: str | None = None) -> str:
@@ -721,12 +842,20 @@ def failing_totals(signals: Mapping[tuple[str, int], str], outputs: Mapping[tupl
     return [(iteration, outputs.get(("filter", iteration), {}).get("failing_all")) for iteration in tested]
 
 
+def sent_round(signals: Mapping[tuple[str, int], str], iteration: int) -> bool:
+    """Whether an attempt that met every criterion was sent round all the same: for a file's length or a finding."""
+    return signals.get(("size", iteration)) == "over" or signals.get(("review", iteration)) == "send_back"
+
+
 def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
              iteration: int, *, forge: str = "github") -> Crossed | None:
     """What crosses to the worker from that iteration, or None when there is nothing. forge is the lane's kind of
     forge, for a refusal when the run recorded no CI rule."""
-    if signals.get(("size", iteration)) == "over":
-        return _size_over(outputs.get(("size", iteration), {}))
+    size = _size_over(outputs.get(("size", iteration), {})) if signals.get(("size", iteration)) == "over" else None
+    if signals.get(("review", iteration)) == "send_back" and outputs.get(("review", iteration), {}).get("sent"):
+        return _sent_back(outputs[("review", iteration)], size)
+    if size is not None:
+        return size
     if signals.get(("pipeline", iteration)) == "failed":
         # Every criterion was met; what crosses is the pipeline's, and nothing more of the filter's.
         return from_pipeline(outputs.get(("pipeline", iteration), {}), forge)
@@ -749,6 +878,9 @@ def from_run(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str,
         if collected.get("refused") == "protected":
             return ProtectedRefused(_plain_path(collected.get("path")))
         if collected.get("refused") != "workflows":
+            if signals.get(("implement", iteration)) == "timeout" and sent_round(signals, iteration - 1):
+                # The worker ran out of time over what was sent back: the next is told it again, as it was put.
+                return from_run(signals, outputs, iteration - 1, forge=forge)
             return NoCommit()
         # The kind of forge from the run's CI rule, as prepare recorded it, or the lane's when it recorded none
         # (collect then asked the lane's forge); GitHub's words unless it is gitlab.
