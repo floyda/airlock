@@ -7,9 +7,10 @@ The reviewer is given the repository, the specification and, for a change, the t
 found. Its file comes out as capped bytes and is only ever parsed (review.py). The host decides what goes back to the
 worker: findings at or above the lane's `send_back` risk that the worker has not disputed, while an attempt and the
 money for one are left. When one such finding is still open and no round can be started, or the review that was to look at
-its repair came to nothing, or the worker disputed one of a high risk that still stands, the signal is `held`: nothing is delivered, and the ticket is handed back to a person. Any
-other review that comes to nothing fails no ticket: the attempt is delivered and the owner told. The output holds the
-findings, or a reason in fixed words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md and
+its repair came to nothing, or the worker disputed one of a high risk that still stands, the signal is `held`: nothing is
+delivered, and the ticket is handed back to a person. So is one whose review the model declined, by the fault
+`review_refused`. Any other review that comes to nothing fails no ticket: the attempt is delivered and the owner told. The
+output holds the findings, or a reason in fixed words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md and
 2026-12-30-airlock-review-sends-faults-back-design.md)."""
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from airlock_sandbox.session import REVIEW
 
 from .. import crossing, gitio, lane_images, network, prices, raised, review, rounds, worker, words
 from ..context import Context
-from ..faults import Fault
+from ..faults import REFUSED, Fault, declined
 from ..graph import StageNode
 from ..meter import client as meter_client
 from . import implement
@@ -41,6 +42,7 @@ REASONS = {
     "worker_lost": "the reviewer's sandbox stopped while it worked",
     "worker_crashed": "the reviewer ended before it finished",
     "denied": "the gateway refused the reviewer",
+    REFUSED: "the model declined to review this",
     "timed_out": "the reviewer ran out of time",
     "connection_lost": "the connection was lost",
     "nothing_written": "the reviewer wrote nothing",
@@ -49,9 +51,9 @@ REASONS = {
     "credential": "what the reviewer wrote held the credential and was withheld",
     "error": "the review stopped on an error of its own",
 }
-# The reviewer spent its money: the whole project is not read again until as many tickets have gone by. After any other
+# The reviewer spent its money, or its model declined and would again: the whole project is not read again until as many tickets have gone by. After any other
 # reason it is tried again when the lane's next ticket is delivered.
-SETTLED = frozenset({"over_budget", "timed_out", "nothing_written", "too_large", "not_a_list", "credential"})
+SETTLED = frozenset({REFUSED, "over_budget", "timed_out", "nothing_written", "too_large", "not_a_list", "credential"})
 
 
 class _No(Exception):
@@ -117,6 +119,8 @@ def _work(ctx: Context, folder: Path, stage: str, text: str, usd: float) -> tupl
         ctx.stage_cost = lambda: float(total)   # the worker's own figure, as a reader's is taken
     if kind := reader.fault():
         raise _No("denied" if reader.denied else kind if kind in REASONS else "worker_crashed")
+    if reader.refused():
+        raise _No(REFUSED)
     if ran.timed_out:
         raise _No("timed_out")
     if network.lost(ctx, reader):
@@ -129,7 +133,7 @@ def _work(ctx: Context, folder: Path, stage: str, text: str, usd: float) -> tupl
     except openshell.OverLimit:
         raise _No("too_large") from None
     except SandboxError:
-        raise _No("nothing_written") from None
+        raise _No(REFUSED if reader.turned_down() else "nothing_written") from None
     data = taken.read_bytes()
     if ctx.session.redact(data) != data:
         taken.unlink()
@@ -311,6 +315,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     output = _run(ctx, "review", ctx.lane.quality.review.usd, earlier)
     if answered:
         output["answered"] = answered
+    if output.get("reason") == REFUSED:
+        # Its review is part of what a ticket passes: one its model declined is handed back, never delivered.
+        ctx.stage_cost = lambda: output["cost_usd"]
+        raise Fault("review_refused", declined("review this", output["model"]), ended_by=REFUSED, output=output)
     try:
         return _decided(ctx, node, output, disputed, before)
     except Exception as exc:

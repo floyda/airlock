@@ -12,6 +12,7 @@ from collections.abc import Callable
 from datetime import date
 
 from . import agreement, agreement_files, control, filesize, lanes, lessons, person, pool, prices, raised, review, tickets
+from .faults import REFUSED, declined, why_not
 from .ledger import Chain, Event, Ledger, Run
 from .stages import draft_lessons, explain, recheck
 from .stages import review as reviewer
@@ -133,6 +134,9 @@ def _pool(summary: Summary, said: dict) -> list[str]:
 def _compared(checked: dict | None, said: dict) -> list[str]:
     """What the checker carried, the second look, and where the comparison wrote."""
     lines = _rechecked(checked, said)
+    if said.get("reason") == REFUSED and isinstance(said.get("refused_by"), list):
+        lines += [f"not compared: reader {_count(each.get('reader'))}: {declined('read this', each.get('model'))}"
+                  for each in said["refused_by"] if isinstance(each, dict)]
     relooked, again = said.get("relooked"), said.get("split_again")
     if isinstance(relooked, int) and isinstance(again, int) and relooked > 0:
         lines.append(f"second look: {relooked} cases split; on a second look {relooked - again} agreed and {again} "
@@ -151,7 +155,7 @@ def _explained(explained: dict | None) -> list[str]:
         if explained.get("explained") and explained.get("file"):
             lines.append(f"explanation: {one_line(explained['file'], LONG)}")
         else:
-            why = explain.REASONS.get(explained.get("reason"), "the explainer did not finish")
+            why = why_not(explained, explain.REASONS, "the explainer did not finish")
             if explained.get("reason") == "error" and explained.get("error_type"):
                 why += f": {one_line(explained['error_type'], 64)}"
                 if explained.get("error_file"):
@@ -168,7 +172,7 @@ def _rechecked(checked: dict | None, compared: dict) -> list[str]:
     cost = checked.get("cost_usd")
     spent = f"${cost:.2f}" if isinstance(cost, (int, float)) and not isinstance(cost, bool) else "$?"
     if checked.get("signal") != "touched":
-        why = recheck.REASONS.get(checked.get("reason"), "the check did not finish")
+        why = why_not(checked, recheck.REASONS, "the check did not finish")
         return [f"rechecked: no, every case was read ({why}); checker {spent}"]
     carried = compared.get("carried")
     carried = checked.get("carried") if carried is None else carried
@@ -399,7 +403,7 @@ def lessons_lines(summary: Summary, waiting: int = 0) -> list[str]:
     if said is not None and (count := said.get("suggested")):
         lines.append(f"After the run, {count} lesson{'s were' if count != 1 else ' was'} drafted for you.")
     elif said is not None:
-        why = draft_lessons.REASONS.get(said.get("reason"), "the drafter did not finish")
+        why = why_not(said, draft_lessons.REASONS, "the drafter did not finish")
         lines.append(f"No lessons were drafted: {why}.")
     return lines + ([f"On this lane, {_waiting(waiting)}"] if waiting else [])
 

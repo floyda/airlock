@@ -19,7 +19,7 @@ from airlock_sandbox.session import DRAFT
 
 from .. import crossing, lanes, lessons, network, prices, raised, worker
 from ..context import Context
-from ..faults import Fault
+from ..faults import REFUSED, Fault
 from ..graph import StageNode
 from ..meter import client as meter_client
 from . import implement
@@ -37,6 +37,7 @@ REASONS = {
     "worker_lost": "the drafter's sandbox stopped while it worked",
     "worker_crashed": "the drafter ended before it finished",
     "denied": "the gateway refused the drafter",
+    REFUSED: "the model declined to draft them",
     "timed_out": "the drafter ran out of time",
     "connection_lost": "the connection was lost",
     "nothing_written": "the drafter wrote no draft",
@@ -50,7 +51,7 @@ REASONS = {
 }
 # The drafter had its say, or spent its money: the same repeats are not drafted for again until a further ticket shows
 # one. After any other reason they are tried again when the lane's next run ends.
-SETTLED = frozenset({"over_budget", "timed_out", "nothing_written", "none_suggested", "too_large", "not_plain",
+SETTLED = frozenset({REFUSED, "over_budget", "timed_out", "nothing_written", "none_suggested", "too_large", "not_plain",
                      "not_a_list", "credential", "hidden_detail"})
 
 
@@ -145,6 +146,8 @@ def _work(ctx: Context, folder: Path) -> tuple[bytes, dict]:
         ctx.stage_cost = lambda: float(total)   # the worker's own figure, as a reader's is taken
     if kind := reader.fault():
         raise _No("denied" if reader.denied else kind if kind in REASONS else "worker_crashed")
+    if reader.refused():
+        raise _No(REFUSED)
     if ran.timed_out:
         raise _No("timed_out")
     if network.lost(ctx, reader):
@@ -157,7 +160,7 @@ def _work(ctx: Context, folder: Path) -> tuple[bytes, dict]:
     except openshell.OverLimit:
         raise _No("too_large") from None
     except SandboxError:
-        raise _No("nothing_written") from None
+        raise _No(REFUSED if reader.turned_down() else "nothing_written") from None
     data = taken.read_bytes()
     if ctx.session.redact(data) != data:
         taken.unlink()

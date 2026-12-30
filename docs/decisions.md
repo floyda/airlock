@@ -266,6 +266,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** on three real tickets of the third worked example the reviewer found a real fault that no hidden test saw. It reached the main branch, because its findings were only in a report. A fault found once should be put right in the ticket, and one found twice become a lesson or a guideline.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-30-airlock-review-sends-faults-back-design.md)
 
+## 37. A model that declines is named, and nothing goes out unreviewed for it
+
+- **Chosen:** airlock reads from the fields of Claude Code's output that a model declined to go on, and says so in the same fixed words for every role, with the model's name. A ticket worker's stops the run. A reviewer's fails it, and the attempt is handed back as a draft: nothing is delivered unreviewed. A reader's hands its chunk back, uncompared and unexplained. A saboteur's, a checker's, an explainer's or a drafter's is recorded as the reason there is nothing to show. A session its safeguards stopped, that then used no tool and has nothing to show, counts too: in the one real refusal on record the fallback model said no in an ordinary message, and no stop reason said so.
+- **Turned down:** trying another model by itself, since which model does a job is the lane's to say and two readers must stay two models; reading what the model wrote, which changes and is text from outside; letting a ticket through when its review was declined (the owner, 30 December).
+- **Why:** a saboteur whose model declined was recorded as having made no commit, which reads as an idle worker. In other roles the same thing looked like a dropped connection or a reader that disagreed about every case.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-30-airlock-say-when-a-model-refused-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

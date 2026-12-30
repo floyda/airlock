@@ -8,6 +8,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
 from . import review
+from .faults import REFUSED
 from .ledger import Event, Ledger
 from .lessons import NOT_TICKETS
 
@@ -27,7 +28,7 @@ class Raised:
 
 @dataclass
 class Record:
-    """A run's reviews, in the order they were made."""
+    """A run's reviews, in the order they were made, with one whose model declined, which stopped the run."""
     raised: list[Raised] = field(default_factory=list)    # every finding sent back, oldest first
     last: list[Raised] = field(default_factory=list)      # those the latest review to send any back sent
     reviews: list[dict] = field(default_factory=list)     # each review of the change's output
@@ -38,6 +39,10 @@ class Record:
         """The findings whose latest end is that the worker left them."""
         ends = {_key(each.finding): each for each in self.raised}
         return [each.finding for each in ends.values() if each.end == "disputed"]
+
+    def refused(self) -> bool:
+        """Whether the last review was declined by its model: nothing is ready to merge until another is made."""
+        return bool(self.reviews) and self.reviews[-1].get("reason") == REFUSED
 
     def open(self) -> list[dict]:
         """The findings that nothing is delivered over: no review has seen them put right, and the worker has not disputed
@@ -70,9 +75,10 @@ def _finished(events: Iterable[Event]) -> Iterator[tuple[str, str, dict]]:
         body = event.body
         if event.kind == "iteration_restarted":
             kept = [each for each in kept if each[0] != body.get("iteration")]
-        elif event.kind == "stage_finished" and body.get("signal") is not None:
-            output = body.get("output")
-            kept.append((body["iteration"], body["stage"], body["signal"], output if isinstance(output, dict) else {}))
+        elif event.kind == "stage_finished":
+            output = body.get("output") if isinstance(body.get("output"), dict) else {}
+            if body.get("signal") is not None or review.refused(body.get("stage"), output):
+                kept.append((body["iteration"], body["stage"], body.get("signal") or "", output))
     for _, stage, signal, output in kept:
         yield stage, signal, output
 
