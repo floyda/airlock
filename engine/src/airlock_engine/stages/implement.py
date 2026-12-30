@@ -459,6 +459,9 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
               "turns": None, "tool_calls": reader.tool_calls, "output_tokens": 0, "trajectory": str(trajectory),
               "summary": None, "cost_usd": 0.0, "session_cost_usd": ctx.session_cost, "start_commit": start,
               **ctx.spec_given}
+    if reader.turned_down():
+        # collect stops the run on it when the round has no commit to show.
+        output.update({faults.REFUSED: True, "model": settings.get("model")})
     if not answered:
         output["meter_total"] = "unknown"   # the cost is the larger of the stage's figure and the meter's last
     if ran.timed_out:
@@ -488,5 +491,6 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     (folder / "summary.md").write_text(_clean(ctx, said if isinstance(said, str) else ""))
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
     output.update(turns=_whole(result.get("num_turns")), output_tokens=_whole(usage.get("output_tokens")) or 0,
-                  summary=str(folder / "summary.md"), cost_usd=cost, session_cost_usd=total)
+                  # What a model says as it declines is no summary of any work: it is kept, and shown nowhere.
+                  summary=None if reader.turned_down() else str(folder / "summary.md"), cost_usd=cost, session_cost_usd=total)
     return "done", output

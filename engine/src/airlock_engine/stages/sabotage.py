@@ -92,7 +92,7 @@ def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float) -> tuple
                                               "the model"), cost)
     if ran.timed_out or reader.result is None:
         raise _Spent(Fault("worker_crashed", "the saboteur ended with no result"), cost)
-    return round(cost, 6), reader.refused()
+    return round(cost, 6), reader.turned_down()
 
 
 class _Spent(Exception):

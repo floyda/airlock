@@ -196,7 +196,7 @@ def _work(ctx: Context, folder: Path, cap: float, model: str, handed: int = 0) -
     except openshell.OverLimit:
         raise _No("too_large") from None
     except SandboxError:
-        raise _No("nothing_written") from None
+        raise _No(REFUSED if reader.turned_down() else "nothing_written") from None
     data = taken.read_bytes()
     if ctx.session.redact(data) != data:
         taken.unlink()

@@ -409,7 +409,7 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
     except openshell.OverLimit:
         raise Whole("list_too_large") from None
     except SandboxError:
-        raise Whole("nothing_written") from None
+        raise Whole(REFUSED if reader.turned_down() else "nothing_written") from None
     listed = touched(taken.read_bytes(), ids)
     result = reader.result or {}
     total = result.get("total_cost_usd")

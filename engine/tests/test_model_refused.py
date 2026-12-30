@@ -1,5 +1,5 @@
 """When a model declines the work it was given, airlock says so in its own fixed words, whichever stage it was: read
-from the stream's stop reason, and never from what a model wrote (airlock-lab design note
+from the stream's own fields, and never from what a model wrote (airlock-lab design note
 2026-12-30-airlock-say-when-a-model-refused-design.md)."""
 import json
 
@@ -9,8 +9,8 @@ from airlock_engine.context import Services
 from airlock_engine.ledger import Ledger
 from airlock_engine.stages import hand_back
 from airlock_engine.summary import summarise
-from engine_helpers import (FakeSandboxes, answers, commits, declined, declines, finds, git, idle, says,
-                            spec_checkout, unanswered)
+from engine_helpers import (FakeSandboxes, answers, commits, declined, declined_in_words, declines, declines_in_words,
+                            finds, git, idle, says, spec_checkout, unanswered)
 from test_agreement import events as events_of
 from test_agreement import project_with
 from test_agreement_explain import EXPLAIN
@@ -27,6 +27,11 @@ from test_review_sends_back import FAULT, REPORT_ONLY, workers
 from test_sabotage import SABOTAGE
 
 WORDS = "MODEL-WORDS-MARKER"   # in everything of the model's own that the refused session prints
+
+
+# The two ways a refused session ends: every model it asked refused, or its safeguards stopped it and the fallback model
+# declined in words, which only shows in the fields as a stop that no work came after.
+BOTH_WAYS = pytest.mark.parametrize("refuses", [declines, declines_in_words])
 
 
 @pytest.fixture
@@ -105,10 +110,30 @@ def test_a_dropped_connection_is_still_one(tmp_path):
     assert reader.dropped() and not reader.refused()
 
 
+def test_a_session_the_safeguards_stopped_and_that_then_did_no_work_was_turned_down(tmp_path):
+    reader = read(tmp_path, declined_in_words())
+    assert reader.turned_down() and not reader.refused() and not reader.dropped() and reader.fault() is None
+
+
+def test_a_session_that_went_on_to_work_after_the_safeguards_stopped_it_was_not_turned_down(tmp_path):
+    assert not read(tmp_path, [*declined_in_words()[:-2], *says(message="m-2")]).turned_down()
+
+
+def test_a_worker_that_only_says_it_cannot_help_was_not_turned_down(tmp_path):
+    stopless = [each for each in declined_in_words() if b"refus" not in each]
+    assert len(stopless) == 4 and not read(tmp_path, stopless).turned_down()
+
+
+def test_a_helper_the_safeguards_stopped_does_not_turn_the_worker_down(tmp_path):
+    helper = [json.dumps(json.loads(each) | {"parent_tool_use_id": "toolu_1"}).encode() for each in declined_in_words()[1:4]]
+    assert not read(tmp_path, [*says()[:-1], *helper, says()[-1]]).turned_down()
+
+
 # The saboteur
 
-def test_a_saboteur_whose_model_declined_is_void_as_refused_and_the_report_names_its_model(project, box):
-    box.rounds += [commits("thing.py", "right"), declines(), idle()]
+@BOTH_WAYS
+def test_a_saboteur_whose_model_declined_is_void_as_refused_and_the_report_names_its_model(project, box, refuses):
+    box.rounds += [commits("thing.py", "right"), refuses(), idle()]
     box.cards += [MET]
     assert start(project, box, SABOTAGE)[1] == "passed"
     tried = finished(project, "sabotage")[0]["output"]["tried"]
@@ -119,8 +144,9 @@ def test_a_saboteur_whose_model_declined_is_void_as_refused_and_the_report_names
     assert WORDS not in said
 
 
-def test_a_break_a_saboteur_committed_before_its_model_declined_is_judged_like_any_other(project, box):
-    box.rounds += [commits("thing.py", "right"), declines(commits("thing.py", "wrong")), idle()]
+@BOTH_WAYS
+def test_a_break_a_saboteur_committed_before_its_model_declined_is_judged_like_any_other(project, box, refuses):
+    box.rounds += [commits("thing.py", "right"), refuses(commits("thing.py", "wrong")), idle()]
     box.cards += [MET, {"AC-01": "not_met", "AC-02": "not_met"}]
     start(project, box, SABOTAGE)
     assert finished(project, "sabotage")[0]["output"]["tried"][0]["result"] == "caught"
@@ -128,31 +154,43 @@ def test_a_break_a_saboteur_committed_before_its_model_declined_is_judged_like_a
 
 # The ticket's worker
 
-def test_a_ticket_worker_whose_model_declined_stops_the_run_and_no_other_worker_is_started(project, box):
-    box.rounds += [declines()]
+@BOTH_WAYS
+def test_a_ticket_worker_whose_model_declined_stops_the_run_and_no_other_worker_is_started(project, box, refuses):
+    box.rounds += [refuses()]
     run_id, result, reason = start(project, box, HANDS_BACK)
     assert (result, reason) == ("stopped", "model_refused: the model declined to do this work (test-model)")
     assert faults(project) == [("model_refused", "stop")] and len(box.commands) == 1 and box.alive == set()
-    [cut] = finished(project, "implement")
-    assert (cut["signal"], cut["ended_by"], cut["cost_usd"] > 0) == (None, "refused", True)
+    [worked] = finished(project, "implement")
+    assert worked["cost_usd"] > 0
+    # Declined in words, the session is first looked at for a commit, so it is collect that stops the run.
+    assert (worked["signal"], worked.get("ended_by")) == ((None, "refused") if refuses is declines else ("done", None))
     said = text_of(project)
     assert "the model declined to do this work (test-model)" in said and WORDS not in said
     result = [each for each in events(project) if each.kind == "graph_result"][-1]
     assert result.body["code"] == "model_refused"
 
 
-def test_a_stopped_run_whose_model_declined_goes_on_when_it_is_resumed(project, box):
-    box.rounds += [declines(), commits("thing.py")]
+@BOTH_WAYS
+def test_a_stopped_run_whose_model_declined_goes_on_when_it_is_resumed(project, box, refuses):
+    box.rounds += [refuses(), commits("thing.py")]
     box.cards += [MET]
     start(project, box, HANDS_BACK)
     assert control.resume(project / "lanes.yaml", "T-001-1", services=services(box))[0] == "passed"
 
 
+def test_a_worker_that_committed_before_the_safeguards_stopped_its_last_words_is_tested_like_any_other(project, box):
+    box.rounds += [declines_in_words(commits("thing.py"))]
+    box.cards += [MET]
+    assert start(project, box, HANDS_BACK)[1] == "passed" and faults(project) == []
+    assert WORDS not in text_of(project) and WORDS not in body(project)   # what it said as it stopped is no summary
+
+
 # The reviewer
 
+@BOTH_WAYS
 @pytest.mark.parametrize("said", [REVIEW, REPORT_ONLY])
-def test_a_refused_review_stops_the_ticket_and_hands_it_back_with_nothing_delivered(project, box, said):
-    box.rounds += [commits("thing.py", "right"), declines()]
+def test_a_refused_review_stops_the_ticket_and_hands_it_back_with_nothing_delivered(project, box, said, refuses):
+    box.rounds += [commits("thing.py", "right"), refuses()]
     box.cards += [MET]
     _, result, reason = go(project, box, said, text=HANDS_BACK)
     assert result == "failed" and reason.startswith("review_refused")
@@ -215,10 +253,11 @@ def test_a_reviewer_that_fails_for_another_reason_still_lets_the_ticket_through(
     assert go(project, box, text=HANDS_BACK)[1] == "passed" and faults(project) == []
 
 
-def test_a_refused_reading_of_the_whole_project_is_reported_and_does_not_stop_the_ticket(project, box):
+@BOTH_WAYS
+def test_a_refused_reading_of_the_whole_project_is_reported_and_does_not_stop_the_ticket(project, box, refuses):
     three_tickets(project)
     run_ticket(project, box, "T-001", WHOLE, finds())
-    run_id, result, _ = run_ticket(project, box, "T-002", WHOLE, declines(), finds())
+    run_id, result, _ = run_ticket(project, box, "T-002", WHOLE, refuses(), finds())
     assert result == "passed"
     [whole] = finished(project, "review_whole", run_id)
     assert whole["output"]["reason"] == "refused" and whole["output"]["settled"] is True   # not asked again at once
@@ -227,10 +266,11 @@ def test_a_refused_reading_of_the_whole_project_is_reported_and_does_not_stop_th
 
 # An agreement run
 
-def test_a_refused_reader_hands_the_chunk_back_as_refused_and_no_explainer_runs(project, box):
+@BOTH_WAYS
+def test_a_refused_reader_hands_the_chunk_back_as_refused_and_no_explainer_runs(project, box, refuses):
     path = project_with(project, text=EXPLAIN)
     spec_checkout(project / "spec")
-    box.rounds += [declines(), answers({"case-1": "1", "case-2": "2"})]
+    box.rounds += [refuses(), answers({"case-1": "1", "case-2": "2"})]
     run_id, result, reason = control.start(path, "agree-tests", services=services(box))
     assert (result, reason) == ("failed", "not_agreed")
     assert [each["role"] for each in box.opened] == ["reader", "reader"]   # not read again, and not explained
@@ -243,36 +283,40 @@ def test_a_refused_reader_hands_the_chunk_back_as_refused_and_no_explainer_runs(
     assert "not compared: reader 1: the model declined to read this (claude-sonnet-5-5)" in shown and WORDS not in shown
 
 
-def test_a_reader_that_answered_every_case_before_its_model_declined_is_compared(project, box):
+@BOTH_WAYS
+def test_a_reader_that_answered_every_case_before_its_model_declined_is_compared(project, box, refuses):
     given = answers({"case-1": "1", "case-2": "2"})
-    box.rounds += [declines(given), given]
+    box.rounds += [refuses(given), given]
     assert control.start(project_with(project), "agree-tests", services=services(box))[1] == "passed"
 
 
-def test_in_a_pool_only_the_chunk_the_refused_reader_left_short_is_handed_back(project, box):
+@BOTH_WAYS
+def test_in_a_pool_only_the_chunk_the_refused_reader_left_short_is_handed_back(project, box, refuses):
     path, _ = agreed_then_edited(project, box, text=EXPLAIN)
     chunks = ("chunk-01", "chunk-02")
     (project / "cases" / "chunk-02").mkdir()
     for each in (project / "cases" / "chunk-01").iterdir():
         (project / "cases" / "chunk-02" / each.name).write_bytes(each.read_bytes())
-    box.rounds += [declines(pooled(chunks[:1])), pooled(chunks)]
+    box.rounds += [refuses(pooled(chunks[:1])), pooled(chunks)]
     run_id, result, _ = control.start(path, "agree-tests", None, services=services(box))
     states = finished(project, "compare", run_id)[-1]["output"]["chunks"]
     assert result == "failed" and [states[each]["signal"] for each in chunks] == ["agreed", "not_agreed"]
     assert states["chunk-02"]["reason"] == "refused"
 
 
-def test_a_refused_checker_has_every_case_read_and_says_why(project, box):
+@BOTH_WAYS
+def test_a_refused_checker_has_every_case_read_and_says_why(project, box, refuses):
     path, _ = agreed_then_edited(project, box)
-    box.rounds += [declines(), answers(AGREED), answers(AGREED)]
+    box.rounds += [refuses(), answers(AGREED), answers(AGREED)]
     run_id, result, _ = agree(path, box)
     assert result == "passed" and finished(project, "recheck", run_id)[0]["output"]["reason"] == "refused"
     assert "every case was read (the model declined to check them (" in text_of(project, run_id)
 
 
-def test_a_refused_explainer_says_why_and_the_run_is_handed_back_all_the_same(project, box):
+@BOTH_WAYS
+def test_a_refused_explainer_says_why_and_the_run_is_handed_back_all_the_same(project, box, refuses):
     path = project_with(project, text=EXPLAIN)
-    box.rounds += [answers({"case-1": "1", "case-2": "2"}), answers({"case-1": "1", "case-2": "3"}), declines()]
+    box.rounds += [answers({"case-1": "1", "case-2": "2"}), answers({"case-1": "1", "case-2": "3"}), refuses()]
     run_id, result, _ = control.start(path, "agree-tests", services=services(box))
     assert result == "failed" and finished(project, "explain", run_id)[0]["output"]["reason"] == "refused"
     assert "explained: no (the model declined to explain them (claude-sonnet-5-5))" in text_of(project, run_id)
@@ -280,11 +324,12 @@ def test_a_refused_explainer_says_why_and_the_run_is_handed_back_all_the_same(pr
 
 # The drafter of lessons
 
-def test_a_refused_drafter_of_lessons_says_why_and_changes_no_result(project, box):
+@BOTH_WAYS
+def test_a_refused_drafter_of_lessons_says_why_and_changes_no_result(project, box, refuses):
     (project / "lessons.md").write_text("- Build first.\n")
     for ticket in ("T-901", "T-902"):
         happened(project, ticket, red_ci())
-    box.rounds += [commits("thing.py"), declines()]
+    box.rounds += [commits("thing.py"), refuses()]
     box.cards += [MET]
     assert start(project, box, LESSONS)[1] == "passed"
     said = finished(project, "draft_lessons")[0]["output"]
