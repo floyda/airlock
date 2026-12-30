@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .. import agreement_files, compare, pool, sessions
 from ..context import Context
-from ..faults import Fault
+from ..faults import REFUSED, Fault
 from ..graph import StageNode
 
 
@@ -151,7 +151,7 @@ def _left(ctx: Context, chunk: str) -> tuple[set[str], list[int]]:
 def _checked(readers: list[dict]) -> None:
     """Hold what every reader was handed to the same specification, format and cases, over every session compared."""
     for each in readers:
-        if each.get("cases") and not each.get("taken"):
+        if each.get("cases") and not each.get("taken") and not each.get(REFUSED):
             # A second guard: a reader that answered nothing has not read the spec, so it is never compared, and the
             # run stops before any disagreement or explainer (the reader's stage raises this first).
             raise Fault("reader_failed", f"reader {each.get('reader')} wrote no answer for any of its cases; it is "
@@ -162,6 +162,31 @@ def _checked(readers: list[dict]) -> None:
         raise Fault("misconfigured", "the answer format changed while the readers read it; run the chunk again")
     if not _same(readers, "chunk_hash"):
         raise Fault("misconfigured", "the chunk's cases changed while the readers read them; run the chunk again")
+
+
+def _refused(ctx: Context, chunk: str, read: list[int]) -> dict | None:
+    """The chunk handed back with nothing compared, when a reader whose model declined left one of its cases with no
+    answer: a fresh reader would most likely be refused too, and a gap of that kind is not one in the specification.
+    None when no reader did. One that had answered all of the chunk's cases before it was refused has read them."""
+    by, left = {}, set()
+    for number in read:
+        for each in _readers(ctx, number):
+            if not each.get(REFUSED):
+                continue
+            try:
+                taken = json.loads((ctx.folder / each["taken_file"]).read_text())
+            except (OSError, ValueError, KeyError):
+                raise Fault("misconfigured", "what the readers wrote cannot be found in the run's folder") from None
+            if missing := set(pool.of_chunk(ctx, chunk, [ident for ident, said in taken.items() if said == "missing"])):
+                by[each["reader"]] = each["model"]
+                left |= missing
+    if not by:
+        return None
+    _, _, earlier = pool.settled(ctx, chunk, ctx.iteration)
+    return {"signal": "not_agreed", "reason": REFUSED, "refused_by": [{"reader": n, "model": by[n]} for n in sorted(by)],
+            "round": len(ctx.rounds), "cases": len({ident for n in read for ident in sessions.read_in(ctx, chunk, n)}),
+            "disagreed": 0, "undecided": len(left), "report": None, "answers": None,
+            **{key: earlier[key] for key in COUNTS if key in earlier}}
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
@@ -178,8 +203,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         _, before, earlier = pool.settled(ctx, chunk, ctx.iteration)
         if pool.pooled(ctx) and before in ("agreed", "not_agreed"):
             done[chunk] = {"signal": before, **earlier}   # settled in an earlier iteration: nothing more read
+            continue
+        waits, read = _left(ctx, chunk)
+        if (back := _refused(ctx, chunk, read)) is not None:
+            done[chunk] = back   # and none of its cases still to be read is
         else:
-            left[chunk] = _left(ctx, chunk)
+            left[chunk] = waits, read
     needed = sorted({ctx.iteration, *(number for waits, read in left.values() if not waits for number in read)})
     handed = {number: _readers(ctx, number) for number in needed}
     _checked([each for readers in handed.values() for each in readers])

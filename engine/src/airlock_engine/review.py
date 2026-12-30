@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import crossing, gitio, words
+from .faults import REFUSED, why_not
 from .ledger import Ledger
 from .lessons import NOT_TICKETS
 
@@ -158,12 +159,17 @@ def numbered(findings: list[tuple[dict, str]]) -> str:
                      for n, (each, after) in enumerate(findings, start=1))
 
 
+def refused(stage: object, output: dict) -> bool:
+    """Whether this is a change's review that its model declined. It ends in a fault, so it has no signal."""
+    return stage == "review" and output.get("reason") == REFUSED
+
+
 def lines(output: object, reasons: dict[str, str]) -> list[str]:
     """A review for the terminal and the dashboard: one line for each finding, or why there is none."""
     if not isinstance(output, dict):
         return []
     if "reason" in output:
-        return [f"not done: {reasons.get(output['reason'], 'the reviewer did not finish')}"]
+        return [f"not done: {why_not(output, reasons, 'the reviewer did not finish')}"]
     return [line(each) for each in shown(output)] or ["nothing to report"]
 
 

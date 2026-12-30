@@ -265,6 +265,8 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `pipeline_unfinished` | Stop | Under `pipelines: gate`: look at the pipeline (on GitHub, the workflow runs); once it has finished, or after retrying a flaky job yourself, resume. Resume asks about the same pipeline, or the same runs. On GitHub a refused call may mean the `gh` login lacks Actions: read |
 | `budget_spent`, `over_budget` | Fail | On a ticket, raise `ticket_usd` to give feedback, or rethink the ticket. On an agreement run, `airlock resume RUN --usd N` keeps what its readers finished |
 | `model_unreachable` | Stop | No model call from the sandbox was answered, while this machine can reach the model's host. Check the gateway's network and trust settings (on a network that intercepts TLS, its `additional_ca_bundle` must hold the network's certificate authority), restart the gateway; resume |
+| `model_refused` | Stop | The model declined to do the ticket. Resume to try once more, or read what the ticket asks for, reword it or name another model in the graph, and run it again |
+| `review_refused` | Fail, handed back as a draft titled `[not reviewed]` | The reviewer's model declined to read a change that met every criterion. Read it and merge it yourself, or name another model under `quality.review` and run the ticket again |
 | `connection_lost` | Wait up to 15 minutes for the network, run the stage again; twice a run, then stop | Nothing while it waits. After a stop: once the connection is back, resume |
 | `reader_failed` | Read again once, then stop | A reader wrote no answer at all. Look at its trajectory in the run's folder; run the chunk again |
 | `meter_unreachable` | Stop | Start the meter; resume |

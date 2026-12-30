@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from .faults import RESPONSES
+from .faults import REFUSED, RESPONSES
 from .graph import Choice, Fail, Loop, StageNode, Together
 from .ledger import Chain, Event
 from .summary import judge_line, lessons_short, summarise
@@ -325,6 +325,8 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                # the comparison's recheck sample and second look, as counts, and in a pool each
                                # chunk's own counts by the chunk's name; a pool's checker names its chunk.
                                "sampled", "differed", "relooked", "split_again", "chunks", "chunk",
+                               # whether a chunk was handed back because a reader's model declined.
+                               "declined",
                                # the sabotage stage's: each criterion tried, caught, escaped or void, with counts.
                                # Never a diff, a hidden test's name or what a saboteur said.
                                "tried",
@@ -426,20 +428,22 @@ def _chunks(output: dict) -> dict[str, dict] | None:
         return None
     return {name: {"signal": _plain_name(state.get("signal")), "cases": _int(state.get("cases")),
                    "disagreed": _int(state.get("disagreed")), "undecided": _int(state.get("undecided")),
-                   "relooked": _int(state.get("relooked")), "split_again": _int(state.get("split_again"))}
+                   "relooked": _int(state.get("relooked")), "split_again": _int(state.get("split_again")),
+                   **({"declined": True} if state.get("reason") == REFUSED else {})}
             for name, state in sorted(chunks.items()) if _plain_name(name) == name and isinstance(state, dict)}
 
 
 def _tried(output: dict) -> list[dict] | None:
     """Each criterion a saboteur tried: its id, caught, escaped or void, how many of its hidden tests failed of how
-    many, and for a void one why, in one fixed word."""
+    many, and for a void one why, in one fixed word, with the model's name when it declined."""
     tried = output.get("tried")
     if not isinstance(tried, list):
         return None
     return [{"criterion": _plain_name(each.get("id")),
              "result": each.get("result") if each.get("result") in ("caught", "escaped", "void") else None,
              "failing": _int(each.get("failing")), "checks": _int(each.get("checks")),
-             "reason": _plain_name(each.get("reason"))}
+             "reason": _plain_name(each.get("reason")),
+             **({"model": _plain_name(each.get("model"))} if each.get("reason") == REFUSED else {})}
             for each in tried if isinstance(each, dict)]
 
 
@@ -504,7 +508,10 @@ def _finished(event: Event, sources: Sources) -> dict:
         fields.update(cases=_int(output.get("cases")), disagreed=_int(output.get("disagreed")),
                       undecided=_int(output.get("undecided")), sampled=_int(output.get("sampled")),
                       differed=_int(output.get("differed")), relooked=_int(output.get("relooked")),
-                      split_again=_int(output.get("split_again")), chunks=_chunks(output))
+                      split_again=_int(output.get("split_again")), chunks=_chunks(output),
+                      declined=output.get("reason") == REFUSED or any(
+                          isinstance(each, dict) and each.get("reason") == REFUSED
+                          for each in (output.get("chunks") or {}).values()))
     elif stage == "sabotage":
         fields.update(tried=_tried(output))
     elif stage == "draft_lessons":

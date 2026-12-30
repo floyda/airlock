@@ -159,6 +159,7 @@ Before any run it prints `there are no runs yet` and exits 2. Once a run has sto
 | `stopped: login_rejected` | The model's token, or GitHub's login, was refused; the detail says which. Replace the token file's contents, or log in again with `gh`, then `airlock resume RUN` |
 | `stopped: forge_unreachable` | GitHub could not be reached after three retries; check `gh auth status`, then resume |
 | `stopped: usage_limit` | The subscription's usage limit was reached; resume once it resets |
+| `stopped: model_refused` | The model declined to do the ticket. Resume to try once more, or change the ticket's words or the model |
 | `run` says `no ticket is waiting` | T-001 has run already. Name it to run it again: `... --lane toy T-001` |
 | `failed: attempts_exhausted` | Four iterations did not pass. The toy lanes have no hand-back stage, so no pull request is opened; `airlock report RUN` shows what each iteration did |
 | Ctrl-C, or a closed terminal | The sandboxes are closed on the way out. `airlock resume RUN` carries on |

@@ -206,7 +206,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                 advice = f"; {meter_client.STOPPED}" if kind == "meter_fault" else ""
                 raise Fault(kind, f"refused at the gateway: {reader.reason}{advice}", ended_by="denied")
             raise Fault(kind, "reported by the reader's own output")
-        if reader.result is not None and reader.unanswered():
+        refused = reader.refused()   # the answers it did write are taken; compare hands back a chunk it left short
+        if reader.result is not None and reader.unanswered() and not refused:
             # No call answered: a setting problem, unless the model's host cannot be reached from here either.
             raise Fault("model_unreachable", f"the reader ran, but {faults.UNREACHABLE}")
         if reader.dropped() and not ran.timed_out:
@@ -226,7 +227,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     finally:
         ctx.drop_session()
     (folder / "taken.json").write_text(json.dumps(taken, indent=1, sort_keys=True))
-    if not any(each == "taken" for each in taken.values()):
+    if not refused and not any(each == "taken" for each in taken.values()):
         # It has not read the spec differently; it has not read it. Never compared: it is read again once, then the
         # run stops (faults.py). Its spend is recorded all the same.
         raise Fault("reader_failed", f"the reader ran and wrote no answer for any of its {len(taken)} cases",
@@ -242,6 +243,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
               "bare_names": bare,   # answers taken at <case id>, the id already ending in .json
               "turns": implement._whole(result.get("num_turns")), "tool_calls": reader.tool_calls,
               "output_tokens": implement._whole(usage.get("output_tokens")) or 0, "cost_usd": round(cost, 6),
+              **({faults.REFUSED: True} if refused else {}),
               **({"ended_by": "time"} if ran.timed_out else {}),
               **({"meter_total": "unknown"} if not answered else {})}
     return "done", output

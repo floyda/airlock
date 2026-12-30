@@ -16,7 +16,8 @@ from .deliver import body, changes, gated, over_size, plain, ready, recorded, re
 ENDED = {"exhausted": "every attempt was used", "stuck": "the worker made no new commit twice running"}
 # A run a fault failed outside the choice: fixed words for the fault's kind, never the fault's own text.
 FAILED = {"budget_spent": "the ticket's cost limit was reached",
-          "over_budget": "a worker was stopped for spending past its limit"}
+          "over_budget": "a worker was stopped for spending past its limit",
+          "review_refused": "the model declined to review this"}
 UNANSWERED = ("The worker made no change in answer to the feedback: the branch is still at the commit that "
               "passed.")
 UNCLEAR = ("The count fell and then stopped. Where a worker makes progress and then cannot find the fault, the "
@@ -37,7 +38,13 @@ EARLIER = ("An earlier attempt met every criterion. It was not delivered, becaus
 # The same, in words that name neither the tool nor the worker, and give no count of the hidden checks.
 PLAIN_ENDED = {"exhausted": "every attempt was used", "stuck": "no new commit was made twice running",
                "budget_spent": "the ticket's cost limit was reached",
-               "over_budget": "a run was stopped for spending past its limit"}
+               "over_budget": "a run was stopped for spending past its limit",
+               "review_refused": "the change could not be reviewed"}
+# An attempt met every criterion, and the model declined to review it.
+UNREVIEWED = ("Every criterion is met, but the model declined to review this, and nothing is delivered unreviewed. Name "
+              "another reviewer model in the lane file and run the ticket again, or say what to do with `airlock "
+              "feedback`.")
+PLAIN_UNREVIEWED = "Every criterion is met, but the change could not be reviewed. It needs a person's review."
 PLAIN_UNANSWERED = ("No change was made in answer to the feedback: the branch is still at the commit that passed.")
 PLAIN_LATER = "The commit on the branch {}: the result above is for an earlier commit, the last that was tested."
 
@@ -114,8 +121,9 @@ def _unanswered(ctx: Context) -> bool:
     if len(ctx.rounds) < 2 or any(stage == "collect" and iteration >= ctx.rounds[-1] and signal == "new_commit"
                                   for (stage, iteration), signal in ctx.signals.items()):
         return False
-    if raised.record(ctx.ledger.events(ctx.run_id)).open():
-        return False   # nothing is ready to merge while what the review found is open
+    found = raised.record(ctx.ledger.events(ctx.run_id))
+    if found.open() or found.refused():
+        return False   # nothing is ready to merge while what the review found is open, or with its review declined
     tested = [iteration for stage, iteration in ctx.signals if stage == "filter"]
     if ctx.lane.repo.pipelines == "gate" and tested and ctx.signals.get(("pipeline", max(tested))) != "passed":
         return False   # under gate a commit passes only when its pipeline did too
@@ -156,7 +164,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                         read=read, plain=bare)
 
         return "handed_back", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
-    if stopped is not None:
+    declined = ctx.ending == "review_refused"
+    if declined:
+        paragraphs, listed = [PLAIN_UNREVIEWED if bare else UNREVIEWED], listed + over_size(ctx)
+    elif stopped is not None:
         paragraphs, listed = [HELD.format(stopped)], listed + over_size(ctx)
     else:
         paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)
@@ -168,7 +179,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                 read=read, plain=bare)
     # GitLab reads a title that starts "Draft: " as a draft, and never gets the prefix twice.
     title = f"Draft: {ticket.id}: {ticket.title}" if bare else (
-        f"[{'not passing' if stopped is None else 'findings open'}] {ticket.id}: {ticket.title}")
+        f"[{'not reviewed' if declined else 'not passing' if stopped is None else 'findings open'}] "
+        f"{ticket.id}: {ticket.title}")
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text, draft=True)
     # What airlock asked the forge for: a notification says whether the pull request waits as a draft.
     return "handed_back", {**made, "draft": True}

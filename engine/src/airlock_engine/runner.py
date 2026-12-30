@@ -237,8 +237,8 @@ class Runner:
                     break
                 except _Restart:
                     continue
-                except _Failed:
-                    if kept is None or self._open():
+                except _Failed as failed:
+                    if kept is None or self._holds(failed.fault):
                         raise
                     return self._go_back(loop, kept, iteration)
             if converged:
@@ -265,6 +265,11 @@ class Runner:
     def _open(self) -> bool:
         """Whether the reviewer found something in the run's work that has been neither put right nor disputed."""
         return bool(raised.record(self.ctx.ledger.events(self.ctx.run_id)).open())
+
+    def _holds(self, fault: str | None) -> bool:
+        """Whether a run that a fault fails must not go back to an earlier attempt and deliver it: a finding is open, or
+        the model declined to review, and that is for a person."""
+        return fault == "review_refused" or self._open()
 
     def _left_it(self, iteration: int, kept: int) -> bool:
         """The worker sent round just before finished with nothing to commit: it leaves the attempt as it is. One that
@@ -408,7 +413,7 @@ class Runner:
                 signal, output = stage.run(ctx, node)
             except Fault as fault:
                 lost = self._lost(fault)
-                self._cut_short(node, iteration, started, "connection" if lost else fault.ended_by or "crash")
+                self._cut_short(node, iteration, started, "connection" if lost else fault.ended_by or "crash", fault.output)
                 if lost:
                     self._reconnect(node, iteration, fault)   # returns only when the stage is to be run again
                     continue
@@ -437,7 +442,8 @@ class Runner:
                             code=fault_code("connection_lost"))
             return signal
 
-    def _cut_short(self, node: StageNode, iteration: int, started: float, ended_by: str) -> None:
+    def _cut_short(self, node: StageNode, iteration: int, started: float, ended_by: str,
+                   output: dict | None = None) -> None:
         """A worker that was running when its stage ended with no signal: record what it had spent. Never raises.
 
         The event has no signal, so a resume does not take the stage as done."""
@@ -450,7 +456,7 @@ class Runner:
             self.ctx.tally.settle(cost, self.ctx)
             searched = {"searches": int(count_of())} if count_of is not None else {}
             self.ctx.event("stage_finished", {"stage": node.stage, "iteration": iteration, "signal": None,
-                                              "output": {}, "duration_s": round(self.clock() - started, 1),
+                                              "output": output or {}, "duration_s": round(self.clock() - started, 1),
                                               "cost_usd": cost, "ended_by": ended_by, **searched})
         except Exception:
             pass   # the fault or the error that ended the stage is what must be seen
@@ -533,7 +539,8 @@ class Runner:
             raise _Restart()
         if response.action == "fail":
             # An attempt that had passed is delivered all the same (_go_back), so the record does not say it failed.
-            record("go_back" if iteration > 0 and self._kept(iteration) is not None and not self._open()
+            record("go_back" if iteration > 0 and self._kept(iteration) is not None
+                   and not self._holds(fault.kind)
                    else "fail")
             # The reason names the limit, not the figures after it; a gateway's refusal carries only its code.
             raise _Failed(f"{fault.kind}: {fault.detail if fault.ended_by == 'denied' else fault.detail.split(':')[0]}",

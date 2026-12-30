@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import traceback
+from collections.abc import Iterable
 from pathlib import Path
 
 from airlock_sandbox import openshell
@@ -17,7 +18,7 @@ from airlock_sandbox.session import EXPLANATION
 
 from .. import agreement_files, crossing, network, pool, prices, worker
 from ..context import Context
-from ..faults import Fault
+from ..faults import REFUSED, Fault
 from ..graph import StageNode
 from ..meter import client as meter_client
 from . import implement, read
@@ -49,6 +50,8 @@ REASONS = {
     "worker_lost": "the explainer's sandbox stopped while it worked",
     "worker_crashed": "the explainer ended before it finished",
     "denied": "the gateway refused the explainer",
+    REFUSED: "the model declined to explain them",
+    "reader_refused": "a reader's model declined, so there is nothing to explain",
     "timed_out": "the explainer ran out of time",
     "nothing_written": "the explainer wrote no report",
     "connection_lost": "the connection was lost",
@@ -181,6 +184,8 @@ def _work(ctx: Context, folder: Path, cap: float, model: str, handed: int = 0) -
     (folder / "stderr.txt").write_bytes(ctx.session.redact(ran.stderr))
     if kind := reader.fault():
         raise _No("denied" if reader.denied else kind if kind in REASONS else "worker_crashed")
+    if reader.refused():
+        raise _No(REFUSED)
     if ran.timed_out:
         raise _No("timed_out")
     if network.lost(ctx, reader):
@@ -308,10 +313,17 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         return "done", _pooled(ctx, compared)
     report = compared.get("report")
     if not isinstance(report, str):
-        return "done", {"model": ctx.lane.agree.explain.model, "cases": 0, "left_out": 0, "explained": False,
-                        "reason": "unreadable", "cost_usd": 0.0}
+        return "done", _nothing(ctx, [compared])
     path = Path(report)
     return "done", explain(ctx, path, path.parent / f"explanation-{len(ctx.rounds)}.md")
+
+
+def _nothing(ctx: Context, compared: Iterable[dict]) -> dict:
+    """The output when there is no report to explain, and no explainer runs: a reader's model declined, or the report
+    has gone."""
+    declined = any(each.get("reason") == REFUSED for each in compared)
+    return {"model": ctx.lane.agree.explain.model, "cases": 0, "left_out": 0, "explained": False,
+            "reason": "reader_refused" if declined else "unreadable", "cost_usd": 0.0}
 
 
 def _pooled(ctx: Context, compared: dict) -> dict:
@@ -328,7 +340,6 @@ def _pooled(ctx: Context, compared: dict) -> dict:
         done[chunk] = explain(ctx, path, path.parent / f"explanation-{len(ctx.rounds)}.md", folder / chunk, spent)
         spent += done[chunk].get("cost_usd") or 0.0
     if not done:
-        return {"model": ctx.lane.agree.explain.model, "cases": 0, "left_out": 0, "explained": False,
-                "reason": "unreadable", "cost_usd": 0.0}
+        return _nothing(ctx, (compared.get("chunks") or {}).values())
     first = next(iter(done.values()))
     return {**first, "chunks": done, "cost_usd": round(spent, 6)}

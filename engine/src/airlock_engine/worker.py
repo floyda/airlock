@@ -18,6 +18,7 @@ DENIALS = {"spend_cap_exceeded": "over_budget", "daily_cap_exceeded": "daily_lim
            "unknown_sandbox": "worker_lost", "model_unpriced": "misconfigured", "bad_config": "misconfigured",
            "reply_not_countable": "meter_fault", "meter_fault": "meter_fault",
            **dict.fromkeys(ASKED_TOO_MUCH, "worker_crashed")}
+DECLINED = "refusal"   # the stop reason of a reply in which the model declined
 CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")   # what a reason code looks like; anything else is not recorded
 # What a conversation's id looks like: Claude Code gives a UUID. Any other form is taken as no id, so nothing a
 # worker printed in its place ever reaches a command line.
@@ -129,6 +130,7 @@ class Reader:
         self._seen: set[str] = set()
         self._errors: set[str] = set()
         self.session_id: str | None = None
+        self._declined = False  # the conversation's latest reply was the model declining; a helper's is not counted
         self.calls = 0          # model calls, counted by message id
         self.answered = 0       # of those, the ones the model answered: not an error Claude Code wrote itself
         self.made_up_last = False   # the last call was one Claude Code made up itself: it could not reach the model
@@ -245,6 +247,8 @@ class Reader:
         model = message.get("model") if isinstance(message.get("model"), str) else None
         if self._on_printed is not None:
             self._on_printed(model, size)
+        if not isinstance(obj.get("parent_tool_use_id"), str):
+            self._declined = message.get("stop_reason") == DECLINED
         content = message.get("content")
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("type") == "tool_use":
@@ -299,12 +303,20 @@ class Reader:
             return "usage_limit"
         return None
 
+    def refused(self) -> bool:
+        """Whether the model declined the work: the session's last reply was a refusal, after Claude Code's own second
+        try and the model it falls back to. Read from the stop reason alone, the closing line's when it gives one, and
+        never from wording. A refusal the session then got past is not one. Such a session looks like a dropped one
+        (Claude Code writes the last message itself, with no HTTP status), so this is asked before `unanswered`."""
+        said = self.result.get("stop_reason") if self.result else None
+        return said == DECLINED if isinstance(said, str) else self._declined
+
     def dropped(self) -> bool:
         """Whether the worker lost its connection: its last model call was one Claude Code made up itself, after its
         own retries, and it ended with no closing line, or with an error closing line that has no HTTP status or a
         5xx one. Read from fields only, never from wording. A login, a limit or a gateway's refusal has a status of
         its own and is never a drop."""
-        if not self.made_up_last:
+        if not self.made_up_last or self.refused():
             return False
         if self.result is None:
             return True

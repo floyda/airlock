@@ -444,6 +444,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             advice = f"; {meter_client.STOPPED}" if kind == "meter_fault" else ""
             raise Fault(kind, f"refused at the gateway: {reader.reason}{advice}", ended_by="denied")
         raise Fault(kind, "reported by the worker's own output")
+    if reader.refused():
+        raise Fault("model_refused", faults.declined("do this work", settings.get("model")), ended_by=faults.REFUSED)
     if reader.result is not None and reader.unanswered():
         # No call answered: a setting problem, unless the model's host cannot be reached from here either.
         raise Fault("model_unreachable", f"the worker ran, but {faults.UNREACHABLE}")

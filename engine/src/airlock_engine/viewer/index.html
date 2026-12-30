@@ -301,7 +301,7 @@ a{color:var(--teal)}
     if (item.kind === "pipeline_started") return run.forge === "github" ? "Workflow run seen" + (item.workflow ? ": " + item.workflow : "") :
       "Pipeline" + (known(item.pipeline) ? " " + item.pipeline : "") + " started";
     if (item.kind === "pipeline_state") return ciName(item) + " " + (STATE_WORDS[item.state] || "changed");
-    if (item.kind === "fault") return "Fault: " + item.fault;
+    if (item.kind === "fault") return "Fault: " + faultName(item);
     if (item.kind === "network_waiting") return "Waiting for the network";
     if (item.kind === "network_back") return "The network is back";
     if (item.kind === "result") return item.result || "ended";
@@ -309,6 +309,7 @@ a{color:var(--teal)}
       return item.verdicts.filter((v) => v.met).length + " of " + item.verdicts.length + " met";
     }
     if (item.stage === "compare" && item.signal === "more") return known(item.cases) ? item.cases + " cases read, more to read" : "more to read";
+    if (item.stage === "compare" && item.declined) return "Handed back: a reader's model declined";
     if (item.stage === "compare" && known(item.cases) && known(item.disagreed)) return (item.cases - item.disagreed) + " of " + item.cases + " agree";
     if (item.stage === "scenarios" && known(item.written)) return item.written + " scenarios written, " + (item.removed ?? 0) + " removed";
     if (item.stage === "size" && known(item.over)) return item.signal === "over" ? "Too long: " + item.over + (item.over === 1 ? " file" : " files") : item.over ? "Over the size limit, delivered" : "Within the size limit";
@@ -317,9 +318,13 @@ a{color:var(--teal)}
     if (item.stage === "pipeline") return (run.forge === "github" ? "Workflow runs " : "Pipeline ") + (item.signal === "passed" ? "green" : "red");
     return (item.stage || "stage") + (item.signal ? ": " + item.signal : "") + (item.ended_by === "killed" ? " (killed)" : "");
   }
+  // A stage's one fixed word for why it has nothing to show, as airlock's words. A model's own are never here.
+  const because = (word) => word === "refused" ? "the model declined" : word === "reader_refused" ? "a reader's model declined" : word.replace(/_/g, " ");
+  const FAULT_WORDS = { model_refused: "the model declined to do this work", review_refused: "the model declined to review this" };
+  const faultName = (item) => item.fault + (Object.hasOwn(FAULT_WORDS, item.fault) ? " (" + FAULT_WORDS[item.fault] + ")" : "");
   function reviewed(item) {
     return known(item.findings) ? (item.findings ? item.findings + (item.findings === 1 ? " finding" : " findings") : "nothing to report") + (item.sent_back ? ", " + item.sent_back + " sent back" : "") + (item.signal === "held" ? ", handed back" : "") :
-      "not done" + (item.unreviewed ? " (" + item.unreviewed.replace(/_/g, " ") + ")" : "");
+      "not done" + (item.unreviewed ? " (" + because(item.unreviewed) + ")" : "");
   }
   const known = (n) => typeof n === "number";
 
@@ -435,7 +440,7 @@ a{color:var(--teal)}
       const counted = compared || last(round, (each) => each.kind === "stage_finished" && isRead(each.stage) && known(each.cases));
       const cases = counted && known(counted.cases) ? counted.cases : null;
       const more = compared && compared.signal === "more";   // a session was read, and cases are left for the next
-      const split = compared && !more && known(compared.disagreed) ? compared.disagreed : null;
+      const split = compared && !more && !compared.declined && known(compared.disagreed) ? compared.disagreed : null;
       add(crit, add(el("div", "head"), el("h2", "sign", "Readers agree"),
         add(el("span", "big", cases !== null && split !== null ? String(cases - split) : "–"),
           el("span", "note", cases !== null ? " of " + cases + " cases" + (more ? " read · more to read" : compared ? "" : " · compared when every reader is done") :
@@ -450,7 +455,7 @@ a{color:var(--teal)}
         add(crit, add(el("div", "crit " + (listed ? "met" : "notmet")), el("span", "id mono", "recheck " + (each.chunk || each.stage)),
           el("span", "v", listed ? "checked" : "every case"),
           el("span", null, listed ? (known(each.touched) ? each.touched + " read again" : "") + (known(each.carried) ? ", " + each.carried + " carried" : "") :
-            "every case is read again" + (each.whole ? " (" + each.whole.replace(/_/g, " ") + ")" : ""))));
+            "every case is read again" + (each.whole ? " (" + because(each.whole) + ")" : ""))));
       });
       if (checked || checking) {
         const listed = checked && checked.signal === "touched";
@@ -458,7 +463,7 @@ a{color:var(--teal)}
           el("span", "v", checking ? "at work" : listed ? "checked" : "every case"),
           el("span", null, checking ? "the checker reads the change to the specification" : listed ?
             (known(checked.touched) ? checked.touched + " read again" : "") + (known(checked.carried) ? ", " + checked.carried + " carried" : "") :
-            "every case is read again" + (checked.whole ? " (" + checked.whole.replace(/_/g, " ") + ")" : ""))));
+            "every case is read again" + (checked.whole ? " (" + because(checked.whole) + ")" : ""))));
       }
       for (let number = 1; number <= run.readers; number++) {
         const reading = readerState(round, number, done, latest);
@@ -467,9 +472,9 @@ a{color:var(--teal)}
             reading.more ? el("span", "note", reading.more) : null)));
       }
       if (compared) {
-        add(crit, add(el("div", "crit " + (split ? "notmet" : more ? "untested" : "met")), el("span", "id mono", "compare"),
-          el("span", "v", split ? "not agreed" : more ? "more to read" : "agreed"),
-          el("span", null, (split !== null ? split + " disagree" : "") + (known(compared.undecided) && compared.undecided ? ", " + compared.undecided + " undecided" : ""))));
+        add(crit, add(el("div", "crit " + (split || compared.declined ? "notmet" : more ? "untested" : "met")), el("span", "id mono", "compare"),
+          el("span", "v", split ? "not agreed" : compared.declined ? "handed back" : more ? "more to read" : "agreed"),
+          el("span", null, (split !== null ? split + " disagree" : compared.declined ? "a reader's model declined" : "") + (known(compared.undecided) && compared.undecided ? ", " + compared.undecided + " undecided" : ""))));
         if (known(compared.sampled) && compared.sampled > 0) {
           const differed = known(compared.differed) ? compared.differed : 0;
           add(crit, add(el("div", "crit " + (differed ? "notmet" : "met")), el("span", "id mono", "sample"),
@@ -491,7 +496,7 @@ a{color:var(--teal)}
             add(crit, add(el("div", "crit nested " + (agreed ? "met" : one.signal ? "notmet" : "untested")), el("span", "id mono", name),
               el("span", "v", agreed ? "agreed" : one.signal === "not_agreed" ? "handed back" : one.signal ? one.signal.replace(/_/g, " ") : "?"),
               el("span", null, (known(one.cases) ? one.cases + " cases" : "") + (known(one.disagreed) && one.disagreed ? ", " + one.disagreed + " disagree" : "") +
-                (known(one.undecided) && one.undecided ? ", " + one.undecided + " undecided" : "") +
+                (one.declined ? "; a reader's model declined" : "") + (known(one.undecided) && one.undecided ? ", " + one.undecided + " undecided" : "") +
                 (known(one.relooked) && one.relooked ? "; second look on " + one.relooked + (known(one.split_again) ? ", " + one.split_again + " split again" : "") : ""))));
           });
         }
@@ -541,7 +546,7 @@ a{color:var(--teal)}
           el("span", "id mono", each.criterion || "?"),
           el("span", "v", each.result === "escaped" ? "ESCAPED" : each.result || "?"),
           el("span", null, each.result === "caught" ? (counted ? each.failing + " of " + each.checks + " hidden tests failed" : "the hidden tests failed") :
-            each.result === "escaped" ? "no hidden test failed: a weak test" : "not tried" + (each.reason ? " (" + each.reason.replace(/_/g, " ") + ")" : ""))));
+            each.result === "escaped" ? "no hidden test failed: a weak test" : "not tried" + (each.reason ? " (" + because(each.reason) + (each.reason === "refused" && each.model ? ": " + each.model : "") + ")" : ""))));
       });
     }
     const sized = last(seen, (each) => each.kind === "stage_finished" && each.stage === "size");
@@ -579,7 +584,7 @@ a{color:var(--teal)}
     const drafted = last(seen, (each) => each.kind === "stage_finished" && each.stage === "draft_lessons");
     if (drafted) {
       add(crit, el("p", "note drafted", drafted.suggested ? "After the run, " + drafted.suggested + (drafted.suggested === 1 ? " lesson was" : " lessons were") + " drafted for the owner." :
-        "After the run, no lesson was drafted" + (drafted.undrafted ? " (" + drafted.undrafted.replace(/_/g, " ") + ")" : "") + "."));
+        "After the run, no lesson was drafted" + (drafted.undrafted ? " (" + because(drafted.undrafted) + ")" : "") + "."));
     }
     if (run.without_ci === true) {
       add(crit, el("p", "note without-ci", "Delivered without waiting for the project's own CI."));
@@ -599,6 +604,7 @@ a{color:var(--teal)}
       if (each.stage === "filter" && each.signal === "not_passed") { value = (each.failing_all ?? "?") + " fail"; height = Math.max(8, Math.min(110, (each.failing_all || 1) * 14)); colour = "var(--orangebar)"; }
       else if (each.stage === "pipeline" && each.signal === "failed") { value = "CI red"; height = 40; colour = "var(--pipered)"; }
       else if (each.stage === "validate" && each.signal === "build_failed") { value = "build failed"; height = 40; colour = "var(--orangebar)"; }
+      else if (each.stage === "compare" && each.signal === "not_agreed" && each.declined) { value = "declined"; height = 40; colour = "var(--orangebar)"; }
       else if (each.stage === "compare" && each.signal === "not_agreed") { value = (each.disagreed ?? "?") + " disagree"; height = Math.max(8, Math.min(110, (each.disagreed || 1) * 14)); colour = "var(--orangebar)"; }
       else if (each.stage === "compare" && each.signal === "agreed") { value = "all agree"; }
       else if (each.stage === "scenarios" && each.signal === "written") { value = (each.written ?? "?") + " written"; }
@@ -794,12 +800,12 @@ a{color:var(--teal)}
       }
       else if (each.kind === "stage_started" && each.stage === "compare") lines.push([each.at, "the host compares the readers' answers"]);
       else if (each.kind === "stage_finished" && each.stage === "compare") {
-        lines.push([each.at, each.signal !== "more" && known(each.cases) && known(each.disagreed) ? (each.disagreed ? "compare: " + each.disagreed + " of " + each.cases + " disagree" +
+        lines.push([each.at, each.signal !== "more" && !each.declined && known(each.cases) && known(each.disagreed) ? (each.disagreed ? "compare: " + each.disagreed + " of " + each.cases + " disagree" +
           (known(each.undecided) && each.undecided ? ", " + each.undecided + " undecided" : "") : "compare: all " + each.cases + " agree") : label(each)]);
       }
       else if (each.kind === "stage_started" && each.stage === "explain") lines.push([each.at, "the explainer reads the cases that did not agree"]);
       else if (each.kind === "stage_finished" && each.stage === "explain") lines.push([each.at, each.explained ?
-        "the explainer's report is written, on this machine only" : "no explanation" + (each.unexplained ? " (" + each.unexplained.replace(/_/g, " ") + ")" : "")]);
+        "the explainer's report is written, on this machine only" : "no explanation" + (each.unexplained ? " (" + because(each.unexplained) + ")" : "")]);
       else if (each.kind === "fault") lines.push([each.at, label(each) + (each.response ? " · " + each.response : "")]);
       else if (each.kind === "network_waiting" || each.kind === "network_back") lines.push([each.at, label(each)]);
       else if (each.kind === "result") lines.push([each.at, "result: " + label(each) + (each.fail ? " (" + each.fail.replace(/_/g, " ") + ")" : "")]);
@@ -1097,7 +1103,7 @@ a{color:var(--teal)}
       return run.forge === "github" ? "Every criterion was met and a workflow run the push started failed. The worker is told each failed job's name, its workflow and failed step, and the end of its log; the log stays on the host." :
         "Every criterion was met and the project's pipeline failed. The worker is told each failed job's name and stage, and the end of its log; the log stays on the host.";
     }
-    if (item.kind === "fault") return "A fault: " + item.fault + ". airlock's fixed response: " + (item.response || "unknown") + ".";
+    if (item.kind === "fault") return "A fault: " + faultName(item) + ". airlock's fixed response: " + (item.response || "unknown") + ".";
     if (item.kind === "network_waiting") return "The connection was lost. airlock looks every 30 seconds for the model's host, for at most " + (known(item.wait_minutes) ? item.wait_minutes : 15) + " minutes, then runs " + (item.stage || "the stage") + " again.";
     if (item.kind === "network_back") return "The model's host answers again" + (known(item.waited_s) ? " after " + Math.round(item.waited_s) + " s" : "") + ": " + (item.stage || "the stage") + " runs again from its start.";
     if (item.kind === "result" && item.reason) return "The run ended: " + item.result + " (" + item.reason + ").";
