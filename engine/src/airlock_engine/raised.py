@@ -40,9 +40,10 @@ class Record:
         return [each.finding for each in ends.values() if each.end == "disputed"]
 
     def open(self) -> list[dict]:
-        """The findings no review has seen put right and the worker has not disputed: nothing is delivered over them."""
+        """The findings that nothing is delivered over: no review has seen them put right, and the worker has not disputed
+        them, or has disputed one of a high risk, which a person settles."""
         disputed = self.disputed()
-        return [each for each in self.left if not silenced(each, disputed)]
+        return [each for each in self.left if stands(each, disputed)]
 
 
 def _key(finding: dict) -> tuple[str, int]:
@@ -54,6 +55,12 @@ def silenced(finding: dict, disputed: Iterable[dict]) -> bool:
     does not silence a fault, which says that the code does the wrong thing."""
     return any(_key(each) == _key(finding) and not (review.is_fault(finding) and not review.is_fault(each))
                for each in disputed)
+
+
+def stands(finding: dict, disputed: Iterable[dict]) -> bool:
+    """Whether a finding holds a ticket back, as the reviewer last rated it: the worker's word does not settle a high
+    risk (the owner, 30 December 2026)."""
+    return finding.get("risk") == "high" or not silenced(finding, disputed)
 
 
 def _finished(events: Iterable[Event]) -> Iterator[tuple[str, str, dict]]:
@@ -89,7 +96,7 @@ def record(events: Iterable[Event]) -> Record:
             found.last = [Raised(each) for each in review.shown(output, "sent")]
             found.raised += found.last
             if "reason" not in output:   # a review that was not done has settled nothing
-                found.left = [*review.shown(output, "sent"), *review.shown(output, "held")]
+                found.left = [each for key in ("sent", "held", "stood") for each in review.shown(output, key)]
             tried = finished = False
     if finished and not tried:
         for each in found.last:
@@ -100,7 +107,7 @@ def record(events: Iterable[Event]) -> Record:
 @dataclass
 class Standing:
     """What a reviewer has to say of the attempt that is delivered or handed back."""
-    open: list[tuple[dict, bool]] = field(default_factory=list)     # still open; True: changed since, and not read again
+    open: list[tuple[dict, str]] = field(default_factory=list)      # still open, each with what else is said of it
     notes: list[dict] = field(default_factory=list)
     disputed: list[dict] = field(default_factory=list)
     elsewhere: list[dict] = field(default_factory=list)             # the whole reading's faults outside the ticket's lines
@@ -114,10 +121,10 @@ def standing(found: Record) -> Standing:
             for each in review.shown(output, key)]
     for each in pool:
         end = next((sent.end for sent in reversed(found.raised) if sent.finding == each), None)
-        if silenced(each, disputed):
+        if not stands(each, disputed):
             said.disputed.append(each)
         elif review.is_fault(each) or each in found.left:
-            said.open.append((each, end == "changed"))
+            said.open.append((each, review.LEFT if silenced(each, disputed) else review.UNREAD if end == "changed" else ""))
         elif not later or made < 0:
             said.notes.append(each)   # a note on code that has changed since, and was not read again, says little
     said.elsewhere = [each for each in review.shown(found.whole) if review.is_fault(each) and not each.get("ours")]
@@ -145,7 +152,7 @@ def parts(events: Iterable[Event], reasons: dict[str, str], *, bare: bool = Fals
         notes = () if said.open or said.disputed else (review.NOTHING,)
     return review.Parts(
         open=under(review.PLAIN_OPEN if bare else review.OPEN,
-                     [(each, f" {review.UNREAD}" if unread else "") for each, unread in said.open]),
+                     [(each, f" {more}" if more else "") for each, more in said.open]),
         notes=notes, disputed=under(review.DISPUTED, [(each, "") for each in said.disputed]),
         elsewhere=under(review.ELSEWHERE, [(each, "") for each in said.elsewhere]))
 

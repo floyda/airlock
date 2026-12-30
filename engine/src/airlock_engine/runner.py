@@ -248,8 +248,11 @@ class Runner:
             if kept is not None and (iteration == self.first + limit - 1
                                      or self._no_commit(iteration) and (self._left_it(iteration, kept)
                                                                         or self._no_commit(iteration - 1))
-                                     ) and not self._open():
-                return self._go_back(loop, kept, iteration)
+                                     ):
+                if not self._open():
+                    return self._go_back(loop, kept, iteration)
+                if self._no_commit(iteration) and self._left_it(iteration, kept):
+                    return "exhausted"   # the worker disputes a finding of a high risk: a person settles it
             # Counted again at each round: the feedback is something new to try.
             if iteration > self.first and self._no_commit(iteration) and self._no_commit(iteration - 1):
                 # The worker has nothing more to try: the iterations left are not spent asking it again.
@@ -263,7 +266,8 @@ class Runner:
                     None)
 
     def _open(self) -> bool:
-        """Whether the reviewer found something in the run's work that has been neither put right nor disputed."""
+        """Whether the reviewer found something in the run's work that has not been put right, and that
+        the worker's word does not settle."""
         return bool(raised.record(self.ctx.ledger.events(self.ctx.run_id)).open())
 
     def _left_it(self, iteration: int, kept: int) -> bool:

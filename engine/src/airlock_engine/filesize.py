@@ -18,6 +18,7 @@ WHY = {
     "no_attempt": "No attempt was left to shorten it.",
     "no_money": "Too little of the cost limit was left to shorten it.",
     "unreviewed": "The ticket was handed back before it was shortened.",
+    "disputed": "The ticket was handed back before it was shortened.",
     "error": "The ticket was handed back before it was shortened.",
     "unchanged": "A round to shorten it changed nothing.",
     "went_back": "The version with it shortened did not pass, so this change goes back to the version that did.",
