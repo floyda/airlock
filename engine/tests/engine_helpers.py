@@ -234,6 +234,62 @@ def unanswered(session="s-1") -> list[bytes]:
     return [json.dumps(each).encode() + b"\n" for each in lines]
 
 
+def declined(session="s-1", *, message="m-1", cost=0.10) -> list[bytes]:
+    """What Claude Code 2.1.314 prints for a session whose model declined, cut to the fields that tell: one call that
+    was answered, the switch to the fallback model, that model declining too, the message Claude Code makes up, and a
+    closing line with no HTTP status. Taken from a run against a stand-in for the model's API."""
+    refusal = {"type": "refusal", "category": "cyber", "explanation": "MODEL-WORDS-MARKER"}
+    lines = [{"type": "system", "subtype": "model_refusal_fallback", "session_id": session, "direction": "retry",
+              "original_model": "test-model", "fallback_model": "other-model", "content": "MODEL-WORDS-MARKER"},
+             {"type": "system", "subtype": "model_refusal_no_fallback", "session_id": session,
+              "original_model": "other-model", "api_refusal_explanation": "MODEL-WORDS-MARKER"},
+             {"type": "assistant", "session_id": session, "error": "invalid_request", "parent_tool_use_id": None,
+              "message": {"id": f"{message}-made-up", "model": "<synthetic>", "role": "assistant", "stop_reason": "refusal",
+                          "stop_details": refusal, "content": [{"type": "text", "text": "API Error: MODEL-WORDS-MARKER"}],
+                          "usage": {"input_tokens": 0, "output_tokens": 0}}},
+             {"type": "result", "subtype": "success", "is_error": True, "api_error_status": None, "stop_reason": "refusal",
+              "session_id": session, "num_turns": 2, "total_cost_usd": cost, "result": "API Error: MODEL-WORDS-MARKER",
+              "terminal_reason": "api_error", "usage": {"output_tokens": 6}}]
+    return says(session=session, message=message)[:-1] + [json.dumps(each).encode() + b"\n" for each in lines]
+
+
+def declined_in_words(session="s-1", *, message="m-1", cost=0.10) -> list[bytes]:
+    """What Claude Code prints when the model's safeguards stopped its reply and the fallback model then answered, in
+    words of its own, that it will not do it: no refusal in any stop reason, and a closing line like any other. Cut to
+    the fields that tell, from a saboteur's real session in the rehearsal of 0.7.0; the words are made up."""
+    lines = [{"type": "system", "subtype": "informational", "session_id": session, "content": "MODEL-WORDS-MARKER"},
+             {"type": "user", "session_id": session, "isSynthetic": True, "refused_message_id": f"{message}-stopped",
+              "message": {"role": "user", "content": [{"type": "text", "text": "MODEL-WORDS-MARKER"}]}},
+             {"type": "system", "subtype": "model_refusal_fallback", "session_id": session, "trigger": "refusal",
+              "direction": "retry", "original_model": "test-model", "fallback_model": "other-model",
+              "content": "MODEL-WORDS-MARKER"}]
+    start, end = says(session=session, cost=cost, text="MODEL-WORDS-MARKER", tools=0)
+    answer = json.dumps({"type": "assistant", "session_id": session, "parent_tool_use_id": None,
+                         "message": {"id": message, "model": "other-model", "role": "assistant", "stop_reason": None,
+                                     "content": [{"type": "text", "text": "MODEL-WORDS-MARKER"}],
+                                     "usage": {"input_tokens": 2, "output_tokens": 16}}}).encode() + b"\n"
+    end = json.dumps(json.loads(end) | {"stop_reason": "end_turn", "safety_stops": 2}).encode() + b"\n"
+    return [start, *[json.dumps(each).encode() + b"\n" for each in lines], answer, end]
+
+
+def declines_in_words(first=None, **said):
+    """A round whose safeguards stopped it and whose fallback model declined in words, after what `first` does."""
+    def act(repo: Path, command: list[str]):
+        if first is not None:
+            first(repo, command)
+        return declined_in_words(**said), Ran(0, b"", b"")
+    return act
+
+
+def declines(first=None, **said):
+    """A round whose model declines, after what `first` does (a commit, some answers) if given."""
+    def act(repo: Path, command: list[str]):
+        if first is not None:
+            first(repo, command)
+        return declined(**said), Ran(1, b"", b"")
+    return act
+
+
 def crashes():
     """A worker round that ends without a result line."""
     return lambda repo, command: ([b"not json\n"], Ran(1, b"", b"boom"))

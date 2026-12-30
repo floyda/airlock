@@ -59,8 +59,8 @@ def _open(ctx: Context, folder: Path, clone: Path, tip: str, prepared: dict) -> 
         raise Fault("sandbox_failed", faults.whole(exc)) from None
 
 
-def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float) -> float:
-    """Run one saboteur to its end. Returns what it cost."""
+def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float) -> tuple[float, bool]:
+    """Run one saboteur to its end. Returns what it cost, and whether its model declined."""
     setting = ctx.lane.sabotage
     spend = prices.Spend()
 
@@ -92,7 +92,7 @@ def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float) -> float
                                               "the model"), cost)
     if ran.timed_out or reader.result is None:
         raise _Spent(Fault("worker_crashed", "the saboteur ended with no result"), cost)
-    return round(cost, 6)
+    return round(cost, 6), reader.turned_down()
 
 
 class _Spent(Exception):
@@ -187,7 +187,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             for attempt in (1, 2):
                 _open(ctx, folder, clone, tip, prepared)
                 try:
-                    cost += _sabotage(ctx, folder, criterion, setting.usd)
+                    used, refused = _sabotage(ctx, folder, criterion, setting.usd)
+                    cost += used
                     break
                 except _Spent as ended:
                     spent += ended.cost
@@ -202,7 +203,8 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             commit = _taken(ctx, folder, clone, tip)
             ctx.drop_session()
             if commit is None:
-                tried.append({"id": criterion, "result": "void", "reason": "no_commit", "cost_usd": cost})
+                why = {"reason": faults.REFUSED, "model": setting.model} if refused else {"reason": "no_commit"}
+                tried.append({"id": criterion, "result": "void", **why, "cost_usd": cost})
                 continue
             found = _judged(ctx, folder, clone, commit, criterion, prepared)
             if found["result"] == "escaped":

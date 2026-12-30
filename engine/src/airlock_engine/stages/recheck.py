@@ -31,7 +31,7 @@ from airlock_sandbox.session import TOUCHED
 
 from .. import agreement_files, compare, crossing, format_change, gitio, network, pool, prices, worker
 from ..context import CalledOff, Context
-from ..faults import Fault
+from ..faults import REFUSED, Fault
 from ..graph import StageNode
 from ..meter import client as meter_client
 from . import implement, read
@@ -65,6 +65,7 @@ REASONS = {
     "worker_lost": "the checker's sandbox stopped while it worked",
     "worker_crashed": "the checker ended before it finished",
     "denied": "the gateway refused the checker",
+    REFUSED: "the model declined to check them",
     "timed_out": "the checker ran out of time",
     "nothing_written": "the checker wrote no list",
     "connection_lost": "the connection was lost while the checker worked",
@@ -437,6 +438,8 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
     (folder / "stderr.txt").write_bytes(ctx.session.redact(ran.stderr))
     if kind := reader.fault():
         raise Whole("denied" if reader.denied else kind if kind in REASONS else "worker_crashed")
+    if reader.refused():
+        raise Whole(REFUSED)
     if ran.timed_out:
         raise Whole("timed_out")
     if network.lost(ctx, reader):
@@ -447,7 +450,7 @@ def _work(ctx: Context, stage: str, folder: Path, ids: list[str], cap: float, mo
     except openshell.OverLimit:
         raise Whole("list_too_large") from None
     except SandboxError:
-        raise Whole("nothing_written") from None
+        raise Whole(REFUSED if reader.turned_down() else "nothing_written") from None
     listed = touched(taken.read_bytes(), ids)
     result = reader.result or {}
     total = result.get("total_cost_usd")

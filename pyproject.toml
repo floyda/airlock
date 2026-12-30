@@ -17,7 +17,7 @@ airlock-engine = { workspace = true }
 
 [dependency-groups]
 # Playwright drives one test of the replay page in a real browser (marked `browser`, run only when asked).
-dev = ["pytest>=8", "grpcio-tools>=1.86", "airlock-harness", "airlock-sandbox", "airlock-engine", "playwright>=1.66"]
+dev = ["pytest>=8", "grpcio-tools>=1.86", "airlock-harness", "airlock-sandbox", "airlock-engine", "playwright>=1.66", "pre-commit>=4"]
 
 [tool.pytest.ini_options]
 testpaths = ["harness/tests", "images/tests", "engine/tests", "examples/toy/tests", "tools"]

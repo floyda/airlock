@@ -13,11 +13,28 @@ UNREACHABLE = ("no model call was answered: most likely the model's host could n
 class Fault(Exception):
     """Raised by a stage that could not do its job because something outside the work failed."""
 
-    def __init__(self, kind: str, detail: str = "", *, ended_by: str | None = None) -> None:
+    def __init__(self, kind: str, detail: str = "", *, ended_by: str | None = None, output: dict | None = None) -> None:
         super().__init__(f"{kind}: {detail}" if detail else kind)
         self.kind = kind
         self.detail = detail
-        self.ended_by = ended_by   # for a worker stage: budget, health, time, heartbeat, denied or crash
+        self.ended_by = ended_by   # for a worker stage: budget, health, time, heartbeat, denied, refused or crash
+        self.output = output or {}   # what the stage has to record all the same, kept with what it had spent
+
+
+REFUSED = "refused"   # why a stage has nothing to show, in every stage that runs a model: the model declined
+
+
+def declined(what: str, model: object) -> str:
+    """The fixed words for a model that declined, with the model the lane names. Never the model's own."""
+    return f"the model declined to {what}" + (f" ({model})" if isinstance(model, str) else "")
+
+
+def why_not(output: dict, reasons: dict[str, str], otherwise: str) -> str:
+    """Why a stage has nothing to show, from its fixed reasons; when its model declined, with the model's name, since
+    the owner may want another."""
+    said = reasons.get(output.get("reason"), otherwise)
+    model = output.get("model")
+    return f"{said} ({model})" if output.get("reason") == REFUSED and isinstance(model, str) else said
 
 
 DETAIL_MAX = 2000   # the most of an error's words a fault keeps
@@ -52,6 +69,10 @@ RESPONSES: dict[str, Response] = {
     # branch there has commits the run did not make, such as an old pull request on a branch of the same name.
     "push_refused": Response("stop"),
     "usage_limit": Response("stop"),
+    # A ticket's worker was refused by its model: a fresh worker would most likely be refused again.
+    "model_refused": Response("stop"),
+    # The reviewer was: nothing is delivered unreviewed, so the ticket is handed back.
+    "review_refused": Response("fail"),
     "holdouts_faulty": Response("stop"),             # a fault in the hidden tests, not in the work
     "secret_in_repo": Response("stop"),              # the credential was found in a repo copied out of a worker
     "misconfigured": Response("stop"),               # the lane names something that is not there

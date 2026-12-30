@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .crossing import NAME
+from .faults import REFUSED, declined
 from .ledger import Event
 
 CHUNK = re.compile(r"[A-Za-z0-9._-]{1,128}")
@@ -213,7 +214,7 @@ def summarise(events: list[Event]) -> Summary:
                 found.lessons = lessons_short(output.get("lessons_hash"))
             if body.get("stage") == "draft_lessons":
                 found.drafted = output
-            if body.get("stage") == "review" and body.get("signal"):
+            if body.get("stage") == "review" and (body.get("signal") or output.get("reason") == REFUSED):
                 found.review = output
             if body.get("stage") == "review_whole" and body.get("signal"):
                 found.whole = output
@@ -290,6 +291,9 @@ def sabotage_lines(summary: Summary) -> list[str]:
             lines.append(f"{each['id']}: ESCAPED: no hidden test failed")
         else:
             why = each.get("reason")
+            if why == REFUSED:
+                lines.append(f"{each['id']}: void ({declined('write this', each.get('model'))})")
+                continue
             lines.append(f"{each['id']}: void" + (f" ({why})" if isinstance(why, str) and NAME.fullmatch(why) else ""))
     return lines
 

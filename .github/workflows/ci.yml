@@ -1,10 +1,13 @@
-# The checks and the default test suite, and gitleaks over the commits a push or a pull request brings.
+# The checks and the default test suite, and gitleaks over the commits a pull request or a push to main brings.
+# A push to any other branch runs nothing until the branch has a pull request, a draft included. One that conflicts
+# with its base runs nothing either, until the conflict is resolved.
 # No secret is given to it. The tests marked sandbox, meter or real are never run here: the default selection
 # in pyproject.toml leaves them out.
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -56,8 +59,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          # A pull request: its own commits. A push: what it added, or the whole history when the branch is new
-          # or the commit it replaced is gone.
+          # A pull request: all its own commits. A push to main: what it added, or the whole history when the
+          # commit it replaced is gone.
           if [ "$EVENT" = pull_request ]; then
             range="$BASE..$HEAD"
           elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then

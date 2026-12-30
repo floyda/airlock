@@ -39,6 +39,7 @@ def test_every_fault_kind_has_one_fixed_response():
         "worker_lost": ("fresh_worker", 2), "worker_crashed": ("fresh_worker", 2), "sandbox_failed": ("retry", 2),
         "forge_unreachable": ("stop", 0), "login_rejected": ("stop", 0),
         "push_refused": ("stop", 0), "usage_limit": ("stop", 0),
+        "model_refused": ("stop", 0), "review_refused": ("fail", 0),
         "holdouts_faulty": ("stop", 0), "secret_in_repo": ("stop", 0), "misconfigured": ("stop", 0),
         "pipeline_unfinished": ("stop", 0), "scenarios_invalid": ("fail", 0), "scenarios_weak": ("fail", 0),
         "carried_suspect": ("stop", 0),

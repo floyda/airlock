@@ -6,7 +6,7 @@ from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
 
-from .. import crossing, gitio, words
+from .. import crossing, faults, gitio, words
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -49,6 +49,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             gitio.forget_fetch(clone)
             file.unlink(missing_ok=True)
             raise Fault("secret_in_repo", withheld)
+    if refused is None and not file.exists() and ctx.out("implement").get(faults.REFUSED):
+        # Not a worker with nothing more to try, nor one that leaves its attempt as it is: its model declined.
+        raise Fault("model_refused", faults.declined("do this work", ctx.out("implement").get("model")),
+                    ended_by=faults.REFUSED)
     # Only a commit that builds on the branch counts: nothing uncommitted, nothing that rewrites what was pushed.
     if after is None or after == before or not gitio.is_ancestor(clone, before, after):
         return "no_commit", {"before": before, "after": before, "pushed": False}
