@@ -106,11 +106,37 @@ def parse(data: bytes | None) -> Answer:
 def all_fit(schema: object, answers: Iterable[object]) -> bool:
     """Whether every one of these agreed answers, as JSON values, is in the format. False when the checker cannot
     run, or one answer's check runs past its time: an answer is only ever said to fit when it was found to."""
-    try:
-        with FormatChecker(schema) as checker:
-            return all(isinstance(checker.check(Value(each)), Value) for each in answers)
-    except (RuntimeError, EOFError, OSError, RecursionError):
-        return False
+    with Fits() as fits:
+        return fits(schema, answers)
+
+
+class Fits:
+    """all_fit for one set of answers after another, all held to one format, by one child process that is started when
+    first needed. One that failed is started again for the next set."""
+
+    def __init__(self) -> None:
+        self._checker: FormatChecker | None = None
+
+    def __enter__(self) -> Fits:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._end()
+
+    def _end(self) -> None:
+        if self._checker is not None:
+            self._checker.__exit__()
+            self._checker = None
+
+    def __call__(self, schema: object, answers: Iterable[object]) -> bool:
+        try:
+            if self._checker is None:
+                self._checker = FormatChecker(schema).__enter__()
+            # Only held to the format, never compared: the form it would be compared in is not worked out.
+            return all(isinstance(self._checker.check(Value(each, canon=None, exact=None)), Value) for each in answers)
+        except (RuntimeError, EOFError, OSError, RecursionError):
+            self._end()
+            return False
 
 
 def dumps(value: object) -> str:

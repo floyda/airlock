@@ -127,3 +127,65 @@ def test_the_judged_command_records_a_verdict_and_refuses_one_that_is_not_by_per
     assert "recorded AC-04: met (verdict-1)" in capsys.readouterr().out
     assert cli.main(["judged", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "AC-01", "met",
                      "plays well", "--commit", TIP]) != 0
+
+
+def two_lanes(project, repo="origin.git"):
+    """A second lane, toy-gate, that builds the same repository as toy, or the one named; and a third, on another."""
+    text = (project / "lanes.yaml").read_text()
+    lane = text[text.index("  toy:\n"):text.index("graphs:\n")]
+    more = lane.replace("  toy:\n", "  toy-gate:\n").replace("origin.git", repo)
+    other = lane.replace("  toy:\n", "  apart:\n").replace("origin.git", "other.git")
+    (project / "lanes.yaml").write_text(text.replace("graphs:\n", more + other + "graphs:\n"))
+    return by_person(project)
+
+
+def said_on(project, config, lane):
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    try:
+        return person.lines(config, ledger, lane, lambda repo: Tip())[0]
+    finally:
+        ledger.close()
+
+
+def test_a_verdict_counts_for_its_own_lane_only_unless_another_is_named(project, capsys, monkeypatch):
+    config = two_lanes(project)
+    monkeypatch.setattr(cli, "SERVICES", None)
+    assert cli.main(["judged", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "AC-04", "met", "plays well",
+                     "--commit", TIP]) == 0
+    assert "it counts for lane toy only; --also-lane NAME" in capsys.readouterr().out
+    assert said_on(project, config, "toy").startswith("AC-04: met (")
+    assert said_on(project, config, "toy-gate") == "AC-04: never judged"
+    assert "given_on" not in kept(project, "verdict-1")[0]
+
+
+def test_a_verdict_recorded_for_another_lane_too_counts_there_and_says_where_it_was_first_given(project, capsys, monkeypatch):
+    config = two_lanes(project)
+    monkeypatch.setattr(cli, "SERVICES", None)
+    assert cli.main(["judged", "--lanes", str(project / "lanes.yaml"), "--lane", "toy", "AC-04", "met", "plays well",
+                     "--commit", TIP, "--also-lane", "toy-gate", "--also-lane", "toy"]) == 0
+    assert "it counts for lanes toy, toy-gate\n" in capsys.readouterr().out
+    assert "first given" not in said_on(project, config, "toy")
+    assert ", on ed317f1, first given on lane toy): " in said_on(project, config, "toy-gate")
+    assert [kept(project, each)[0]["given_on"] for each in ("verdict-1", "verdict-2")] == ["toy", "toy"]
+
+
+def test_a_verdict_for_a_lane_that_is_not_there_or_builds_another_product_is_refused_and_nothing_is_kept(project):
+    config = two_lanes(project)
+    for also, why in (("nowhere", "names no ticket lane"), ("apart", "builds another repository")):
+        with pytest.raises(person.Refused, match=why):
+            person.record(config, "toy", "AC-04", "met", "fine", commit=TIP, also=["toy-gate", also])
+    assert not (project / ".airlock" / "ledger.db").exists()
+
+
+def test_a_verdict_is_not_counted_for_a_lane_whose_hidden_tests_judge_the_criterion(project):
+    import shutil
+    config = two_lanes(project)
+    shutil.copytree(project / "holdouts", project / "holdouts-2")
+    manifest_2 = project / "holdouts-2" / "airlock.yaml"
+    manifest_2.write_text(manifest_2.read_text().replace("by_person: [AC-04, AC-05]", "by_person: [AC-05]"))
+    text = (project / "lanes.yaml").read_text()
+    head, tail = text.split("  toy-gate:\n")
+    (project / "lanes.yaml").write_text(head + "  toy-gate:\n" + tail.replace("holdouts:   holdouts", "holdouts:   holdouts-2", 1))
+    config = lanes.load(project / "lanes.yaml")
+    with pytest.raises(person.Refused, match="of lane toy-gate"):
+        person.record(config, "toy", "AC-04", "met", "fine", commit=TIP, also=["toy-gate"])

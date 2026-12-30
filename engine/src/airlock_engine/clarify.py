@@ -183,8 +183,9 @@ def spec_quotes(spec: Path, pieces: set[str]) -> tuple[str, int] | None:
     first: str | None = None
     count = 0
     for relative, text in _handed_over(spec):
-        for number, line in numbered(text):
-            if any(piece in line for piece in pieces):
+        near = [piece for piece in pieces if piece in text]   # a piece in no part of the file is in no line of it
+        for number, line in numbered(text) if near else ():
+            if any(piece in line for piece in near):
                 first = first or f"{spec.name}/{relative} line {number}"
                 count += 1
     return (first, count) if first is not None else None

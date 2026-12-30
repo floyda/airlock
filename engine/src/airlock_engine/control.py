@@ -178,11 +178,13 @@ def _ticket_file(lane: lanes.Lane, lane_name: str, wanted: str | None, ledger: L
             if ident == wanted:
                 return file
         raise CannotStart("no_such_ticket", [f"there is no ticket {wanted} in {lane.tickets}"])
-    ran = {run.ticket for run in ledger.runs() if run.lane == lane_name} if ledger is not None else set()
+    found = carry.next_ticket([ident for _, ident in loaded], ledger, lane_name)
     for file, ident in loaded:
-        if ident not in ran:
+        if ident == found.ticket:
             return file
-    raise CannotStart("no_ticket_waiting", ["no ticket is waiting; name a ticket to run it again"])
+    raise CannotStart("no_ticket_waiting", ["no ticket is waiting; name a ticket to run it again" + (
+        f" ({len(found.untried)} before the last one delivered never ran here and "
+        f"{'is' if len(found.untried) == 1 else 'are'} taken as done)" if found.untried else "")])
 
 
 def _checked(config_path: Path) -> lanes.Config:

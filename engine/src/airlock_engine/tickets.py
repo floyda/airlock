@@ -1,6 +1,7 @@
 """Intake from a folder: one Markdown file per ticket, with a short header."""
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,6 +125,25 @@ def standing(holdouts: Path) -> Standing:
     return Standing(tuple(dict.fromkeys(data["criteria"])), found["retired"], found["by_person"])
 
 
+# libyaml's parser, about ten times as fast on thousands of hidden tests; PyYAML's own where it was built without it.
+_FAST = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_NAMED: dict[bytes, frozenset[str]] = {}   # what a scenario file names, by the hash of its bytes, for this process alone
+
+
+def _names(data: bytes) -> frozenset[str]:
+    """The criteria a written scenario names, from its file's bytes. The same bytes are parsed once."""
+    key = hashlib.sha256(data).digest()
+    if key not in _NAMED:
+        try:
+            said = yaml.load(data.decode("utf-8"), Loader=_FAST)
+        except (UnicodeDecodeError, yaml.YAMLError, RecursionError):
+            said = None
+        listed = said.get("criteria") if isinstance(said, dict) else None
+        _NAMED[key] = frozenset(each for each in listed if isinstance(each, str)) if isinstance(listed, list) \
+            else frozenset()
+    return _NAMED[key]
+
+
 def written_criteria(holdouts: Path) -> tuple[set[str], bool]:
     """The criteria the written scenarios name, read from their files and running nothing, and whether the manifest
     has generators, whose scenarios cannot be known without running them. A file that cannot be read names nothing:
@@ -131,12 +151,9 @@ def written_criteria(holdouts: Path) -> tuple[set[str], bool]:
     named: set[str] = set()
     for path in sorted((holdouts / "scenarios").glob("*.yaml")):
         try:
-            data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
+            named |= _names(path.read_bytes())
+        except OSError:
             continue
-        listed = data.get("criteria") if isinstance(data, dict) else None
-        if isinstance(listed, list):
-            named.update(each for each in listed if isinstance(each, str))
     try:
         manifest = yaml.safe_load((holdouts / "airlock.yaml").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):

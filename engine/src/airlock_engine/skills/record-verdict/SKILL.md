@@ -30,6 +30,8 @@ airlock judged --lane NAME AC-24 met "seems to play alright"
 airlock judged --lane NAME AC-24 not_met "not much fun" --commit 8230df1
 ```
 
+A verdict counts for the lane you name only. When another lane builds the same repository and the owner says the verdict covers it too, add `--also-lane OTHER`. Never add it on your own judgement: ask if another such lane lists the criterion under `by_person`.
+
 The command refuses a criterion that is not under `by_person`. It runs nothing and calls no model. Then tell the owner what was recorded, with the run id it printed.
 
 A not-met verdict stops nothing: reports show it on every passed run until a later verdict says met. A verdict is old as soon as the base branch has moved past the commit it was judged on, and reports then say to judge it again.

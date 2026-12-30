@@ -768,7 +768,7 @@ a{color:var(--teal)}
         "reader " + number + (reading.kind === "met" ? " ✓" : reading.kind === "active" ? " · reading" : " · " + reading.word)));
     }
     const comparing = last(round, (each) => each.kind === "stage_started" && each.stage === "compare");
-    add(strip, el("span", "p " + (comparing ? "on" : ""), "compare · " + (comparing ? "comparing" : "waiting")));
+    add(strip, el("span", "p " + (comparing ? "on" : ""), "compare · " + (comparing ? "the readers' answers are being compared" : "waiting")));
     return strip;
   }
   // What the engine did on an agreement run, as lines: each a time and plain words. A reader's model calls are

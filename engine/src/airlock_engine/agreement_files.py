@@ -6,6 +6,7 @@ import json
 import os
 import stat
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -131,6 +132,27 @@ def _refs(value: object) -> list[str]:
     return found
 
 
+@lru_cache(maxsize=16)
+def _wrong(data: bytes) -> str | None:
+    """Why these bytes are no answer format, or None. Asked once for the same bytes: the check of a large schema takes
+    a good part of a second, and every chunk's look at its answers asks."""
+    try:
+        schema = json.loads(data)
+    except (ValueError, RecursionError):
+        return "the format is not JSON"
+    if not isinstance(schema, (dict, bool)):
+        return "the format is not a JSON Schema: it must be an object or true or false"
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError:
+        return "the format is not a valid JSON Schema (2020-12)"
+    except RecursionError:
+        return "the format is nested too deeply"
+    if any(not ref.startswith("#") for ref in _refs(schema)):
+        return "the format has a $ref outside itself; a format must be self-contained"
+    return None
+
+
 def load_format(path: Path) -> dict | bool:
     """The answer format: a regular file of at most FORMAT_MAX_BYTES, JSON, a valid JSON Schema (2020-12), whose every
     reference is within itself. The validator is never given a way to fetch one either (compare.py)."""
@@ -143,18 +165,6 @@ def load_format(path: Path) -> dict | bool:
         raise FormatError("the format cannot be read") from None
     if len(data) > FORMAT_MAX_BYTES:
         raise FormatError(f"the format is over {FORMAT_MAX_BYTES // (1024 * 1024)} MB")
-    try:
-        schema = json.loads(data)
-    except (ValueError, RecursionError):
-        raise FormatError("the format is not JSON") from None
-    if not isinstance(schema, (dict, bool)):
-        raise FormatError("the format is not a JSON Schema: it must be an object or true or false")
-    try:
-        Draft202012Validator.check_schema(schema)
-    except SchemaError:
-        raise FormatError("the format is not a valid JSON Schema (2020-12)") from None
-    except RecursionError:
-        raise FormatError("the format is nested too deeply") from None
-    if any(not ref.startswith("#") for ref in _refs(schema)):
-        raise FormatError("the format has a $ref outside itself; a format must be self-contained")
-    return schema
+    if (why := _wrong(data)) is not None:
+        raise FormatError(why)
+    return json.loads(data)
