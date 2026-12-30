@@ -488,9 +488,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     if ctx.metered is not None:
         cost = max(cost, round(ctx.metered, 6))   # a second caller in the sandbox is in the meter's figure only
     said = result.get("result")
-    (folder / "summary.md").write_text(_clean(ctx, said if isinstance(said, str) else ""))
+    # What a model says as it declines is no summary of any work: it stays in the trajectory, and is shown nowhere.
+    summary = None if reader.turned_down() else folder / "summary.md"
+    if summary is not None:
+        summary.write_text(_clean(ctx, said if isinstance(said, str) else ""))
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
     output.update(turns=_whole(result.get("num_turns")), output_tokens=_whole(usage.get("output_tokens")) or 0,
-                  # What a model says as it declines is no summary of any work: it is kept, and shown nowhere.
-                  summary=None if reader.turned_down() else str(folder / "summary.md"), cost_usd=cost, session_cost_usd=total)
+                  summary=str(summary) if summary is not None else None, cost_usd=cost, session_cost_usd=total)
     return "done", output

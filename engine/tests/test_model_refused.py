@@ -182,7 +182,10 @@ def test_a_worker_that_committed_before_the_safeguards_stopped_its_last_words_is
     box.rounds += [declines_in_words(commits("thing.py"))]
     box.cards += [MET]
     assert start(project, box, HANDS_BACK)[1] == "passed" and faults(project) == []
-    assert WORDS not in text_of(project) and WORDS not in body(project)   # what it said as it stopped is no summary
+    # What it said as it stopped is no summary: it is not in the report, the pull request or the worker's folder,
+    # where the dashboard and an export look for one.
+    assert WORDS not in text_of(project) and WORDS not in body(project)
+    assert not list((project / ".airlock" / "runs" / "T-001-1").glob("stage-*/summary.md"))
 
 
 # The reviewer
