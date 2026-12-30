@@ -60,7 +60,8 @@ def test_a_fault_sends_the_worker_round_and_the_attempt_that_puts_it_right_is_de
     assert reviews(project) == ["send_back", "done"]
     assert git(project / "origin.git", "show", "ticket/T-001-1:thing.py") == "right"
     made = body(project)
-    assert "Findings still open" not in made and "unpaid" not in made and "Nothing to report." in made
+    assert "Findings still open" not in made and "Nothing to report." not in made
+    assert "An unpaid order" in made.split("## Found and put right")[1]
 
 
 def test_the_worker_is_told_the_fixed_words_and_each_finding_s_place_risk_and_sentences_and_nothing_else(project, box):
@@ -350,8 +351,88 @@ def test_a_fault_the_whole_reading_finds_in_the_ticket_s_own_lines_goes_back_and
     said = workers(box)[1]
     assert "The new line is wrong." in said and "old line" not in said and "untidy" not in said
     made = body(project)
-    assert "The old line is wrong." in made.split("## Found elsewhere in the project")[1]
-    assert "untidy" not in made and "new line" not in made and "untidy" in text_of(project)
+    fixed, elsewhere = made.split("## Found and put right")[1].split("## Found elsewhere in the project")
+    assert "The new line is wrong." in fixed and "The old line is wrong." in elsewhere and "new line" not in elsewhere
+    assert "untidy" not in made and "untidy" in text_of(project)
+
+
+def shaped(name, content):
+    return commits(name, content, message="m-2")
+
+
+def test_a_fault_the_ticket_caused_in_another_file_goes_back_when_its_cause_is_a_line_the_ticket_changed(project, box):
+    seed(project, "user.py", "asks thing\n")
+    seed(project, "thing.py", "old\nkept\n")
+    broke = FAULT | {"file": "user.py", "what": "It asks with too little.", "cause": {"file": "thing.py", "line": 1}}
+    box.rounds += [commits("thing.py", "new\nkept\n"), finds(broke), finds(), shaped("thing.py", "newer\nkept\n"), finds()]
+    box.cards += [MET, MET]
+    assert go(project, box, WHOLE.replace("whole_every: 2", "whole_every: 1"))[1] == "passed"
+    assert finished(project, "review_whole")[0]["output"]["findings"][0]["cause"] == {"file": "thing.py", "line": 1}
+    said = workers(box)[1]
+    assert "`user.py`, line 1 (fault, high risk): It asks with too little." in said and "cause" not in said
+    assert finished(project, "review")[1]["output"]["answered"] == ["changed"]   # put right where it was brought in
+    assert "Found elsewhere" not in body(project) and "It asks with too little." in body(project).split("## Found and put right")[1]
+
+
+@pytest.mark.parametrize("cause", [
+    None, "thing.py:1", {}, {"file": "thing.py"}, {"file": "thing.py", "line": "1"}, {"file": "thing.py", "line": 0},
+    {"file": "thing.py", "line": 2}, {"file": "thing.py", "line": 99}, {"file": "user.py", "line": 1},
+    {"file": "gone.py", "line": 1}, {"file": "../thing.py", "line": 1}, {"file": 7, "line": 1}])
+def test_a_fault_elsewhere_with_no_cause_that_the_host_can_check_is_reported_and_not_sent_back(project, box, cause):
+    seed(project, "user.py", "asks thing\n")
+    seed(project, "thing.py", "old\nkept\n")
+    box.rounds += [commits("thing.py", "new\nkept\n"), finds(FAULT | {"file": "user.py", "cause": cause}), finds()]
+    box.cards += [MET]
+    assert go(project, box, WHOLE.replace("whole_every: 2", "whole_every: 1"))[1] == "passed"
+    assert reviews(project) == ["done"] and "cause" not in finished(project, "review_whole")[0]["output"]["findings"][0]
+    assert FAULT["what"] in body(project).split("## Found elsewhere in the project")[1]
+
+
+def test_a_cause_on_a_finding_that_is_no_fault_does_nothing(project, box):
+    seed(project, "user.py", "asks thing\n")
+    care = CARE | {"file": "user.py", "cause": {"file": "thing.py", "line": 1}}
+    box.rounds += [commits("thing.py", "new\n"), finds(care), finds()]
+    box.cards += [MET]
+    go(project, box, WHOLE.replace("whole_every: 2", "whole_every: 1"))
+    (found,) = finished(project, "review_whole")[0]["output"]["findings"]
+    assert reviews(project) == ["done"] and "cause" not in found and "ours" not in found
+
+
+def test_the_reviewer_of_the_whole_project_is_given_the_ticket_and_the_base_commit(project, box):
+    box.rounds += [commits("thing.py", "right"), finds(), finds()]
+    box.cards += [MET]
+    go(project, box, WHOLE.replace("whole_every: 2", "whole_every: 1"))
+    assert "Write the thing" in box.opened[1]["ticket"]
+    assert f"git diff {finished(project, 'prepare')[0]['output']['base_commit']} HEAD" in readers(box)[0]
+
+
+# What the pull request says was put right
+
+def test_what_was_put_right_is_in_the_pull_request_and_nothing_to_report_is_not_said(project, box):
+    box.rounds += [commits("thing.py", "wrong"), finds(FAULT), shaped("thing.py", "right"), finds()]
+    box.cards += [MET, MET]
+    go(project, box)
+    made = body(project)
+    assert f"{review.PUT_RIGHT}\n\n1. `thing.py` (fault, high risk): {FAULT['what']}\n" in made
+    assert FAULT["shows"] not in made and review.NOTHING not in made and "## Review notes" not in made
+
+
+def test_what_is_disputed_or_was_found_again_is_not_said_to_be_put_right(project, box):
+    other = MEDIUM | {"file": "build.sh", "what": "The other is wrong."}
+    box.rounds += [commits("thing.py", "wrong"), finds(FAULT, other), shaped("thing.py", "still wrong"), finds(FAULT),
+                   commits("thing.py", "right", message="m-3"), finds()]
+    box.cards += [MET, MET, MET]
+    assert go(project, box)[1] == "passed"
+    assert body(project).split("## Found and put right")[1].count(FAULT["what"]) == 1   # raised twice, put right once
+    assert "The other is wrong." not in body(project)
+
+
+def test_a_finding_whose_repair_was_not_reviewed_is_not_said_to_be_put_right(project, box):
+    (project / "lanes.yaml").write_text(BACK)
+    box.rounds += [commits("thing.py", "wrong"), finds(FAULT), shaped("thing.py", "right"), nothing()]
+    box.cards += [MET, MET]
+    go(project, box, text=BACK)
+    assert "Found and put right" not in body(project) and FAULT["what"] in body(project)
 
 
 def test_the_lines_a_ticket_changed_are_read_from_git_for_a_new_a_moved_and_a_changed_file(project):

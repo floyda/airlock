@@ -106,7 +106,7 @@ class Real:
         return session.open_drafter(evidence=evidence, credential=held, on_start=on_start, policy=self.policy(meter),
                                     image=image or self.base)
 
-    def open_reviewer(self, *, bundle: Path, branch: str, identity: tuple[str, str], spec: Path, ticket: Path | None,
+    def open_reviewer(self, *, bundle: Path, branch: str, identity: tuple[str, str], spec: Path, ticket: Path,
                       credential: lanes.Credential | None, on_start: Callable[[str], None], meter: dict | None = None,
                       image: str | None = None) -> session.WorkerSession:
         """A reviewer's sandbox: the repository as a worker has it, with no package host open."""

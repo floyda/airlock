@@ -266,6 +266,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** on three real tickets of the third worked example the reviewer found a real fault that no hidden test saw. It reached the main branch, because its findings were only in a report. A fault found once should be put right in the ticket, and one found twice become a lesson or a guideline.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-30-airlock-review-sends-faults-back-design.md)
 
+## 37. A fault goes back when the ticket caused it, wherever it shows
+
+- **Chosen:** the reviewer of a change also looks at the code that uses what changed. A fault that the reading of the whole project finds in code the ticket did not touch goes back too, when the reviewer names the line that brought it in and git shows that the ticket changed that line. That reader is given the ticket, so it can tell work left for later from work forgotten. The pull request lists what was found and put right.
+- **Turned down:** sending back every fault of that reading, which would hold a ticket for what an earlier one did; the host working out by itself who uses what changed, which needs a tool for each programming language; leaving it all to the change's own reviewer, which missed the fault once where the other reading found it twice.
+- **Why:** in the first real trial of decision 36, on a ticket known to have a fault, the change's reviewer missed it. The other reading found it, in a file the ticket had not touched, so nothing would have gone back. That reading also called the next ticket's work a fault, which would have.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-30-airlock-review-finds-what-a-change-broke-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

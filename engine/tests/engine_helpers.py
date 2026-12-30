@@ -507,7 +507,7 @@ class FakeSandboxes:
         writes ../review.json as the real reviewer writes /sandbox/review.json: `finds` does."""
         session = self.open_worker(bundle=bundle, branch=branch, identity=identity, spec=spec, credential=credential,
                                    on_start=on_start, meter=meter, image=image)
-        self.opened[-1].update(role="reviewer", ticket=ticket.read_text() if ticket is not None else None,
+        self.opened[-1].update(role="reviewer", ticket=ticket.read_text(),
                                history=subprocess.run(["git", "log", "--format=%H"], cwd=session.repo, check=True,
                                                       capture_output=True, text=True).stdout.split())
         session.files = self.tmp / f"{session.name}-out"

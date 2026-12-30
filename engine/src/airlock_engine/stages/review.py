@@ -3,14 +3,14 @@ findings about what tests cannot see: code nothing needs, repeats, hidden links,
 cannot follow, and a fault it comes upon. At every `whole_every`th ticket, just before that, the same is asked of the
 whole project.
 
-The reviewer is given the repository, the specification and, for a change, the ticket: never a hidden test or what one
+The reviewer is given the repository, the specification and the ticket: never a hidden test or what one
 found. Its file comes out as capped bytes and is only ever parsed (review.py). The host decides what goes back to the
 worker: findings at or above the lane's `send_back` risk that the worker has not disputed, while an attempt and the
 money for one are left. When one such finding is still open and no round can be started, or the review that was to look at
 its repair came to nothing, or the worker disputed one of a high risk that still stands, the signal is `held`: nothing is delivered, and the ticket is handed back to a person. Any
 other review that comes to nothing fails no ticket: the attempt is delivered and the owner told. The output holds the
-findings, or a reason in fixed words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md and
-2026-12-30-airlock-review-sends-faults-back-design.md)."""
+findings, or a reason in fixed words (airlock-lab design notes 2026-12-26-airlock-code-quality-design.md,
+2026-12-30-airlock-review-sends-faults-back-design.md and 2026-12-30-airlock-review-finds-what-a-change-broke-design.md)."""
 from __future__ import annotations
 
 import traceback
@@ -62,13 +62,12 @@ class _No(Exception):
         self.reason = reason
 
 
-def _open(ctx: Context, folder: Path, clone: Path, tip: str, prepared: dict, whole: bool) -> None:
+def _open(ctx: Context, folder: Path, clone: Path, tip: str, prepared: dict) -> None:
     ctx.drop_session()
     if not (folder / "work.bundle").exists():
         implement._copy_spec(ctx.lane.spec, folder / "spec")
         gitio.bundle(clone, tip, BRANCH, folder / "work.bundle")
-        if not whole:
-            (folder / "ticket.md").write_text(ctx.ticket().body, encoding="utf-8")
+        (folder / "ticket.md").write_text(ctx.ticket().body, encoding="utf-8")
     meter = implement._meter(ctx)
 
     def named(name: str) -> None:
@@ -80,7 +79,7 @@ def _open(ctx: Context, folder: Path, clone: Path, tip: str, prepared: dict, who
     try:
         ctx.session = ctx.services.sandboxes.open_reviewer(
             bundle=folder / "work.bundle", branch=BRANCH, identity=(ctx.lane.commit.name, ctx.lane.commit.email),
-            spec=folder / "spec", ticket=None if whole else folder / "ticket.md", credential=ctx.lane.credential,
+            spec=folder / "spec", ticket=folder / "ticket.md", credential=ctx.lane.credential,
             on_start=named, image=images["dev"],
             meter={"run_key": ctx.run_key, "hard_usd": ctx.lane.budgets.hard(), "web_search": False}
             if meter is not None else None)
@@ -146,7 +145,7 @@ def _reviewed(ctx: Context, folder: Path, stage: str, clone: Path, tip: str, usd
     dropped and came back."""
     prepared, whole = ctx.out("prepare"), stage == review.WHOLE
     guidelines = ctx.lane.quality.guidelines
-    text = (crossing.review_whole_prompt(review.MOST_WHOLE, guidelines) if whole
+    text = (crossing.review_whole_prompt(prepared["base_commit"], review.MOST_WHOLE, guidelines) if whole
             else crossing.review_prompt(prepared["base_commit"], review.MOST, guidelines, earlier))
     # The change's own review comes after the whole project's: what it may cost is kept for it.
     keep = ctx.lane.quality.review.usd if whole else 0.0
@@ -155,7 +154,7 @@ def _reviewed(ctx: Context, folder: Path, stage: str, clone: Path, tip: str, usd
         if ctx.lane.budgets.ticket_usd - ctx.spent - first < usd + keep:
             raise _No("budget")
         try:
-            _open(ctx, folder, clone, tip, prepared, whole)
+            _open(ctx, folder, clone, tip, prepared)
             data, worked = _work(ctx, folder, stage, text, usd)
             try:
                 kept, dropped = review.findings(data, clone, tip, review.MOST_WHOLE if whole else review.MOST,
@@ -218,8 +217,7 @@ def _read(ctx: Context, stage: str, usd: float, earlier: Sequence[tuple[dict, st
         output["commit"] = tip = gitio.rev(clone, prepared["branch"])
         try:
             kept, dropped, worked = _reviewed(ctx, folder, stage, clone, tip, usd, earlier)
-            if stage == review.WHOLE:
-                _mark_ours(clone, prepared["base_commit"], tip, kept)
+            _brought_in(clone, prepared["base_commit"], tip, kept, stage == review.WHOLE)
         finally:
             if gitio.has_branch(clone, BRANCH):
                 gitio.git("update-ref", "-d", f"refs/heads/{BRANCH}", cwd=clone)
@@ -237,24 +235,33 @@ def _read(ctx: Context, stage: str, usd: float, earlier: Sequence[tuple[dict, st
         return no("error")
 
 
-def _mark_ours(clone: Path, base: str, tip: str, findings: list[dict]) -> None:
-    """Mark each fault the reading of the whole project found in a line that the ticket added or changed."""
-    faults = [each for each in findings if review.is_fault(each)]
+def _brought_in(clone: Path, base: str, tip: str, findings: list[dict], whole: bool) -> None:
+    """Hold each fault to the ticket's change, read from git: a `cause` is kept only when it names a line the ticket added
+    or changed. A fault from the reading of the whole project is marked as the ticket's when it is in such a line itself,
+    or has such a cause."""
+    faults = [each for each in findings if review.is_fault(each) and (whole or "cause" in each)]
     moved = gitio.renames(clone, base, tip) if faults else {}
+
+    def changed(place: dict) -> bool:
+        lines = gitio.added_lines(clone, base, tip, place["file"], moved.get(place["file"]))
+        return any(first <= place["line"] <= last for first, last in lines)
+
     for each in faults:
-        lines = gitio.added_lines(clone, base, tip, each["file"], moved.get(each["file"]))
-        if any(first <= each["line"] <= last for first, last in lines):
+        if "cause" in each and not changed(each["cause"]):
+            del each["cause"]
+        if whole and ("cause" in each or changed(each)):
             each["ours"] = True
 
 
 def _answered(ctx: Context, clone: Path, tip: str, found: raised.Record) -> list[str]:
     """What became of each finding the last review sent back, now that a later attempt has passed: changed when the file
-    it names differs from what was reviewed, else disputed."""
+    it names, or the one its cause names, differs from what was reviewed, else disputed."""
     if not found.last:
         return []
     before = next(each["commit"] for each in reversed(found.reviews) if each.get("sent"))
-    differs = {path: gitio.changed(clone, before, tip, path) for path in {each.finding["file"] for each in found.last}}
-    return ["changed" if differs[each.finding["file"]] else "disputed" for each in found.last]
+    paths = [{each.finding["file"], (each.finding.get("cause") or each.finding)["file"]} for each in found.last]
+    differs = {path: gitio.changed(clone, before, tip, path) for path in set().union(*paths)}
+    return ["changed" if any(differs[path] for path in each) else "disputed" for each in paths]
 
 
 def parts(ctx: Context, *, bare: bool) -> review.Parts:
