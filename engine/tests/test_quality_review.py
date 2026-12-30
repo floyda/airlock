@@ -105,7 +105,8 @@ def test_the_prompts_fill_every_mark_and_refuse_a_base_that_is_not_a_commit():
 def test_both_reviewers_are_told_that_work_left_for_a_later_ticket_is_no_fault_and_one_who_uses_what_changed_to_look():
     change, whole = crossing.review_prompt("a" * 40, 5), crossing.review_whole_prompt("a" * 40, 10)
     assert crossing.LATER in change and crossing.LATER in whole
-    assert "find the code that uses it or makes a copy of it, also in files the change does not touch" in change
+    assert "look at who uses what changed, also in files the change does not touch" in change
+    assert change.index("look at who uses what changed") < change.index("Ask these five questions")
     assert "/sandbox/ticket.md" in whole and f"git diff {'a' * 40} HEAD" in whole and "not about this ticket alone" in whole
 
 
