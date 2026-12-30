@@ -182,6 +182,50 @@ def test_a_worker_that_runs_out_of_time_has_not_disputed_and_the_next_is_told_ag
     assert "An unpaid order is shown as paid." in workers(box)[2]
 
 
+# When the limits are reached first
+
+@pytest.mark.parametrize("iterations, cost", [(1, 0.10), (3, 0.90)])
+def test_no_round_is_started_with_no_attempt_or_too_little_money_left_and_the_fault_goes_first_in_the_pull_request(
+        project, box, iterations, cost):
+    box.rounds += [commits("thing.py", "1", cost=cost), finds(CARE, FAULT)]
+    box.cards += [MET]
+    text = LANES.replace("iterations: 3", f"iterations: {iterations}")
+    assert go(project, box, text=text)[1] == "passed" and len(workers(box)) == 1
+    assert finished(project, "review")[0]["output"]["why"] == ("no_attempt" if iterations == 1 else "no_money")
+    made = body(project)
+    assert made.startswith(f"## Faults still open\n\n{review.FAULTS}\n\n1. `thing.py`, line 1 (fault, high risk): An unpaid")
+    assert "(said twice, medium risk)" in made.split("## Review notes")[1]
+
+
+def test_when_no_attempt_after_a_fault_passes_the_last_one_that_did_is_delivered_with_the_fault_first(project, box):
+    box.rounds += [commits("thing.py", "passing"), finds(FAULT), commits("thing.py", "2", message="m-2"),
+                   commits("thing.py", "3", message="m-3")]
+    box.cards += [MET, NOT_MET, NOT_MET]
+    assert go(project, box)[1] == "passed" and len(finished(project, "restore")) == 1
+    origin = project / "origin.git"
+    assert git(origin, "show", "ticket/T-001-1:thing.py") == "passing"
+    assert git(origin, "rev-parse", "ticket/T-001-1^") == finished(project, "collect")[-1]["output"]["after"]
+    assert body(project).startswith("## Faults still open") and "## Disputed" not in body(project)
+    assert "thing.py:1 (fault, high risk): still open." in text_of(project)
+
+
+def test_of_two_attempts_that_passed_and_were_sent_round_the_later_is_delivered(project, box):
+    box.rounds += [commits("thing.py", "one"), finds(FAULT), commits("thing.py", "two", message="m-2"),
+                   finds(FAULT | {"what": "A refund is counted twice.", "question": 4}), commits("thing.py", "3", message="m-3")]
+    box.cards += [MET, MET, NOT_MET]
+    assert go(project, box)[1] == "passed"
+    assert git(project / "origin.git", "show", "ticket/T-001-1:thing.py") == "two"
+    assert "A refund is counted twice." in body(project) and "unpaid" not in body(project)
+
+
+def test_a_fault_whose_repair_was_never_reviewed_is_still_open_and_says_so(project, box):
+    box.rounds += [commits("thing.py", "1"), finds(FAULT), commits("thing.py", "2", message="m-2"), finds(raw="lovely")]
+    box.cards += [MET, MET]
+    assert go(project, box)[1] == "passed"
+    made = body(project)
+    assert made.startswith("## Faults still open") and review.UNREAD in made and "This change was not reviewed" in made
+
+
 # What the host makes of a finding
 
 @pytest.mark.parametrize("given, kind, risk", [
