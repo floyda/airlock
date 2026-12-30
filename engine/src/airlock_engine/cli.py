@@ -17,7 +17,6 @@ import yaml
 from airlock_sandbox import image, layers
 
 from . import checks, contract, control, forge, lane_images, lanes, lessons, person, report, tickets, view, watch
-from . import __version__
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
@@ -33,6 +32,7 @@ class _Version(argparse.Action):
     """airlock's version, the harness's, and the hash of the harness that base images must hold. Worked out when asked."""
 
     def __call__(self, parser: argparse.ArgumentParser, *given: object) -> None:
+        from . import __version__
         print(f"airlock {__version__}\nharness {airlock_harness.__version__}\n"
               f"harness hash {image.harness_hash()} (base images must be built for this one)")
         parser.exit()
