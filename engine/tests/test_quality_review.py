@@ -1,6 +1,6 @@
 """On a lane with `quality.review`, a model reads each passed change before it is delivered, and now and then the whole
-project, for what tests cannot see. It only reports, and the host holds what it writes to the commit it is about
-(airlock-lab design note 2026-12-26-airlock-code-quality-design.md)."""
+project, for what tests cannot see. The host holds what it writes to the commit it is about (airlock-lab design note
+2026-12-26-airlock-code-quality-design.md). What goes back to the worker is in test_review_sends_back.py."""
 import json
 import re
 
@@ -54,13 +54,13 @@ def test_the_change_is_read_after_it_passed_and_before_it_is_delivered(project, 
     assert stages[-2:] == ["review", "deliver"] and stages.index("filter") < stages.index("review")
 
 
-def test_the_reviewer_is_placed_after_the_saboteurs_and_a_graph_may_not_name_it(project):
-    (project / "lanes.yaml").write_text(quality(LANES, REVIEW).replace(
+def test_a_reviewer_that_only_reports_is_placed_after_the_saboteurs_and_a_graph_may_not_name_it(project):
+    (project / "lanes.yaml").write_text(quality(LANES, WHOLE.replace("}", ", send_back: none}")).replace(
         "    graph:      default\n", "    graph:      default\n    sabotage:   {model: test-model, usd: 0.40}\n"))
     config = lanes.load(project / "lanes.yaml")
     nodes = specs.placed(graph.parse(config.graphs["default"]), config.lanes["toy"])
     converged = [each for each in nodes if isinstance(each, graph.Choice)][0].converged
-    assert [each.stage for each in converged] == ["sabotage", "review", "deliver"]
+    assert [each.stage for each in converged] == ["sabotage", "review_whole", "review", "deliver"]
     for named in ("review", "review_whole", "restore"):
         (project / "lanes.yaml").write_text(quality(LANES, REVIEW).replace(
             "converged: [{stage: deliver}]", f"converged: [{{stage: {named}}}, {{stage: deliver}}]"))
@@ -101,7 +101,7 @@ def test_the_prompts_fill_every_mark_and_refuse_a_base_that_is_not_a_commit():
         crossing.review_prompt("main; rm -rf", 5)
 
 
-# It only reports
+# What it reports
 
 def test_the_findings_are_in_the_pull_request_the_report_and_the_dashboard_s_panel(project, box):
     box.rounds += [commits("thing.py", "right"), finds(FOUND)]
@@ -109,10 +109,10 @@ def test_the_findings_are_in_the_pull_request_the_report_and_the_dashboard_s_pan
     go(project, box)
     made = body(project)
     assert "## Review notes" in made and review.HEAD in made
-    assert ("1. `thing.py`, line 1 (said twice): The price is written here and in prices.py. A change to one will miss "
+    assert ("1. `thing.py`, line 1 (said twice, low risk): The price is written here and in prices.py. A change to one will miss "
             "the other.") in made
-    assert "thing.py:1 (said twice): The price is written here" in text_of(project)
-    assert "thing.py:1 (said twice)" in view.review_notes(events(project))
+    assert "thing.py:1 (said twice, low risk): The price is written here" in text_of(project)
+    assert "thing.py:1 (said twice, low risk)" in view.review_notes(events(project))
 
 
 @pytest.mark.parametrize("act, reason, said", [
@@ -178,11 +178,12 @@ def test_what_the_review_cost_is_in_the_ticket_s_cost(project, box):
 
 def test_what_is_reviewed_is_the_commit_that_is_delivered_when_the_branch_went_back(project, box):
     long = "x\n" * 15
-    box.rounds += [commits("thing.py", long), commits("thing.py", "y\n", message="m-2"),
-                   commits("thing.py", "z\n", message="m-3"), finds(FOUND | {"line": 15})]
+    box.rounds += [commits("thing.py", long), finds(FOUND | {"line": 15}), commits("thing.py", "y\n", message="m-2"),
+                   commits("thing.py", "z\n", message="m-3")]
     box.cards += [MET, NOT_MET, NOT_MET]
     assert go(project, box, f"{SIZE}, {REVIEW}")[1] == "passed"
-    assert finished(project, "review")[0]["output"]["commit"] == git(project / "origin.git", "rev-parse", "ticket/T-001-1")
+    origin, (review_of,) = project / "origin.git", finished(project, "review")
+    assert git(origin, "diff", review_of["output"]["commit"], "ticket/T-001-1") == ""
     assert "`thing.py`, line 15" in body(project)
 
 
@@ -195,7 +196,7 @@ def test_after_feedback_that_changed_nothing_the_pull_request_keeps_its_review_n
     control.feedback(project / "lanes.yaml", "T-001-1", file, services=Services(
         sandboxes=box, forge=forge.Local(sleep=lambda seconds: None)))
     assert "made no change in answer to the feedback" in body(project)
-    assert "(said twice)" in body(project)
+    assert "(said twice, low risk)" in body(project)
 
 
 # What is kept of what it wrote
@@ -275,7 +276,7 @@ def test_the_dashboard_gives_the_review_notes_only_at_its_own_address_and_only_a
     port = served(project / "lanes.yaml")
     status, headers, data = asked(port, "/runs/T-001-1/review")
     assert status == 200 and headers["Content-Type"] == "text/plain; charset=utf-8"
-    assert b"thing.py:1 (said twice): The price is written here" in data
+    assert b"thing.py:1 (said twice, low risk): The price is written here" in data
     assert asked(port, "/runs/T-001-1/review", host="evil.example")[0] == 403
     assert b"prices.py" not in asked(port, "/runs/T-001-1")[2]
 
@@ -302,15 +303,15 @@ def test_the_whole_project_is_read_after_every_so_many_delivered_tickets(project
     run_ticket(project, box, "T-001", WHOLE, finds())
     assert finished(project, "review_whole") == []
     found = FOUND | {"file": "build.sh", "what": "The build does two jobs."}
-    assert run_ticket(project, box, "T-002", WHOLE, finds(), finds(found))[1] == "passed"
+    assert run_ticket(project, box, "T-002", WHOLE, finds(found), finds())[1] == "passed"
     (read,) = [e.body for e in events(project, "T-002-1") if e.kind == "stage_finished" and e.body["stage"] == "review_whole"]
     assert read["output"]["findings"][0]["what"] == "The build does two jobs."
-    assert box.opened[-1]["role"] == "reviewer" and box.opened[-1]["ticket"] is None
-    assert "Review of the whole project: build.sh:1 (said twice): The build does two jobs." in text_of(project, "T-002-1")
+    assert [each.get("ticket") is None for each in box.opened[-2:]] == [True, False]
+    assert "Review of the whole project: build.sh:1 (said twice, low risk): The build does two jobs." in text_of(project, "T-002-1")
     pulls = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
     assert all("two jobs" not in each["body"] for each in pulls)
     kinds = [e.kind for e in events(project, "T-002-1")]
-    assert kinds.index("graph_result") < max(n for n, e in enumerate(events(project, "T-002-1"))
+    assert kinds.index("graph_result") > max(n for n, e in enumerate(events(project, "T-002-1"))
                                              if e.kind == "stage_started" and e.body["stage"] == "review_whole")
     run_ticket(project, box, "T-003", WHOLE, finds())   # counted again from there
     assert not [e for e in events(project, "T-003-1") if e.body.get("stage") == "review_whole"]
@@ -344,7 +345,7 @@ def test_check_says_when_the_reviewer_could_never_start_or_is_the_worker_s_own_m
     found = "\n".join(checks.problems(file))
     assert "quality.review.model no-such-model has no price" in found
     assert "quality.review.usd ($3.00) is above ticket_usd ($2.00)" in found
-    assert "quality.review.whole_usd ($4.00) is above ticket_usd ($2.00)" in found
+    assert "quality.review.whole_usd ($4.00, with usd beside it) is above ticket_usd ($2.00)" in found
     file.write_text(quality(LANES, REVIEW.replace("claude-opus-5-5", "test-model")))
     assert any("the reviewer is the worker's own model (test-model)" in each for each in checks.notes(file))
     file.write_text(quality(LANES, REVIEW))

@@ -1,11 +1,11 @@
-"""Hands a run that did not pass back to a person: pushes the ticket's branch at the last commit collected and opens a
+"""Hands a run that did not pass, or that its review holds back, to a person: pushes the ticket's branch at the last commit collected and opens a
 draft pull request that says why a person is needed, or finds the one already open. It never merges."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from .. import crossing, gitio
+from .. import crossing, gitio, raised
 from ..context import Context
 from ..faults import RESPONSES, Fault
 from ..graph import StageNode
@@ -26,6 +26,15 @@ ROSE = "The count fell and then rose: the last change undid some of what had bee
 RED = "The last pipeline failed: {}."   # pipelines: gate; each address is one airlock makes
 LATER = ("The commit on the branch {}: the table and the counts above are for an earlier commit, the last that was "
          "tested.")
+# An attempt met every criterion and is held back by its review: why no round could put the findings right.
+HELD = "Every criterion is met, and what the review found, at the top, is still open: {}."
+HELD_WHY = {"no_attempt": "no attempt was left to put it right",
+            "no_money": "too little of the cost limit was left to put it right",
+            "unreviewed": "the last change was to put it right, and could not be reviewed",
+            "disputed": "it was looked at and left as it was, and a high risk is for a person to settle",
+            "error": "what to do about it could not be worked out"}
+EARLIER = ("An earlier attempt met every criterion. It was not delivered, because what the review found in it, at the top, "
+           "is still open.")
 # The same, in words that name neither the tool nor the worker, and give no count of the hidden checks.
 PLAIN_ENDED = {"exhausted": "every attempt was used", "stuck": "no new commit was made twice running",
                "budget_spent": "the ticket's cost limit was reached",
@@ -92,12 +101,29 @@ def _ended(ending: str) -> str:
     return ENDED.get(ending) or FAILED.get(ending) or f"a fault ended it ({ending})"
 
 
+def held(ctx: Context) -> str | None:
+    """Why the last tested attempt was held back by its review, when it met every criterion; else None."""
+    tested = max((iteration for stage, iteration in ctx.signals if stage == "filter"), default=0)
+    if ctx.ending not in ENDED or tested < ctx.rounds[-1]:
+        return None
+    if ctx.signals.get(("review", tested)) != "held":
+        # The worker sent round after it may have committed nothing, and so disputed what it was told.
+        found = raised.record(ctx.ledger.events(ctx.run_id))
+        disputed, still = found.disputed(), found.open()
+        left = (ctx.signals.get(("review", tested)) == "send_back" and _taken(ctx.signals) <= tested
+                and still and all(raised.silenced(each, disputed) for each in still))
+        return HELD_WHY["disputed"] if left else None
+    return HELD_WHY.get(ctx.outputs[("review", tested)].get("why"), HELD_WHY["error"])
+
+
 def _unanswered(ctx: Context) -> bool:
     """A round after feedback in which no commit was collected, on a branch whose last tested commit passed: the
     pull request still describes a commit that passes, and stays as it was."""
     if len(ctx.rounds) < 2 or any(stage == "collect" and iteration >= ctx.rounds[-1] and signal == "new_commit"
                                   for (stage, iteration), signal in ctx.signals.items()):
         return False
+    if raised.record(ctx.ledger.events(ctx.run_id)).open():
+        return False   # nothing is ready to merge while what the review found is open
     tested = [iteration for stage, iteration in ctx.signals if stage == "filter"]
     if ctx.lane.repo.pipelines == "gate" and tested and ctx.signals.get(("pipeline", max(tested))) != "passed":
         return False   # under gate a commit passes only when its pipeline did too
@@ -127,23 +153,30 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     bare = plain(ctx.lane)
     summary = summarise(ctx.ledger.events(ctx.run_id))
     ctx.services.forge.push(clone, repo.name, branch)
+    read, stopped = review.parts(ctx, bare=bare), held(ctx)
     if _unanswered(ctx):
         # Nothing was changed, and the commit on the branch passed: the pull request stays ready, as it was.
-        listed, notes = listed + over_size(ctx), review.notes(ctx, bare=bare)
+        listed = listed + over_size(ctx)
 
         def text(line: str | None) -> str:
             return body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
                         feedback=ctx.feedback, answered=PLAIN_UNANSWERED if bare else UNANSWERED, pipeline=line,
-                        notes=notes, plain=bare)
+                        read=read, plain=bare)
 
         return "handed_back", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
-    paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)
+    if stopped is not None:
+        paragraphs, listed = [HELD.format(stopped)], listed + over_size(ctx)
+    else:
+        paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)
+        if raised.record(ctx.ledger.events(ctx.run_id)).open():
+            paragraphs.append(EARLIER)
     if ctx.lane.repo.pipelines == "gate" and (red := gated(ctx, "failed")):
         paragraphs.insert(1, RED.format(", ".join(red)))
     text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), paragraphs, ctx.feedback,
-                plain=bare)
+                read=read, plain=bare)
     # GitLab reads a title that starts "Draft: " as a draft, and never gets the prefix twice.
-    title = f"Draft: {ticket.id}: {ticket.title}" if bare else f"[not passing] {ticket.id}: {ticket.title}"
+    title = f"Draft: {ticket.id}: {ticket.title}" if bare else (
+        f"[{'not passing' if stopped is None else 'findings open'}] {ticket.id}: {ticket.title}")
     made = ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text, draft=True)
     # What airlock asked the forge for: a notification says whether the pull request waits as a draft.
     return "handed_back", {**made, "draft": True}

@@ -332,9 +332,10 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                # Never a lesson or what has kept happening.
                                "suggested", "undrafted",
                                # the size limit's: how many of the change's files are over it, and the limit. Never a
-                               # path. And the reviewers': how many findings, or why none, in one fixed word. Never a
+                               # path. And the reviewers': how many findings and how many of them went back to the
+                               # worker, or why none, in one fixed word. Never a
                                # word of a finding, which stays on the host and in the pull request.
-                               "over", "limit", "findings", "unreviewed"},
+                               "over", "limit", "findings", "unreviewed", "sent_back"},
     "summary": _ITEM | {"stage", "iteration", "text"},
     "fault": _ITEM | {"stage", "iteration", "fault", "response"},
     "iteration_restarted": _ITEM | {"iteration", "fault"},
@@ -519,7 +520,8 @@ def _finished(event: Event, sources: Sources) -> dict:
         from .stages.review import REASONS as UNREVIEWED   # here: the stage's module is heavy
         reason = output.get("reason")
         fields.update(findings=len(review.shown(output)) if isinstance(output.get("findings"), list) else None,
-                      unreviewed=reason if isinstance(reason, str) and reason in UNREVIEWED else None)
+                      unreviewed=reason if isinstance(reason, str) and reason in UNREVIEWED else None,
+                      sent_back=len(review.shown(output, "sent")))
     elif stage == "scenarios":
         fields.update(written=_int(output.get("written")), removed=_int(output.get("removed")))
     elif stage == "explain":
@@ -855,13 +857,15 @@ NOT_REVIEWED = "This run has no review."
 
 
 def review_notes(events: list[Event]) -> str:
-    """The reviewer's findings on the change and, when it followed this run, on the whole project, for the live
-    dashboard only: plain text, a finding to a paragraph."""
-    from . import review   # here: it goes by the lane file, which goes by this module
+    """The reviewer's findings on the change and, when it was read in this run, on the whole project, and what
+    became of those that went back, for the live dashboard only: plain text, a finding to a paragraph."""
+    from . import raised, review   # here: they go by the lane file, which goes by this module
     from .stages.review import REASONS   # here: the stage's module is heavy
     summary = summarise(events)
     parts = []
     for title, said in (("The change", summary.review), ("The whole project", summary.whole)):
         if found := review.lines(said, REASONS):
             parts.append(f"{title}:\n\n" + "\n\n".join(found))
+    if ends := raised.run_lines(events):
+        parts.append("\n\n".join(ends))
     return "\n\n\n".join(parts) + "\n" if parts else NOT_REVIEWED

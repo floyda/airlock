@@ -1,5 +1,5 @@
 """On a lane with `quality.size`, an attempt that met its gate and made a file longer than the lane allows is sent round
-once to split it, and is delivered whatever comes of that; and `quality.guidelines`, a file every worker is told to
+to split it, and is delivered whatever comes of that; and `quality.guidelines`, a file every worker is told to
 follow and may not change (airlock-lab design note 2026-12-26-airlock-code-quality-design.md)."""
 import fnmatch
 import json
@@ -77,7 +77,7 @@ def prompt(command):
 
 # When the worker is sent round
 
-def test_a_file_the_ticket_made_too_long_sends_the_worker_round_once_and_the_shorter_version_is_delivered(project, box):
+def test_a_file_the_ticket_made_too_long_sends_the_worker_round_and_the_shorter_version_is_delivered(project, box):
     box.rounds += [commits("thing.py", long(12)), tidied(thing=5, other=8)]
     box.cards += [MET, MET]
     assert go(project, box) == ("T-001-1", "passed", "")
@@ -163,12 +163,22 @@ def test_a_last_line_with_no_newline_is_counted_and_an_empty_file_has_none(proje
 
 # When it is delivered all the same
 
-def test_a_file_still_too_long_after_that_round_is_delivered_with_a_line_that_says_so(project, box):
-    box.rounds += [commits("thing.py", long(15)), commits("thing.py", long(12), message="m-2")]
-    box.cards += [MET, MET]
-    assert go(project, box)[1] == "passed" and len(box.commands) == 2
+def test_a_file_still_too_long_sends_the_worker_round_again_until_it_is_within_the_limit(project, box):
+    box.rounds += [commits("thing.py", long(15)), commits("thing.py", long(12), message="m-2"),
+                   commits("thing.py", long(9), message="m-3")]
+    box.cards += [MET, MET, MET]
+    assert go(project, box)[1] == "passed"
+    assert [each["signal"] for each in finished(project, "size")] == ["over", "over", "passed"]
+    assert crossing.SIZE_OVER in prompt(box.commands[2]) and "over the project's limit" not in pull_request(project)["body"]
+
+
+def test_a_file_still_too_long_at_the_last_attempt_is_delivered_with_a_line_that_says_so(project, box):
+    box.rounds += [commits("thing.py", long(15)), commits("thing.py", long(14), message="m-2"),
+                   commits("thing.py", long(12), message="m-3")]
+    box.cards += [MET, MET, MET]
+    assert go(project, box)[1] == "passed" and len(box.commands) == 3
     said = ("The file `thing.py` is 12 lines long, over the project's limit of 10, and this change made it longer. "
-            "One round to shorten it was not enough.")
+            "No attempt was left to shorten it.")
     assert said in pull_request(project)["body"]
     assert said in report.report_text(Ledger(project / ".airlock" / "ledger.db").run("T-001-1"), events(project))
 

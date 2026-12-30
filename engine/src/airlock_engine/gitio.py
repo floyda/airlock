@@ -160,6 +160,22 @@ def file_lines(clone: Path, commit: str, path: str) -> int | None:
     return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
 
 
+HUNK = re.compile(rb"(?m)^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@")
+
+
+def added_lines(clone: Path, base: str, tip: str, path: str, was: str | None = None) -> list[tuple[int, int]]:
+    """The lines of a file at tip that are not in it at base, as (first, last) ranges. `was` is its path at base when it
+    was moved. A file that is new is all its lines; one git does not take for text, or prints too much of, has none."""
+    old = was if was is not None else path
+    if file_lines(clone, base, old) is None:
+        lines = file_lines(clone, tip, path)
+        return [(1, lines)] if lines else []
+    out = _read_capped(["diff", "-U0", "--no-color", "--no-textconv", "--no-ext-diff", f"{base}:{old}", f"{tip}:{path}"],
+                       clone)
+    return [(int(first), int(first) + int(count or 1) - 1) for first, count in HUNK.findall(out or b"")
+            if int(count or 1)]
+
+
 def with_files_of(clone: Path, tip: str, wanted: str, identity: tuple[str, str], message: str) -> str:
     """A commit on top of tip whose files are exactly those of the commit `wanted`. Made in the clone's object store
     alone: no work tree is written and no hook runs. The identity goes in the environment, where git looks first: a

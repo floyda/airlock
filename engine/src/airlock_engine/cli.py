@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 from airlock_sandbox import layers
 
-from . import checks, contract, control, forge, lane_images, lanes, lessons, person, report, tickets, view, watch
+from . import checks, contract, control, forge, lane_images, lanes, lessons, person, raised, report, tickets, view, watch
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
@@ -789,7 +789,8 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
         events = ledger.events(run.run_id)
         said = person.lines(config, ledger, run.lane, forges) if summarise(events).by_person else None
         print(report.report_text(run, events, running=running, meter_total=meter.total, person=said,
-                                 waiting=lessons.waiting(control.home(config), run.lane)), end="")
+                                 waiting=lessons.waiting(control.home(config), run.lane),
+                                 sent_back=raised.lane_lines(ledger, run.lane)), end="")
         if chain.problem is None:
             _say(report.chain_text(chain, head=True))
         return 0

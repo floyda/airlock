@@ -301,8 +301,11 @@ def _quality_problems(name: str, lane: lanes.Lane, stages: set[str]) -> list[str
             found.append(f"lane {name}: quality.review.model {quality.review.model} has no price; add it to "
                          "airlock_engine/prices.json")
         for key in ("usd", "whole_usd") if quality.review.whole_every else ("usd",):
-            if (cap := getattr(quality.review, key)) > lane.budgets.ticket_usd:
-                found.append(f"lane {name}: quality.review.{key} (${cap:.2f}) is above ticket_usd "
+            # The whole project is read only when what is left would pay for the review of the change too.
+            beside = quality.review.usd if key == "whole_usd" else 0.0
+            if (cap := getattr(quality.review, key)) + beside > lane.budgets.ticket_usd:
+                found.append(f"lane {name}: quality.review.{key} (${cap:.2f}{', with usd beside it' if beside else ''}) "
+                             "is above ticket_usd "
                              f"(${lane.budgets.ticket_usd:.2f}); the reviewer could never start")
     return found
 

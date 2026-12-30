@@ -11,11 +11,15 @@ from . import gitio
 from .lanes import FileSize
 
 MOST = 20   # files named, to a worker or to the owner; a change that breaks the limit in more names the longest
-# Why a file is delivered over the limit: the size stage's `why`, or what became of the round that was to shorten it.
+# Why a file is delivered over the limit: the size or review stage's `why`, or what became of the rounds that were to
+# shorten it. `tidied` is in ledgers of airlock 0.7.0, which sent a worker round once only.
 WHY = {
     "tidied": "One round to shorten it was not enough.",
     "no_attempt": "No attempt was left to shorten it.",
     "no_money": "Too little of the cost limit was left to shorten it.",
+    "unreviewed": "The ticket was handed back before it was shortened.",
+    "disputed": "The ticket was handed back before it was shortened.",
+    "error": "The ticket was handed back before it was shortened.",
     "unchanged": "A round to shorten it changed nothing.",
     "went_back": "The version with it shortened did not pass, so this change goes back to the version that did.",
 }
@@ -56,6 +60,9 @@ def final(signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, in
         return None
     output = outputs[("size", looked)]
     if signals.get(("size", looked)) == "over":
+        # The review that followed on the same attempt may have found that no round could be started after all.
+        if (why := outputs.get(("review", looked), {}).get("why")) is not None:
+            return {**output, "why": why}
         back = any(stage == "restore" and iteration > looked for stage, iteration in outputs)
         return {**output, "why": "went_back" if back else "unchanged"}
     return output

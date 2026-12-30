@@ -5,6 +5,7 @@ Everything you have is in /sandbox/evidence:
 - repeats.json: what has happened on more than one ticket, each with its tickets and the runs to look at.
 - runs/RUN/attempt-N-summary.md: what the worker said it did at the end of that attempt.
 - runs/RUN/attempt-N-told.md: what the next worker was told of that attempt.
+- runs/RUN/sent-back.md: what a reviewer of the change had sent back to the worker, and whether the worker changed or disputed it.
 - runs/RUN/feedback-N.md: what the owner told the worker in that round.
 - lessons.md: the lessons workers are given now. It may be empty.
 
