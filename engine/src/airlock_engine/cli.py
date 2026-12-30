@@ -16,7 +16,8 @@ import airlock_harness
 import yaml
 from airlock_sandbox import image, layers
 
-from . import __version__, checks, contract, control, forge, lane_images, lanes, lessons, person, report, tickets, view, watch
+from . import checks, contract, control, forge, lane_images, lanes, lessons, person, report, tickets, view, watch
+from . import __version__
 from .context import Services
 from .faults import Fault
 from .ledger import Ledger, Run
