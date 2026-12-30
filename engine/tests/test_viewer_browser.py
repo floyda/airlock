@@ -536,7 +536,7 @@ def test_what_the_reviewer_found_is_counted_at_once_and_read_as_plain_text_only_
         assert "of the change: 1 finding" in page.inner_text("body")
         assert not [url for url in asked if url.endswith("/review")]
         page.locator("details.why summary").click()
-        sync.expect(page.locator(".whytext")).to_contain_text("thing.py:1 (said twice): Said twice", timeout=10_000)
+        sync.expect(page.locator(".whytext")).to_contain_text("thing.py:1 (said twice, low risk): Said twice", timeout=10_000)
         assert page.evaluate("window.__ran") is None and page.locator(".whytext img, .whytext script").count() == 0
         assert [url for url in asked if url.endswith("/review")] == [f"{base}runs/T-001-1/review"]
     finally:

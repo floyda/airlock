@@ -259,6 +259,13 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** code can meet every hidden test and still be a mess the next person cannot change. In the third worked example one file grew to 1,879 lines a little at a time, and no single change looked wrong.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-26-airlock-code-quality-design.md)
 
+## 36. A reviewer's findings go back to the worker, by their risk
+
+- **Chosen:** the reviewer reads a passed attempt inside the build loop, rates each finding's risk and marks a fault. High and medium ones go back to the worker, in the reviewer's own words as the host cleaned them, until a review finds nothing new or the worker disputes what is left. Low ones are reported. The reading of the whole project comes before delivery, and a fault it finds in the ticket's own lines goes back too. This replaces "only reports" in decision 35.
+- **Turned down:** failing a ticket on a finding, since only a person or a test can say that a reviewer is right; sending every finding back, which would send nearly every ticket round; one round only (the owner, 30 December); a second model to confirm a fault first, until wrong rounds turn out to be common.
+- **Why:** on three real tickets of the third worked example the reviewer found a real fault that no hidden test saw. It reached the main branch, because its findings were only in a report. A fault found once should be put right in the ticket, and one found twice become a lesson or a guideline.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-30-airlock-review-sends-faults-back-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

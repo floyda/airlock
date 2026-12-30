@@ -129,12 +129,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     ctx.services.forge.push(clone, repo.name, branch)
     if _unanswered(ctx):
         # Nothing was changed, and the commit on the branch passed: the pull request stays ready, as it was.
-        listed, notes = listed + over_size(ctx), review.notes(ctx, bare=bare)
+        listed, read = listed + over_size(ctx), review.parts(ctx, bare=bare)
 
         def text(line: str | None) -> str:
             return body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked),
                         feedback=ctx.feedback, answered=PLAIN_UNANSWERED if bare else UNANSWERED, pipeline=line,
-                        notes=notes, plain=bare)
+                        read=read, plain=bare)
 
         return "handed_back", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
     paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)

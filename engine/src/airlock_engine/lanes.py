@@ -315,7 +315,7 @@ class Sabotage(_Strict):
 
 class FileSize(_Strict):
     """The longest a source file may grow. A file over `file_lines` that the ticket made longer sends a passed attempt
-    round once more; it never fails a ticket."""
+    round until the file is within it, or the attempts or the money run out; it never fails a ticket."""
     files: tuple[str, ...] = Field(min_length=1)   # patterns of the paths that are counted, such as src/**
     skip: tuple[str, ...] = ()                     # and of those among them that are not, such as tests
     file_lines: int = Field(ge=1, strict=True)
@@ -327,11 +327,13 @@ class FileSize(_Strict):
 
 
 class Reviewer(_Strict):
-    """Before a passed attempt is delivered, one model reads the change for what tests cannot see. Reported only."""
+    """One model reads each passed attempt for what tests cannot see. What it finds at or above the risk `send_back`
+    names goes back to the worker; the rest is reported. It never fails a ticket."""
     model: str = Field(min_length=1)
     usd: float = Field(gt=0, allow_inf_nan=False)   # its cap; it also counts towards ticket_usd
     whole_every: int = Field(default=5, ge=0, le=1000, strict=True)   # it reads the whole project after so many tickets
     whole_usd: float = Field(default=1.50, gt=0, allow_inf_nan=False)   # that reading's cap, which counts there too
+    send_back: Literal["high", "medium", "low", "none"] = "medium"   # the lowest risk that goes back; none: report only
 
 
 class Quality(_Strict):

@@ -74,9 +74,9 @@ class Summary:
     lessons: str | None = None     # the start of the hash of the lessons the run's workers are given
     drafted: dict | None = None    # the latest drafting of lessons after the run: its output, never a lesson
     review: dict | None = None     # the latest review of the change: its findings, or why there was none
-    whole: dict | None = None      # and of the whole project, when this run's ticket was the one it followed
+    whole: dict | None = None      # and of the whole project, when it was due at this run's ticket
     over_size: dict | None = None  # the latest look at the lane's file size limit that found a file over it, and why
-    went_back: bool = False        # the branch went back to the attempt that passed before a file was shortened
+    went_back: bool = False        # the branch went back to an attempt that had passed and was sent round all the same
     proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
     pooled: dict[str, str | None] = field(default_factory=dict)   # a pool's chunks, each with its latest comparison
     checks: dict[str, dict] = field(default_factory=dict)   # a pool's checkers, by chunk: output and signal

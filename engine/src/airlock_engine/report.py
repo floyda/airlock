@@ -11,7 +11,7 @@ import unicodedata
 from collections.abc import Callable
 from datetime import date
 
-from . import agreement, agreement_files, control, filesize, lanes, lessons, person, pool, prices, review, tickets
+from . import agreement, agreement_files, control, filesize, lanes, lessons, person, pool, prices, raised, review, tickets
 from .ledger import Chain, Event, Ledger, Run
 from .stages import draft_lessons, explain, recheck
 from .stages import review as reviewer
@@ -20,7 +20,7 @@ from .watch import LONG, one_line
 
 HEAD = f"{'':28}{'time':>12}  {'signal':<12}{'turns':>6}{'in':>10}{'out':>10}{'cache r':>12}{'cache w':>12}{'hit':>6}{'cost':>9}"
 FAULT = 260         # the longest fault shown: its kind, a cut detail and its response
-REVIEWED = 1_400     # the longest of a reviewer's findings shown: its place and its two texts
+REVIEWED = 1_900     # the longest of a reviewer's findings shown: its place and its texts
 MAX_SUMMARY = 20_000    # the most of a worker's closing summary that is read
 MAX_SUMMARY_LINES = 60  # the most lines of it that are shown
 METER_LIMIT_S = 2       # the longest a report waits for the meter's total
@@ -367,7 +367,7 @@ def _closing(row: StageRow) -> list[str]:
 
 def quality_lines(summary: Summary, events: list[Event]) -> list[str]:
     """What the lane's `quality` found: the files delivered over the size limit and why, the reviewer's findings on the
-    change, and those on the whole project when it was read after this run."""
+    change, those on the whole project when it was read in this run, and what became of each that went back."""
     lines = []
     if summary.result == "passed":
         signals, outputs = {}, {}
@@ -377,15 +377,15 @@ def quality_lines(summary: Summary, events: list[Event]) -> list[str]:
                 signals[key], outputs[key] = event.body["signal"], event.body.get("output") or {}
         lines += [one_line(each, LONG) for each in filesize.lines(filesize.final(signals, outputs))]
         if summary.went_back:
-            lines.append("What was delivered is the attempt that passed before the worker was asked to shorten a file: "
-                         "no attempt after it passed.")
+            lines.append("What was delivered is an earlier attempt that had passed, before the worker was sent round to "
+                         "shorten a file or for the reviewer's findings: no attempt after it passed.")
     for title, said in (("Review of the change", summary.review), ("Review of the whole project", summary.whole)):
         found = review.lines(said, reviewer.REASONS)
         if len(found) == 1:
             lines.append(f"{title}: {one_line(found[0], REVIEWED)}")
         elif found:
             lines += [f"{title}:", *(f"  {n}. {one_line(each, REVIEWED)}" for n, each in enumerate(found, start=1))]
-    return lines
+    return lines + [one_line(each, REVIEWED) for each in raised.run_lines(events)]
 
 
 def lessons_lines(summary: Summary, waiting: int = 0) -> list[str]:
@@ -454,11 +454,11 @@ def gate_lines(summary: Summary, person: list[str] | None = None) -> list[str]:
 
 def report_text(run: Run, events: list[Event], *, running: bool = False,
                 meter_total: Callable[[str], float] | None = None, person: list[str] | None = None,
-                waiting: int = 0) -> str:
+                waiting: int = 0, sent_back: list[str] | None = None) -> str:
     """Time, tokens and cost for each stage of each iteration, the total, and where the cache had gone cold.
     For a run on a `cap: meter` lane, the meter's total too, asked of `meter_total` when it is given. `person`, when
     given, is where each by_person criterion stands (person.lines); `waiting` is how many suggested lessons wait for
-    the owner (lessons.waiting)."""
+    the owner (lessons.waiting); `sent_back` is what the lane's reviewers have sent back so far (raised.lane_lines)."""
     summary = summarise(events)
     lines = [_heading(run, summary, running), HEAD]
     lines += [f"fault (no stage was running): {one_line(fault, FAULT)}" for fault in summary.faults]
@@ -485,6 +485,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     notes += gate_lines(summary, person)
     notes += lessons_lines(summary, waiting)
     notes += quality_lines(summary, events)
+    notes += [one_line(each, REVIEWED) for each in sent_back or []] if summary.review is not None else []
     if summary.sabotage:
         notes.append("Sabotage: " + "; ".join(sabotage_lines(summary)) + ".")
         if any(each["result"] == "escaped" for each in summary.sabotage):

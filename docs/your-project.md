@@ -122,7 +122,7 @@ Name the script, the build and the tools' settings under `protected`, so that a 
 
 **A file of guidelines** in the repository, named in `quality.guidelines`: what finished code should look like, for the things that need judgement and no tool can check. Keep it short, and let each rule say which real problem it would have prevented. When you have acted on the same kind of review finding twice, it is worth a rule. The file is on the base branch, every worker is told to follow it, and none may change it. It is not the `lessons` file: lessons say how to go about the work.
 
-**A length limit and a reviewer**, `quality.size` and `quality.review` ([Quality, for what tests cannot see](interfaces.md#quality-for-what-tests-cannot-see)). Try a limit on the project's past changes before you set it.
+**A length limit and a reviewer**, `quality.size` and `quality.review` ([Quality, for what tests cannot see](interfaces.md#quality-for-what-tests-cannot-see)). Try a limit on the project's past changes before you set it. A finding of a high or medium risk goes back to the worker; to see what a reviewer says before it may do that, start with `send_back: none`.
 
 ## Repository guidelines
 
