@@ -38,6 +38,11 @@ def plain(text: str) -> str:
     return kept if len(kept) <= LONGEST else kept[:LONGEST - 3].rstrip() + "..."
 
 
+def _path(said: str) -> str | None:
+    """A path as a reviewer wrote it, taken from the repository's top; None when it is not a plain one."""
+    return crossing._plain_path(said.removeprefix("/sandbox/repo/").removeprefix("./"))
+
+
 def findings(data: bytes, clone: Path, commit: str, most: int, redact: Callable[[bytes], bytes],
              matcher: words.Matcher) -> tuple[list[dict], int]:
     """The findings kept, the highest risk first and otherwise in the reviewer's order, and how many were dropped: one
@@ -46,7 +51,7 @@ def findings(data: bytes, clone: Path, commit: str, most: int, redact: Callable[
 
     Two rules are the host's. A fault is never low: leaving wrong behaviour is not cheap. A finding with no risk that
     can be read is low, so that a careless answer is reported and not sent round. A fault that does not say when it
-    shows is kept as an ordinary finding."""
+    shows is kept as an ordinary finding. The `cause` of a fault is kept as it was said: the stage checks it."""
     try:
         said = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):
@@ -61,10 +66,12 @@ def findings(data: bytes, clone: Path, commit: str, most: int, redact: Callable[
             continue
         when = each["shows"] if isinstance(each.get("shows"), str) else ""
         texts = [each["file"], plain(each["what"]), plain(each["why"]), plain(when)]
+        cause = each["cause"] if isinstance(each.get("cause"), dict) else {}
+        named = cause["file"] if isinstance(cause.get("file"), str) else ""
         if any(redact(text.encode(errors="replace")) != text.encode(errors="replace")
-               for text in (*texts, each["what"], each["why"], when)):
+               for text in (*texts, each["what"], each["why"], when, named)):
             raise HoldsCredential()
-        path = crossing._plain_path(each["file"].removeprefix("/sandbox/repo/").removeprefix("./"))
+        path = _path(each["file"])
         line, question = each.get("line"), each.get("question")
         if (path is None or type(line) is not int or line < 1 or type(question) is not int
                 or not 1 <= question <= len(crossing.QUESTIONS) or not texts[1] or not texts[2]):
@@ -78,7 +85,9 @@ def findings(data: bytes, clone: Path, commit: str, most: int, redact: Callable[
         risk = each["risk"] if each.get("risk") in RISKS else "low"
         kept.append({"file": path, "line": line, "question": question, "kind": "fault" if fault else "care",
                      "risk": "medium" if fault and risk == "low" else risk, "what": what, "why": why,
-                     **({"shows": shows} if fault else {})})
+                     **({"shows": shows} if fault else {}),
+                     **({"cause": {"file": brought, "line": cause["line"]}} if fault and (brought := _path(named)) is not None
+                        and type(cause.get("line")) is int and cause["line"] > 0 else {})})
     kept.sort(key=rank)
     return kept[:most], len(listed) - min(len(kept), most)
 
@@ -99,7 +108,7 @@ def goes_back(finding: dict, lowest: str) -> bool:
 
 def shown(output: object, key: str = "findings") -> list[dict]:
     """The findings a review stage recorded, each checked again as it is read back from the ledger: all of them, or
-    those under another key: `sent` to the worker, or `ours`, the whole reading's faults in the ticket's own lines."""
+    those under another key: `sent` to the worker, or `ours`, the whole reading's faults that the ticket brought in."""
     listed = output.get(key) if isinstance(output, dict) else None
     return [each for each in listed if isinstance(each, dict) and isinstance(each.get("file"), str)
             and type(each.get("line")) is int and type(each.get("question")) is int
@@ -144,6 +153,8 @@ LEFT = "It was looked at, and left as it was."
 DISPUTED = "These were raised in the review, and left as they are when the change was worked on again."
 ELSEWHERE = ("A reading of the whole project found these faults in lines this change did not touch. They are not checked, "
              "and nothing was done about them.")
+PUT_RIGHT = ("These were raised in the review of an earlier version of this change. The code was changed after that, and a "
+             "later review did not raise them again.")
 
 
 @dataclass(frozen=True)
@@ -152,12 +163,19 @@ class Parts:
     open: tuple[str, ...] = ()        # goes first, before the ticket
     notes: tuple[str, ...] = ()
     disputed: tuple[str, ...] = ()
+    fixed: tuple[str, ...] = ()
     elsewhere: tuple[str, ...] = ()
 
 
 def numbered(findings: list[tuple[dict, str]]) -> str:
     return "\n".join(f"{n}. `{each['file']}`, line {each['line']} ({marked(each)}): {_quoted(told(each))}{after}"
                      for n, (each, after) in enumerate(findings, start=1))
+
+
+def listed(findings: list[dict]) -> str:
+    """Findings that are over: each one's file, label, risk and what it was, with no line, since the code has moved."""
+    return "\n".join(f"{n}. `{each['file']}` ({marked(each)}): {_quoted(each['what'])}"
+                     for n, each in enumerate(findings, start=1))
 
 
 def refused(stage: object, output: dict) -> bool:

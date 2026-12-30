@@ -95,10 +95,20 @@ def test_the_reviewer_is_told_the_questions_the_base_commit_and_nothing_of_the_h
 
 
 def test_the_prompts_fill_every_mark_and_refuse_a_base_that_is_not_a_commit():
-    whole = crossing.review_whole_prompt(10, None)
-    assert not re.search(r"@[A-Z]+@", whole) and "ticket.md" not in whole and "guidelines" not in whole
-    with pytest.raises(ValueError):
-        crossing.review_prompt("main; rm -rf", 5)
+    whole = crossing.review_whole_prompt("a" * 40, 10, None)
+    assert not re.search(r"@[A-Z]+@", whole) and "guidelines" not in whole
+    for asked in (crossing.review_prompt, crossing.review_whole_prompt):
+        with pytest.raises(ValueError):
+            asked("main; rm -rf", 5)
+
+
+def test_both_reviewers_are_told_that_work_left_for_a_later_ticket_is_no_fault_and_one_who_uses_what_changed_to_look():
+    change, whole = crossing.review_prompt("a" * 40, 5), crossing.review_whole_prompt("a" * 40, 10)
+    assert crossing.LATER in change and crossing.LATER in whole
+    assert "look at who uses what changed, also in files the change does not touch" in change
+    assert "hands on what it was given: its own callers count too" in change
+    assert change.index("look at who uses what changed") < change.index("Ask these five questions")
+    assert "/sandbox/ticket.md" in whole and f"git diff {'a' * 40} HEAD" in whole and "not about this ticket alone" in whole
 
 
 # What it reports
@@ -306,7 +316,7 @@ def test_the_whole_project_is_read_after_every_so_many_delivered_tickets(project
     assert run_ticket(project, box, "T-002", WHOLE, finds(found), finds())[1] == "passed"
     (read,) = [e.body for e in events(project, "T-002-1") if e.kind == "stage_finished" and e.body["stage"] == "review_whole"]
     assert read["output"]["findings"][0]["what"] == "The build does two jobs."
-    assert [each.get("ticket") is None for each in box.opened[-2:]] == [True, False]
+    assert ["Write the thing" in each["ticket"] for each in box.opened[-2:]] == [True, True]
     assert "Review of the whole project: build.sh:1 (said twice, low risk): The build does two jobs." in text_of(project, "T-002-1")
     pulls = json.loads((project / "origin.git" / "airlock-pull-requests.json").read_text())
     assert all("two jobs" not in each["body"] for each in pulls)

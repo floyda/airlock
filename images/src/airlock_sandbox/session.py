@@ -366,19 +366,18 @@ def open_worker(*, spec: Path, repo: Path | None = None, bundle: Path | None = N
                    policy=policy, fill=fill, folder=REPO)
 
 
-def open_reviewer(*, bundle: Path, branch: str, identity: tuple[str, str], spec: Path, ticket: Path | None = None,
+def open_reviewer(*, bundle: Path, branch: str, identity: tuple[str, str], spec: Path, ticket: Path,
                   credential: Credential | None = None, image: str | None = None,
                   on_start: Callable[[str], None] | None = None, stale_after: int = STALE_AFTER_S,
                   policy: str | None = None) -> WorkerSession:
-    """Start a reviewer's sandbox: a branch and its history cloned as a worker's is, the spec at /sandbox/spec and, for
-    the review of one change, the ticket at /sandbox/ticket.md. It writes /sandbox/review.json, and nothing it does to
+    """Start a reviewer's sandbox: a branch and its history cloned as a worker's is, the spec at /sandbox/spec and the
+    ticket at /sandbox/ticket.md. It writes /sandbox/review.json, and nothing it does to
     the repository is taken out. There is no hidden test and no worker's word. The worker's policy and supervisor."""
 
     def fill(name: str) -> None:
         _clone(name, bundle, branch, identity)
         transfer.push_dir(name, spec, "/sandbox/spec")
-        if ticket is not None:
-            transfer.push_file(name, ticket, TICKET)
+        transfer.push_file(name, ticket, TICKET)
 
     return _opened("airlock-review", credential=credential, image=image, on_start=on_start, stale_after=stale_after,
                    policy=policy, fill=fill, folder=REPO)

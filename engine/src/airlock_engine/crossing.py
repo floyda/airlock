@@ -81,16 +81,17 @@
   come from the reviewer's file as review.py cleaned it: one line each, at most 500 characters, no link, no mention, no
   refused word, and nothing at all of a file that holds the credential. The reviewer never had a hidden test, a
   scenario, an answer, a scorecard or a sabotage result (below), so none can be in them. Never how many findings there
-  were, one below the lane's risk, one the worker disputed before, or anything the reading of the whole project found
-  outside the lines the ticket changed. Agreed by the owner, by name, with airlock-lab design note
-  2026-12-30-airlock-review-sends-faults-back-design.md, merged 30 December 2026;
+  were, one below the lane's risk, or one the worker disputed before. Of what the reading of the whole project found,
+  only a fault the ticket brought in: one in a line the ticket changed, or one whose `cause`, as the reviewer names it, is
+  such a line, which the host has checked. The cause itself never crosses. Agreed by the owner, by name, with airlock-lab
+  design notes 2026-12-30-airlock-review-sends-faults-back-design.md and, for a fault with a cause,
+  2026-12-30-airlock-review-finds-what-a-change-broke-design.md, both merged 30 December 2026;
 - to the reviewer, on a lane with `quality.review`, and to no worker or reader: the repository at the commit that
   passed, with its history, the ticket's body, the specification, and a fixed prompt (review_prompt) that names the
-  base commit and the guidelines file. For the reading of the whole project (review_whole_prompt), the same without the
-  ticket and the base commit. Never a hidden test, a
+  base commit and the guidelines file. For the reading of the whole project (review_whole_prompt), the same. Never a hidden test, a
   scenario, an answer, a scorecard, a sabotage result, the worker's summary or its conversation. From a ticket's second
   review on, also the findings that were sent back before, in its own words as they were kept, each with one of the
-  fixed sentences EARLIER: the file was changed since, or it was left. What it writes is for the owner, on the host and
+  fixed sentences EARLIER: the code was changed since, or it was left. What it writes is for the owner, on the host and
   in the pull request, and what of it reaches a worker is the line above. Agreed by the owner with the notes of 26 and
   30 December;
 - the name of the branch the worker works on, checked out in its sandbox: ticket/<run id>, or the lane's footprint
@@ -758,7 +759,9 @@ sentence what it will cost. Write no links and mention nobody.
 
 - "fault": the code does, or would do, the wrong thing against the specification or the ticket. A fault also has \
 `"shows"`: one sentence that says when it shows, with an input, a step or a state. If you cannot say when it shows, it is \
-not a fault.
+not a fault. When the change brought the fault in, and it shows in a line the change did not touch, a fault may also have \
+`"cause"`: {"file": "path/in/the/repository", "line": 34}, the line of the change that brought it in. Leave it out when the \
+fault was there before the change, or when you cannot name the line.
 - "care": the code works, and costs the next person work.
 
 `risk` is what leaving it as it is would cost:
@@ -767,8 +770,10 @@ not a fault.
 break something.
 - "medium": it will cost the next person real work, or hide a mistake later.
 - "low": worth knowing, but leaving it costs little."""
+LATER = ("The ticket may leave part of the specification for a later ticket. Work it leaves out in words is not a fault, and is "
+         "not to be reported, unless what is there now is wrong without it.")
 EARLIER = {
-    "changed": "The file has been changed since.",
+    "changed": "The code it is about has been changed since.",
     "disputed": "The one who wrote the change looked at it and left it as it was.",
 }
 EARLIER_HEAD = ("An earlier version of this change was reviewed before you, and these findings were sent back to the one who "
@@ -786,13 +791,19 @@ def _earlier(findings: Sequence[tuple[Mapping[str, object], str]]) -> str:
     return f"{EARLIER_HEAD}\n\n{said}\n{EARLIER_ASK}\n\n"
 
 
-def _review(template: str, most: int, guidelines: str | None, base: str = "", earlier: str = "") -> str:
-    values = {"BASE": base, "EARLIER": earlier, "MOST": str(most), "FORMAT": REVIEW_FORMAT,
+def _review(template: str, most: int, guidelines: str | None, base: str, earlier: str = "") -> str:
+    values = {"BASE": base, "EARLIER": earlier, "MOST": str(most), "FORMAT": REVIEW_FORMAT, "LATER": LATER,
               "QUESTIONS": "\n".join(f"{n}. {asked}" for n, (_, asked) in enumerate(QUESTIONS, start=1)),
               "GUIDELINES": f"- The project's own guidelines for its code are in `{guidelines}`. Hold the code to them.\n"
               if guidelines is not None else ""}
-    return re.sub(r"@(BASE|MOST|FORMAT|QUESTIONS|GUIDELINES|EARLIER)@", lambda found: values[found.group(1)],
+    return re.sub(r"@(BASE|MOST|FORMAT|QUESTIONS|GUIDELINES|EARLIER|LATER)@", lambda found: values[found.group(1)],
                   (PROMPTS / template).read_text())
+
+
+def _base(commit: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise ValueError("the base is not a commit id")
+    return commit
 
 
 def review_prompt(base: str, most: int, guidelines: str | None = None,
@@ -800,14 +811,13 @@ def review_prompt(base: str, most: int, guidelines: str | None = None,
     """What the reviewer of a change is told: fixed words, the base commit, where the project's guidelines are, and what
     an earlier review of the same ticket sent back, each with whether the worker changed or disputed it. Nothing of
     the hidden tests, or of what any other stage found, is put in."""
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
-        raise ValueError("the base is not a commit id")
-    return _review("review.md", most, guidelines, base, _earlier(earlier))
+    return _review("review.md", most, guidelines, _base(base), _earlier(earlier))
 
 
-def review_whole_prompt(most: int, guidelines: str | None = None) -> str:
-    """What the reviewer of the whole project is told: the same questions, and no ticket."""
-    return _review("review_whole.md", most, guidelines)
+def review_whole_prompt(base: str, most: int, guidelines: str | None = None) -> str:
+    """What the reviewer of the whole project is told: the same questions of all of it, and the base commit, so that it
+    can say which fault the ticket's change brought in."""
+    return _review("review_whole.md", most, guidelines, _base(base))
 
 
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",

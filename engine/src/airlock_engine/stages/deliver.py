@@ -102,7 +102,8 @@ def _open(read: Parts) -> list[str]:
 
 
 def _notes(read: Parts) -> list[str]:
-    return [each for title, said in (("Review notes", read.notes), ("Disputed", read.disputed),
+    return [each for title, said in (("Review notes", read.notes), ("Found and put right", read.fixed),
+                                     ("Disputed", read.disputed),
                                      ("Found elsewhere in the project", read.elsewhere)) if said
             for each in (f"## {title}", *said)]
 

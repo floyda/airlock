@@ -273,6 +273,14 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Why:** a saboteur whose model declined was recorded as having made no commit, which reads as an idle worker. In other roles the same thing looked like a dropped connection or a reader that disagreed about every case.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-30-airlock-say-when-a-model-refused-design.md)
 
+## 38. A fault goes back when the ticket caused it, wherever it shows
+
+- **Chosen:** the reviewer of a change also looks at the code that uses what changed. A fault that the reading of the whole project finds in code the ticket did not touch goes back too, when the reviewer names the line that brought it in and git shows that the ticket changed that line. That reader is given the ticket, so it can tell work left for later from work forgotten. The pull request lists what was found and put right.
+- **Turned down:** sending back every fault of that reading, which would hold a ticket for what an earlier one did; the host working out by itself who uses what changed, which needs a tool for each programming language; leaving it all to the change's own reviewer, which missed the fault once where the other reading found it twice.
+- **Why:** in the first real trial of decision 36, on a ticket known to have a fault, the change's reviewer missed it. The other reading found it, in a file the ticket had not touched, so nothing would have gone back. That reading also called the next ticket's work a fault, which would have.
+- **What it does not promise:** a model's review is a net with holes. In the second trial the change's reviewer found that fault in two of five readings once it was told to look at the callers first, and the reading of the whole project missed it. A rule that matters needs a hidden test.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-30-airlock-review-finds-what-a-change-broke-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

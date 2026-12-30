@@ -20,10 +20,12 @@ SHOWN = 5         # the kinds the report counts, the commonest first
 
 @dataclass
 class Raised:
-    """One finding that was sent back, and its end: `changed` when the worker committed a change to the file it names,
+    """One finding that was sent back, and its end: `changed` when the worker committed a change to the file it names or
+    to the one its cause names,
     `disputed` when the worker finished and left it, and `open` when no later attempt passed or no worker finished."""
     finding: dict
     end: str = "open"
+    review: int = 0   # which of the run's reviews sent it back, counted from 0
 
 
 @dataclass
@@ -39,6 +41,16 @@ class Record:
         """The findings whose latest end is that the worker left them."""
         ends = {_key(each.finding): each for each in self.raised}
         return [each.finding for each in ends.values() if each.end == "disputed"]
+
+    def fixed(self) -> list[dict]:
+        """The findings put right, as far as the host can see: the code was changed, and of the reviews made after that
+        none raised the same file and question again. A note of a low risk is no such finding, unless the one that was
+        sent back was low too: it is about something else, or what is left is not worth a round."""
+        return [each.finding for each in self.raised if each.end == "changed" and (after := [
+                    output for output in self.reviews[each.review + 1:] if isinstance(output.get("findings"), list)])
+                and not any(_key(other) == _key(each.finding) and (other.get("risk") != "low" or each.finding.get("risk") == "low")
+                            for output in after for key in ("findings", "ours")
+                            for other in review.shown(output, key))]
 
     def refused(self) -> bool:
         """Whether the last review was declined by its model: nothing is ready to merge until another is made."""
@@ -99,7 +111,7 @@ def record(events: Iterable[Event]) -> Record:
             if isinstance(answered, list):
                 for each, end in zip(found.last, answered):
                     each.end = end if end in ENDS else "open"
-            found.last = [Raised(each) for each in review.shown(output, "sent")]
+            found.last = [Raised(each, review=len(found.reviews) - 1) for each in review.shown(output, "sent")]
             found.raised += found.last
             if "reason" not in output:   # a review that was not done has settled nothing
                 found.left = [each for key in ("sent", "held", "stood") for each in review.shown(output, key)]
@@ -116,7 +128,7 @@ class Standing:
     open: list[tuple[dict, str]] = field(default_factory=list)      # still open, each with what else is said of it
     notes: list[dict] = field(default_factory=list)
     disputed: list[dict] = field(default_factory=list)
-    elsewhere: list[dict] = field(default_factory=list)             # the whole reading's faults outside the ticket's lines
+    elsewhere: list[dict] = field(default_factory=list)             # the whole reading's faults that the ticket did not bring in
 
 
 def standing(found: Record) -> Standing:
@@ -143,7 +155,7 @@ def parts(events: Iterable[Event], reasons: dict[str, str], *, bare: bool = Fals
     found = record(events)
     if not found.reviews:
         return review.Parts()
-    said, last = standing(found), found.reviews[-1]
+    said, last, fixed = standing(found), found.reviews[-1], found.fixed()
 
     def under(head: str, findings: list) -> tuple[str, ...]:
         return (head, review.numbered(findings)) if findings else ()
@@ -155,11 +167,12 @@ def parts(events: Iterable[Event], reasons: dict[str, str], *, bare: bool = Fals
     elif said.notes:
         notes = under(review.PLAIN_HEAD if bare else review.HEAD, [(each, "") for each in said.notes])
     else:
-        notes = () if said.open or said.disputed else (review.NOTHING,)
+        notes = () if said.open or said.disputed or fixed else (review.NOTHING,)
     return review.Parts(
         open=under(review.PLAIN_OPEN if bare else review.OPEN,
                      [(each, f" {more}" if more else "") for each, more in said.open]),
         notes=notes, disputed=under(review.DISPUTED, [(each, "") for each in said.disputed]),
+        fixed=(review.PUT_RIGHT, review.listed(fixed)) if fixed else (),
         elsewhere=under(review.ELSEWHERE, [(each, "") for each in said.elsewhere]))
 
 
