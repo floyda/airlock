@@ -44,10 +44,12 @@ class Record:
 
     def fixed(self) -> list[dict]:
         """The findings put right, as far as the host can see: the code was changed, and of the reviews made after that
-        none raised the same file and question again."""
+        none raised the same file and question again. A note of a low risk is no such finding, unless the one that was
+        sent back was low too: it is about something else, or what is left is not worth a round."""
         return [each.finding for each in self.raised if each.end == "changed" and (after := [
                     output for output in self.reviews[each.review + 1:] if isinstance(output.get("findings"), list)])
-                and not any(_key(other) == _key(each.finding) for output in after for key in ("findings", "ours")
+                and not any(_key(other) == _key(each.finding) and (other.get("risk") != "low" or each.finding.get("risk") == "low")
+                            for output in after for key in ("findings", "ours")
                             for other in review.shown(output, key))]
 
     def refused(self) -> bool:

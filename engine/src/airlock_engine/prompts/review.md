@@ -8,11 +8,9 @@ Read the change first, then as much of the code around it as you need. Code that
 
 @EARLIER@Then, before anything else, look at who uses what changed, also in files the change does not touch:
 
-1. List each function, type, constant or piece of data whose meaning, inputs or result this change altered. A function that now reads a member it did not read before is one of them. Write the list to /sandbox/checked.txt, one name a line.
-2. Search the whole project for each name on the list, one after another, and read the lines around every use. Search rather than read whole files. Add to the name's line every file and line that uses it, and whether that use is still right.
-3. Look at what each caller hands over. Where it hands over an object it built itself, or a copy with only some of the members, check that what the function now reads is in it. If it is not, look at who else uses that object.
-
-Do not go on while a name on the list has no uses beside it, or the word "none". You have not checked a name that you did not search for. The file is your own working list: nobody else reads it.
+1. List each function, type, constant or piece of data whose meaning, inputs or result this change altered. A function that now reads a member it did not read before is one of them. So is a function that calls one of these and hands on what it was given: its own callers count too.
+2. Search the whole project for the name of each, and read the lines around every use. Search rather than read whole files.
+3. Look at what each caller hands over. Where it hands over an object it built itself, or a copy with only some of the members, check that what the function now reads is in it.
 
 Where that code is no longer right, it is a finding, and a fault when the result is wrong.
 

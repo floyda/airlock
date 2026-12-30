@@ -427,6 +427,14 @@ def test_what_is_disputed_or_was_found_again_is_not_said_to_be_put_right(project
     assert "The other is wrong." not in body(project)
 
 
+def test_a_low_note_on_the_same_file_and_question_does_not_hide_that_a_fault_was_put_right(project, box):
+    note = LOW | {"file": FAULT["file"], "question": FAULT["question"]}
+    box.rounds += [commits("thing.py", "wrong"), finds(FAULT, note), commits("thing.py", "right", message="m-2"), finds(note)]
+    box.cards += [MET, MET]
+    assert go(project, box)[1] == "passed"
+    assert FAULT["what"] in body(project).split("## Found and put right")[1] and note["what"] in body(project)
+
+
 def test_a_finding_whose_repair_was_not_reviewed_is_not_said_to_be_put_right(project, box):
     (project / "lanes.yaml").write_text(BACK)
     box.rounds += [commits("thing.py", "wrong"), finds(FAULT), shaped("thing.py", "right"), nothing()]

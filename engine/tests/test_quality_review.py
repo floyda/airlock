@@ -106,7 +106,7 @@ def test_both_reviewers_are_told_that_work_left_for_a_later_ticket_is_no_fault_a
     change, whole = crossing.review_prompt("a" * 40, 5), crossing.review_whole_prompt("a" * 40, 10)
     assert crossing.LATER in change and crossing.LATER in whole
     assert "look at who uses what changed, also in files the change does not touch" in change
-    assert "Search the whole project for each name on the list" in change and "/sandbox/checked.txt" in change
+    assert "hands on what it was given: its own callers count too" in change
     assert change.index("look at who uses what changed") < change.index("Ask these five questions")
     assert "/sandbox/ticket.md" in whole and f"git diff {'a' * 40} HEAD" in whole and "not about this ticket alone" in whole
 
