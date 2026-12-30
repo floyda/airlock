@@ -15,11 +15,14 @@ import glob
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import secrets
 import tempfile
 import traceback
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from airlock_sandbox import openshell
@@ -247,16 +250,28 @@ def old_format(form: Path, wanted: object) -> object:
     raise Whole("format_gone")
 
 
-def held_to(form: Path, schema: object, record: dict) -> tuple[int, bytes] | None:
+def _format_change(form: Path, schema: object, wanted: object) -> bytes | None:
+    """What changed from the answer format with this hash to this one, as the checker is shown it; None when it is in
+    no commit."""
+    try:
+        return format_change.listed(old_format(form, wanted), schema).encode("utf-8")
+    except Whole:
+        return None
+
+
+def held_to(form: Path, schema: object, record: dict, fit: Callable[[object, Iterable[object]], bool] | None = None,
+            changed: Callable[[Path, object, object], bytes | None] = _format_change) -> tuple[int, bytes] | None:
     """None when the chunk was agreed on this answer format. When it was agreed on another, how many agreed answers
     were held to this one, all of them, and every one fits; and what changed from that format to this one, as a
     list (format_change.py), which the checker is shown. A format that has only grown so carries what was agreed on it before. Raises
-    Whole when an answer does not fit, or the check could not say that it does, or there is no change to show."""
+    Whole when an answer does not fit, or the check could not say that it does, or there is no change to show. `fit`
+    and `changed` stand in for the two costly questions, for a caller that asks them of many chunks."""
     if format_hash(schema) == record.get("format_hash"):
         return None
-    if not compare.all_fit(schema, record["answers"].values()):
+    if not (fit or compare.all_fit)(schema, record["answers"].values()):
         raise Whole("format_changed")
-    made = format_change.listed(old_format(form, record.get("format_hash")), schema).encode("utf-8")
+    if (made := changed(form, schema, record.get("format_hash"))) is None:
+        raise Whole("format_gone")
     if len(made) > MAX_CHANGE_BYTES:
         raise Whole("too_large")
     return len(record["answers"]), made
@@ -302,21 +317,47 @@ def carries(given, chunk: str) -> bool:
     return uncarried(given, chunk) is None
 
 
-def uncarried(given, chunk: str) -> str | None:
+def uncarried(given, chunk: str, **asked) -> str | None:
     """Why the chunk's agreed answers cannot be carried, one key of REASONS, before anything is checked or spent; None
-    when its checker will be asked."""
+    when its checker will be asked. `asked` is held_to's `fit` and `changed`."""
     try:
         record = agreed(given.answers, chunk)
         schema = agreement_files.load_format(given.format)
         cases = chunk_hash(agreement_files.case_files(given.cases, chunk, agreement_files.limits(given)))
         if cases != record.get("chunk_hash"):
             return "cases_changed"
-        held_to(given.format, schema, record)
+        held_to(given.format, schema, record, **asked)
     except Whole as whole:
         return whole.reason
     except (agreement_files.FormatError, agreement_files.CasesError, OSError):
         return "cases_changed"
     return None
+
+
+BESIDE = 4   # the most format checkers that work side by side when many chunks are looked at
+
+
+def uncarried_each(given, chunks: list[str]) -> dict[str, str | None]:
+    """`uncarried` for many chunks, side by side. Chunks looked at one after another share one format checker, and what
+    changed from an older answer format is worked out once for all the chunks agreed on it."""
+    found: dict[str, str | None] = {}
+    shown: dict[object, bytes | None] = {}
+
+    def changed(form: Path, schema: object, wanted: object) -> bytes | None:
+        if wanted not in shown:   # two threads may both ask: they are given the same
+            shown[wanted] = _format_change(form, schema, wanted)
+        return shown[wanted]
+
+    def look(some: list[str]) -> None:
+        with compare.Fits() as fits:
+            for chunk in some:
+                found[chunk] = uncarried(given, chunk, fit=fits, changed=changed)
+
+    count = min(BESIDE, os.cpu_count() or 1, len(chunks))
+    if count:
+        with ThreadPoolExecutor(count) as pool_:
+            list(pool_.map(look, [chunks[place::count] for place in range(count)]))
+    return {chunk: found[chunk] for chunk in chunks}
 
 
 def change_sizes(spec: Path, records: list[dict]) -> list[int]:

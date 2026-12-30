@@ -2,6 +2,8 @@
 regression suite. Read from the ledger alone, with no network: a run delivered what its gate was when it passed."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from . import lanes
 from .ledger import Ledger
 
@@ -34,6 +36,34 @@ def _gate_of_a_passed_run(ledger: Ledger, run_id: str) -> list[str] | None:
             if isinstance(output, dict) and isinstance(output.get("gate"), list):
                 gate = [each for each in output["gate"] if isinstance(each, str)]
     return gate if result == "passed" else None
+
+
+def passed(ledger: Ledger, run_id: str) -> bool:
+    """Whether the run's latest ending is a pass."""
+    return next((event.body.get("result") for event in reversed(ledger.events(run_id))
+                 if event.kind == "graph_result"), None) == "passed"
+
+
+@dataclass(frozen=True)
+class Next:
+    """Where a lane is among its tickets, by its ledger."""
+    ticket: str | None          # the one `airlock run` starts when none is named
+    untried: tuple[str, ...]    # those before the last delivered with no run in this ledger: taken as done
+    undelivered: tuple[str, ...]   # those after it with a run, none of which passed: started again only by name
+
+
+def next_ticket(idents: list[str], ledger: Ledger | None, lane: str) -> Next:
+    """The lane's next ticket, of these in the lane's order: the first with no run after the last one the ledger shows
+    as delivered. A ledger can be newer than a lane's first tickets, so those before a delivered one are not waiting."""
+    runs = [run for run in ledger.runs() if run.lane == lane and run.ticket in idents] if ledger is not None else []
+    ran, done = {run.ticket for run in runs}, set()
+    for run in runs:
+        if run.ticket not in done and passed(ledger, run.run_id):
+            done.add(run.ticket)
+    after = max((place for place, each in enumerate(idents, start=1) if each in done), default=0)
+    return Next(next((each for each in idents[after:] if each not in ran), None),
+                tuple(each for each in idents[:after] if each not in ran),
+                tuple(each for each in idents[after:] if each in ran))
 
 
 def delivered(ledger: Ledger, product: tuple[str, ...], ticket: str) -> dict[str, list[str]]:
