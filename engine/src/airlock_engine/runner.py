@@ -11,7 +11,7 @@ from .context import CalledOff, Context, Turns
 from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
 from .specs import SPECS
-from .stages import STAGES, Stage
+from .stages import STAGES, Stage, implement
 from .stages.filter import also_met
 
 
@@ -444,6 +444,8 @@ class Runner:
         while True:
             ctx.iteration = iteration
             ctx.check()
+            if spec.worker:
+                implement.near(ctx, self.spent)   # what the last stage cost in the end may be what brought it near
             if spec.worker and self.spent >= ctx.lane.budgets.ticket_usd and self.spent >= (limit := ctx.limit()):
                 # A stage already running is watched as it goes; this is the check between stages.
                 detail = f"ticket_usd: ${self.spent:.2f} of ${limit:.2f} spent"
@@ -533,7 +535,7 @@ class Runner:
             ctx.event("fault", {**at, "kind": "connection_lost", "detail": detail, "response": "stop"})
             raise _Stop(f"connection_lost: {network.LOST} again, and the run has run {reruns} stage"
                         f"{'s' if reruns != 1 else ''} again already; resume it to go on", code=code)
-        if self.specs[node.stage].worker and self.spent >= ctx.limit():
+        if self.specs[node.stage].worker and self.spent >= ctx.most():
             ctx.event("fault", {**at, "kind": "connection_lost", "detail": detail, "response": "stop"})
             raise _Stop(f"connection_lost: {network.LOST}, and the run's ticket_usd is spent, so the stage is not run "
                         "again", code=code)

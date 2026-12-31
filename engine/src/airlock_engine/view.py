@@ -37,8 +37,9 @@ FIELDS: dict[str, frozenset[str]] = {
     "run_refused": (_COMMON - {"seq", "round", "ledger_head"}) | {"command", "reason", "held_by", "problems"},
     # An agreement run's comparison did not agree: its counts only, never a case, an answer or the report's path.
     "agreement_handed_back": _COMMON | {"cases", "disagreed", "undecided"},
-    # An agreement run that has spent most of its limit: how many cases are still to be agreed, never which.
-    "limit_near": _COMMON | {"spent_usd", "limit_usd", "most_usd", "cases_left", "allow"},
+    # A run that has spent most of its limit; raised says that the lane's auto_raise has put it up to most_usd. For an
+    # agreement run, how many cases are still to be agreed, never which.
+    "limit_near": _COMMON | {"spent_usd", "limit_usd", "most_usd", "cases_left", "raised", "allow"},
     # A follower between runs: no ledger event, so no seq, no round and no link. run_id is the run waited on, or the last made.
     "follow_waiting": (_COMMON - {"seq", "round", "ledger_head"}) | {"waiting_for", "pull_request"},
     "follow_ended": (_COMMON - {"seq", "round", "ledger_head"}) | {"reason"},
@@ -125,11 +126,14 @@ def handed_back(facts: RunFacts, event: Event, events: list[Event]) -> dict | No
 
 
 def limit_near(facts: RunFacts, event: Event, events: list[Event]) -> dict:
-    """An agreement run has spent most of its limit: the figures, and the line that allows more while it runs."""
+    """A run has spent most of its limit: the figures, and the line that allows more while it runs, unless the lane's
+    auto_raise has just allowed all it may have."""
     body = event.body
+    raised = body.get("raised") is True
     return {**_common("limit_near", facts, event, events), "spent_usd": _number(body.get("spent_usd")),
             "limit_usd": _number(body.get("limit_usd")), "most_usd": _number(body.get("most_usd")),
-            "cases_left": _whole(body.get("cases_left")), "allow": f"airlock allow {facts.run_id} --usd N"}
+            "cases_left": _whole(body.get("cases_left")), "raised": raised,
+            "allow": None if raised else f"airlock allow {facts.run_id} --usd N"}
 
 
 def _reason(body: dict) -> dict:

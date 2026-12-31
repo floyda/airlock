@@ -220,11 +220,20 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
         return f"{at}  run {'resumed' if body.get('resumed') else 'started'}: ticket {one_line(body.get('ticket'))}, lane {one_line(body.get('lane'))}{rounded}"
     if event.kind == "limit_near":
         left = body.get("cases_left")
+        if body.get("raised"):
+            return (f"{at}    ${body.get('spent_usd') or 0:.2f} spent of the ${body.get('limit_usd') or 0:.2f} expected"
+                    + (f", {one_line(left, 12)} cases still to agree" if left is not None else "")
+                    + f"; it goes on, up to ${body.get('most_usd') or 0:.2f}")
         return (f"{at}    near its limit: ${body.get('spent_usd') or 0:.2f} of ${body.get('limit_usd') or 0:.2f} spent"
                 + (f", {one_line(left, 12)} cases still to agree" if left is not None else "")
                 + f"; airlock allow RUN --usd N allows more, up to ${body.get('most_usd') or 0:.2f}")
     if event.kind == unfinished.EVENT:
         return f"{at}    {unfinished.line(body)}"
+    if event.kind == "allowed" and body.get("by") == "auto_raise":
+        return None   # said by the line that it came near its limit
+    if event.kind == "cap_raised":
+        return (f"{at}    the {one_line(body.get('stage'), 24)} stage goes on past its ${body.get('from_usd') or 0:.2f}, up to "
+                f"${body.get('usd') or 0:.2f}")
     if event.kind == "allowed":
         return f"{at}  the owner allowed the run ${body.get('usd') or 0:.2f} in all"
     if event.kind == "feedback" and body.get("carried_on"):

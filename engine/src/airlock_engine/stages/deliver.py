@@ -19,6 +19,9 @@ MAX_SUMMARY_BYTES = 16_000
 
 NOT_COUNTED = "The size of this change could not be counted."
 
+# A stage whose own cap auto_raise may put up, in words that name no tool.
+CAPPED = {"review": "review", "review_whole": "review of the whole project", "sabotage": "check of the tests"}
+
 
 def size_line(size: gitio.Size | None, review: Review | None) -> str:
     """The size of the change in fixed plain words, with no Markdown, and a note when it adds more lines than the
@@ -108,6 +111,15 @@ def _notes(read: Parts) -> list[str]:
             for each in (f"## {title}", *said)]
 
 
+def _cost_line(summary: Summary) -> str:
+    """What the run took, and each limit the lane's auto_raise put up on the way, so that a dear ticket is seen."""
+    said = [f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}."]
+    for stage, before, after in summary.raises:
+        said.append(f"It came near the ${before:.2f} expected and went on, with a limit of ${after:.2f}." if stage is None else
+                    f"The {CAPPED.get(stage, 'stage')} went on past its ${before:.2f}, with a limit of ${after:.2f}.")
+    return " ".join(said)
+
+
 def _plain_body(ticket: Ticket, verdicts: crossing.Verdicts | None, summary: Summary, said: str,
                 changes: Sequence[str], spec: str | None, why: Sequence[str], feedback: Sequence[tuple[int, str]],
                 answered: str | None, pipeline: str | None, read: Parts) -> str:
@@ -116,7 +128,7 @@ def _plain_body(ticket: Ticket, verdicts: crossing.Verdicts | None, summary: Sum
     parts = [*_open(read), ticket.body.rstrip(), acceptance(verdicts)]
     if pipeline is not None:
         parts.append(pipeline)
-    parts.append(f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}.")
+    parts.append(_cost_line(summary))
     if spec is not None:
         parts.append(spec)
     if feedback:
@@ -152,7 +164,7 @@ def body(ticket: Ticket, run_id: str, verdicts: crossing.Verdicts | None, summar
         parts += ["## Verdict", f"| Criterion | Result |\n|---|---|\n{rows}".rstrip()]
     if pipeline is not None:
         parts.append(pipeline)
-    parts.append(f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}.")
+    parts.append(_cost_line(summary))
     if spec is not None:
         parts.append(spec)
     if feedback:

@@ -302,6 +302,18 @@ def _unasked(repo: lanes.Repo, old_git: str | None) -> bool:
     return old_git is not None and repo.forge == "local"
 
 
+def _ceiling(budgets: lanes.Budgets | lanes.AgreeBudgets) -> str:
+    return "hard_usd" if budgets.auto_raise else "ticket_usd"
+
+
+def _auto_raise_note(name: str, lane: lanes.Lane | lanes.Agreement) -> list[str]:
+    """A lane whose model calls are billed one by one, and whose runs may go past what they were expected to cost."""
+    if not lane.budgets.auto_raise or lane.credential is None or lane.credential.kind != "api_key":
+        return []
+    return [f"lane {name}: auto_raise is on and the credential is an API key, which is billed for each call; a run goes past "
+            f"ticket_usd (${lane.budgets.ticket_usd:.2f}) by itself, up to hard_usd (${lane.budgets.hard():.2f})"]
+
+
 def _quality_problems(name: str, lane: lanes.Lane, stages: set[str]) -> list[str]:
     """A part of `quality` that could never do its work: a reviewer with no price or more money than a ticket has, or
     a graph with no place for the size limit or the reviewer."""
@@ -319,10 +331,10 @@ def _quality_problems(name: str, lane: lanes.Lane, stages: set[str]) -> list[str
         for key in ("usd", "whole_usd") if quality.review.whole_every else ("usd",):
             # The whole project is read only when what is left would pay for the review of the change too.
             beside = quality.review.usd if key == "whole_usd" else 0.0
-            if (cap := getattr(quality.review, key)) + beside > lane.budgets.ticket_usd:
+            if (cap := getattr(quality.review, key)) + beside > lane.budgets.most():
                 found.append(f"lane {name}: quality.review.{key} (${cap:.2f}{', with usd beside it' if beside else ''}) "
-                             "is above ticket_usd "
-                             f"(${lane.budgets.ticket_usd:.2f}); the reviewer could never start")
+                             f"is above {_ceiling(lane.budgets)} "
+                             f"(${lane.budgets.most():.2f}); the reviewer could never start")
     return found
 
 
@@ -346,9 +358,9 @@ def _lessons_problems(name: str, lane: lanes.Lane, *, starting: bool) -> list[st
     if lane.lessons is None:
         return []
     found = []
-    if lane.lessons.usd > lane.budgets.ticket_usd:
-        found.append(f"lane {name}: lessons.usd (${lane.lessons.usd:.2f}) is above ticket_usd "
-                     f"(${lane.budgets.ticket_usd:.2f}); the drafter could never start")
+    if lane.lessons.usd > lane.budgets.most():
+        found.append(f"lane {name}: lessons.usd (${lane.lessons.usd:.2f}) is above {_ceiling(lane.budgets)} "
+                     f"(${lane.budgets.most():.2f}); the drafter could never start")
     if not starting and lane.holdouts.is_dir() and (why := lessons.problem(lane)) is not None:
         found.append(f"lane {name}: {why}")
     return found
@@ -407,9 +419,9 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
             if prices.find(explain.model) is None:
                 found.append(f"lane {name}: explainer model {explain.model} has no price; add it to "
                              "airlock_engine/prices.json")
-            if explain.usd > lane.budgets.ticket_usd:
-                found.append(f"lane {name}: explain.usd (${explain.usd:.2f}) is above ticket_usd "
-                             f"(${lane.budgets.ticket_usd:.2f}); the explainer could never start")
+            if explain.usd > lane.budgets.most():
+                found.append(f"lane {name}: explain.usd (${explain.usd:.2f}) is above {_ceiling(lane.budgets)} "
+                             f"(${lane.budgets.most():.2f}); the explainer could never start")
         if ask_meter and lane.budgets.cap == "meter":
             try:
                 if (meter or meter_client).status().get("by_sandbox") is not True:
@@ -957,7 +969,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         found += _carry_notes(config, name, lane)
         if not (old_git and lane.repo.forge == "local"):
             found += _size_notes(name, lane, forges or forge.for_repo)
-        found += _open_credential(name, lane.credential)
+        found += _auto_raise_note(name, lane) + _open_credential(name, lane.credential)
         if lane.credential is not None and lane.web_search:
             # The accepted risk of search, said where a person sets up a lane. No credential: no model, no search.
             found.append(f"lane {name}: web search is on; a worker can put what it can read (the repo and the spec, "
@@ -992,6 +1004,6 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         for model in dict.fromkeys(model for model in readers if readers.count(model) > 1):
             found.append(f"lane {name}: two readers run {model}; readers on one model can share a misreading, so "
                          "give each a different model where the account has them")
-        found += _open_credential(name, lane.credential)
+        found += _auto_raise_note(name, lane) + _open_credential(name, lane.credential)
     from . import skills   # here: skills reads this module for its folder checks
     return found + ([] if old_git else _kept_inside(config)) + skills.notes(config) + features.notes(config)

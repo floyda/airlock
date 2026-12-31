@@ -433,7 +433,8 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
 
 def warned(events: list[Event]) -> float:
     """The highest limit the owner has been told the run is near."""
-    return max((event.body["limit_usd"] for event in events if event.kind == "limit_near"), default=0.0)
+    return max((event.body["most_usd" if event.body.get("raised") else "limit_usd"] for event in events
+                if event.kind == "limit_near"), default=0.0)
 
 
 def _branch_of(ledger: Ledger, run_id: str) -> str:

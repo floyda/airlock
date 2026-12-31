@@ -53,6 +53,7 @@ SETTINGS: dict[str, Setting] = {
     "Credential.command": Setting("0.3.0", "the secret is what a command prints, such as a password store's"),
     "Budgets.cap": Setting("0.1.0", "who holds the hard cap: airlock's own count, or the meter at the gateway"),
     "Budgets.hard_usd": Setting("0.1.0", "where the meter refuses a ticket's next call", "1.5 x ticket_usd"),
+    "Budgets.auto_raise": Setting("0.8.0", "near ticket_usd a ticket may go on to hard_usd, and you are told"),
     "Budgets.pipeline_minutes": Setting("0.4.0", "how long the gate waits for the project's CI", "30"),
     "Budgets.follow_hours": Setting("0.6.0", "the longest `airlock run` waits for one pull request to be merged"),
     "PipelineLog.lines": Setting("0.4.0", "the last lines of each failed job's log"),
@@ -95,6 +96,7 @@ SETTINGS: dict[str, Setting] = {
     "Agreement.network": Setting("0.5.0", "how long a run waits for a dropped connection"),
     "AgreeBudgets.cap": Setting("0.4.0", "who holds the hard cap: airlock's own count, or the meter at the gateway"),
     "AgreeBudgets.hard_usd": Setting("0.4.0", "where the meter refuses a run's next call", "1.5 x ticket_usd"),
+    "AgreeBudgets.auto_raise": Setting("0.8.0", "near ticket_usd a run may go on to hard_usd, and you are told"),
 }
 
 # Optional, but not a feature to choose: the line that says when the choosing was last done.

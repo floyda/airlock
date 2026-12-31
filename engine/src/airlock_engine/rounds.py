@@ -14,5 +14,5 @@ def why_not(ctx: Context, node: StageNode, *, now: float = 0.0, keep: float = 0.
         return "no_attempt"
     # A round is worth starting only when what is left would pay for one like the last.
     last = ctx.outputs.get(("implement", ctx.iteration), {}).get("cost_usd") or 0.0
-    left = ctx.lane.budgets.ticket_usd - ctx.spent - now
+    left = ctx.most() - ctx.spent - now
     return "no_money" if left <= 0 or left < last + keep else None

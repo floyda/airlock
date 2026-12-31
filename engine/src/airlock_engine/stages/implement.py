@@ -11,7 +11,7 @@ from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
 from .. import contract, crossing, faults, gitio, lane_images, lessons, metered, prices, sessions, tickets, unfinished, watchdog, worker
-from ..context import CalledOff, Context
+from ..context import NEAR, STRETCH, CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
 from ..lanes import Agreement, inside
@@ -78,6 +78,11 @@ def _meter(ctx: Context):
     if ctx.lane.budgets.cap != "meter":
         return None
     return ctx.services.meter or meter_client
+
+
+def near(ctx: Context, spent: float) -> None:
+    """Tell the owner when what the run has spent is near its limit, or raise the limit where the lane has auto_raise."""
+    ctx.near(spent, lambda: sessions.cases_left(ctx) if isinstance(ctx.lane, Agreement) else None)
 
 
 def add_spent(ctx: Context, before: float) -> None:
@@ -266,7 +271,8 @@ def counted(ctx: Context, spend: prices.Spend, answered: bool) -> float:
 
 
 def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend,
-          limit_usd: float | None = None, saving: unfinished.Saving | None = None) -> tuple[Ran, bool]:
+          limit_usd: float | None = None, saving: unfinished.Saving | None = None,
+          room_usd: float | None = None) -> tuple[Ran, bool]:
     """Run the worker to its end or its time limit, watched: its spend, its sandbox, its heartbeat. Returns how
     it ran, and whether the meter answered when it ended (always True on a lane without one): a worker that
     finished is kept when only that last ask goes unanswered, and the next ask, as the next worker starts, stops
@@ -280,13 +286,18 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     then and any after it (metered.py): the estimate runs high, and alone it would stop a worker well short of the limit.
 
     limit_usd caps this stage alone, in place of what is left of the run's ticket_usd; the caller sees that it is
-    not above what is left. With `saving`, what the worker has done is taken out before a stop for spend deletes it.
+    not above what is left. With auto_raise that cap goes up once, near its end: to STRETCH times what it is, and never
+    past `room_usd`, what the run has left for the stage. With `saving`, what the worker has done is taken out before a stop for spend deletes it.
 
     A worker beside others (ctx.apart) is held to what is left with what they spend counted too, and the meter is asked
     for its own sandbox's figure, so that its cost is recorded as its own."""
     session, budget, meter = ctx.session, ctx.limit(), _meter(ctx)
     base, unanswered, count = 0.0, 0, metered.Count()
     capped = limit_usd is not None
+    cap = limit_usd or 0.0
+    most = min(STRETCH * cap, room_usd) if room_usd is not None and ctx.lane.budgets.auto_raise else cap
+    call: list[object] = [None]   # the model call the output is in now, and those in which the meter was asked once more
+    asked_in: set[object] = set()
     ctx.metered = None
 
     def booked() -> float:
@@ -314,10 +325,31 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         return running() if capped else together() - ctx.spent
 
     def held_to() -> float:
-        """What this stage may spend, or with those beside it, as the run's limit is now."""
+        """What this stage may spend, or with those beside it, as its limit is now. Asked before a stop for spend, so
+        the meter is asked once more here, at most once in each model call: its last answer can be half a minute old,
+        and the stream's estimate for the calls that have ended since runs high. With no answer the estimate stands."""
         nonlocal budget
+        if meter is not None and call[0] not in asked_in:
+            asked_in.add(call[0])
+            try:
+                asked = count.asking()
+                count.answered(max(booked() - base, 0.0), asked)
+            except Exception:
+                pass
+        raise_near()
+        if capped:
+            return cap
         budget = ctx.limit()
         return budget - ctx.spent
+
+    def raise_near() -> None:
+        """Under auto_raise, put the limit up when most of it is spent: the run's, and that of a stage with its own."""
+        nonlocal cap
+        if ctx.lane.budgets.auto_raise:
+            near(ctx, together())
+        if capped and cap < most and held() >= NEAR * cap:
+            before, cap = cap, most
+            ctx.event("cap_raised", {"stage": reader.stage, "iteration": ctx.iteration, "from_usd": before, "usd": cap})
 
     def beat() -> None:
         nonlocal unanswered
@@ -339,24 +371,25 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         if alive is False:
             dog.trip("supervisor")
         dog.spending()   # before the owner is told, which can take a while: a worker past its limit is stopped first
-        near()
+        tell()
 
-    def near() -> None:
-        if isinstance(ctx.lane, Agreement):
-            ctx.near(together(), lambda: sessions.cases_left(ctx))
+    def tell() -> None:
+        raise_near()
+        near(ctx, together())
 
     ctx.stage_cost = running
     dog = watchdog.Watchdog(limit_usd=limit_usd if capped else budget - ctx.spent,
                             spent=held,
                             healthy=lambda: not session.state(), beat=beat, stop=_stopper(ctx, session, saving, lambda: dog.tripped == "budget"),
-                            tick_s=watchdog.TICK_S, more=None if capped else held_to)
+                            tick_s=watchdog.TICK_S, more=held_to)
 
     def on_line(line: bytes) -> None:
         before = spend.usd
         reader.feed(line)
+        call[0] = reader.call or call[0]
         count.line(spend.usd - before, reader.call)
         dog.spending()
-        near()   # by the line too: one long reply can pass both marks between two ticks
+        tell()   # by the line too: one long reply can pass both marks between two ticks
         if reader.overflow is not None:
             dog.trip("output")
 

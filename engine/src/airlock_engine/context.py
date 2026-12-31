@@ -28,13 +28,21 @@ class Services:
     reach: Callable[[str], bool] = lambda host: network.reachable(host)
 
 
-NEAR = 0.8   # the share of its limit at which an agreement run tells its owner
+NEAR = 0.8   # the share of its limit at which a run tells its owner
+STRETCH = 5  # how many times its setting the cap of a reviewer or a saboteur may come to under auto_raise
+AUTO = "auto_raise"   # in an `allowed` event's `by`: the lane's own setting allowed it, and not its owner
 
 
 def allowed(events: list) -> float:
-    """The most the owner has allowed the run in all, with `airlock allow` or `airlock resume --usd`; 0 for nothing."""
+    """The most the run has been allowed in all: by its owner, with `airlock allow` or `--usd`, or by the lane's
+    auto_raise; 0 for nothing."""
     given = [event.body.get("usd") for event in events if event.kind == "allowed"]
     return max((float(usd) for usd in given if isinstance(usd, (int, float)) and not isinstance(usd, bool)), default=0.0)
+
+
+def by_owner(events: list) -> bool:
+    """Whether the owner gave the run a limit of its own: then it holds, and auto_raise goes no further."""
+    return any(event.kind == "allowed" and event.body.get("by") != AUTO for event in events)
 
 
 class CalledOff(Exception):
@@ -55,6 +63,7 @@ class Tally:
         self._reserved: dict[int, float] = {}   # dollars kept for a stage with a cap of its own, by its context
         self._seen: dict[str, float] = {}     # what happened to a stage, and when it was last counted
         self.allowed = 0.0                    # the limit the owner gave this run alone, when they gave one
+        self.by_owner = False                 # and whether it was the owner's word, not the lane's auto_raise
         self.warned = 0.0                     # the limit the owner was last told the run is near
 
     def settle(self, usd: float, ctx: Context | None = None) -> None:
@@ -184,23 +193,33 @@ class Context:
         """What the run may spend in all: the lane's ticket_usd, or what the run has been allowed since, by its owner or
         by the lane's auto_raise, as the ledger has it now; never above the lane's hard_usd."""
         budgets = self.lane.budgets
-        self.tally.allowed = allowed(self.ledger.events(self.run_id))
+        events = self.ledger.events(self.run_id)
+        self.tally.allowed, self.tally.by_owner = allowed(events), by_owner(events)
         return max(budgets.ticket_usd, min(self.tally.allowed, budgets.hard()))
+
+    def most(self) -> float:
+        """What the run may come to with nobody asked: its limit, or the lane's hard_usd where auto_raise will raise it."""
+        limit, budgets = self.limit(), self.lane.budgets
+        return limit if self.tally.by_owner else max(limit, budgets.most())
 
     def near(self, spent: float, left: Callable[[], int | None]) -> None:
         """Tell the owner, once for each limit, that the run has spent most of it, while there is time to allow more.
+        With auto_raise the limit goes up to hard_usd at that moment, and the owner is told that it did, once in all.
         `left` counts the cases still to be agreed, asked only when there is something to tell."""
         tally = self.tally
         known = max(self.lane.budgets.ticket_usd, tally.allowed)
         if spent < NEAR * known or tally.warned >= known:
             return   # asked at every line of a worker's output, so the ledger is read only when there may be news
-        limit = self.limit()
+        limit, most = self.limit(), self.most()
         with tally._lock:
             if spent < NEAR * limit or tally.warned >= limit:
                 return
-            tally.warned = limit
-        self.event("limit_near", {"spent_usd": round(spent, 2), "limit_usd": limit, "most_usd": self.lane.budgets.hard(),
-                                  "cases_left": left()})
+            tally.warned = most
+        said = {"spent_usd": round(spent, 2), "limit_usd": limit, "most_usd": self.lane.budgets.hard()}
+        if most > limit:
+            self.event("allowed", {"usd": most, "by": AUTO, "from_usd": limit})   # first: a run killed in between is not left at the old one
+            tally.allowed, said["raised"] = most, True
+        self.event("limit_near", {**said, "cases_left": left()})
 
     @property
     def network_reruns(self) -> int:

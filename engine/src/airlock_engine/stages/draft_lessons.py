@@ -203,7 +203,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         lane = ctx.ledger.run(ctx.run_id).lane
         repeats = lessons.due(ctx.ledger, lane, ctx.folder.parent)[:lessons.MAX_REPEATS]
         output["repeats"] = [{"id": each.ident, "kind": each.kind, "tickets": each.tickets} for each in repeats]
-        if ctx.lane.budgets.ticket_usd - ctx.spent < setting.usd:
+        if ctx.most() - ctx.spent < setting.usd:
             raise _No("budget")
         _given(ctx, repeats, folder / "evidence")
         _open(ctx, folder / "evidence")
