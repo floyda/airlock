@@ -227,7 +227,8 @@ class Reader:
             return False
 
     def _sources(self, events: list, actions, size: str | None) -> view.Sources:
-        feedback_files = {each.body.get("round"): each.body.get("file") for each in events if each.kind == "feedback"}
+        feedback_files = {each.body.get("round"): each.body.get("file") for each in events
+                          if each.kind == "feedback" and isinstance(each.body.get("file"), str)}
 
         def feedback(round_: int) -> str | None:
             if round_ not in self._feedback:

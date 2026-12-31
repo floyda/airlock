@@ -1,6 +1,8 @@
+import json
+
 import pytest
 
-from airlock_engine import prices
+from airlock_engine import prices, worker
 
 
 def test_a_call_is_priced_from_its_token_counts():
@@ -69,3 +71,41 @@ def test_the_overshoot_of_one_call_in_flight_is_a_whole_context_written_for_an_h
     assert prices.overshoot("claude-fable-5-1") == pytest.approx(5.60)
     assert prices.overshoot("claude-sonnet-5-5") == pytest.approx(1.12)
     assert prices.overshoot("a-model-with-no-row") == pytest.approx(5.60)          # the dearest row's
+
+
+def thought(text="", signature="s" * 3000, **more):
+    return [{"type": "thinking", "thinking": text, "signature": signature, **more}]
+
+
+def line(content):
+    return len(json.dumps({"type": "assistant", "message": {"content": content}}, ensure_ascii=False).encode())
+
+
+def test_thinking_that_comes_as_text_and_as_a_signature_is_counted_once_at_the_dearer_of_the_two():
+    text = "a thought. " * 200
+    for words, signed, dearer in ((text, "s" * 900, len(text) + 2), (text, "s" * 9000, 4500)):
+        content = thought(words, signed)
+        envelope = line(content) - len(text) - 2 - len(signed)
+        assert prices.printed_bytes(line(content), content) == envelope + dearer
+
+
+def test_thinking_whose_text_is_not_shown_is_still_counted_by_its_signature():
+    content = thought("")
+    assert prices.printed_bytes(line(content), content) >= 1500
+    hidden = [{"type": "redacted_thinking", "data": "s" * 3000}]
+    assert prices.printed_bytes(line(hidden), hidden) >= 1500
+
+
+def test_a_line_with_no_thinking_is_priced_whole():
+    content = [{"type": "text", "text": "x" * 500, "signature": "s" * 500}]
+    assert prices.printed_bytes(700, content) == prices.printed_bytes(700, "words") == 700
+
+
+def test_the_reader_prices_a_line_of_thinking_so(tmp_path):
+    seen = []
+    reader = worker.Reader(tmp_path / "t.jsonl", lambda call: None, lambda model, size: seen.append(size))
+    text = "t" * 3000
+    data = json.dumps({"type": "assistant", "message": {"id": "m", "content": thought(text)}}).encode()
+    reader.feed(data)
+    reader.close()
+    assert seen == [len(data) - 3000]

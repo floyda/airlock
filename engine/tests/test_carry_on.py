@@ -216,15 +216,6 @@ def test_a_run_an_older_airlock_made_is_not_resumed_since_it_did_not_record_what
     assert "airlock resume" not in status(project, run_id)
 
 
-def test_a_ticket_s_run_takes_no_usd(project, box):
-    path = project_with(project, text=ROOM)
-    ledger = Ledger(control.made_home(control.lanes.load(path)) / "ledger.db")
-    run_id = ledger.new_run("T-001", "toy", "h")
-    ledger.close()
-    with pytest.raises(control.CannotStart, match="agreement lane's run"):
-        resume(path, box, run_id, usd=4.0)
-
-
 def test_a_run_killed_with_both_readers_at_work_is_resumed_and_what_they_spent_is_counted(project, box):
     path = project_with(project, text=ROOM)
     met = threading.Barrier(2)

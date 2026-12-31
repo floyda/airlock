@@ -183,6 +183,17 @@ def stale_program(machine: Machine) -> str | None:
             f"checkout you keep")
 
 
+def parse_burn_rate(value: float | str | None) -> float | str | None:
+    """Dollars an hour, above 0; `none` takes the figure off; None leaves it alone."""
+    try:
+        rate = parse_daily(value)
+    except InstallError:
+        rate = 0.0
+    if rate == 0:
+        raise InstallError("--burn-rate must be a number of dollars an hour, above 0, or `none`")
+    return rate
+
+
 def parse_daily(value: float | str | None) -> float | str | None:
     """A limit in dollars, 0 or more; `none` takes the limit off; None leaves it alone."""
     wrong = InstallError("--daily must be a number of dollars, 0 or more, or `none`")

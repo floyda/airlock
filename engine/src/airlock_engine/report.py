@@ -11,7 +11,8 @@ import unicodedata
 from collections.abc import Callable
 from datetime import date
 
-from . import agreement, agreement_files, control, filesize, lanes, lessons, person, pool, prices, raised, review, tickets
+from . import (agreement, agreement_files, control, filesize, lanes, lessons, person, pool, prices, progress, raised, review,
+               tickets, unfinished)
 from .faults import REFUSED, declined, why_not
 from .ledger import Chain, Event, Ledger, Run
 from .stages import draft_lessons, explain, recheck
@@ -33,7 +34,7 @@ def state(summary: Summary, running: bool) -> str:
 
 def _heading(run: Run, summary: Summary, running: bool) -> str:
     """The run's first line: its id, lane and state, and its round once the owner has given feedback."""
-    rounded = f"  round {summary.round} (feedback given)" if summary.round > 1 else ""
+    rounded = f"  round {summary.round}{'' if summary.carried_on else ' (feedback given)'}" if summary.round > 1 else ""
     return f"{run.run_id}  {run.lane}  {state(summary, running)}{rounded}"
 
 
@@ -237,6 +238,8 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
             lines.append(f"give feedback: airlock feedback {run.run_id} FILE, or run the chunk again")
         elif now == "failed" and _agreed_run(events) and agreement.carries_on(events):
             lines.append(f"carry it on, with what had finished kept: airlock resume {run.run_id} --usd N")
+        elif now == "failed" and not _agreed_run(events) and summary.handed_back and control.ended_on_money(events):
+            lines.append(f"carry it on, from the work on its branch: airlock resume {run.run_id} --usd N")
         if summary.pull_request is not None:
             lines.append(f"pull request: {one_line(summary.pull_request, LONG)}")
         return "\n".join(lines + _left(events)) + "\n"
@@ -487,6 +490,7 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
               for event in events if event.kind == "iteration_restarted"]
     notes += _left(events)
     notes += connection_lines(events)
+    notes += limit_lines(run, summary, events)
     notes += _agreement(run, summary)
     notes += _sessions(summary)
     notes += gate_lines(summary, person)
@@ -535,6 +539,29 @@ def _number(value: object) -> float:
 
 def _times(count: int) -> str:
     return {1: "once", 2: "twice"}.get(count, f"{count} times")
+
+
+def limit_lines(run: Run, summary: Summary, events: list[Event]) -> list[str]:
+    """What the run's limits did: each raise of what it may spend, what became of the work of a worker that was stopped,
+    what a ticket that got no further was seen to do, and how one that ran out of money is carried on."""
+    lines = []
+    for event in events:
+        if event.kind == "allowed" and event.body.get("by") == "auto_raise":
+            lines.append(f"Its limit was raised by the lane's auto_raise, to ${_number(event.body.get('usd')):.2f}.")
+        elif event.kind == "allowed":
+            lines.append(f"The owner allowed it ${_number(event.body.get('usd')):.2f} in all.")
+        elif event.kind == "cap_raised":
+            lines.append(f"The {one_line(event.body.get('stage'), 24)} stage's cap was raised from "
+                         f"${_number(event.body.get('from_usd')):.2f} to ${_number(event.body.get('usd')):.2f}.")
+        elif event.kind == unfinished.EVENT:
+            said = unfinished.line(event.body)
+            lines.append(f"{said[0].upper()}{said[1:]}.")
+    if summary.result == "failed" and not _agreed_run(events):
+        if (seen := progress.seen(events)) is not None:
+            lines.append(seen)
+        if summary.handed_back and control.ended_on_money(events):
+            lines.append(f"To carry it on: airlock resume {run.run_id} --usd N")
+    return lines
 
 
 def connection_lines(events: list[Event]) -> list[str]:

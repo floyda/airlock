@@ -410,3 +410,61 @@ def test_a_policy_given_as_text_is_the_one_the_sandbox_is_created_with(fake, tmp
     sb = open_worker(tmp_path, policy="version: 1\n# a test's own policy\n")
     assert seen == ["version: 1\n# a test's own policy\n"]
     sb.close()
+
+
+def files_of(repo, commit="HEAD"):
+    listed = subprocess.run(["git", "-C", str(repo), "show", "--name-only", "--format=%s", commit], check=True,
+                            capture_output=True, text=True).stdout.split("\n")
+    return listed[0], sorted(each for each in listed[1:] if each)
+
+
+@pytest.mark.git
+def test_what_a_stopped_worker_had_not_committed_becomes_one_last_commit_without_ignored_files(here):
+    commit(here, "a.txt")
+    commit(here, ".gitignore", "*.log\n")
+    (here / "a.txt").write_text("changed")
+    (here / "new").mkdir()
+    (here / "new" / "b.txt").write_text("b")
+    (here / "build.log").write_text("noise")
+    before = head(here)
+    sb = session.WorkerSession("sb", ExitStack(), "")
+    assert sb.commit_rest() is True
+    assert files_of(here) == ("Unfinished work", ["a.txt", "new/b.txt"])
+    assert head(here) != before and subprocess.run(["git", "-C", str(here), "rev-parse", "HEAD^"], check=True,
+                                                   capture_output=True, text=True).stdout.strip() == before
+
+
+@pytest.mark.git
+def test_with_nothing_left_uncommitted_there_is_no_unfinished_commit(here):
+    before = head(here)
+    assert session.WorkerSession("sb", ExitStack(), "").commit_rest() is False
+    assert head(here) == before
+
+
+@pytest.mark.git
+def test_a_git_lock_left_by_the_stopped_worker_does_not_lose_the_work(here):
+    (here / "a.txt").write_text("a")
+    for lock in ("index.lock", "HEAD.lock", "refs/heads/main.lock"):
+        (here / ".git" / lock).write_text("")
+    assert session.WorkerSession("sb", ExitStack(), "").commit_rest() is True
+    assert files_of(here) == ("Unfinished work", ["a.txt"])
+
+
+@pytest.mark.git
+def test_the_projects_hooks_are_not_run_for_the_unfinished_commit(here):
+    for hook in ("pre-commit", "commit-msg", "prepare-commit-msg", "post-commit"):
+        (here / ".git" / "hooks" / hook).write_text("#!/bin/sh\ntouch hook-ran\nexit 1\n")
+        (here / ".git" / "hooks" / hook).chmod(0o755)
+    (here / "a.txt").write_text("a")
+    assert session.WorkerSession("sb", ExitStack(), "").commit_rest() is True
+    assert not (here / "hook-ran").exists()
+
+
+@pytest.mark.git
+def test_a_sandbox_that_does_not_answer_is_an_error_and_not_an_empty_commit(here, monkeypatch):
+    def gone(*args, **kwargs):
+        raise SandboxError("the sandbox tok-12345 is gone")
+    monkeypatch.setattr(session.openshell, "exec", gone)
+    with pytest.raises(SandboxError) as raised:
+        session.WorkerSession("sb", ExitStack(), "tok-12345").commit_rest()
+    assert "tok-12345" not in str(raised.value)

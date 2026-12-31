@@ -59,7 +59,7 @@ def _open(ctx: Context, folder: Path, clone: Path, tip: str, prepared: dict) -> 
         raise Fault("sandbox_failed", faults.whole(exc)) from None
 
 
-def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float) -> tuple[float, bool]:
+def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float, spent: float) -> tuple[float, bool]:
     """Run one saboteur to its end. Returns what it cost, and whether its model declined."""
     setting = ctx.lane.sabotage
     spend = prices.Spend()
@@ -76,7 +76,7 @@ def _sabotage(ctx: Context, folder: Path, criterion: str, limit: float) -> tuple
                           cache=ctx.lane.cache,
                           attribution=getattr(ctx.lane, "footprint", None) is None)
     try:
-        ran, _ = implement._work(ctx, argv, reader, spend, limit_usd=limit)
+        ran, _ = implement._work(ctx, argv, reader, spend, limit_usd=limit, room_usd=ctx.most() - ctx.spent - spent)
     except Fault as fault:
         so_far = ctx.stage_cost() if ctx.stage_cost is not None else spend.usd
         raise _Spent(fault, round(max(float(so_far), spend.usd), 6)) from None
@@ -178,7 +178,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         ctx.stage_cost = lambda: spent
         folder = ctx.stage_dir() / f"saboteur-{number}"
         folder.mkdir(parents=True, exist_ok=True)
-        left = ctx.lane.budgets.ticket_usd - ctx.spent - spent
+        left = ctx.most() - ctx.spent - spent
         if left < setting.usd:
             tried.append({"id": criterion, "result": "void", "reason": "budget"})
             continue
@@ -187,14 +187,14 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
             for attempt in (1, 2):
                 _open(ctx, folder, clone, tip, prepared)
                 try:
-                    used, refused = _sabotage(ctx, folder, criterion, setting.usd)
+                    used, refused = _sabotage(ctx, folder, criterion, setting.usd, spent)
                     cost += used
                     break
                 except _Spent as ended:
                     spent += ended.cost
                     # A saboteur the connection dropped is tried once more when the network comes back.
                     if (ended.fault.kind != "connection_lost" or attempt == 2
-                            or ctx.lane.budgets.ticket_usd - ctx.spent - spent < setting.usd):
+                            or ctx.most() - ctx.spent - spent < setting.usd):
                         raise ended.fault from None
                     ctx.drop_session()
                     if not network.again(ctx, "sabotage"):

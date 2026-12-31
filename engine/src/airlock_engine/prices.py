@@ -9,6 +9,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 BYTES_PER_TOKEN = 3   # deliberately low, so output priced from its size runs high
+# The encrypted signature that comes with a block of thinking, or stands in for one that is not shown: the bytes of it that
+# go to a token of the thinking, which is billed as output. Set from 1,827 recorded sessions (31 December 2026): at 6 the
+# count of every one of them was still at least 15% above its real output, and about 80% above it over them all. At 10 the
+# lowest fell below its real output.
+SIGNATURE_BYTES_PER_TOKEN = 6
 SEARCH_USD = 0.01     # one web search, whatever the model: $10 per 1,000. Its results come back as input tokens.
 SEARCHES_A_CALL = 8   # the most one call of Claude Code's WebSearch tool may search (it asks the API for max_uses 8)
 # What one call in flight when the watchdog trips can add past ticket_usd: assumed, not pinned anywhere. A context of
@@ -55,6 +60,20 @@ def overshoot(model: object) -> float:
     """The most one call in flight at a trip adds past the limit: the engine's count first sees a call's input on
     its first finished block, so a call can bring its whole context and one block of output in one line."""
     return cost(model, output=BLOCK_TOKENS, cache_write=CONTEXT_TOKENS, cache_write_1h=CONTEXT_TOKENS)
+
+
+def printed_bytes(size: int, content: object) -> int:
+    """The bytes a line of output is priced at. Thinking comes twice, as text and as its signature, and is billed once:
+    the dearer of the two counts. Where no text is shown the signature is the only trace of it, so it is never left out."""
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict) or block.get("type") not in ("thinking", "redacted_thinking"):
+            continue
+        text, signed = block.get("thinking"), block.get("signature", block.get("data"))
+        text = len(json.dumps(text, ensure_ascii=False).encode(errors="replace")) if isinstance(text, str) else 0
+        signed = len(signed.encode(errors="replace")) if isinstance(signed, str) else 0
+        priced = signed * BYTES_PER_TOKEN // SIGNATURE_BYTES_PER_TOKEN
+        size += max(text, priced) - text - signed
+    return max(size, 0)
 
 
 class Spend:

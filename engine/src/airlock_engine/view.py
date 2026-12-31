@@ -19,7 +19,7 @@ from .ledger import Chain, Event
 from .summary import judge_line, lessons_short, summarise
 
 SCHEMA = 1   # added fields keep it; a changed meaning raises it
-KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back", "limit_near", "follow_waiting", "follow_ended")
+KINDS = ("run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back", "limit_near", "burn_rate", "follow_waiting", "follow_ended")
 # What a follower (follow.py) may wait for, and why it ends: fixed words, each a promise as the fields are.
 FOLLOW_WAITS = ("merge", "meter_day", "usage_limit")
 FOLLOW_ENDS = ("handed_back", "failed", "stopped", "no_ticket_waiting", "waited_too_long", "asked_to_stop",
@@ -37,8 +37,12 @@ FIELDS: dict[str, frozenset[str]] = {
     "run_refused": (_COMMON - {"seq", "round", "ledger_head"}) | {"command", "reason", "held_by", "problems"},
     # An agreement run's comparison did not agree: its counts only, never a case, an answer or the report's path.
     "agreement_handed_back": _COMMON | {"cases", "disagreed", "undecided"},
-    # An agreement run that has spent most of its limit: how many cases are still to be agreed, never which.
-    "limit_near": _COMMON | {"spent_usd", "limit_usd", "most_usd", "cases_left", "allow"},
+    # A run that has spent most of its limit; raised says that the lane's auto_raise has put it up to most_usd. For an
+    # agreement run, how many cases are still to be agreed, never which.
+    "limit_near": _COMMON | {"spent_usd", "limit_usd", "most_usd", "cases_left", "raised", "allow"},
+    # All lanes together spend faster than the owner's figure: how fast, and each run with its attempt and whether that
+    # brought it further, null where it is not known. Nothing is stopped for it.
+    "burn_rate": _COMMON | {"usd_per_hour", "limit_usd_per_hour", "runs"},
     # A follower between runs: no ledger event, so no seq, no round and no link. run_id is the run waited on, or the last made.
     "follow_waiting": (_COMMON - {"seq", "round", "ledger_head"}) | {"waiting_for", "pull_request"},
     "follow_ended": (_COMMON - {"seq", "round", "ledger_head"}) | {"reason"},
@@ -125,11 +129,26 @@ def handed_back(facts: RunFacts, event: Event, events: list[Event]) -> dict | No
 
 
 def limit_near(facts: RunFacts, event: Event, events: list[Event]) -> dict:
-    """An agreement run has spent most of its limit: the figures, and the line that allows more while it runs."""
+    """A run has spent most of its limit: the figures, and the line that allows more while it runs, unless the lane's
+    auto_raise has just allowed all it may have."""
     body = event.body
+    raised = body.get("raised") is True
     return {**_common("limit_near", facts, event, events), "spent_usd": _number(body.get("spent_usd")),
             "limit_usd": _number(body.get("limit_usd")), "most_usd": _number(body.get("most_usd")),
-            "cases_left": _whole(body.get("cases_left")), "allow": f"airlock allow {facts.run_id} --usd N"}
+            "cases_left": _whole(body.get("cases_left")), "raised": raised,
+            "allow": None if raised else f"airlock allow {facts.run_id} --usd N"}
+
+
+def burn_rate(facts: RunFacts, event: Event, events: list[Event]) -> dict:
+    """All lanes together are spending faster than the owner's figure. Told by one run that was at work, of them all."""
+    body = event.body
+    listed = body.get("runs") if isinstance(body.get("runs"), list) else []
+    return {**_common("burn_rate", facts, event, events), "usd_per_hour": _number(body.get("usd_per_hour")),
+            "limit_usd_per_hour": _number(body.get("limit_usd_per_hour")),
+            "runs": [{"run": _plain_name(each.get("run")), "usd_per_hour": _number(each.get("usd_per_hour")),
+                      "attempt": _whole(each.get("attempt")),
+                      "further": each.get("further") if isinstance(each.get("further"), bool) else None}
+                     for each in listed if isinstance(each, dict)]}
 
 
 def _reason(body: dict) -> dict:
@@ -237,6 +256,13 @@ def following(lane: str, said: object, stop: str) -> dict:
             "since": plain_title(since) if isinstance(since, str) else None, "stop": stop}
 
 
+def burning(said: object) -> dict | None:
+    """The meter's burn rate as the dashboard shows it: two figures, and no run's key to the meter."""
+    if not isinstance(said, dict) or (rate := _number(said.get("usd_per_hour"))) is None:
+        return None
+    return {"usd_per_hour": rate, "limit_usd_per_hour": _number(said.get("limit"))}
+
+
 def sample(kind: str, lane: str) -> dict:
     """A made-up event of the kind, with every field a real one has, for `airlock notify --test`."""
     facts = RunFacts(run_id="test", ticket="TEST-1", lane=lane, title="A made-up ticket to test the receiver")
@@ -263,6 +289,10 @@ def sample(kind: str, lane: str) -> dict:
         facts = RunFacts(run_id="test", ticket="chunk-01", lane=lane, title=None)
         near = Event(2, at, "limit_near", {"spent_usd": 4.02, "limit_usd": 5.0, "most_usd": 7.5, "cases_left": 137}, link)
         made = limit_near(facts, near, [first, near])
+    elif kind == "burn_rate":
+        fast = Event(2, at, "burn_rate", {"usd_per_hour": 41.5, "limit_usd_per_hour": 40.0, "runs": [
+            {"run": "TEST-1-1", "usd_per_hour": 41.5, "attempt": 2, "further": True}]}, link)
+        made = burn_rate(facts, fast, [first, fast])
     elif kind == "run_refused":
         made = refused("run", "lane_held", lane=lane, ticket=facts.ticket, title=facts.title, held_by="TEST-0-1",
                        run_id=facts.run_id)
@@ -301,7 +331,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                       "lessons"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
-    "feedback": _ITEM | {"round", "text"},
+    "feedback": _ITEM | {"round", "text", "carried_on"},
     "stage_started": _ITEM | {"stage", "iteration", "mode"},
     "sandbox_started": _ITEM | {"role"},
     # A reader's model call, on an agreement run only: that it happened, and in which stage. Never its tokens.
@@ -563,7 +593,7 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
             items.append(_item("run_started", event, round=_int(body.get("round")) or 1,
                                resumed=body.get("resumed") is True))
         elif event.kind == "feedback":
-            items.append(_item("feedback", event, round=_int(body.get("round")),
+            items.append(_item("feedback", event, round=_int(body.get("round")), carried_on=body.get("carried_on") is True,
                                text=plain_text(sources.feedback(_int(body.get("round")) or 0))))
         elif event.kind == "stage_started":
             stage, iteration = _plain_name(body.get("stage")), _int(body.get("iteration"))

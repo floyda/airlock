@@ -101,10 +101,10 @@ def _parser() -> argparse.ArgumentParser:
     resume = commands.add_parser("resume", parents=[common], help="carry on a run that stopped or was cut short")
     resume.add_argument("run")
     resume.add_argument("--quiet", action="store_true", help="print only the result")
-    resume.add_argument("--usd", type=float, metavar="N", help="an agreement run's new limit in all, what it has spent "
-                        "included; needed when it stopped at its limit")
+    resume.add_argument("--usd", type=float, metavar="N", help="for a run that ended on its cost limit: its "
+                        "new limit in all, what it has spent included; never above hard_usd")
     more = commands.add_parser("allow", parents=[common],
-                               help="raise the limit of an agreement run that is going, for that run alone")
+                               help="raise the limit of a run that is going, for that run alone")
     more.add_argument("run")
     more.add_argument("--usd", type=float, required=True, metavar="N",
                       help="the most the run may spend in all, what it has spent included; never above hard_usd")
@@ -112,6 +112,8 @@ def _parser() -> argparse.ArgumentParser:
                                    help="give a run that ended with a pull request the owner's answer, and carry it on")
     feedback.add_argument("run")
     feedback.add_argument("file", type=Path, help="the owner's words: UTF-8 text, at most 16,000 bytes")
+    feedback.add_argument("--usd", type=float, metavar="N", help="a ticket's new limit in all, for this run alone, what it "
+                          "has spent included; never above hard_usd")
     feedback.add_argument("--quiet", action="store_true", help="print only the result")
     commands.add_parser("explain", parents=[common],
                         help="explain a handed-back agreement run's disagreements again, into a new file"
@@ -152,11 +154,13 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--control", default="127.0.0.1:50652", help="where the engine reaches it")
     serve.add_argument("--test-clock", action="store_true", help="let a test move the meter's clock")
     serve.add_argument("--kick-gateway", action="store_true", help="start the gateway's own service once the meter is up")
-    meter.add_parser("status", help="today's total, the daily limit, and each run's spend today and on all days, "
+    meter.add_parser("status", help="today's total, the daily limit, the burn rate, and each run's spend today and on all days, "
                                     "and its hard cap")
-    meter.add_parser("limit", help="set the daily limit, at once").add_argument(
-        "--daily", required=True, help="dollars a day across everything the meter sees; 0 refuses every call; "
-                                       "`none` takes the limit off")
+    limits = meter.add_parser("limit", help="set the daily limit, or the burn rate worth a message, at once")
+    limits.add_argument("--daily", help="dollars a day across everything the meter sees; 0 refuses every call; "
+                                        "`none` takes the limit off")
+    limits.add_argument("--burn-rate", help="dollars an hour, over the last two hours, across everything the meter sees: "
+                                            "above it you are told, and nothing is stopped; `none` takes it off")
     setup = meter.add_parser("install", help="run the meter from login and register it at the gateway; asks first")
     setup.add_argument("--daily", help="set the daily limit while installing: dollars a day; 0 refuses every call; "
                                        "`none` takes the limit off")
@@ -519,15 +523,28 @@ def _meter(args: argparse.Namespace) -> int:
     if args.meter_command == "limit":
         from .meter import install           # read as install reads it: 0 refuses everything, `none` in any case
         try:
-            daily = install.parse_daily(args.daily)
+            daily, burn = install.parse_daily(args.daily), install.parse_burn_rate(args.burn_rate)
         except install.InstallError as exc:
             return _fail(str(exc))
+        if daily is None and burn is None:
+            return _fail("say what to set: --daily N, --burn-rate N, or both")
         usd = None if daily == "none" else daily
         held = store.Store(store.state_dir())
         try:
-            held.set_daily(usd)
+            if daily is not None:
+                held.set_daily(usd)
+            if burn is not None:
+                held.set_burn_rate(None if burn == "none" else burn)
+        except store.ConfigError:
+            return _fail("meter.json cannot be read, so the burn rate was not set; set the daily limit first, with "
+                         "`airlock meter limit --daily N`")
         finally:
             held.close()
+        if burn is not None:
+            _say("burn rate worth a message: none" if burn == "none" else
+                 f"burn rate worth a message: above ${burn:.2f} an hour, from now")
+        if daily is None:
+            return 0
         _say("daily limit: none" if usd is None else
              "daily limit: $0.00, from now: every call is refused" if usd == 0 else f"daily limit: ${usd:.2f}, from now")
         return 0
@@ -541,6 +558,9 @@ def _meter(args: argparse.Namespace) -> int:
     daily = said.get("daily_usd")
     limit = "unreadable; every call is refused" if said.get("config_error") else "none" if daily is None else f"${daily:.2f}"
     _say(f"{said.get('day')}  today: ${said.get('today_usd') or 0:.2f}  daily limit: {limit}")
+    if isinstance(burn := said.get("burn"), dict):   # an older airlock's meter keeps none
+        _say(f"burn rate: ${burn.get('usd_per_hour') or 0:.2f} an hour over the last two hours  message above: "
+             + (f"${burn['limit']:.2f}" if isinstance(burn.get("limit"), (int, float)) else "none set"))
     if (changed := _meter_code_changed(said)) is not None:
         _say(changed)
     # Each run: what it spent today, and on all days, which its hard cap counts.
@@ -756,7 +776,7 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
             if args.command == "resume":
                 result, reason = control.resume(args.lanes, args.run, services=SERVICES, usd=args.usd)
             else:
-                result, reason = control.feedback(args.lanes, args.run, args.file, services=SERVICES)
+                result, reason = control.feedback(args.lanes, args.run, args.file, services=SERVICES, usd=args.usd)
         finally:
             finish()
         if args.command == "feedback":

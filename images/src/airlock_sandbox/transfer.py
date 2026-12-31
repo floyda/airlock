@@ -86,7 +86,7 @@ def pull_file(name: str, remote: str, local: Path) -> None:
         shutil.move(found[0], local)
 
 
-def pull_capped(name: str, remote: str, local: Path, *, limit: int) -> None:
+def pull_capped(name: str, remote: str, local: Path, *, limit: int, timeout: int = 600) -> None:
     """One regular file from the sandbox arrives at local, read through two limits: head -c in the sandbox sends
     at most limit + 1 bytes, and the host takes no more than limit, ending the transfer when more come
     (openshell.OverLimit). So however the file grows while it is read, the host never holds more than limit
@@ -94,7 +94,8 @@ def pull_capped(name: str, remote: str, local: Path, *, limit: int) -> None:
     local.parent.mkdir(parents=True, exist_ok=True)
     try:
         with open(local, "wb") as dest:
-            ran = openshell.exec_to(name, ["sh", "-c", STREAM, "sh", remote, str(limit + 1)], dest, limit=limit)
+            ran = openshell.exec_to(name, ["sh", "-c", STREAM, "sh", remote, str(limit + 1)], dest, limit=limit,
+                                    timeout=timeout)
     except BaseException:
         local.unlink(missing_ok=True)
         raise

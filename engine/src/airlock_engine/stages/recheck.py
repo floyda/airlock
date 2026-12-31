@@ -471,7 +471,7 @@ def _checked(ctx: Context, stage: str, folder: Path, ids: list[str], handed: int
     setting = ctx.lane.agree.recheck
     first = 0.0
     for attempt in (1, 2):
-        if attempt == 2 and not ctx.tally.reserve(first + setting.usd, ctx.limit(), ctx):
+        if attempt == 2 and not ctx.tally.reserve(first + setting.usd, ctx.most(), ctx):
             raise Whole("budget")
         _open(ctx, folder)
         try:
@@ -511,7 +511,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         ids, made, handed, fitted = _given(ctx, folder, record, chunk)
         output.update(cases=len(ids), change_bytes=len(made), change_hash=change_hash(made),
                       **({"format_fits": fitted} if fitted is not None else {}))
-        if not ctx.tally.reserve(setting.usd, ctx.limit(), ctx):
+        if not ctx.tally.reserve(setting.usd, ctx.most(), ctx):
             raise Whole("budget")
         listed, worked = _checked(ctx, node.stage, folder, ids, handed)
         output.update(worked)

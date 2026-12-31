@@ -58,6 +58,8 @@ class Summary:
     pull_request: object = None    # the address of the pull request a stage opened or found, as its output gave it
     round: int = 1                 # 1, and one more for each time the owner gave feedback
     handed_back: bool = False      # the latest round's hand_back stage opened or found a pull request
+    raises: list[tuple[str | None, float, float]] = field(default_factory=list)   # by auto_raise: a stage's cap, or None for the run's limit; from; to
+    carried_on: bool = False       # the latest round began with a new cost limit, and no words of the owner's
     round_from: int = 1            # the latest round's first iteration
     agreement: dict | None = None  # an agreement run's latest comparison: its counts and the paths it wrote
     explained: dict | None = None  # a handed-back agreement run's latest explainer: its output, never its report
@@ -138,10 +140,13 @@ def summarise(events: list[Event]) -> Summary:
                 each.open = False
         if event.kind == "stage_finished" and (body.get("stage"), body.get("signal")) == ("hand_back", "handed_back"):
             found.handed_back = True
+        elif (event.kind == "allowed" and body.get("by") == "auto_raise") or event.kind == "cap_raised":
+            found.raises.append((body.get("stage"), float(body.get("from_usd") or 0.0), float(body.get("usd") or 0.0)))
         elif event.kind == "feedback":
             # Feedback reopens the run: from here it is not ended until its new round ends.
             found.round, found.handed_back = found.round + 1, False
             found.round_from = body.get("from_iteration", found.round_from)
+            found.carried_on = body.get("carried_on") is True
             found.result, found.reason, found.closed = None, "", False
             found.agreement, found.explained, found.rechecked = None, None, None
             found.checks = {}

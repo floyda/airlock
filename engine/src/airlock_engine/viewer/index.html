@@ -295,7 +295,7 @@ a{color:var(--teal)}
       if (item.resumed) return "Resumed" + (item.round > 1 ? " · round " + item.round : "");
       return item.round > 1 ? "Round " + item.round : "Started";
     }
-    if (item.kind === "feedback") return "Feedback";
+    if (item.kind === "feedback") return item.carried_on ? "Carried on" : "Feedback";
     if (item.kind === "stage_started" && item.stage === "pipeline") return "Waiting on CI";
     if (item.kind === "stage_started") return (item.stage || "stage") + " begins";
     if (item.kind === "pipeline_started") return run.forge === "github" ? "Workflow run seen" + (item.workflow ? ": " + item.workflow : "") :
@@ -1319,6 +1319,12 @@ a{color:var(--teal)}
     add(line, document.createTextNode(". To stop it: "), el("code", "mono", String(each.stop || "")));
     return line;
   }
+  // How fast all lanes together are spending, as the meter has it. It stops nothing.
+  function burnLine(burn) {
+    const limit = Number(burn.limit_usd_per_hour) || 0, rate = Number(burn.usd_per_hour) || 0;
+    return el("p", "note burn", "Burn rate: " + money(rate) + " an hour over the last two hours, all lanes together" +
+      (limit ? (rate > limit ? ", above your " : " · you are told above ") + money(limit) : "") + ".");
+  }
   function drawList(made, spent) {
     if (openId !== null) return;
     listData = { made, spent };
@@ -1334,6 +1340,7 @@ a{color:var(--teal)}
     bar.querySelectorAll("button.chip").forEach((chip) => chip.setAttribute("aria-pressed", String(chip.dataset.show === listView.show)));
     if (!listBody || !app.contains(bar)) { listBody = el("div", "listbody"); app.replaceChildren(bar, listBody); }
     const parts = broken;
+    if (made.burn && typeof made.burn === "object") parts.push(burnLine(made.burn));
     const running = runs.filter((each) => each.running === true);
     if (running.length && listView.show !== "running") {
       const card = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Running now"),

@@ -650,6 +650,12 @@ class Hooks(rpc.SupervisorMiddlewareServicer, rpc.HttpHooksServicer):
                 self._leave(entered)
 
 
+def _burn(store: Store) -> dict:
+    """How fast all runs together are spending, in dollars an hour over the last two hours, and the figure worth a message."""
+    runs = store.burn()
+    return {"usd_per_hour": sum(runs.values()), "limit": store.burn_rate(), "runs": runs}
+
+
 def _control(store: Store, hooks: Hooks, test_clock: bool, started: float) -> type[BaseHTTPRequestHandler]:
     class Control(BaseHTTPRequestHandler):
         timeout = 5                         # a caller that stalls does not keep a thread
@@ -698,7 +704,7 @@ def _control(store: Store, hooks: Hooks, test_clock: bool, started: float) -> ty
                 # The folder tells a test's own meter from the installed one, which keeps its books in the real one.
                 # When it started, and where its code is: `meter status` says when that code changed since.
                 return {"day": store.day(), "state": str(store.folder), "today_usd": store.day_total(), "daily_usd": daily,
-                        "config_error": config_error, "runs": runs, "started": started, "code": CODE,
+                        "burn": _burn(store), "config_error": config_error, "runs": runs, "started": started, "code": CODE,
                         "by_sandbox": True}   # /total answers for one sandbox: an older airlock's meter does not
 
             self._answer(act)
@@ -708,7 +714,10 @@ def _control(store: Store, hooks: Hooks, test_clock: bool, started: float) -> ty
                 sent = json.loads(self.rfile.read(min(max(int(self.headers.get("content-length") or 0), 0), 65536)))
                 if self.path == "/beat":
                     store.beat(str(sent["sandbox"]), str(sent["run_key"]))
+                    store.burning()     # so that a rate back under the figure is seen, whoever asks
                     return {}
+                if self.path == "/burning":     # the engine asks at each of its looks, and is told once to tell the owner
+                    return {"tell": store.burning(claim=True), **_burn(store)}
                 if self.path == "/clock" and test_clock:
                     store.offset_s = float(sent["offset_s"])
                     return {}

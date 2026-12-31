@@ -88,6 +88,11 @@ def rev(clone: Path, ref: str) -> str:
     return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=clone)
 
 
+def tree(clone: Path, commit: str) -> str:
+    """The id of a commit's files, all of them: two commits with the same one hold the same files."""
+    return git("rev-parse", "--verify", f"{commit}^{{tree}}", cwd=clone)
+
+
 def show(clone: Path, commit: str, path: str) -> str | None:
     """A file's text at a commit, exactly as it is stored, or None when the commit has no file there. Not through
     git(), which strips its output: an image's name is a hash of this text, and the forge gives it unstripped."""

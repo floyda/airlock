@@ -382,7 +382,9 @@ def test_a_first_round_that_fails_on_its_cost_limit_with_a_commit_is_handed_back
     assert control.start(lanes_file, "toy", services=services(box))[1:] == ("failed", "budget_spent: ticket_usd")
     (made,) = pull_requests(project)
     assert made["draft"] is True and "the ticket's cost limit was reached" in made["body"]
-    assert "budget_spent" not in made["body"] and "$" not in made["body"].split("## Why this needs a person")[1]
+    why = made["body"].split("## Why this needs a person")[1]
+    assert "budget_spent" not in made["body"] and "`airlock resume T-001-1 --usd N`" in why
+    assert "more than the $2.50 it has spent, and at most $3.00" in why
 
 
 class Down(forge.Local):

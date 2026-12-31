@@ -425,6 +425,15 @@ def test_the_first_screen_says_what_a_followed_lane_waits_for_and_gives_the_line
     assert all(url.startswith(base) for url in asked)
 
 
+def test_the_first_screen_says_how_fast_all_lanes_are_spending(browser, project, served, monkeypatch):
+    sync = pytest.importorskip("playwright.sync_api")
+    Writing(project).finish()
+    monkeypatch.setattr(serve.Site, "burn", lambda self: {"usd_per_hour": 12.4, "limit_usd_per_hour": 40.0})
+    page, _, _ = live_page(browser, served)
+    sync.expect(page.locator(".burn")).to_have_text("Burn rate: $12.40 an hour over the last two hours, all lanes together · "
+                                                    "you are told above $40.00.", timeout=10_000)
+
+
 def test_the_first_screen_shows_spend_by_stage_and_model_under_the_runs(browser, project, served):
     sync = pytest.importorskip("playwright.sync_api")
     run = Writing(project)

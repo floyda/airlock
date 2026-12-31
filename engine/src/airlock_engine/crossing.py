@@ -59,6 +59,9 @@
   (drafter_prompt). Never a hidden test, a scorecard, the specification, the repository or a trajectory. What it
   writes waits on the host for the owner and reaches no worker unless the owner copies it into the lessons file. Agreed
   by the owner with the same design note;
+- when the branch ends in work that a limit cut short, the fixed sentence UNFINISHED. It names no limit and no money, and
+  nothing that the earlier worker said goes with it. Agreed by the owner, by name, with airlock-lab design note
+  2026-12-31-airlock-keep-work-over-budget-design.md, merged 31 December 2026;
 - on a lane that refuses words (footprint words or criteria): "the commit was not taken because" a place in it holds
   a word, in fixed words, naming the word (the owner's, or a criterion id the worker wrote) and the place (the commit
   message, an added path, or a line of an added file, by its plain path and number), or saying it could not be
@@ -120,6 +123,8 @@ MAX_FEEDBACK_BYTES = 16_000
 MAX_LESSONS_BYTES = 4096   # smaller than feedback's: every worker of the lane is given them
 SPEC_CHANGED = "The specification may have changed since the last attempt: read it again where the feedback points."
 NOTHING_BEFORE = "Nothing is known about the last attempt."
+UNFINISHED = ("The last attempt was stopped before it was finished. Its unfinished work is on this branch, and may not build: "
+              "read it first, keep what is good, and finish the ticket.")
 CARRIED = "Met by earlier work: keep it met."
 SPEC_CHANGED_FOR_READERS = ("The specification may have changed since it was last read. Read it afresh, and answer "
                             "every case again.")
@@ -529,13 +534,16 @@ def feedback_text(data: bytes) -> str:
 
 @dataclass(frozen=True)
 class Feedback:
-    """Each later round's number and the owner's text for it, in order: rounds 2, 3 and on."""
+    """The number of each later round the owner wrote for, and the text, in order. A round that only gave the ticket more
+    to spend has none, so a number may be missing."""
     rounds: tuple[tuple[int, str], ...]
 
     def __post_init__(self) -> None:
-        for n, (number, text) in enumerate(self.rounds, start=2):
-            if type(number) is not int or number != n or not isinstance(text, str) or _feedback_problem(text):
-                raise ValueError("feedback is the plain text of rounds 2, 3 and on, in order")
+        before = 1
+        for number, text in self.rounds:
+            if type(number) is not int or number <= before or not isinstance(text, str) or _feedback_problem(text):
+                raise ValueError("feedback is the plain text of rounds after the first, in order")
+            before = number
 
 
 def plain_utf8(data: bytes) -> str:
@@ -821,10 +829,12 @@ def review_whole_prompt(base: str, most: int, guidelines: str | None = None) -> 
 
 
 def repair_prompt(ticket_body: str, build_command: str, crossed: Crossed | None, contract: str = "",
-                  feedback: Feedback | None = None, lessons: str = "") -> str:
-    """The prompt for a worker that follows an earlier attempt. crossed is None only after feedback, when nothing is
-    known about the last attempt."""
+                  feedback: Feedback | None = None, lessons: str = "", *, unfinished: bool = False) -> str:
+    """The prompt for a worker that follows an earlier attempt. crossed is None only after feedback or a limit, when
+    nothing is known about the last attempt. unfinished: the branch ends in work that a limit cut short."""
     said = _said(crossed) if crossed is not None else NOTHING_BEFORE + "\n"
+    if unfinished:
+        said = UNFINISHED + ("\n\n" + said if crossed is not None else "\n")
     return _fill("repair.md", ticket_body, build_command, said, contract, _owner(feedback), lessons)
 
 

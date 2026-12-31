@@ -27,7 +27,7 @@ It never sees a credential: the gateway adds those after the meter has been aske
 | `hard_usd` | a lane's `budgets` (default: one and a half times `ticket_usd`) | one ticket, across all its rounds, sandboxes and days |
 | daily | `airlock meter limit --daily N` (0 refuses every call; `none` takes it off) | everything the meter sees in a calendar day, across all lanes and credentials |
 
-The engine stops a ticket in an orderly way at `ticket_usd`, by the meter's own figure plus its count for the call still open; the meter is the wall behind it. `airlock allow` raises the first for one agreement run, never the second. Neither meter limit is exact: a limit is checked when a call arrives and again when its body has, and the call's cost is booked when its reply ends. So a run can pass `hard_usd`, and a day `daily_usd`, by at most the cost of 8 calls in flight, the most one run may have; the day's margin is that for each run live that day.
+The engine stops a ticket in an orderly way at `ticket_usd`, by the meter's own figure plus its count for the call still open; the meter is the wall behind it. `airlock allow` and `auto_raise` raise the first for one run, never the second. Neither meter limit is exact: a limit is checked when a call arrives and again when its body has, and the call's cost is booked when its reply ends. So a run can pass `hard_usd`, and a day `daily_usd`, by at most the cost of 8 calls in flight, the most one run may have; the day's margin is that for each run live that day.
 
 What one call can cost at most, worked out from `prices.json`, from two figures: a prompt that fills a 1,000,000-token context window, all of it written to the one-hour cache, the dearest way to send input (the worst case, not what was seen); and `max_tokens` of 128,000, all of it written, which is what Claude Code 2.1.314 sends (recorded on 2026-12-07). Per call: (1,000,000 x the one-hour cache price + 128,000 x the output price) / 1,000,000.
 
@@ -40,12 +40,25 @@ The 128,000 was recorded on 2026-12-07 from a real metered run (T-001-5, Claude 
 
 The day turns at local midnight. A run the daily limit stops is stopped, not failed: `airlock resume RUN` carries it on the next day, or at once after `airlock meter limit --daily` raises the limit. `airlock meter status` prints today's total and the daily limit, and for each run what it spent today and on all days (its hard cap counts all days), its hard cap, and whether the meter has stopped it; a run with a cap or a stop is listed even if it spent nothing today. `airlock report` on a metered run shows the meter's all-days total for it beside the ledger's own figure. A run is named to the meter by a key the engine makes when the run first starts and keeps in its ledger, so a project made again never meets an old run's total.
 
+## The burn rate
+
+How fast everything the meter sees is spending, in dollars an hour. It stops, pauses and delays nothing: it only tells you.
+
+    airlock meter limit --burn-rate 40     # dollars an hour, above 0; `none` takes it off
+
+- It is what was booked in the last two hours, halved. Two hours is only how far back it looks: nothing is handed out over it, and nothing resets. It falls while nothing is spent, and is right across midnight and a restart of the meter (`test_it_falls_while_nothing_is_spent`, `test_it_is_right_across_midnight_where_the_day_s_total_starts_again`, `test_it_is_right_across_a_restart_of_the_meter_and_so_is_whether_the_owner_was_told`).
+- While a worker runs, its engine asks every 30 seconds. When the rate is over your figure, one engine is told to tell you, by a [`burn_rate` notification](interfaces.md#run-notifications) with the runs and how each is getting on. The next message comes only after the rate has been back under the figure (`test_the_owner_is_told_once_for_each_time_the_rate_goes_over`). Only a lane whose `notify` receiver is told of `burn_rate` asks, so the message is not lost on one that is not.
+- `airlock meter status` and the dashboard always show it.
+- Your own use of Claude, outside airlock, is not in it.
+
 ## Commands
 
     airlock meter serve      run the meter (the installed service does this)
-    airlock meter status     today's total, the limits, and each run's spend today and on all days
+    airlock meter status     today's total, the limits, the burn rate, and each run's spend today and on all days
     airlock meter limit --daily 40
                              0 refuses every call; `none` (in any case) takes the limit off
+    airlock meter limit --burn-rate 40
+                             tells you when all lanes together spend faster, in dollars an hour; stops nothing
     airlock meter install [--daily N|0|none] [--yes] [--from-worktree] [--gateway-config PATH]
                              register it at the gateway and start it at login; prints what it will change and asks first
     airlock meter uninstall [--yes] [--gateway-config PATH]

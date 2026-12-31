@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from pathlib import Path
 
+from . import unfinished
 from .ledger import Event, Ledger
 from .summary import clock
 
@@ -219,11 +220,27 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
         return f"{at}  run {'resumed' if body.get('resumed') else 'started'}: ticket {one_line(body.get('ticket'))}, lane {one_line(body.get('lane'))}{rounded}"
     if event.kind == "limit_near":
         left = body.get("cases_left")
+        if body.get("raised"):
+            return (f"{at}    ${body.get('spent_usd') or 0:.2f} spent of the ${body.get('limit_usd') or 0:.2f} expected"
+                    + (f", {one_line(left, 12)} cases still to agree" if left is not None else "")
+                    + f"; it goes on, up to ${body.get('most_usd') or 0:.2f}")
         return (f"{at}    near its limit: ${body.get('spent_usd') or 0:.2f} of ${body.get('limit_usd') or 0:.2f} spent"
                 + (f", {one_line(left, 12)} cases still to agree" if left is not None else "")
                 + f"; airlock allow RUN --usd N allows more, up to ${body.get('most_usd') or 0:.2f}")
+    if event.kind == "burn_rate":
+        return (f"{at}    all lanes together spend ${body.get('usd_per_hour') or 0:.2f} an hour, over your "
+                f"${body.get('limit_usd_per_hour') or 0:.2f}; nothing is stopped for it")
+    if event.kind == unfinished.EVENT:
+        return f"{at}    {unfinished.line(body)}"
+    if event.kind == "allowed" and body.get("by") == "auto_raise":
+        return None   # said by the line that it came near its limit
+    if event.kind == "cap_raised":
+        return (f"{at}    the {one_line(body.get('stage'), 24)} stage came near its ${body.get('from_usd') or 0:.2f} and goes on, up to "
+                f"${body.get('usd') or 0:.2f}")
     if event.kind == "allowed":
         return f"{at}  the owner allowed the run ${body.get('usd') or 0:.2f} in all"
+    if event.kind == "feedback" and body.get("carried_on"):
+        return f"{at}  carried on with a new limit: round {one_line(body.get('round'), 12)}"
     if event.kind == "feedback":
         return f"{at}  feedback given: round {one_line(body.get('round'), 12)}"
     if event.kind == "stage_started":

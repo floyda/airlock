@@ -4,17 +4,19 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from .. import contract, crossing, faults, gitio, lane_images, lessons, metered, prices, sessions, tickets, watchdog, worker
-from ..context import CalledOff, Context
+from .. import burn, contract, crossing, faults, gitio, lane_images, lessons, metered, prices, sessions, tickets, unfinished, watchdog, worker
+from ..context import NEAR, STRETCH, CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
 from ..lanes import Agreement, inside
 from ..meter import client as meter_client
+from . import collect
 
 
 def _line(exc: BaseException) -> str:
@@ -44,14 +46,18 @@ class StillThere(Exception):
     """The worker's sandbox is still listed after a stop."""
 
 
-def _stopper(ctx: Context, session):
+def _stopper(ctx: Context, session, saving: unfinished.Saving | None = None,
+             spent: Callable[[], bool] = lambda: False):
     """What the watchdog calls to stop a worker. Ends the session (its local exec, so the stage's run returns, and
     the command in the sandbox), then deletes the sandbox within KILL_DELETE_S; raises unless the sandbox is no
-    longer listed, and the watchdog tries again on its next tick."""
+    longer listed, and the watchdog tries again on its next tick. A worker that is stopped for money (`spent`), and
+    whose work is worth keeping (`saving`), has it taken out in between, once, which holds the deletion up for unfinished.TAKE_S at most."""
     box = ctx.services.sandboxes
 
     def stop() -> None:
         session.end()
+        if saving is not None and spent():
+            saving.take()
         box.kill(session.name, timeout=KILL_DELETE_S)
         if session.name in box.names(timeout=KILL_DELETE_S):
             raise StillThere(f"sandbox {session.name} is still listed")
@@ -72,6 +78,11 @@ def _meter(ctx: Context):
     if ctx.lane.budgets.cap != "meter":
         return None
     return ctx.services.meter or meter_client
+
+
+def near(ctx: Context, spent: float) -> None:
+    """Tell the owner when what the run has spent is near its limit, or raise the limit where the lane has auto_raise."""
+    ctx.near(spent, lambda: sessions.cases_left(ctx) if isinstance(ctx.lane, Agreement) else None)
 
 
 def add_spent(ctx: Context, before: float) -> None:
@@ -107,9 +118,10 @@ def given(ctx: Context, node: StageNode) -> dict:
         advice = lessons.kept(ctx.folder, ctx.outputs.get(("prepare", 0), {}).get("lessons_hash"))
     except lessons.Refused as exc:
         raise Fault("misconfigured", str(exc)) from None
+    left = unfinished.on_branch(ctx.ledger.events(ctx.run_id)) is not None
     # After feedback every worker is told it, with whatever the last attempt found, through the repair prompt.
-    text = (crossing.first_prompt(body, build, brief, advice) if crossed is None and not feedback.rounds
-            else crossing.repair_prompt(body, build, crossed, brief, feedback, advice))
+    text = (crossing.first_prompt(body, build, brief, advice) if crossed is None and not feedback.rounds and not left
+            else crossing.repair_prompt(body, build, crossed, brief, feedback, advice, unfinished=left))
     ctx.plan = {"fresh": fresh, "text": text}
     return {"mode": "fresh" if fresh else "resumed",
             "prompt_hash": "sha256:" + hashlib.sha256(text.encode()).hexdigest(),
@@ -259,7 +271,8 @@ def counted(ctx: Context, spend: prices.Spend, answered: bool) -> float:
 
 
 def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Spend,
-          limit_usd: float | None = None) -> tuple[Ran, bool]:
+          limit_usd: float | None = None, saving: unfinished.Saving | None = None,
+          room_usd: float | None = None) -> tuple[Ran, bool]:
     """Run the worker to its end or its time limit, watched: its spend, its sandbox, its heartbeat. Returns how
     it ran, and whether the meter answered when it ended (always True on a lane without one): a worker that
     finished is kept when only that last ask goes unanswered, and the next ask, as the next worker starts, stops
@@ -273,13 +286,18 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
     then and any after it (metered.py): the estimate runs high, and alone it would stop a worker well short of the limit.
 
     limit_usd caps this stage alone, in place of what is left of the run's ticket_usd; the caller sees that it is
-    not above what is left.
+    not above what is left. With auto_raise that cap goes up once, near its end: to STRETCH times what it is, and never
+    past `room_usd`, what the run has left for the stage. With `saving`, what the worker has done is taken out before a stop for spend deletes it.
 
     A worker beside others (ctx.apart) is held to what is left with what they spend counted too, and the meter is asked
     for its own sandbox's figure, so that its cost is recorded as its own."""
     session, budget, meter = ctx.session, ctx.limit(), _meter(ctx)
     base, unanswered, count = 0.0, 0, metered.Count()
     capped = limit_usd is not None
+    cap = limit_usd or 0.0
+    most = min(STRETCH * cap, room_usd) if room_usd is not None and ctx.lane.budgets.auto_raise else cap
+    call: list[object] = [None]   # the model call the output is in now, and those in which the meter was asked once more
+    asked_in: set[object] = set()
     ctx.metered = None
 
     def booked() -> float:
@@ -307,10 +325,31 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         return running() if capped else together() - ctx.spent
 
     def held_to() -> float:
-        """What this stage may spend, or with those beside it, as the run's limit is now."""
+        """What this stage may spend, or with those beside it, as its limit is now. Asked before a stop for spend, so
+        the meter is asked once more here, at most once in each model call: its last answer can be half a minute old,
+        and the stream's estimate for the calls that have ended since runs high. With no answer the estimate stands."""
         nonlocal budget
+        if meter is not None and call[0] not in asked_in:
+            asked_in.add(call[0])
+            try:
+                asked = count.asking()
+                count.answered(max(booked() - base, 0.0), asked)
+            except Exception:
+                pass
+        raise_near()
+        if capped:
+            return cap
         budget = ctx.limit()
         return budget - ctx.spent
+
+    def raise_near() -> None:
+        """Under auto_raise, put the limit up when most of it is spent: the run's, and that of a stage with its own."""
+        nonlocal cap
+        if ctx.lane.budgets.auto_raise:
+            near(ctx, together())
+        if capped and cap < most and held() >= NEAR * cap:
+            before, cap = cap, most
+            ctx.event("cap_raised", {"stage": reader.stage, "iteration": ctx.iteration, "from_usd": before, "usd": cap})
 
     def beat() -> None:
         nonlocal unanswered
@@ -332,24 +371,27 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
         if alive is False:
             dog.trip("supervisor")
         dog.spending()   # before the owner is told, which can take a while: a worker past its limit is stopped first
-        near()
+        tell()
+        if meter is not None:
+            burn.look(ctx, meter)
 
-    def near() -> None:
-        if isinstance(ctx.lane, Agreement):
-            ctx.near(together(), lambda: sessions.cases_left(ctx))
+    def tell() -> None:
+        raise_near()
+        near(ctx, together())
 
     ctx.stage_cost = running
     dog = watchdog.Watchdog(limit_usd=limit_usd if capped else budget - ctx.spent,
                             spent=held,
-                            healthy=lambda: not session.state(), beat=beat, stop=_stopper(ctx, session),
-                            tick_s=watchdog.TICK_S, more=None if capped else held_to)
+                            healthy=lambda: not session.state(), beat=beat, stop=_stopper(ctx, session, saving, lambda: dog.tripped == "budget"),
+                            tick_s=watchdog.TICK_S, more=held_to)
 
     def on_line(line: bytes) -> None:
         before = spend.usd
         reader.feed(line)
+        call[0] = reader.call or call[0]
         count.line(spend.usd - before, reader.call)
         dog.spending()
-        near()   # by the line too: one long reply can pass both marks between two ticks
+        tell()   # by the line too: one long reply can pass both marks between two ticks
         if reader.overflow is not None:
             dog.trip("output")
 
@@ -410,6 +452,23 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
                     ended_by="heartbeat")
     return ran, answered
 
+
+def _keep(ctx: Context, kind: str) -> None:
+    """A limit that is not the engine's own ended the worker: the subscription's, or the meter's. Its work is taken out
+    before the sandbox goes. At the ticket's own limit the runner has it tested and handed back; at the others the run
+    stops, and the worker it is resumed with goes on from the branch."""
+    ctx.session.end()
+    ctx.saving.take()
+    ctx.drop_session()
+    if kind == "over_budget":
+        return
+    try:
+        collect.keep(ctx)
+    except (Fault, gitio.GitError) as exc:
+        # The limit is what must be seen. What was taken out stays in the run's folder.
+        ctx.event("work_failed", {"iteration": ctx.iteration, "error": type(exc).__name__})
+
+
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     settings, plan, folder = node.settings, ctx.plan, ctx.stage_dir()
     prepared = ctx.out("prepare")
@@ -426,6 +485,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
     reader = worker.Reader(trajectory, on_call, spend.printed, spend.search_call, gateway=_meter(ctx) is not None,
                            stage="implement")
+    ctx.saving = unfinished.Saving(ctx.session, start, folder / "unfinished")
     argv = worker.command(plan["text"], program=settings.get("program", ["claude"]), model=settings.get("model"),
                           max_turns=settings.get("max_turns", 60), resume=None if plan["fresh"] else ctx.session_id,
                           web_search=ctx.lane.web_search, cache=ctx.lane.cache,
@@ -437,9 +497,11 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     # _work sets ctx.stage_cost before the worker starts, and the searches are set here: whatever ends the
     # stage, the runner records both.
     ctx.stage_searches = lambda: spend.searches
-    ran, answered = _work(ctx, argv, reader, spend)
+    ran, answered = _work(ctx, argv, reader, spend, saving=ctx.saving)
     (folder / "stderr.txt").write_bytes(ctx.session.redact(ran.stderr))
     if kind := reader.fault():
+        if kind in unfinished.LIMITS:
+            _keep(ctx, kind)
         if reader.denied:
             advice = f"; {meter_client.STOPPED}" if kind == "meter_fault" else ""
             raise Fault(kind, f"refused at the gateway: {reader.reason}{advice}", ended_by="denied")

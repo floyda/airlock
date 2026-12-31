@@ -25,6 +25,7 @@ FILTERED = ev(9, "stage_finished", {"stage": "filter", "iteration": 1, "signal":
 
 
 NEAR = ev(9, "limit_near", {"spent_usd": 4.02, "limit_usd": 5.0, "most_usd": 7.5, "cases_left": 137})
+FAST = ev(9, "burn_rate", {"usd_per_hour": 41.5, "limit_usd_per_hour": 40.0, "runs": [{"run": "T-001-1", "usd_per_hour": 41.5}]})
 COMPARED = ev(10, "stage_finished", {"stage": "compare", "iteration": 1, "signal": "not_agreed", "duration_s": 1.0,
                                      "cost_usd": 0.0, "output": {"round": 1, "cases": 8, "disagreed": 2, "undecided": 1,
                                                                  "report": "/host/answers/c/r/disagreements-1.json",
@@ -44,6 +45,7 @@ def test_each_kind_of_notification_holds_exactly_its_named_fields():
         "run_refused": view.refused("run", "no_ticket_waiting", lane="toy"),
         "agreement_handed_back": view.handed_back(FACTS, COMPARED, [*events, COMPARED]),
         "limit_near": view.limit_near(FACTS, NEAR, [*events, NEAR]),
+        "burn_rate": view.burn_rate(FACTS, FAST, [*events, FAST]),
         "follow_waiting": view.follow_waiting("merge", lane="toy", run_id="T-001-1", ticket="T-001"),
         "follow_ended": view.follow_ended("no_ticket_waiting", lane="toy", run_id=None, ticket=None),
     }

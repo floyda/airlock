@@ -199,7 +199,7 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
     ctx.config = config
     places = len(ctx.chunks)
     before = before or []
-    ctx.tally.warned = max((event.body["limit_usd"] for event in before if event.kind == "limit_near"), default=0.0)
+    ctx.tally.warned = control.warned(before)
     restarts = [event.body.get("allowance") for event in before
                 if event.kind == "fault" and event.body["response"] == "fresh_worker"]
     return Runner(ctx, made, stages=stages(count, places), specs=specs(count, places), spent=spent,
@@ -505,7 +505,7 @@ def _carried_on(name: str, run: Run, events: list, lane: lanes.Agreement) -> lis
         state = ended.result or "interrupted"
         return [f"run {run.run_id} was not handed back ({state}); run its chunk again: {again}"]
     spent = control.spent(events)
-    limit = max(lane.budgets.ticket_usd, min(allowed(events), lane.budgets.hard()))
+    limit = control.limit(lane, events)
     if spent >= limit:
         return [f"the run's cost limit is spent: ${spent:.2f} of ${limit:.2f}; nothing was "
                 "changed; raise ticket_usd in the lane file to allow the feedback"]

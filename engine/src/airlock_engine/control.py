@@ -371,12 +371,16 @@ def _settle_killed(ctx: Context, events: list[Event]) -> float:
 
 def _rounds(events: list[Event], folder: Path) -> tuple[list[int], tuple[tuple[int, str], ...]]:
     """The first iteration of each round, and each later round's feedback as it was kept in the run's folder. Text
-    that is gone, or is not what the ledger's hash says was given, is never handed to a worker."""
+    that is gone, or is not what the ledger's hash says was given, is never handed to a worker. A round that only gave
+    the run more to spend has no text."""
     starts, given = [1], []
     for event in events:
         if event.kind != "feedback":
             continue
         body = event.body
+        if body.get("carried_on") is True and body.get("file") is None:
+            starts.append(body["from_iteration"])
+            continue
         try:
             data = (folder / Path(body["file"]).name).read_bytes()
         except OSError:
@@ -395,6 +399,7 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     lane = config.lanes[lane_name]
     ctx = _context(config, lane_name, run_id, file, ledger, services)
     ctx.rounds, ctx.feedback = _rounds(before or [], ctx.folder)
+    ctx.tally.warned = warned(before or [])
     if lane.budgets.cap == "meter":
         # Random, and kept with the run: run ids start again in a project made again, and the meter's books do not.
         ctx.meter_key = _meter_key(before or []) or secrets.token_hex(8)
@@ -424,6 +429,12 @@ def _go(config: lanes.Config, lane_name: str, run_id: str, file: Path, ledger: L
     runner = Runner(ctx, specs.placed(graph.parse(config.graphs[lane.graph]), lane), recorded=done, spent=spent,
                     fresh_restarts=restarts.count(None), sleeps=restarts.count("heartbeat"), reruns=reruns)
     return runner.run()
+
+
+def warned(events: list[Event]) -> float:
+    """The highest limit the owner has been told the run is near."""
+    return max((event.body["most_usd" if event.body.get("raised") else "limit_usd"] for event in events
+                if event.kind == "limit_near"), default=0.0)
 
 
 def _branch_of(ledger: Ledger, run_id: str) -> str:
@@ -563,7 +574,7 @@ def _start(config_path: Path, lane: str, ticket: str | None, services: Services 
 
 
 def allow(config_path: Path, run_id: str, usd: float) -> tuple[float, float]:
-    """Raise the limit of an agreement run that is going, for that run alone, to usd in all: what it has spent
+    """Raise the limit of a run that is going, for that run alone, to usd in all: what it has spent
     included, and never above the lane's hard_usd. The run reads it from the ledger before it would stop for spend.
     Returns the limit before and the new one."""
     config = lanes.load(config_path)
@@ -577,9 +588,9 @@ def allow(config_path: Path, run_id: str, usd: float) -> tuple[float, float]:
         run = ledger.run(run_id)
         if run is None:
             raise CannotStart("no_such_run", [f"there is no run {run_id}"])
-        if run.lane not in config.agree:
-            raise CannotStart("other", [f"run {run_id} is not an agreement lane's; raise ticket_usd in the lane file for "
-                                        "a ticket's run, and resume it"])
+        if run.lane not in config.agree and run.lane not in config.lanes:
+            raise CannotStart("other", [f"run {run_id} is not of a ticket or agreement lane of this file, so it has no "
+                                        "limit to raise"])
         if not is_locked(home(config) / "runs" / run_id):
             raise CannotStart("other", [f"run {run_id} is not going; `airlock resume {run_id} --usd N` carries on one that "
                                         "stopped at its limit"])
@@ -587,7 +598,7 @@ def allow(config_path: Path, run_id: str, usd: float) -> tuple[float, float]:
         # The run holds to the lane file as it was when it started, so its own record of the budgets is the one to ask.
         said = next((event.body.get("budgets") for event in reversed(events) if event.kind == "run_started"), None)
         try:
-            budgets = lanes.AgreeBudgets.model_validate(said)
+            budgets = (lanes.AgreeBudgets if run.lane in config.agree else lanes.Budgets).model_validate(said)
         except ValueError:
             raise CannotStart("other", [f"run {run_id} has not recorded its budgets"]) from None
         before = max(budgets.ticket_usd, min(allowed(events), budgets.hard()))
@@ -599,18 +610,29 @@ def allow(config_path: Path, run_id: str, usd: float) -> tuple[float, float]:
 
 def raised(ledger: Ledger, run_id: str, usd: float, above: float, most: float) -> None:
     """Record the owner's new limit for the run, when it is one the run can have."""
+    may_be(usd, above, most)
+    ledger.add(run_id, "allowed", {"usd": usd})
+
+
+def may_be(usd: float, above: float, most: float) -> None:
+    """Refuse a new limit for a run that it cannot have; nothing is written."""
     if not math.isfinite(usd) or usd <= above:
         raise CannotStart("other", [f"--usd is the most the run may spend in all, and must be above ${above:.2f}; nothing "
                                     "was changed"])
     if usd > most:
         raise CannotStart("other", [f"--usd cannot be above the lane's hard_usd, ${most:.2f}; nothing was changed"])
-    ledger.add(run_id, "allowed", {"usd": usd})
+
+
+def limit(lane: lanes.Lane | lanes.Agreement, events: list[Event]) -> float:
+    """What the run may spend in all, by its lane and what it has been allowed since."""
+    return max(lane.budgets.ticket_usd, min(allowed(events), lane.budgets.hard()))
 
 
 def resume(config_path: Path, run_id: str, *, services: Services | None = None,
            usd: float | None = None) -> tuple[str, str]:
-    """Carry a run on from the first stage that did not finish. The lane, ticket and hidden tests are read afresh. An
-    agreement run that stopped at its limit is given a new one, usd in all."""
+    """Carry a run on from the first stage that did not finish. The lane, ticket and hidden tests are read afresh. A
+    run that ended on its cost limit is given a new one, usd in all: an agreement run goes on where it was, and a
+    ticket's in a new round of the same branch and pull request."""
     known: dict = {"run_id": run_id}
     try:
         return _resume(config_path, run_id, services, known, usd)
@@ -657,12 +679,12 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
             from . import agreement  # here, not at the top: agreement needs this module
             with _resumable(home(config) / "runs" / run_id):
                 return agreement.resume(_checked(config_path), run, ledger, services, usd)
-        if usd is not None:
-            raise CannotStart("other", ["--usd is for an agreement lane's run; raise ticket_usd in the lane file for a "
-                                        "ticket's"])
         if _judged(ledger, run_id):
             raise CannotStart("other", [f"run {run_id} is a judge run and is not resumed; judge again: "
                                         f"airlock judge --lane {run.lane}"])
+        if usd is not None:
+            with _resumable(home(config) / "runs" / run_id):
+                return _more(_checked(config_path), run, ledger, services, usd)
         with _resumable(home(config) / "runs" / run_id):
             # Read under the lock: a runner that held it until a moment ago may have ended the run.
             events = ledger.events(run_id)
@@ -674,7 +696,10 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
                     _lane(config, run.lane)
                     ctx = _context(config, run.lane, run_id, Path(run.ticket), ledger, services)
                     ctx.event("run_closed", _clean_up(ctx))
-                raise CannotStart("run_ended", [f"run {run_id} has ended: {ended.result}; name its ticket to run it again"])
+                more = (f"; `airlock resume {run_id} --usd N` carries it on" if ended.handed_back and ended_on_money(events)
+                        else "")
+                raise CannotStart("run_ended", [f"run {run_id} has ended: {ended.result}; name its ticket to run it again"
+                                                + more])
             config = _checked(config_path)
             _one_spec(config, run.lane)
             key = _meter_key(events)
@@ -683,6 +708,59 @@ def _resume(config_path: Path, run_id: str, services: Services | None, known: di
             return _go(config, run.lane, run_id, file, ledger, services, events)
     finally:
         ledger.close()
+
+
+MONEY = ("over_budget", "budget_spent")   # what a run ended on when it reached its cost limit
+
+
+def ended_on_money(events: list[Event]) -> bool:
+    """Whether the run's latest ending was its cost limit."""
+    code = next((event.body.get("code") for event in reversed(events) if event.kind == "graph_result"), None)
+    return code in MONEY
+
+
+def _more(config: lanes.Config, run: Run, ledger: Ledger, services: Services | None, usd: float) -> tuple[str, str]:
+    """Carry on a ticket's run that ended on its cost limit, with a new one for this run alone: a new round, with a fresh
+    worker from the branch as it was handed back. The caller holds the run's lock. Nothing is changed when it cannot."""
+    lane, events = _lane(config, run.lane), ledger.events(run.run_id)
+    _one_spec(config, run.lane)
+    ended = summarise(events)
+    if ended.result == "stopped" or ended.result is None:
+        raise CannotStart("other", [f"run {run.run_id} did not end on its cost limit; resume it without --usd, and use "
+                                    f"`airlock allow {run.run_id} --usd N` while it goes"])
+    if ended.result != "failed" or not ended_on_money(events):
+        raise CannotStart("other", [f"run {run.run_id} did not end on its cost limit, so --usd has nothing to carry on; "
+                                    f"`airlock feedback {run.run_id} FILE` carries on one that was handed back"])
+    return _another_round(config, run, ledger, services, events, None, usd)
+
+
+def _another_round(config: lanes.Config, run: Run, ledger: Ledger, services: Services | None, events: list[Event],
+                   text: bytes | None, usd: float | None) -> tuple[str, str]:
+    """Carry an ended run on in its pull request, with the owner's words, a new limit, or both."""
+    lane, run_id, folder = config.lanes[run.lane], run.run_id, home(config) / "runs" / run.run_id
+    asked = services.forge if services is not None else forge.for_repo(lane.repo)
+    if problems := _carried_on(lane, run_id, events, folder, asked, usd):
+        raise CannotStart("other", problems)
+    key = _meter_key(events)
+    _meter_ready(lane, services, f"{key}:{run_id}" if key is not None else None)
+    file = _ticket_file(lane, run.lane, run.ticket, None)
+    ended = summarise(events)
+    if not ended.closed:
+        # Killed after its result and before its clean-up: that is done before the new round starts.
+        ctx = _context(config, run.lane, run_id, file, ledger, services)
+        ctx.event("run_closed", _clean_up(ctx))
+    number = ended.round + 1
+    last = max((event.body["iteration"] for event in events if event.kind in ("stage_started", "stage_finished")), default=0)
+    if usd is not None:
+        ledger.add(run_id, "allowed", {"usd": usd})
+    if text is None:
+        ledger.add(run_id, "feedback", {"round": number, "file": None, "carried_on": True, "from_iteration": last + 1})
+    else:
+        kept = folder / f"feedback-{number}.md"
+        kept.write_bytes(text)   # the very bytes that are hashed
+        ledger.add(run_id, "feedback", {"round": number, "file": kept.name,
+                                        "hash": "sha256:" + hashlib.sha256(text).hexdigest(), "from_iteration": last + 1})
+    return _go(config, run.lane, run_id, file, ledger, services, ledger.events(run_id))
 
 
 def _misplaced(path: Path, config: lanes.Config) -> str | None:
@@ -731,8 +809,10 @@ def _given(path: Path, config: lanes.Config) -> bytes:
         raise CannotStart("feedback_unreadable", [f"{path}: {exc}"]) from None
 
 
-def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path, asked: forge.Forge) -> list[str]:
-    """Why the run cannot carry on in its pull request, or nothing when it can. A run that has not ended raises."""
+def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path, asked: forge.Forge,
+                usd: float | None = None) -> list[str]:
+    """Why the run cannot carry on in its pull request, or nothing when it can. A run that has not ended raises, and so
+    does a new limit, usd in all, that it cannot have."""
     ended = summarise(events)
     if ended.result not in ("passed", "failed"):
         state = "stopped" if ended.result == "stopped" else "interrupted"
@@ -741,10 +821,13 @@ def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path
     if ended.result == "failed" and not ended.handed_back:
         return [f"run {run_id} failed ({watch.one_line(ended.reason, watch.LONG)}) with no pull request to carry on; "
                 "name its ticket to run it again"]
-    spent = sum(event.body.get("cost_usd") or 0.0 for event in events if event.kind == "stage_finished")
-    if spent >= lane.budgets.ticket_usd:
-        return [f"the ticket's cost limit is spent: ${spent:.2f} of ${lane.budgets.ticket_usd:.2f}; nothing was "
-                "changed; raise ticket_usd in the lane file to allow the feedback"]
+    so_far, most = spent(events), limit(lane, events)
+    if usd is not None:
+        may_be(usd, max(so_far, most), lane.budgets.hard())
+    elif so_far >= most:
+        return [f"the ticket's cost limit is spent: ${so_far:.2f} of ${most:.2f}; nothing was changed; say how much it may "
+                f"spend in all with `airlock feedback {run_id} FILE --usd N` (at most ${lane.budgets.hard():.2f}, the lane's "
+                "hard_usd), or raise ticket_usd in the lane file"]
     prepared = recorded(events).get(("prepare", 0))
     if prepared is None:
         return [f"run {run_id} has no clone to carry on from; name its ticket to run it again"]
@@ -767,18 +850,20 @@ def _carried_on(lane: lanes.Lane, run_id: str, events: list[Event], folder: Path
     return []
 
 
-def feedback(config_path: Path, run_id: str, path: Path, *, services: Services | None = None) -> tuple[str, str]:
+def feedback(config_path: Path, run_id: str, path: Path, *, services: Services | None = None,
+             usd: float | None = None) -> tuple[str, str]:
     """Give a run that ended with a pull request the owner's answer, and carry it on in a new round: the same ticket,
-    run, branch and pull request. Nothing is changed when it cannot."""
+    run, branch and pull request, and with usd a new limit in all for this run. Nothing is changed when it cannot."""
     known: dict = {"run_id": run_id}
     try:
-        return _feedback(config_path, run_id, path, services, known)
+        return _feedback(config_path, run_id, path, services, known, usd)
     except CannotStart as exc:
         _refused(config_path, "feedback", exc, known)
         raise
 
 
-def _feedback(config_path: Path, run_id: str, path: Path, services: Services | None, known: dict) -> tuple[str, str]:
+def _feedback(config_path: Path, run_id: str, path: Path, services: Services | None, known: dict,
+              usd: float | None = None) -> tuple[str, str]:
     config = _checked(config_path)
     text = _given(path, config)
     path_db = home(config) / "ledger.db"
@@ -796,37 +881,19 @@ def _feedback(config_path: Path, run_id: str, path: Path, services: Services | N
             raise CannotStart("other", [f"run {run_id} is a judge run; feedback is for a ticket's run"])
         if run.lane in config.agree:
             from . import agreement  # here, not at the top: agreement needs this module
+            if usd is not None:
+                raise CannotStart("other", ["--usd goes with feedback on a ticket's run; `airlock resume RUN --usd N` carries "
+                                            "on an agreement run that stopped at its limit"])
             try:
                 return agreement.feedback(config, run, text, ledger, services)
             except Busy:
                 raise CannotStart("run_still_going",
                                   [f"run {run_id} is still going; give it feedback once it has ended"]) from None
-        lane = _lane(config, run.lane)
+        _lane(config, run.lane)
         _one_spec(config, run.lane)
-        folder = home(config) / "runs" / run_id
         try:
-            with locked(folder):
-                events = ledger.events(run_id)
-                asked = services.forge if services is not None else forge.for_repo(lane.repo)
-                if problems := _carried_on(lane, run_id, events, folder, asked):
-                    raise CannotStart("other", problems)
-                key = _meter_key(events)
-                _meter_ready(lane, services, f"{key}:{run_id}" if key is not None else None)
-                file = _ticket_file(lane, run.lane, run.ticket, None)
-                ended = summarise(events)
-                if not ended.closed:
-                    # Killed after its result and before its clean-up: that is done before the new round starts.
-                    ctx = _context(config, run.lane, run_id, file, ledger, services)
-                    ctx.event("run_closed", _clean_up(ctx))
-                number = ended.round + 1
-                kept = folder / f"feedback-{number}.md"
-                kept.write_bytes(text)   # the very bytes that are hashed
-                last = max((event.body["iteration"] for event in events
-                            if event.kind in ("stage_started", "stage_finished")), default=0)
-                ledger.add(run_id, "feedback", {"round": number, "file": kept.name,
-                                                "hash": "sha256:" + hashlib.sha256(text).hexdigest(),
-                                                "from_iteration": last + 1})
-                return _go(config, run.lane, run_id, file, ledger, services, ledger.events(run_id))
+            with locked(home(config) / "runs" / run_id):
+                return _another_round(config, run, ledger, services, ledger.events(run_id), text, usd)
         except Busy:
             raise CannotStart("run_still_going",
                               [f"run {run_id} is still going; give it feedback once it has ended"]) from None

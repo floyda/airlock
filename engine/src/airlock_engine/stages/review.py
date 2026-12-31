@@ -91,8 +91,9 @@ def _open(ctx: Context, folder: Path, clone: Path, tip: str, prepared: dict) -> 
         raise _No("sandbox_failed") from None
 
 
-def _work(ctx: Context, folder: Path, stage: str, text: str, usd: float) -> tuple[bytes, dict]:
-    """Run the reviewer and take its file out: the file's bytes, and what the stage records of the worker."""
+def _work(ctx: Context, folder: Path, stage: str, text: str, usd: float, room: float) -> tuple[bytes, dict]:
+    """Run the reviewer and take its file out: the file's bytes, and what the stage records of the worker. room is what
+    the run has left for it, which its cap may not be stretched past."""
     trajectory = ctx.folder / f"trajectory-{ctx.seq}.jsonl"
     spend = prices.Spend()
 
@@ -107,7 +108,7 @@ def _work(ctx: Context, folder: Path, stage: str, text: str, usd: float) -> tupl
                           cache=ctx.lane.cache, tools=worker.READER_TOOLS)
     ctx.stage_searches = lambda: spend.searches
     try:
-        ran, _ = implement._work(ctx, argv, reader, spend, limit_usd=usd)
+        ran, _ = implement._work(ctx, argv, reader, spend, limit_usd=usd, room_usd=room)
     except Fault as fault:
         raise _No("denied" if fault.ended_by == "denied" else fault.kind if fault.kind in REASONS
                   else "worker_crashed") from None
@@ -155,11 +156,11 @@ def _reviewed(ctx: Context, folder: Path, stage: str, clone: Path, tip: str, usd
     keep = ctx.lane.quality.review.usd if whole else 0.0
     first = 0.0
     for attempt in (1, 2):
-        if ctx.lane.budgets.ticket_usd - ctx.spent - first < usd + keep:
+        if (room := ctx.most() - ctx.spent - first - keep) < usd:
             raise _No("budget")
         try:
             _open(ctx, folder, clone, tip, prepared)
-            data, worked = _work(ctx, folder, stage, text, usd)
+            data, worked = _work(ctx, folder, stage, text, usd, room)
             try:
                 kept, dropped = review.findings(data, clone, tip, review.MOST_WHOLE if whole else review.MOST,
                                                 ctx.session.redact, words.for_lane(ctx.lane))

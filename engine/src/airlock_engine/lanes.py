@@ -178,6 +178,7 @@ class Budgets(_Strict):
     stage_minutes: int = Field(ge=1)
     cap: Literal["engine", "meter"] = "engine"   # who holds the hard cap: the engine's own count, or the meter at the gateway
     hard_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)   # the meter's cap for one ticket; see hard()
+    auto_raise: bool = False   # near ticket_usd the run may go on to hard_usd without being asked for, and its owner is told
     pipeline_minutes: int | None = Field(default=None, ge=1, le=240)   # pipelines: gate only; none: 30
     follow_hours: int = Field(default=24, ge=1, le=168)   # the longest `airlock run` waits for one pull request
 
@@ -190,6 +191,10 @@ class Budgets(_Strict):
     def hard(self) -> float:
         """The meter's cap for one ticket: hard_usd, or one and a half times ticket_usd."""
         return self.hard_usd if self.hard_usd is not None else self.ticket_usd * 1.5
+
+    def most(self) -> float:
+        """What a run may come to with nobody asked: hard_usd with auto_raise, else ticket_usd."""
+        return self.hard() if self.auto_raise else self.ticket_usd
 
 
 class PipelineLog(_Strict):
@@ -557,6 +562,7 @@ class AgreeBudgets(_Strict):
     stage_minutes: int = Field(ge=1)
     cap: Literal["engine", "meter"] = "engine"
     hard_usd: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    auto_raise: bool = False   # near ticket_usd the run may go on to hard_usd without being asked for, and its owner is told
 
     @model_validator(mode="after")
     def _hard_is_not_below_the_ticket(self) -> AgreeBudgets:
@@ -567,6 +573,10 @@ class AgreeBudgets(_Strict):
     def hard(self) -> float:
         """The meter's cap for one run: hard_usd, or one and a half times ticket_usd."""
         return self.hard_usd if self.hard_usd is not None else self.ticket_usd * 1.5
+
+    def most(self) -> float:
+        """What a run may come to with nobody asked: hard_usd with auto_raise, else ticket_usd."""
+        return self.hard() if self.auto_raise else self.ticket_usd
 
 
 class Agreement(_Strict):
@@ -593,7 +603,7 @@ class Notify(_Strict):
     """The lane file's one receiver of run notifications: a program run with no shell, given each event as JSON."""
     command: tuple[str, ...]
     events: tuple[Literal["run_started", "attempt", "run_ended", "run_refused", "agreement_handed_back",
-                          "limit_near", "follow_waiting", "follow_ended"], ...] = KINDS
+                          "limit_near", "burn_rate", "follow_waiting", "follow_ended"], ...] = KINDS
 
     @field_validator("command")
     @classmethod

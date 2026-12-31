@@ -6,7 +6,7 @@ from pathlib import Path
 
 from airlock_sandbox.openshell import SandboxError
 
-from .. import crossing, faults, gitio, words
+from .. import crossing, faults, gitio, unfinished, words
 from ..context import Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -14,9 +14,12 @@ from ..graph import StageNode
 WORKFLOWS_REFUSED = "the commit changes CI workflows"
 WORDS_REFUSED = "the commit holds a word the lane refuses"
 PROTECTED_REFUSED = "the commit changes a path the lane protects"
+REFUSALS = {"workflows": WORKFLOWS_REFUSED, "protected": PROTECTED_REFUSED, "words": WORDS_REFUSED}
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
+    if node.settings.get("cut_short"):
+        return _cut_short(ctx)
     prepared = ctx.out("prepare")
     clone, branch = Path(prepared["clone"]), prepared["branch"]
     before = gitio.rev(clone, branch)
@@ -27,7 +30,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         if before == start:
             raise Fault("worker_lost", "there is no worker sandbox to collect from")
         ctx.services.forge.push(clone, ctx.lane.repo.name, branch)
-        return "new_commit", {"before": start, "after": before, "pushed": True}
+        return "new_commit", {"before": start, "after": before, "tree": gitio.tree(clone, before), "pushed": True}
     # Only one file comes out: a bundle of the worker's commits beyond the branch, made in the sandbox. The
     # worker's repository, its settings and its working tree stay behind, so no git here ever reads them.
     file = ctx.stage_dir() / "commits.bundle"
@@ -55,29 +58,73 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                     ended_by=faults.REFUSED)
     # Only a commit that builds on the branch counts: nothing uncommitted, nothing that rewrites what was pushed.
     if after is None or after == before or not gitio.is_ancestor(clone, before, after):
+        if refused is None and not file.exists() and (left := _finished(ctx)) is not None:
+            # The worker was told that the branch ends in unfinished work, and finds nothing to add: it stands behind it.
+            ctx.services.forge.push(clone, ctx.lane.repo.name, branch)
+            return "new_commit", {"before": left["before"], "after": before, "tree": gitio.tree(clone, before),
+                                  "pushed": True, "taken_over": True}
         return "no_commit", {"before": before, "after": before, "pushed": False}
-    # What is pushed is run by the forge if it is CI configuration: worker code outside any sandbox. The whole
-    # branch is compared with the base, since the push publishes the branch's tip.
-    if not ctx.lane.repo.allow_workflows and gitio.changes_ci(clone, prepared["base_commit"], after,
-                                                               **_ci_rule(ctx, prepared, clone)):
-        ctx.event("repo_refused", {"reason": WORKFLOWS_REFUSED})
-        return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "workflows"}
-    # The project's own checks and build decide what passes, so a lane may keep a worker from changing them.
-    if ctx.lane.guarded and (hit := _protected_path(ctx.lane.guarded, clone, prepared["base_commit"], after)):
-        ctx.event("repo_refused", {"reason": PROTECTED_REFUSED})
-        return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "protected",
-                             "path": hit}
-    # A lane that keeps its product free of the tool refuses a commit holding one of its words, as CI changes are
-    # refused: the message of each new commit, and the paths and lines the branch adds over the base.
-    if (matcher := words.for_lane(ctx.lane, ctx.ticket().gate if ctx.lane.footprint is not None else None)) and (found := _refused_word(matcher, clone, prepared["base_commit"], before, after)):
-        ctx.event("repo_refused", {"reason": WORDS_REFUSED})
-        return "no_commit", {"before": before, "after": before, "pushed": False, "refused": "words", **found}
+    if (said := refusal(ctx, prepared, clone, before, after)) is not None:
+        ctx.event("repo_refused", {"reason": REFUSALS[said["refused"]]})
+        return "no_commit", {"before": before, "after": before, "pushed": False, **said}
     # The branch moves before the push. A failed push is safe only because forge_unreachable and push_refused stop
     # the run and a resume, with no session, takes the recovery path above, which pushes the branch tip. If either
     # fault is ever retried in the same process, this stage would find after == before and wrongly say no_commit.
     gitio.set_branch(clone, branch, after)
     ctx.services.forge.push(clone, ctx.lane.repo.name, branch)
-    return "new_commit", {"before": before, "after": after, "pushed": True}
+    return "new_commit", {"before": before, "after": after, "tree": gitio.tree(clone, after), "pushed": True}
+
+
+def _finished(ctx: Context) -> dict | None:
+    """The unfinished work the branch ends in, when the worker that was given it says that it is done."""
+    if ctx.signals.get(("implement", ctx.iteration)) != "done":
+        return None
+    return unfinished.on_branch(ctx.ledger.events(ctx.run_id))
+
+
+def _cut_short(ctx: Context) -> tuple[str, dict]:
+    """The commits of a worker that was stopped at the ticket's cost limit, put on the branch to be tested and handed
+    back. They are not pushed here: hand_back does that."""
+    kept = keep(ctx)
+    if kept.after is None:
+        said = {"refused": kept.left_out} if kept.left_out in REFUSALS else {}
+        return "no_commit", {"before": kept.before, "after": kept.before, "pushed": False, "cut_short": True, **said}
+    clone = Path(ctx.out("prepare")["clone"])
+    return "new_commit", {"before": kept.before, "after": kept.after, "tree": gitio.tree(clone, kept.after),
+                          "pushed": False, "cut_short": True}
+
+
+def keep(ctx: Context) -> unfinished.Kept:
+    """Bring what was taken out of a stopped worker's sandbox into the host's clone, through the same checks as any
+    attempt's commits, and record what became of it."""
+    prepared = ctx.out("prepare")
+    clone = Path(prepared["clone"])
+
+    def refused(before: str, after: str) -> str | None:
+        said = refusal(ctx, prepared, clone, before, after)
+        return said["refused"] if said is not None else None
+
+    kept = unfinished.bring_in(ctx.saving, clone, prepared["branch"], ctx.saving.scan, refused)
+    ctx.event(unfinished.EVENT, {"iteration": ctx.iteration, **kept.listed()})
+    return kept
+
+
+def refusal(ctx: Context, prepared: dict, clone: Path, before: str, after: str) -> dict | None:
+    """Which of the lane's checks turns the commits down, as this stage records it, or None."""
+    # What is pushed is run by the forge if it is CI configuration: worker code outside any sandbox. The whole
+    # branch is compared with the base, since the push publishes the branch's tip.
+    if not ctx.lane.repo.allow_workflows and gitio.changes_ci(clone, prepared["base_commit"], after,
+                                                              **_ci_rule(ctx, prepared, clone)):
+        return {"refused": "workflows"}
+    # The project's own checks and build decide what passes, so a lane may keep a worker from changing them.
+    if ctx.lane.guarded and (hit := _protected_path(ctx.lane.guarded, clone, prepared["base_commit"], after)):
+        return {"refused": "protected", "path": hit}
+    # A lane that keeps its product free of the tool refuses a commit holding one of its words, as CI changes are
+    # refused: the message of each new commit, and the paths and lines the branch adds over the base.
+    matcher = words.for_lane(ctx.lane, ctx.ticket().gate if ctx.lane.footprint is not None else None)
+    if matcher and (found := _refused_word(matcher, clone, prepared["base_commit"], before, after)):
+        return {"refused": "words", **found}
+    return None
 
 
 def _ci_rule(ctx: Context, prepared: dict, clone: Path) -> dict[str, tuple[str, ...]]:

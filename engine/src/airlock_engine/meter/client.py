@@ -58,5 +58,11 @@ def beat(sandbox: str, run_key: str) -> None:
     _call("/beat", {"sandbox": sandbox, "run_key": run_key})
 
 
+def burning() -> dict:
+    """How fast all runs together are spending, and whether the caller is to tell the owner (`tell`): so once each time
+    the rate goes over the owner's figure. An older airlock's meter has no answer, which is MeterDown too."""
+    return _call("/burning", {})
+
+
 def set_clock(offset_s: float) -> None:
     _call("/clock", {"offset_s": offset_s})
