@@ -286,6 +286,7 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **Chosen:** a ticket ends when three attempts in a row bring it no further, judged by the host from what is already in the ledger. Cost and speed tell the owner and stop nothing: with `auto_raise` a ticket goes on past its expected cost, and a burn rate over the last two hours is a message. One high ceiling stays, `hard_usd`. Whatever limit stops a worker, its work is taken out, tested and handed back as a draft, and `airlock resume --usd` carries it on.
 - **Turned down:** pausing or stopping work for its speed, since the slowest of six real tickets was the one that went in circles and the fastest did good work; a model that judges progress, which costs money at each attempt and can be wrong; tying the burn rate to the subscription's five-hour window (the owner, 31 December); no ceiling at all.
 - **Why:** a ticket of the third worked example was stopped at its cost limit, one check from the end, and its sandbox was deleted with all it had made. It was finished by hand, which defeats the point.
+- **Tried first:** the rule was run over the recorded tickets, 24 rounds of two attempts or more. It would have ended six of them, and none of the six got any further in that round.
 - **What it costs:** a program hidden from the stop may call the model for up to two minutes more, uncounted on a `cap: engine` lane.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-31-airlock-keep-work-over-budget-design.md)
 

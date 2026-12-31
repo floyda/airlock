@@ -83,7 +83,7 @@ def line(content):
 
 def test_thinking_that_comes_as_text_and_as_a_signature_is_counted_once_at_the_dearer_of_the_two():
     text = "a thought. " * 200
-    for words, signed, dearer in ((text, "s" * 900, len(text) + 2), (text, "s" * 5000, 5000)):
+    for words, signed, dearer in ((text, "s" * 900, len(text) + 2), (text, "s" * 9000, 4500)):
         content = thought(words, signed)
         envelope = line(content) - len(text) - 2 - len(signed)
         assert prices.printed_bytes(line(content), content) == envelope + dearer
@@ -91,9 +91,9 @@ def test_thinking_that_comes_as_text_and_as_a_signature_is_counted_once_at_the_d
 
 def test_thinking_whose_text_is_not_shown_is_still_counted_by_its_signature():
     content = thought("")
-    assert prices.printed_bytes(line(content), content) >= 3000
+    assert prices.printed_bytes(line(content), content) >= 1500
     hidden = [{"type": "redacted_thinking", "data": "s" * 3000}]
-    assert prices.printed_bytes(line(hidden), hidden) >= 3000
+    assert prices.printed_bytes(line(hidden), hidden) >= 1500
 
 
 def test_a_line_with_no_thinking_is_priced_whole():

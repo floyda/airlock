@@ -10,8 +10,10 @@ from pathlib import Path
 
 BYTES_PER_TOKEN = 3   # deliberately low, so output priced from its size runs high
 # The encrypted signature that comes with a block of thinking, or stands in for one that is not shown: the bytes of it that
-# go to a token of the thinking, which is billed as output. As low as for other output until recorded sessions say more.
-SIGNATURE_BYTES_PER_TOKEN = 3
+# go to a token of the thinking, which is billed as output. Set from 1,827 recorded sessions (31 December 2026): at 6 the
+# count of every one of them was still at least 15% above its real output, and about 80% above it over them all. At 10 the
+# lowest fell below its real output.
+SIGNATURE_BYTES_PER_TOKEN = 6
 SEARCH_USD = 0.01     # one web search, whatever the model: $10 per 1,000. Its results come back as input tokens.
 SEARCHES_A_CALL = 8   # the most one call of Claude Code's WebSearch tool may search (it asks the API for max_uses 8)
 # What one call in flight when the watchdog trips can add past ticket_usd: assumed, not pinned anywhere. A context of
