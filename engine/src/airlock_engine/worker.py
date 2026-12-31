@@ -6,6 +6,8 @@ import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from . import prices
+
 LOGIN_ERRORS = {"authentication_failed", "billing_error"}
 LIMIT_ERRORS = {"rate_limit"}
 # A gateway middleware's refusal, by its reason code. A worker that asked for something it may not have (a tool,
@@ -257,7 +259,7 @@ class Reader:
             return
         model = message.get("model") if isinstance(message.get("model"), str) else None
         if self._on_printed is not None:
-            self._on_printed(model, size)
+            self._on_printed(model, prices.printed_bytes(size, message.get("content")))
         if not isinstance(obj.get("parent_tool_use_id"), str):
             self._declined = message.get("stop_reason") == DECLINED
         content = message.get("content")
