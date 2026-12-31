@@ -235,7 +235,7 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
     if event.kind == "allowed" and body.get("by") == "auto_raise":
         return None   # said by the line that it came near its limit
     if event.kind == "cap_raised":
-        return (f"{at}    the {one_line(body.get('stage'), 24)} stage goes on past its ${body.get('from_usd') or 0:.2f}, up to "
+        return (f"{at}    the {one_line(body.get('stage'), 24)} stage came near its ${body.get('from_usd') or 0:.2f} and goes on, up to "
                 f"${body.get('usd') or 0:.2f}")
     if event.kind == "allowed":
         return f"{at}  the owner allowed the run ${body.get('usd') or 0:.2f} in all"

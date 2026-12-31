@@ -161,7 +161,7 @@ def test_a_reviewer_s_cap_goes_up_near_its_end_and_the_review_is_not_cut_off(lan
     assert start(lane, box)[1:] == ("passed", "")
     assert bodies(lane, "cap_raised") == [{"stage": "review", "iteration": 1, "from_usd": 0.5, "usd": 2.5}]
     assert "reason" not in next(each["output"] for each in bodies(lane, "stage_finished") if each["stage"] == "review")
-    assert "The review went on past its $0.50, with a limit of $2.50." in pull_requests(lane.parent)[0]["body"]
+    assert "The review came near its $0.50 and went on, with a limit of $2.50." in pull_requests(lane.parent)[0]["body"]
 
 
 def test_a_reviewer_is_stopped_at_five_times_its_cap(lane, box):

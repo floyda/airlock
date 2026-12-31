@@ -116,7 +116,7 @@ def _cost_line(summary: Summary) -> str:
     said = [f"Iterations: {summary.iterations}. Time: {clock(summary.duration_s)}. Cost: ${summary.cost_usd:.2f}."]
     for stage, before, after in summary.raises:
         said.append(f"It came near the ${before:.2f} expected and went on, with a limit of ${after:.2f}." if stage is None else
-                    f"The {CAPPED.get(stage, 'stage')} went on past its ${before:.2f}, with a limit of ${after:.2f}.")
+                    f"The {CAPPED.get(stage, 'stage')} came near its ${before:.2f} and went on, with a limit of ${after:.2f}.")
     return " ".join(said)
 
 
