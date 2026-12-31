@@ -319,8 +319,8 @@ def test_one_no_commit_sends_the_worker_round_again(ctx):
 
 
 def test_a_commit_refused_for_changing_ci_workflows_does_not_count_as_a_plain_no_commit(ctx):
-    steps = script(nothing(), nothing(refused=True), nothing())
-    assert go_with(ctx, steps) == ("failed", "attempts_exhausted")
+    steps = script(nothing(), nothing(refused=True))
+    assert go_with(ctx, steps, most=2) == ("failed", "attempts_exhausted")
     steps = script(nothing(refused=True), nothing(), nothing())
     assert go_with(make_context(ctx.folder.parents[2], sandboxes=ctx.services.sandboxes), steps) == ("failed", "worker_stuck")
 

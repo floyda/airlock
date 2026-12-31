@@ -101,10 +101,10 @@ def _parser() -> argparse.ArgumentParser:
     resume = commands.add_parser("resume", parents=[common], help="carry on a run that stopped or was cut short")
     resume.add_argument("run")
     resume.add_argument("--quiet", action="store_true", help="print only the result")
-    resume.add_argument("--usd", type=float, metavar="N", help="an agreement run's new limit in all, what it has spent "
-                        "included; needed when it stopped at its limit")
+    resume.add_argument("--usd", type=float, metavar="N", help="for a run that ended on its cost limit: its "
+                        "new limit in all, what it has spent included; never above hard_usd")
     more = commands.add_parser("allow", parents=[common],
-                               help="raise the limit of an agreement run that is going, for that run alone")
+                               help="raise the limit of a run that is going, for that run alone")
     more.add_argument("run")
     more.add_argument("--usd", type=float, required=True, metavar="N",
                       help="the most the run may spend in all, what it has spent included; never above hard_usd")
@@ -112,6 +112,8 @@ def _parser() -> argparse.ArgumentParser:
                                    help="give a run that ended with a pull request the owner's answer, and carry it on")
     feedback.add_argument("run")
     feedback.add_argument("file", type=Path, help="the owner's words: UTF-8 text, at most 16,000 bytes")
+    feedback.add_argument("--usd", type=float, metavar="N", help="a ticket's new limit in all, for this run alone, what it "
+                          "has spent included; never above hard_usd")
     feedback.add_argument("--quiet", action="store_true", help="print only the result")
     commands.add_parser("explain", parents=[common],
                         help="explain a handed-back agreement run's disagreements again, into a new file"
@@ -756,7 +758,7 @@ def _with_ledger(args: argparse.Namespace, config: lanes.Config, ledger: Ledger 
             if args.command == "resume":
                 result, reason = control.resume(args.lanes, args.run, services=SERVICES, usd=args.usd)
             else:
-                result, reason = control.feedback(args.lanes, args.run, args.file, services=SERVICES)
+                result, reason = control.feedback(args.lanes, args.run, args.file, services=SERVICES, usd=args.usd)
         finally:
             finish()
         if args.command == "feedback":

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, tzinfo
 from pathlib import Path
 
+from . import unfinished
 from .ledger import Event, Ledger
 from .summary import clock
 
@@ -222,8 +223,12 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
         return (f"{at}    near its limit: ${body.get('spent_usd') or 0:.2f} of ${body.get('limit_usd') or 0:.2f} spent"
                 + (f", {one_line(left, 12)} cases still to agree" if left is not None else "")
                 + f"; airlock allow RUN --usd N allows more, up to ${body.get('most_usd') or 0:.2f}")
+    if event.kind == unfinished.EVENT:
+        return f"{at}    {unfinished.line(body)}"
     if event.kind == "allowed":
         return f"{at}  the owner allowed the run ${body.get('usd') or 0:.2f} in all"
+    if event.kind == "feedback" and body.get("carried_on"):
+        return f"{at}  carried on with a new limit: round {one_line(body.get('round'), 12)}"
     if event.kind == "feedback":
         return f"{at}  feedback given: round {one_line(body.get('round'), 12)}"
     if event.kind == "stage_started":

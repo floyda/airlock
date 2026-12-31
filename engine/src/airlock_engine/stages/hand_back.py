@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from .. import crossing, gitio, raised
+from .. import crossing, gitio, progress, raised, unfinished
 from ..context import Context
 from ..faults import RESPONSES, Fault
 from ..graph import StageNode
@@ -50,6 +50,52 @@ PLAIN_UNANSWERED = ("No change was made in answer to the feedback: the branch is
 PLAIN_LATER = "The commit on the branch {}: the result above is for an earlier commit, the last that was tested."
 
 
+# The branch ends in work that a limit cut short: what it is, what is not there, and how to go on.
+NOT_FINISHED = ("The work on this branch is not finished: its worker was stopped part way. It did not say that it was done, "
+                "and nobody has reviewed it.")
+PLAIN_NOT_FINISHED = "The work on this branch is not finished: it was stopped part way, and nobody has reviewed it."
+REST = "What had not been committed when it was stopped is the last commit, `{}`, \"Unfinished work\"."
+REST_LEFT = "What is left out of it, because {}, is not on the branch."
+REST_LOST = "The rest of the unfinished work could not be taken out, and is lost."
+ALL_LEFT = "What the last worker had done when it was stopped is not on the branch, because {}."
+ALL_LOST = "What the last worker had done when it was stopped could not be taken out of its sandbox, and is lost."
+UNTESTED = "It was not tested."
+CARRY_ON = ("To carry it on, run `airlock resume {} --usd N`. N is the most the ticket may spend in all: more than the ${:.2f} it "
+            "has spent, and at most ${:.2f}, the lane's `hard_usd`.")
+CARRY_ON_FIRST = ("To carry it on, raise `hard_usd` in the lane file above the ${:.2f} the ticket has spent, then run "
+                  "`airlock resume {} --usd N`. N is the most the ticket may spend in all.")
+MONEY = ("over_budget", "budget_spent")   # the endings `airlock resume --usd` carries on from
+CIRCLES = "three attempts in a row brought it no further"
+
+
+def _cut_short(ctx: Context, bare: bool) -> list[str]:
+    """The paragraphs on work that a limit cut short, and on how a ticket that ran out of money is carried on."""
+    events = ctx.ledger.events(ctx.run_id)
+    kept, last = unfinished.on_branch(events), unfinished.last(events) or {}
+    said: list[str] = []
+    if kept is not None:
+        said.append(PLAIN_NOT_FINISHED if bare else NOT_FINISHED)
+        if isinstance(kept.get("unfinished"), str):
+            said[-1] += " " + REST.format(kept["unfinished"][:12])
+        if bare:
+            pass   # why something is left out names the lane's own rules
+        elif kept.get("left_out") in unfinished.LEFT_OUT:
+            said[-1] += " " + REST_LEFT.format(unfinished.LEFT_OUT[kept["left_out"]])
+        elif kept.get("lost"):
+            said[-1] += " " + REST_LOST
+        if not any(stage == "validate" and ctx.outputs[(stage, n)].get("commit") == kept["commit"]
+                   for stage, n in ctx.signals):
+            said[-1] += " " + UNTESTED
+    elif not bare and last.get("left_out") in unfinished.LEFT_OUT:
+        said.append(ALL_LEFT.format(unfinished.LEFT_OUT[last["left_out"]]))
+    elif not bare and last.get("lost"):
+        said.append(ALL_LOST)
+    if ctx.ending in MONEY and not bare:
+        spent, most = ctx.tally.settled, ctx.lane.budgets.hard()
+        said.append(CARRY_ON.format(ctx.run_id, spent, most) if spent < most else CARRY_ON_FIRST.format(spent, ctx.run_id))
+    return said
+
+
 def _trend(counted: list[int], ending: str) -> list[str]:
     """The note on how the count moved in the round, if it says anything."""
     # A count still falling when the attempts ran out is progress cut short, not a worker that is lost.
@@ -61,11 +107,15 @@ def _trend(counted: list[int], ending: str) -> list[str]:
 
 
 def why(ending: str, signals: Mapping[tuple[str, int], str], outputs: Mapping[tuple[str, int], dict],
-        starts: Sequence[int] = (1,), *, plain: bool = False) -> list[str]:
+        starts: Sequence[int] = (1,), *, plain: bool = False, circles: str | None = None) -> list[str]:
     """The paragraphs of "Why this needs a person", in fixed words and whole numbers. starts is the first
     iteration of each round: a run given feedback has one list of counts for each round. plain gives only how
-    many attempts were tested, in words that name neither the tool nor the worker."""
-    said = [f"This run did not pass: {PLAIN_ENDED.get(ending) if plain and ending in PLAIN_ENDED else _ended(ending)}."]
+    many attempts were tested, in words that name neither the tool nor the worker. circles is what was seen of a round
+    that got no further (progress.said), which ended it."""
+    ended = PLAIN_ENDED.get(ending) if plain and ending in PLAIN_ENDED else _ended(ending)
+    said = [f"This run did not pass: {CIRCLES if circles is not None else ended}."]
+    if circles is not None:
+        said.append(circles)
     totals = crossing.failing_totals(signals, outputs, max((iteration for _, iteration in signals), default=0))
     if not totals:
         return said + ["No attempt was tested: no commit that was collected built."]
@@ -126,6 +176,8 @@ def held(ctx: Context) -> str | None:
 def _unanswered(ctx: Context) -> bool:
     """A round after feedback in which no commit was collected, on a branch whose last tested commit passed: the
     pull request still describes a commit that passes, and stays as it was."""
+    if unfinished.on_branch(ctx.ledger.events(ctx.run_id)) is not None:
+        return False
     if len(ctx.rounds) < 2 or any(stage == "collect" and iteration >= ctx.rounds[-1] and signal == "new_commit"
                                   for (stage, iteration), signal in ctx.signals.items()):
         return False
@@ -136,6 +188,11 @@ def _unanswered(ctx: Context) -> bool:
     if ctx.lane.repo.pipelines == "gate" and tested and ctx.signals.get(("pipeline", max(tested))) != "passed":
         return False   # under gate a commit passes only when its pipeline did too
     return bool(tested) and ctx.signals[("filter", max(tested))] == "passed"
+
+
+def _state(declined: bool, left: bool, held: bool) -> str:
+    """What the pull request's title says of it, in brackets."""
+    return "not reviewed" if declined else "not finished" if left else "findings open" if held else "not passing"
 
 
 def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
@@ -173,22 +230,26 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
 
         return "handed_back", {**ready(ctx, clone, branch, f"{ticket.id}: {ticket.title}", text), "draft": False}
     declined = ctx.ending == "review_refused"
+    made = progress.attempts(ctx.signals, ctx.outputs, ctx.rounds[-1])
+    circles = progress.said(made, plain=bare) if ctx.ending == "stuck" and progress.stuck(made) else None
+    left = unfinished.on_branch(ctx.ledger.events(ctx.run_id)) is not None
     if declined:
         paragraphs, listed = [PLAIN_UNREVIEWED if bare else UNREVIEWED], listed + over_size(ctx)
     elif stopped is not None:
         paragraphs, listed = [HELD.format(stopped)], listed + over_size(ctx)
     else:
-        paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare)
+        paragraphs = why(ctx.ending, ctx.signals, ctx.outputs, ctx.rounds, plain=bare, circles=circles)
         if raised.record(ctx.ledger.events(ctx.run_id)).open():
             paragraphs.append(EARLIER)
+    paragraphs[1:1] = _cut_short(ctx, bare)
     if ctx.lane.repo.pipelines == "gate" and (red := gated(ctx, "failed")):
         paragraphs.insert(1, RED.format(", ".join(red)))
     text = body(ticket, ctx.run_id, verdicts, summary, said, listed, specification(worked), paragraphs, ctx.feedback,
                 read=read, plain=bare)
     # GitLab reads a title that starts "Draft: " as a draft, and never gets the prefix twice.
     title = f"Draft: {ticket.id}: {ticket.title}" if bare else (
-        f"[{'not reviewed' if declined else 'not passing' if stopped is None else 'findings open'}] "
+        f"[{_state(declined, left, stopped is not None or circles is not None and made[-1].step == progress.SENT_BACK)}] "
         f"{ticket.id}: {ticket.title}")
-    made = ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text, draft=True)
+    opened = ctx.services.forge.pull_request(repo.name, branch, repo.base, title, text, draft=True)
     # What airlock asked the forge for: a notification says whether the pull request waits as a draft.
-    return "handed_back", {**made, "draft": True}
+    return "handed_back", {**opened, "draft": True}

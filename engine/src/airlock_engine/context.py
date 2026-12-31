@@ -13,7 +13,7 @@ from airlock_sandbox import paths
 
 from . import network, tickets
 from .forge import Forge
-from .lanes import Agreement, Joint, Lane
+from .lanes import Joint, Lane
 from .ledger import Ledger
 
 
@@ -167,6 +167,7 @@ class Context:
         self.tally = Tally()            # the run's spend and restarts, shared by stages that work side by side
         self.began = 0.0                # when the current stage began, by services.clock
         self.called_off = False         # a stage beside this one ended the run: this one is to end too
+        self.saving = None              # unfinished.Saving: what was taken out of the sandbox of a worker a limit stopped
         self.dog = None                 # the watchdog of the worker now running, to stop it by
         self._turn: tuple[Turns, int] | None = None   # beside others: whose turn it is to open a sandbox
         self.network_gone: str | None = None   # set by a stage that gave up waiting for the network: the run stops
@@ -180,11 +181,9 @@ class Context:
         return self.meter_key + ":" + self.run_id
 
     def limit(self) -> float:
-        """What the run may spend in all: the lane's ticket_usd, or what the owner has allowed an agreement run
-        since, as the ledger has it now; never above the lane's hard_usd."""
+        """What the run may spend in all: the lane's ticket_usd, or what the run has been allowed since, by its owner or
+        by the lane's auto_raise, as the ledger has it now; never above the lane's hard_usd."""
         budgets = self.lane.budgets
-        if not isinstance(self.lane, Agreement):
-            return budgets.ticket_usd   # nothing raises a ticket's
         self.tally.allowed = allowed(self.ledger.events(self.run_id))
         return max(budgets.ticket_usd, min(self.tally.allowed, budgets.hard()))
 

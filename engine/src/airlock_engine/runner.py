@@ -6,7 +6,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 
-from . import crossing, lessons, network, raised, review, tickets
+from . import crossing, lessons, network, progress, raised, review, tickets, unfinished
 from .context import CalledOff, Context, Turns
 from .faults import RESPONSES, SLEEPS, Fault, Response
 from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
@@ -90,6 +90,12 @@ class Runner:
         for key in [key for key in self.recorded if 0 < key[1] < self.first]:
             # An earlier round's iterations are not run again, but what they found is what crosses next.
             ctx.signals[key], ctx.outputs[key] = self.recorded.pop(key)
+        for iteration in [n for (stage, n), (_, output) in self.recorded.items() if stage == "collect"
+                          and output.get("cut_short") and ("implement", n) not in self.recorded]:
+            # A stopped worker's work was tested, and the engine was killed before it was handed back. That is what is
+            # known of the iteration, until a next worker starts on it: what that one makes is tested in its place.
+            for key in [key for key in self.recorded if key[1] == iteration]:
+                ctx.signals[key], ctx.outputs[key] = self.recorded.pop(key)
         # Kept on the context's tally, which stages that work side by side share: the dollars spent over the whole run,
         # and how often a stage was started again.
         ctx.tally.settled = spent
@@ -239,7 +245,12 @@ class Runner:
                     continue
                 except _Failed as failed:
                     if kept is None or self._holds(failed.fault):
+                        if failed.fault == "over_budget" and self._judge_cut_short(loop, iteration):
+                            failed.reason += f"; {unfinished.LOST}"
                         raise
+                    if failed.fault == "over_budget" and self._saved():
+                        # The branch stays at what passed: the work that was cut short is in the run's folder alone.
+                        self.ctx.event(unfinished.EVENT, {"iteration": iteration, "commit": None, "set_aside": True})
                     return self._go_back(loop, kept, iteration)
             if converged:
                 return "converged"
@@ -257,7 +268,38 @@ class Runner:
             if iteration > self.first and self._no_commit(iteration) and self._no_commit(iteration - 1):
                 # The worker has nothing more to try: the iterations left are not spent asking it again.
                 return "stuck"
+            if progress.stuck(progress.attempts(self.ctx.signals, self.ctx.outputs, self.first)):
+                passed = self._kept(iteration + 1)
+                return self._go_back(loop, passed, iteration) if passed is not None and not self._open() else "stuck"
         return "exhausted"
+
+    def _saved(self) -> bool:
+        """Whether something was taken out of the sandbox of the worker that a limit stopped."""
+        saving = self.ctx.saving
+        return saving is not None and (saving.own is not None or saving.all is not None)
+
+    def _judge_cut_short(self, loop: Loop, iteration: int) -> bool:
+        """The worker was stopped at the ticket's cost limit. What was taken out of its sandbox is put on the branch and
+        tested, with no model asked, so that the hand-back can say how far it got. It is never delivered. Returns
+        whether the work, or some of it, was lost. Nothing that goes wrong here hides the limit."""
+        ctx = self.ctx
+        saving = ctx.saving
+        if saving is None or not saving.tried:
+            return False
+        try:
+            if not self._saved():
+                ctx.event(unfinished.EVENT, {"iteration": iteration, "commit": None, "lost": saving.lost})
+                return saving.lost
+            signal = self._stage(StageNode("collect", {"cut_short": True}), iteration)
+            for node in loop.body:
+                if isinstance(node, StageNode) and node.stage in ("validate", "filter") and signal != "no_commit":
+                    if self._stage(node, iteration) == "build_failed":
+                        break
+        except (_Stop, _Failed, _Restart):
+            pass   # its fault is in the ledger
+        except Exception as exc:
+            ctx.event("work_failed", {"iteration": iteration, "error": type(exc).__name__})
+        return saving.lost
 
     def _kept(self, iteration: int) -> int | None:
         """The last attempt of this round, before that iteration, that passed and was sent round all the same: for a
@@ -284,7 +326,8 @@ class Runner:
         """No attempt after the one kept has passed: end the loop on that one. When nothing was committed since, the
         branch is still at it. Otherwise one more iteration, which has no worker, puts its files back on the branch,
         reads its verdict again and, under pipelines: gate, has the project's CI run on the new commit."""
-        if not any(self.ctx.signals.get(("collect", each)) == "new_commit" for each in range(kept + 1, iteration + 1)):
+        if (not any(self.ctx.signals.get(("collect", each)) == "new_commit" for each in range(kept + 1, iteration + 1))
+                and unfinished.on_branch(self.ctx.ledger.events(self.ctx.run_id)) is None):
             return "converged"
         self._routed(StageNode("restore", {"attempt": kept}), iteration + 1)
         for node in loop.body:
@@ -401,10 +444,13 @@ class Runner:
         while True:
             ctx.iteration = iteration
             ctx.check()
-            if spec.worker and self.spent >= (limit := ctx.limit()):
+            if spec.worker and self.spent >= ctx.lane.budgets.ticket_usd and self.spent >= (limit := ctx.limit()):
                 # A stage already running is watched as it goes; this is the check between stages.
                 detail = f"ticket_usd: ${self.spent:.2f} of ${limit:.2f} spent"
                 self._respond(node, iteration, Fault("budget_spent", detail), 0)
+            if node.stage == "implement":
+                for each in [each for each in ctx.signals if each[1] == iteration]:
+                    del ctx.signals[each], ctx.outputs[each]
             ctx.seq = ctx.ledger.next_seq(ctx.run_id)
             ctx.spent, ctx.stage_cost, ctx.stage_searches = ctx.tally.settled, None, None
             ctx.began = ctx.services.clock()

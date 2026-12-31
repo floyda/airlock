@@ -76,6 +76,17 @@ CLONE = ('git clone -q -b "$2" "$1" /sandbox/repo && rm -f "$1" && cd /sandbox/r
 # when HEAD brings nothing beyond $3, "made" when the bundle is written, and nothing when either step fails.
 BUNDLE_OUT = ('mkdir "$1" && cd "$2" && n=$(git rev-list --count "$3..HEAD" --) && '
               'if [ "$n" = 0 ]; then echo none; else git bundle create -q "$1/repo.bundle" HEAD "^$3" && echo made; fi')
+# What a stopped worker had not committed, as one commit on top of its own. $1 the repo, $2 the message. The locks a git
+# ended half way leaves behind would refuse every later one: nothing of the worker is running when this is. Files the
+# project ignores are left out, a file that cannot be read keeps none of the others back, and no hook is run. Prints
+# "made", or "none" when there was nothing to commit.
+COMMIT_REST = (
+    'cd "$1" && d=$(git rev-parse --absolute-git-dir) || exit 1; '
+    'find "$d" \\( -name index.lock -o -name HEAD.lock -o -path "*/refs/*.lock" \\) -delete 2>/dev/null; '
+    'g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c commit.gpgSign=false "$@"; }; '
+    'g add -A --ignore-errors >/dev/null 2>&1; '
+    'if g diff --cached --quiet; then echo none; else g commit -q --no-verify -m "$2" >/dev/null 2>&1 && echo made; fi')
+UNFINISHED = "Unfinished work"   # that commit's message
 BUNDLE_MB = 200   # the most a worker's commits may come to, as a bundle; more is the worker's doing
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
@@ -205,7 +216,20 @@ class WorkerSession:
                 shutil.move(stage, dest)
         return withheld
 
-    def pull_commits(self, dest: Path, base: str) -> str | None:
+    def commit_rest(self, *, timeout: int = 60) -> bool:
+        """Commit what the worker left uncommitted, in the sandbox and with its git, as one commit named UNFINISHED.
+        For a worker that has been ended: its git's locks are cleared. Returns whether there is such a commit; a
+        SandboxError when the sandbox does not answer or git would not."""
+        try:
+            ran = openshell.exec(self.name, ["sh", "-c", COMMIT_REST, "sh", REPO, UNFINISHED], timeout=timeout)
+        except SandboxError as exc:
+            raise guard.without(exc, self._secret) from None
+        said = ran.stdout.strip() if ran.returncode == 0 else b""
+        if said not in (b"made", b"none"):
+            raise SandboxError(f"what the worker had not committed could not be committed in sandbox {self.name}")
+        return said == b"made"
+
+    def pull_commits(self, dest: Path, base: str, *, timeout: int = 600) -> str | None:
         """Take what the repo's HEAD brings beyond base out of the sandbox as one git bundle, at dest. Returns why
         it was refused (the worker's doing), or None; dest then holds the bundle, or does not exist when HEAD
         brings nothing new. A sandbox that is no longer Ready is a SandboxError.
@@ -228,7 +252,7 @@ class WorkerSession:
 
         try:
             try:
-                made = openshell.exec(self.name, ["sh", "-c", BUNDLE_OUT, "sh", folder, REPO, base], timeout=600)
+                made = openshell.exec(self.name, ["sh", "-c", BUNDLE_OUT, "sh", folder, REPO, base], timeout=timeout)
             except SandboxError:
                 return whose("the worker's commits could not be bundled")
             said = made.stdout.strip() if made.returncode == 0 else b""
@@ -237,7 +261,8 @@ class WorkerSession:
             if said != b"made":
                 return whose("the worker's commits could not be bundled")
             try:
-                transfer.pull_capped(self.name, f"{folder}/repo.bundle", dest, limit=int(BUNDLE_MB * 1024 * 1024))
+                transfer.pull_capped(self.name, f"{folder}/repo.bundle", dest, limit=int(BUNDLE_MB * 1024 * 1024),
+                                     timeout=timeout)
             except openshell.OverLimit:
                 return f"the worker's commits come to more than {BUNDLE_MB} MB"
             except SandboxError:

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from airlock_sandbox.openshell import OverLimit, SandboxError
-from airlock_sandbox.session import Ran
+from airlock_sandbox.session import COMMIT_REST, UNFINISHED, Ran
 
 from airlock_engine import forge, lanes
 from airlock_engine.context import Context, Services
@@ -329,7 +329,18 @@ class FakeSession:
     def redact(self, data: bytes) -> bytes:
         return data.replace(self.box.secret.encode(), b"<redacted>") if self.box.secret else data
 
-    def pull_commits(self, dest: Path, base: str):
+    def commit_rest(self, *, timeout: int = 60) -> bool:
+        """The real session's own script, run on the worker's repo beside the test."""
+        assert self.name in self.box.alive and self.name in self.box.ended, "asked of a worker that was not ended, or is gone"
+        if self.box.lost:
+            raise SandboxError("sandbox is not ready (phase: Error)")
+        stamp = f"@{next(STAMPS)} +0000"
+        ran = subprocess.run(["sh", "-c", COMMIT_REST, "sh", str(self.repo), UNFINISHED], capture_output=True, text=True,
+                             env={**os.environ, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
+        assert ran.stdout.strip() in ("made", "none"), ran
+        return ran.stdout.strip() == "made"
+
+    def pull_commits(self, dest: Path, base: str, *, timeout: int = 600):
         """What the real session does: a bundle of HEAD beyond base, made beside the worker's repo with its git."""
         if self.box.lost:
             raise SandboxError("sandbox is not ready (phase: Error)")

@@ -295,7 +295,7 @@ a{color:var(--teal)}
       if (item.resumed) return "Resumed" + (item.round > 1 ? " · round " + item.round : "");
       return item.round > 1 ? "Round " + item.round : "Started";
     }
-    if (item.kind === "feedback") return "Feedback";
+    if (item.kind === "feedback") return item.carried_on ? "Carried on" : "Feedback";
     if (item.kind === "stage_started" && item.stage === "pipeline") return "Waiting on CI";
     if (item.kind === "stage_started") return (item.stage || "stage") + " begins";
     if (item.kind === "pipeline_started") return run.forge === "github" ? "Workflow run seen" + (item.workflow ? ": " + item.workflow : "") :

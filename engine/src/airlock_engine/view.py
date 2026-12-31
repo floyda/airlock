@@ -301,7 +301,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                       "lessons"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
     "run_started": _ITEM | {"round", "resumed"},
-    "feedback": _ITEM | {"round", "text"},
+    "feedback": _ITEM | {"round", "text", "carried_on"},
     "stage_started": _ITEM | {"stage", "iteration", "mode"},
     "sandbox_started": _ITEM | {"role"},
     # A reader's model call, on an agreement run only: that it happened, and in which stage. Never its tokens.
@@ -563,7 +563,7 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
             items.append(_item("run_started", event, round=_int(body.get("round")) or 1,
                                resumed=body.get("resumed") is True))
         elif event.kind == "feedback":
-            items.append(_item("feedback", event, round=_int(body.get("round")),
+            items.append(_item("feedback", event, round=_int(body.get("round")), carried_on=body.get("carried_on") is True,
                                text=plain_text(sources.feedback(_int(body.get("round")) or 0))))
         elif event.kind == "stage_started":
             stage, iteration = _plain_name(body.get("stage")), _int(body.get("iteration"))

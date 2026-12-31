@@ -8,6 +8,7 @@ import sys
 import threading
 from collections.abc import Callable
 
+PATIENCE_S = 130   # the longest a block waits at its end for a stop that is on its way, the taking out of work included
 TICK_S = 30   # the health check and the heartbeat share this; spend is checked as each line arrives
 
 
@@ -34,8 +35,9 @@ class Watchdog:
 
     def __exit__(self, *exc_info: object) -> None:
         self._over.set()
-        # A tick may be part-way through a slow call; it is a daemon and does nothing more once it returns.
-        self._thread.join(5)
+        # A tick may be part-way through a slow call; it is a daemon and does nothing more once it returns. A stop it is
+        # part-way through is waited for: what it takes out of the sandbox is needed next.
+        self._thread.join(5 if self.tripped is None else PATIENCE_S)
 
     def spending(self) -> None:
         """Check the budget now. Called as each line of the worker's output arrives."""
