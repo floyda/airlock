@@ -59,7 +59,7 @@ One module, `crossing.py`, builds every word a worker is given: what can reach a
   <img alt="The hand-back loop: a run that passes opens a ready pull request; one that is stuck, out of iterations or over its cost limit opens a draft saying why a person is needed; the owner answers in the specification and gives feedback, and the same run carries on in a new round on the same branch and pull request until the owner merges." src="img/hand-back-light.svg" width="760">
 </picture>
 
-A person is told what the worker found unclear and how the count of failing scenarios moved. The owner answers in the specification and gives the run feedback that points at the change. The same run carries on in a new **round**: the repair loop again, on the same branch and pull request. After a cost stop, feedback is taken only once the limit is raised.
+A person is told what the worker found unclear and how the count of failing scenarios moved. The owner answers in the specification and gives the run feedback that points at the change. The same run carries on in a new **round**: the repair loop again, on the same branch and pull request. A ticket stopped by its cost limit keeps its work: it is tested and handed back as a draft, and `airlock resume RUN --usd N` carries it on from there. A ticket that gets no further in three attempts is handed back too ([When a ticket reaches a limit](interfaces.md#when-a-ticket-reaches-a-limit)).
 
 ## An agreement lane's round
 

@@ -351,9 +351,10 @@ def test_the_largest_feedback_is_taken():
     assert len(crossing.feedback_text(b"x" * 16_000)) == 16_000
 
 
-def test_the_feedback_type_refuses_what_feedback_text_refuses_and_rounds_that_are_not_counted_from_two():
+def test_the_feedback_type_refuses_what_feedback_text_refuses_and_rounds_out_of_order():
     assert crossing.Feedback(((2, OWNER), (3, "Again.\n"))).rounds[1] == (3, "Again.\n")
-    for rounds in (((2, ""),), ((2, "a\x00b"),), ((1, "x"),), ((3, "x"),), ((2, "x"), (2, "y")), ((True, "x"),),
+    assert crossing.Feedback(((2, "x"), (4, "y"))).rounds[1] == (4, "y")   # round 3 gave the ticket more money, and no words
+    for rounds in (((2, ""),), ((2, "a\x00b"),), ((1, "x"),), ((3, "x"), (2, "y")), ((2, "x"), (2, "y")), ((True, "x"),),
                    ((2, b"x"),), ((2, "x" * 16_001),)):
         with pytest.raises(ValueError):
             crossing.Feedback(rounds)

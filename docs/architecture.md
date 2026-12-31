@@ -104,6 +104,8 @@ The `.airlock` folder also holds each run's files: clones, bundles, build logs, 
 | A commit that changes CI workflows is not pushed | `stages/collect.py`, `gitio.changes_workflows` |
 | Images come from the base branch and are named by content | `engine/src/airlock_engine/lane_images.py`; `images/src/airlock_sandbox/layers.py` |
 | Package hosts are open for downloads only | `images/src/airlock_sandbox/policies.py` |
+| A stopped worker's work is kept | `unfinished.py`, `stages/implement.py`, `stages/collect.py` |
+| A ticket that gets no further is ended | `progress.py`, `runner.py` |
 | A worker's spend is counted and stopped | `watchdog.py`, `prices.py`; at the gateway, `engine/src/airlock_engine/meter/` ([the spend meter](meter.md)) |
 | What leaves the host about a run, other than its pull request, is a fixed list of fields | `engine/src/airlock_engine/view.py` (a notification's fields, and an export's); the receiver is run by `notify.py`; an export is read and written by `replay.py` |
 | `airlock serve` answers only on this machine, only `GET`, never from a path it is given, and only with what `view.py` builds | `engine/src/airlock_engine/serve.py` (the `Host` check, the bind address, the run id looked up in the ledger, the credential scan) |

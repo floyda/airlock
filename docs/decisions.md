@@ -281,6 +281,14 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 - **What it does not promise:** a model's review is a net with holes. In the second trial the change's reviewer found that fault in two of five readings once it was told to look at the callers first, and the reading of the whole project missed it. A rule that matters needs a hidden test.
 - [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-30-airlock-review-finds-what-a-change-broke-design.md)
 
+## 39. A limit catches a real problem, and never costs the work
+
+- **Chosen:** a ticket ends when three attempts in a row bring it no further, judged by the host from what is already in the ledger. Cost and speed tell the owner and stop nothing: with `auto_raise` a ticket goes on past its expected cost, and a burn rate over the last two hours is a message. One high ceiling stays, `hard_usd`. Whatever limit stops a worker, its work is taken out, tested and handed back as a draft, and `airlock resume --usd` carries it on.
+- **Turned down:** pausing or stopping work for its speed, since the slowest of six real tickets was the one that went in circles and the fastest did good work; a model that judges progress, which costs money at each attempt and can be wrong; tying the burn rate to the subscription's five-hour window (the owner, 31 December); no ceiling at all.
+- **Why:** a ticket of the third worked example was stopped at its cost limit, one check from the end, and its sandbox was deleted with all it had made. It was finished by hand, which defeats the point.
+- **What it costs:** a program hidden from the stop may call the model for up to two minutes more, uncounted on a `cap: engine` lane.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2026-12-31-airlock-keep-work-over-budget-design.md)
+
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.

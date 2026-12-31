@@ -57,7 +57,7 @@ def test_a_run_takes_the_next_ticket_to_a_pull_request(project, box):
     started = events(project)[0]
     assert started.kind == "run_started" and started.body["ticket"] == "T-001" and started.body["resumed"] is False
     assert started.body["budgets"] == {"iterations": 3, "ticket_usd": 2.0, "stage_minutes": 30, "cap": "engine",
-                                       "hard_usd": None}
+                                       "hard_usd": None, "auto_raise": False}
     assert started.body["graph_hash"].startswith("sha256:")
 
 
