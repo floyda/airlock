@@ -688,6 +688,9 @@ class FakeMeter:
         self.asked = 0                 # every ask, answered or not
         self.misses = 0                # asks still to go unanswered, as by a meter that is slow for a moment
         self.beats: list[tuple[str, str]] = []
+        self.burn: dict[str, float] = {}   # run key -> dollars an hour over the last two hours
+        self.burn_rate: float | None = None
+        self.told = False              # whether an engine has been told to tell the owner
         self.stopped: dict[str, str] = {}   # run key -> the reason the meter has stopped that run
 
     def _up(self) -> None:
@@ -711,6 +714,13 @@ class FakeMeter:
     def beat(self, sandbox: str, run_key: str) -> None:
         self._up()
         self.beats.append((sandbox, run_key))
+
+    def burning(self) -> dict:
+        self._up()
+        rate = sum(self.burn.values())
+        over, told = self.burn_rate is not None and rate > self.burn_rate, self.told
+        self.told = over
+        return {"tell": over and not told, "usd_per_hour": rate, "limit": self.burn_rate, "runs": dict(self.burn)}
 
 
 def drive(ctx, stage: str, iteration: int = 0, **settings):

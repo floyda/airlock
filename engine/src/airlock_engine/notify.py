@@ -121,9 +121,13 @@ class Notifier:
             self._facts = view.RunFacts(self.run_id, self.ticket, self.lane, title)
         return self._facts
 
+    def tells(self, kind: str) -> bool:
+        """Whether the lane file's receiver is told of this kind."""
+        return self.config.notify is not None and kind in self.config.notify.events
+
     def after(self, ctx: Context, seq: int, kind: str, body: dict) -> None:
         """Called by Context.event once the event is written. Never raises."""
-        if kind not in ("run_started", "stage_finished", "limit_near", "graph_result") or self.config.notify is None:
+        if kind not in ("run_started", "stage_finished", "limit_near", "burn_rate", "graph_result") or self.config.notify is None:
             return
         try:
             events = ctx.ledger.events(self.run_id)
@@ -132,6 +136,8 @@ class Notifier:
                 payload = view.started(self.facts(), event, events)
             elif kind == "limit_near":
                 payload = view.limit_near(self.facts(), event, events)
+            elif kind == "burn_rate":
+                payload = view.burn_rate(self.facts(), event, events)
             elif kind == "stage_finished":
                 payload = (view.attempt(self.facts(), event, events)
                            or view.handed_back(self.facts(), event, events))

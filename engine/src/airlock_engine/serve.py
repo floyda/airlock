@@ -22,6 +22,7 @@ from airlock_sandbox import guard
 from . import agreement_files, control, follow, lanes, lessons, person, replay, report, sandboxes, tickets, view
 from .faults import Fault
 from .ledger import Chain, Ledger, Run
+from .meter import client
 
 PORT = 8470
 MODE = '<script type="application/json" id="mode">"replay"</script>'
@@ -32,6 +33,7 @@ PLACE = re.compile(r"(0|[1-9][0-9]{0,17})(?:\.(0|[1-9][0-9]{0,8}))?")
 POLL_S = 0.5          # how often a stream looks for what is new
 KEEP_S = 15.0         # how often a quiet stream sends a comment line, so the connection stays open
 WHOLE_S = 60.0        # how often a ledger's chain is walked whole again; between, only its new links are
+BURN_S = 30.0         # how long the meter's word on how fast money goes is shown before it is asked again
 STREAMS = 16          # the most streams open at once
 
 
@@ -58,6 +60,7 @@ class Site:
     _stamps: dict[int, tuple[int, int] | None] = field(default_factory=dict)
     _chains: dict[Path, tuple[int, float, Chain]] = field(default_factory=dict)   # each ledger's last walk
     _walking: threading.Lock = field(default_factory=threading.Lock)
+    _burn: tuple[float, dict | None] | None = None   # when the meter was last asked, and what it said
 
     def __post_init__(self) -> None:
         self._stamps = {index: _stamp(config.path) for index, config in enumerate(self.configs)}
@@ -197,6 +200,20 @@ class Site:
         follower is given for the owner to paste."""
         return [found for config in self.fresh() for name in (*config.lanes, *config.agree)
                 if (found := follow.seen(config, name)) is not None]
+
+    def burn(self) -> dict | None:
+        """How fast all lanes together are spending, as the meter has it, and the figure above which the owner is told.
+        None when no lane here is metered, or the meter does not answer or is of an older airlock."""
+        if not any(lane.budgets.cap == "meter" for config in self.fresh()
+                   for lane in (*config.lanes.values(), *config.agree.values())):
+            return None
+        now = time.monotonic()
+        if self._burn is None or now - self._burn[0] >= BURN_S:
+            try:
+                self._burn = (now, view.burning(client.status().get("burn")))
+            except client.MeterDown:
+                self._burn = (now, None)
+        return self._burn[1]
 
     def lessons(self) -> list[dict]:
         """Each ticket lane with drafted lessons that wait for the owner, and how many: a count, never a lesson."""
@@ -353,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             following = []
         self._json({"runs": listed, "people": people, "following": following, "lessons": site.lessons(),
-                    "broken": site.broken()}, secrets)
+                    "burn": site.burn(), "broken": site.broken()}, secrets)
 
     def _spend(self) -> None:
         """Where the last 7 days' model spend went, by stage and model, as airlock spend prints it: one table for each

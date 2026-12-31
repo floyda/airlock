@@ -227,6 +227,9 @@ def event_line(event: Event, zone: tzinfo | None = None) -> str | None:
         return (f"{at}    near its limit: ${body.get('spent_usd') or 0:.2f} of ${body.get('limit_usd') or 0:.2f} spent"
                 + (f", {one_line(left, 12)} cases still to agree" if left is not None else "")
                 + f"; airlock allow RUN --usd N allows more, up to ${body.get('most_usd') or 0:.2f}")
+    if event.kind == "burn_rate":
+        return (f"{at}    all lanes together spend ${body.get('usd_per_hour') or 0:.2f} an hour, over your "
+                f"${body.get('limit_usd_per_hour') or 0:.2f}; nothing is stopped for it")
     if event.kind == unfinished.EVENT:
         return f"{at}    {unfinished.line(body)}"
     if event.kind == "allowed" and body.get("by") == "auto_raise":

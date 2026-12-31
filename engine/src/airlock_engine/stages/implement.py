@@ -10,7 +10,7 @@ from pathlib import Path
 from airlock_sandbox.openshell import SandboxError
 from airlock_sandbox.session import Ran
 
-from .. import contract, crossing, faults, gitio, lane_images, lessons, metered, prices, sessions, tickets, unfinished, watchdog, worker
+from .. import burn, contract, crossing, faults, gitio, lane_images, lessons, metered, prices, sessions, tickets, unfinished, watchdog, worker
 from ..context import NEAR, STRETCH, CalledOff, Context
 from ..faults import Fault
 from ..graph import StageNode
@@ -372,6 +372,8 @@ def _work(ctx: Context, argv: list[str], reader: worker.Reader, spend: prices.Sp
             dog.trip("supervisor")
         dog.spending()   # before the owner is told, which can take a while: a worker past its limit is stopped first
         tell()
+        if meter is not None:
+            burn.look(ctx, meter)
 
     def tell() -> None:
         raise_near()
