@@ -551,6 +551,26 @@ class FakeSandboxes:
                             "meter": meter, "image": image, "root": root})
         return self._beside(name, root)
 
+    def open_writer(self, *, spec, cases, shape, wanted, credential, on_start, meter=None, image=None):
+        """What the real case writer's sandbox holds, as a folder standing for /sandbox. A round's function is handed
+        that folder, and writes to new/ and written.jsonl in it."""
+        if self.fail_open:
+            raise SandboxError("openshell sandbox create failed: no capacity")
+        name = f"airlock-cases-{len(self.opened)}"
+        on_start(name)
+        root = self.tmp / name
+        root.mkdir(parents=True)
+        shutil.copytree(spec, root / "spec")
+        shutil.copytree(cases, root / "cases")
+        shutil.copyfile(shape, root / "case.schema.json")
+        shutil.copyfile(wanted, root / "wanted.json")
+        (root / "new").mkdir()
+        self.opened.append({"name": name, "role": "writer", "files": sorted(p.name for p in root.iterdir()),
+                            "cases": sorted(str(p.relative_to(cases)) for p in cases.rglob("*") if p.is_file()),
+                            "wanted": json.loads(wanted.read_text()), "credential": credential,
+                            "meter": meter, "image": image, "root": root})
+        return self._beside(name, root)
+
     def open_explainer(self, *, spec, disagreements, answer_format, credential, on_start, meter=None, image=None):
         """What the real explainer sandbox holds, as a folder standing for /sandbox: the spec, the cases that did not
         agree and the format. A round's function is handed that folder, and writes explanation.md in it."""

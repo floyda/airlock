@@ -157,6 +157,7 @@ a{color:var(--teal)}
     ["ticket", "A run in which a worker, a model in a sandbox, builds one ticket and the hidden tests judge it."],
     ["agreement", "A run in which two or more readers each work out the expected answers of one chunk of cases from the specification alone; the host compares them."],
     ["pool", "An agreement run that takes several chunks at once, so each reader reads the specification once for all of them. Each chunk is still agreed or handed back on its own."],
+    ["case writer", "On an agreement lane with writer: a model in its own sandbox that writes inputs for the criteria with too few cases, and never what the answer should be. It runs before the readers, in a run of its own."],
     ["judge", "A run with no worker and no model: the hidden tests judge the base branch, or a passed run's branch merged into it, as they are now."],
     ["stubs", "A run that tries the hidden tests against trivial stub programs (one that prints nothing, one that echoes, ...). Every test must fail on them, or a ticket lane will not start."],
     ["verdict", "A person's verdict on a criterion that a person judges, recorded with airlock judged."],
@@ -311,6 +312,8 @@ a{color:var(--teal)}
     if (item.stage === "compare" && item.signal === "more") return known(item.cases) ? item.cases + " cases read, more to read" : "more to read";
     if (item.stage === "compare" && item.declined) return "Handed back: a reader's model declined";
     if (item.stage === "compare" && known(item.cases) && known(item.disagreed)) return (item.cases - item.disagreed) + " of " + item.cases + " agree";
+    if (item.stage === "write_cases" && known(item.written)) return item.written + " cases written" +
+      (Array.isArray(item.few) && item.few.length ? ", too few for " + item.few.join(", ") : "");
     if (item.stage === "scenarios" && known(item.written)) return item.written + " scenarios written, " + (item.removed ?? 0) + " removed";
     if (item.stage === "size" && known(item.over)) return item.signal === "over" ? "Too long: " + item.over + (item.over === 1 ? " file" : " files") : item.over ? "Over the size limit, delivered" : "Within the size limit";
     if (item.stage === "restore") return "Back to the attempt that passed";
@@ -785,10 +788,10 @@ a{color:var(--teal)}
       const number = isRead(each.stage) ? Number(each.stage.slice(5)) : null;
       const who = number ? "reader " + number : null;
       if (each.kind === "run_started") lines.push([each.at, each.round > 1 ? "round " + each.round + " starts: fresh readers read every case again" :
-        "started · " + run.readers + " readers" + (Array.isArray(run.models) ? " (" + run.models.map((m) => m || "?").join(", ") + ")" : "")]);
+        "started" + (run.kind === "case writer" ? "" : " · " + run.readers + " readers") + (Array.isArray(run.models) ? " (" + run.models.map((m) => m || "?").join(", ") + ")" : "")]);
       else if (each.kind === "feedback") lines.push([each.at, "the owner's feedback for round " + (each.round || "?") + " is kept on the host"]);
       else if (each.kind === "stage_started" && who) { calls[each.stage] = 0; lines.push([each.at, who + (modelOf(number) ? " (" + modelOf(number) + ")" : "") + " begins"]); }
-      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" || each.role === "checker" || each.role === "explainer" ? " for the " + each.role : "")]);
+      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" || each.role === "checker" || each.role === "explainer" ? " for the " + each.role : each.role === "writer" ? " for the case writer" : "")]);
       else if (each.kind === "model_call" && who) {
         calls[each.stage] = (calls[each.stage] || 0) + 1;
         const count = calls[each.stage];
@@ -803,6 +806,8 @@ a{color:var(--teal)}
         lines.push([each.at, each.signal !== "more" && !each.declined && known(each.cases) && known(each.disagreed) ? (each.disagreed ? "compare: " + each.disagreed + " of " + each.cases + " disagree" +
           (known(each.undecided) && each.undecided ? ", " + each.undecided + " undecided" : "") : "compare: all " + each.cases + " agree") : label(each)]);
       }
+      else if (each.kind === "stage_started" && each.stage === "write_cases") lines.push([each.at, "the case writer begins"]);
+      else if (each.kind === "stage_finished" && each.stage === "write_cases") lines.push([each.at, label(each)]);
       else if (each.kind === "stage_started" && each.stage === "explain") lines.push([each.at, "the explainer reads the cases that did not agree"]);
       else if (each.kind === "stage_finished" && each.stage === "explain") lines.push([each.at, each.explained ?
         "the explainer's report is written, on this machine only" : "no explanation" + (each.unexplained ? " (" + because(each.unexplained) + ")" : "")]);

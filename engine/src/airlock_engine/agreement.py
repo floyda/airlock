@@ -26,6 +26,7 @@ from .stages import (
     read,
     recheck,
     judge_bases,
+    write_cases,
     write_scenarios,
 )
 from .summary import summarise
@@ -231,7 +232,7 @@ def carries_on(events: list) -> bool:
     can then carry it on, when nothing of that has changed."""
     ended = summarise(events)
     start = _started(events)
-    if ended.result == "passed" or start.get("stubs") or not isinstance(start.get("inputs"), dict):
+    if ended.result == "passed" or start.get("stubs") or start.get("writer") or not isinstance(start.get("inputs"), dict):
         return False
     return not handed_back(events) and (ended.result != "failed" or _code(events) in LIMITS)
 
@@ -317,7 +318,7 @@ def resume(config: lanes.Config, run: Run, ledger: Ledger, services: Services | 
     The caller holds the run's lock."""
     name, events = run.lane, ledger.events(run.run_id)
     lane, ended, start = config.agree[name], summarise(events), _started(events)
-    again = f"airlock run --lane {name}" + ("" if run.ticket in (pool.TICKET, proof.TICKET) else f" {run.ticket}")
+    again = f"airlock run --lane {name}" + ("" if run.ticket in (pool.TICKET, proof.TICKET, write_cases.TICKET) else f" {run.ticket}")
     folder = control.home(config) / "runs" / run.run_id
     if ended.result == "passed" or (ended.result == "failed" and _code(events) not in LIMITS) or handed_back(events):
         if ended.result is not None and not ended.closed:
@@ -327,6 +328,9 @@ def resume(config: lanes.Config, run: Run, ledger: Ledger, services: Services | 
             raise control.CannotStart("run_ended", [f"run {run.run_id} was handed back; give it feedback: airlock feedback "
                                                     f"{run.run_id} FILE"])
         raise control.CannotStart("run_ended", [f"run {run.run_id} has ended: {ended.result}; to agree again: {again}"])
+    if start.get("writer"):
+        raise control.CannotStart("other", [f"run {run.run_id} wrote test cases, and what it did not finish is not "
+                                            f"carried on; run the lane again: {again}"])
     if start.get("stubs"):
         raise control.CannotStart("other", [f"run {run.run_id} has no reader to carry on; run the lane again: {again}"])
     if not isinstance(start.get("inputs"), dict):
@@ -368,6 +372,9 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
     agreed on an older spec, on a lane with `recheck` set, is checked first and only its touched cases read again,
     unless `whole` says to read them all. `stopping` is asked after each pool: when it says so, no other is started.
 
+    On a lane with `writer`, and with no chunk named, a worker first writes cases for the criteria that have too few, in
+    runs of its own; the readers start once those have passed.
+
     Each pool writes its scenarios. The hidden tests are tried on the stubs, and then judge the base branches, once:
     by the last pool, on all that the pools wrote. When the last pool did not get that far, or a limit, a fault or
     `airlock stop` ended the pools early, a run of its own does it. `airlock stop --now` skips it, and a ticket then
@@ -380,9 +387,16 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
     try:
         if chunk is not None:
             return _one(config, name, ledger, (_chunk(lane, name, chunk),), services, on_run, whole)
+        wrote = None
+        while write_cases.due(lane.agree):   # one session writes for as many criteria as it can hold
+            wrote = _write(config, name, ledger, services, on_run)
+            if wrote[1] != "passed" or (stopping is not None and stopping()):
+                return wrote
         found, batch = waiting(lane), Batch(owed=put_back(lane))
         if not found and batch.owed:
             return _finish(config, name, ledger, batch, services, on_run)
+        if not found and wrote is not None:
+            return wrote   # the cases there were enough, once it was said what they try
         if not found:
             raise control.CannotStart("no_ticket_waiting", [
                 f"every chunk of lane {name} is agreed on the specification as it is now; name a chunk to agree it "
@@ -432,6 +446,31 @@ def _one(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...
         ctx.batch = batch
         checked = tuple(each for each in chunks if rechecks(lane, each, whole))
         return run_id, *go(config, name, ctx, checked=checked)
+
+
+def _write(config: lanes.Config, name: str, ledger: Ledger, services: Services | None,
+           on_run: Callable[[str], None] | None) -> tuple[str, str, str]:
+    """A run of its own, case-writer-<n>, with one worker and no reader: it writes cases for the criteria that have
+    too few."""
+    lane = config.agree[name]
+    ticket = write_cases.TICKET
+    run_id = ledger.new_run(ticket, name, config.agree_hash(name),
+                            taken=lambda ident: write_cases.record(lane.agree, ident).exists())
+    if on_run is not None:
+        on_run(run_id)
+    with control.locked(control.home(config) / "runs" / run_id):
+        ctx = context(config, name, run_id, ticket, ledger, services)
+        ctx.config, ctx.rounds = config, [1]
+        if lane.budgets.cap == "meter":
+            ctx.meter_key, ctx.meter_last = secrets.token_hex(8), 0.0
+        if config.notify is not None:
+            ctx.notifier = notify.Notifier(config, run_id=run_id, ticket=ticket, lane=name)
+        ctx.event("run_started", {"ticket": ticket, "lane": name, "graph_hash": config.agree_hash(name),
+                                  "budgets": _budgets(lane), "resumed": False, "writer": lane.agree.writer.model,
+                                  **({"meter_key": ctx.meter_key} if ctx.meter_key is not None else {})})
+        control._sweep(ctx)
+        return run_id, *Runner(ctx, write_cases.graph(), stages={write_cases.STAGE: Stage(write_cases.run)},
+                               specs={write_cases.STAGE: StageSpec(("written",), worker=True)}).run()
 
 
 def _older(lane: lanes.Agreement) -> int:

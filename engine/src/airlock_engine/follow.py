@@ -26,7 +26,7 @@ from . import agreement, control, forge, lanes, view
 from .context import Services
 from .ledger import Ledger
 from .meter import client as meter_client
-from .stages import implement
+from .stages import implement, write_cases
 from .summary import summarise
 
 LOOK_S = 60          # seconds between two looks at the forge, or at the meter
@@ -273,7 +273,8 @@ class Follower:
         waited out for nothing."""
         config = lanes.load(self.path)
         if self.lane in config.agree:
-            if not agreement.waiting(config.agree[self.lane]) and not agreement.put_back(config.agree[self.lane]):
+            lane = config.agree[self.lane]
+            if not agreement.waiting(lane) and not agreement.put_back(lane) and not write_cases.due(lane.agree):
                 raise _End("no_ticket_waiting", "every chunk is agreed")
             return
         ledger = Ledger(self.home / "ledger.db", readonly=True) if (self.home / "ledger.db").is_file() else None
@@ -367,7 +368,8 @@ class Follower:
         """On an agreement lane, the specification's hash and the chunks waiting to be agreed on it."""
         try:
             lane = lanes.load(self.path).agree.get(self.lane)
-            return None if lane is None else (implement.spec_hash(lane.agree.spec), (*agreement.waiting(lane), *agreement.put_back(lane)))
+            return None if lane is None else (implement.spec_hash(lane.agree.spec), (
+                *agreement.waiting(lane), *agreement.put_back(lane)), tuple(write_cases.due(lane.agree)))
         except Exception:
             return None   # the start says what is wrong, in its own words
 

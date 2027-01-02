@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One case of the converter: the arguments it is run with, and what its rates command answers.",
+  "type": "object",
+  "required": ["args", "rates_command"],
+  "additionalProperties": false,
+  "properties": {
+    "args": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 200}},
+    "rates_command": {
+      "type": "object",
+      "required": ["stdout", "exit"],
+      "additionalProperties": false,
+      "properties": {
+        "stdout": {"type": "string", "maxLength": 2000},
+        "exit": {"type": "integer", "minimum": 0, "maximum": 255}
+      }
+    }
+  }
+}

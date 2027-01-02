@@ -80,6 +80,23 @@ def test_one_answer_comes_out_through_the_byte_limit_and_an_error_never_carries_
     sb.close()
 
 
+def test_the_case_writer_s_sandbox_holds_the_spec_the_cases_the_shape_and_what_is_wanted_and_nothing_else(fake, tmp_path):
+    (tmp_path / "case.schema.json").write_text("{}")
+    (tmp_path / "wanted.json").write_text("{}")
+    started: list[str] = []
+    sb = session.open_writer(spec=tmp_path / "spec", cases=tmp_path / "cases", shape=tmp_path / "case.schema.json",
+                             wanted=tmp_path / "wanted.json", on_start=started.append)
+    assert started == [sb.name] and sb.name.startswith("airlock-cases-")
+    assert [e for e in fake.log if e[0] in ("create", "push", "file")] == [
+        ("create", "airlock-cases", "worker.yaml", [], []), ("push", "/sandbox/spec"), ("push", "/sandbox/cases"),
+        ("file", "/sandbox/case.schema.json"), ("file", "/sandbox/wanted.json")]
+    ran = [text for kind, text in (e[:2] for e in fake.log if e[0] == "exec")]
+    assert any("/sandbox/new" in text for text in ran)
+    assert all("/sandbox/repo" not in text and "/sandbox/answers" not in text for text in ran)
+    sb.close()
+    assert fake.alive == set()
+
+
 def test_the_explainers_sandbox_holds_the_spec_the_format_and_the_cases_that_did_not_agree_and_nothing_else(fake, tmp_path):
     (tmp_path / "answer.schema.json").write_text("{}")
     started: list[str] = []

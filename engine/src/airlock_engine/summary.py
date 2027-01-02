@@ -63,6 +63,7 @@ class Summary:
     round_from: int = 1            # the latest round's first iteration
     agreement: dict | None = None  # an agreement run's latest comparison: its counts and the paths it wrote
     explained: dict | None = None  # a handed-back agreement run's latest explainer: its output, never its report
+    wrote: dict | None = None      # a case writer's run: its counts for each criterion, never a case
     rechecked: dict | None = None  # an agreement run's checker: its output, counts and a reason, never a case
     also_met: list[str] = field(default_factory=list)  # a passed run's criteria outside its gate that it also meets
     by_person: list[str] = field(default_factory=list)  # a passed run's criteria for a person to judge
@@ -193,6 +194,8 @@ def summarise(events: list[Event]) -> Summary:
                 found.agreement, found.explained = output, None
             if body.get("stage") == "explain" and isinstance(output.get("explained"), bool):
                 found.explained = output
+            if body.get("stage") == "write_cases" and isinstance(output.get("counts"), dict):
+                found.wrote = output
             if body.get("stage") == "recheck":
                 found.rechecked = {**output, "signal": body.get("signal")}
             if str(body.get("stage")).startswith("recheck-") and isinstance(output.get("chunk"), str):

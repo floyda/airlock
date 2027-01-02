@@ -35,6 +35,12 @@ def test_the_toy_s_chunk_and_format_can_be_handed_to_a_reader():
     agreement_files.load_format(TOY / "agree" / "answer.schema.json")
 
 
+def test_every_case_of_the_toy_s_is_in_the_shape_a_case_writer_would_be_given():
+    shape = agreement_files.load_format(TOY / "agree" / "case.schema.json")
+    cases = [json.loads(path.read_text()) for _, path in agreement_files.case_files(CASES, "chunk-01")]
+    assert compare.all_fit(shape, cases) and not compare.all_fit(shape, [{"args": []}])
+
+
 @pytest.fixture(scope="module")
 def convert(tmp_path_factory):
     source = tmp_path_factory.mktemp("toy") / "product"

@@ -346,6 +346,9 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                "undecided",
                                # the scenarios stage's: how many scenarios it wrote and removed. Never one of them.
                                "written", "removed",
+                               # the case writer's: how many cases it wrote, and the ids of the criteria that still
+                               # have too few. Never a case.
+                               "few",
                                # the explainer's: how many cases it was given and left out, whether it wrote a report,
                                # and if not, why, in one fixed word. Never a word of the report, which stays on the host.
                                "explained", "left_out", "unexplained",
@@ -385,7 +388,7 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
     "size": _ITEM | {"text"},
 }
 _BUDGETS = ("iterations", "ticket_usd", "hard_usd", "stage_minutes", "pipeline_minutes")
-_ROLES = ("worker", "build", "test", "reader", "checker", "explainer", "saboteur", "drafter", "reviewer")
+_ROLES = ("worker", "build", "test", "reader", "writer", "checker", "explainer", "saboteur", "drafter", "reviewer")
 
 
 @dataclass(frozen=True)
@@ -561,6 +564,10 @@ def _finished(event: Event, sources: Sources) -> dict:
                       sent_back=len(review.shown(output, "sent")))
     elif stage == "scenarios":
         fields.update(written=_int(output.get("written")), removed=_int(output.get("removed")))
+    elif stage == "write_cases":
+        few = output.get("few")
+        fields.update(written=_int(output.get("written")),
+                      few=[name for each in few if (name := _plain_name(each))] if isinstance(few, list) else None)
     elif stage == "explain":
         from .stages.explain import REASONS   # here: the stage's module is heavy, and this one is read by the page
         reason = output.get("reason")
@@ -609,7 +616,7 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
                                   "text": plain_text(each.text, limit) or ""})
         elif event.kind == "model_call" and agreement:
             stage = _plain_name(body.get("stage"))
-            if stage is not None and (stage == "explain" or re.fullmatch(r"read-[1-9][0-9]*", stage)):
+            if stage is not None and (stage in ("explain", "write_cases") or re.fullmatch(r"read-[1-9][0-9]*", stage)):
                 items.append(_item("model_call", event, stage=stage, iteration=_int(body.get("iteration"))))
         elif event.kind == "sandbox_started":
             role = body.get("role")
@@ -693,7 +700,7 @@ def _readers(named: list | None, events: list[Event]) -> int:
 
 def _agreeing(events: list[Event], agreement: bool) -> bool:
     started = next((each.body for each in events if each.kind == "run_started"), {})
-    return agreement or isinstance(started.get("agree"), dict)
+    return agreement or isinstance(started.get("agree"), dict) or "writer" in started
 
 
 def _all_items(events: list[Event], sources: Sources, *, agreement: bool) -> list[dict]:
@@ -820,9 +827,11 @@ def _gate_made(events: list[Event], *, passed: bool) -> dict:
 
 def run_kind(ticket: str, agreement: bool) -> str:
     """What kind of run this is, in the words the dashboard's key explains: ticket (a worker builds a ticket),
-    agreement (readers agree one chunk), pool (readers agree several chunks at once), judge (the hidden tests judge
+    agreement (readers agree one chunk), case writer (a model writes the cases an agreement lane is short of), pool (readers agree several chunks at once), judge (the hidden tests judge
     a branch with no worker), stubs (the hidden tests are tried against stub programs) or verdict (a person's
     verdict, recorded). Told apart by the ticket the run is named after, as the commands name them."""
+    if agreement and ticket == "case-writer":
+        return "case writer"
     if agreement:
         return "pool" if ticket == "pool" else "agreement"
     return ticket if ticket in ("judge", "stubs", "verdict") else "ticket"

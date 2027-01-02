@@ -87,6 +87,7 @@ On a network that intercepts TLS, that bundle must hold the authority that signs
       format:  agree/answer.schema.json    # the shape of one answer, as JSON Schema
       readers: [{model: claude-sonnet-5-5}, {model: claude-opus-5-5}]   # two or more, side by side
       # scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}  # write each agreed chunk's scenarios
+      # writer: {model: claude-sonnet-5-5, usd: 1.00, format: agree/case.schema.json}  # with scenarios: write cases first
       # explain: {model: claude-sonnet-5-5, usd: 0.50}                   # explain a handed-back round
       # recheck: {model: claude-sonnet-5-5, usd: 0.30}                  # after a spec edit, read only touched cases
       # relook: {max: 10}                                               # fresh readers read split cases once more
@@ -97,6 +98,8 @@ On a network that intercepts TLS, that bundle must hold the authority that signs
 ```
 
 For quick feedback on the quality of a specification, above all after an edit, run the `review-spec` skill in your own Claude Code: one model reads all of it and reports what is missing, contradicting, left behind by the edit, repeated or not needed. It changes nothing without your yes. In two real tries it found 3 of 6 missing rules each time, so it never stands in for the two readers.
+
+With `writer` set, `airlock run --lane agree-tests` first has a model in a sandbox write cases, inputs only, for each criterion with fewer than 10, in a run called `case-writer-<n>`; `airlock report` then gives the count for each criterion and names those with too few ([A writer of cases](interfaces.md#an-agreement-lane)).
 
 `airlock run --lane agree-tests` takes every chunk not yet agreed, and every chunk agreed on an older spec, as one run, a pool, so each reader reads the specification once for all of them; name a chunk to run that one alone. With `recheck`, every chunk is checked first, and the cases left to read are shared among as few readers as hold them, up to 300 cases each. One run then pays for all the checkers (at most `recheck.usd` a chunk) and the readers, so give `ticket_usd` room for both. A run that agrees writes `answers/<chunk>/<run id>/agreed.json`, and with `scenarios` the chunk's scenarios. One that does not is handed back with a report of each case, and with `explain` an account of why the readers differed; `airlock report RUN` prints both. Edit the specification in place, leave the edit uncommitted, and write a short note of what changed and why; `airlock feedback RUN FILE` adds the note to `CLARIFICATIONS.md` in the spec folder, commits the edit and the note together in the spec's checkout (it never pushes), and starts fresh readers on every case of the chunks handed back. Any spec edit leaves the other chunks' answers from another spec, and `check` lists them to agree again; the feedback round reads them too, and a plain `airlock run --lane agree-tests` takes any left. With `scenarios` set, an agreed chunk's scenarios are tried against the stubs at once, and then, unless the lane says `judge: false`, the base branch of every ticket lane using those hidden tests is judged with them, so you learn what a spec change broke. With `relook` set, a round that splits on a few cases has fresh readers read only those before the chunk is handed back. With `recheck` set, a run that takes such a chunk, named or in a pool, first asks one checker which cases the change could alter, reads only those again with a 10% sample of the rest, and carries the rest unless the sample differs; `--whole` reads every case, as you should before a release. Every rule is in [An agreement lane](interfaces.md#an-agreement-lane).
 
@@ -271,6 +274,7 @@ A fault is something other than the work failing; each kind has one fixed respon
 | `model_refused` | Stop | The model declined to do the ticket. Resume to try once more, or read what the ticket asks for, reword it or name another model in the graph, and run it again |
 | `review_refused` | Fail, handed back as a draft titled `[not reviewed]` | The reviewer's model declined to read a change that met every criterion. Read it and merge it yourself, or name another model under `quality.review` and run the ticket again |
 | `connection_lost` | Wait up to 15 minutes for the network, run the stage again; twice a run, then stop | Nothing while it waits. After a stop: once the connection is back, resume |
+| `writer_failed` | Run again once, then stop | The model that writes an agreement lane's cases gave none that can be used. Look at its trajectory in the run's folder and at `writer.format`, then run the lane again; or write the cases yourself and take `writer` out |
 | `reader_failed` | Read again once, then stop | A reader wrote no answer at all. Look at its trajectory in the run's folder; run the chunk again |
 | `meter_unreachable` | Stop | Start the meter; resume |
 | `daily_limit` | Stop | Resume tomorrow, or raise the limit |

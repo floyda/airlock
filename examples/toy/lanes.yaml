@@ -47,6 +47,8 @@ lanes:
       readers: [{model: claude-sonnet-5-5}, {model: claude-opus-5-5}]
       # Uncomment to have each agreed chunk written into the hidden tests, by agree/scenarios.yaml:
       # scenarios: {template: agree/scenarios.yaml, holdouts: holdouts}
+      # Uncomment, with scenarios, to have a model write cases for each criterion that has fewer than 10:
+      # writer: {model: claude-sonnet-5-5, usd: 1.00, format: agree/case.schema.json}
       # Uncomment to have a handed-back round explained to you, in answers/<chunk>/<run id>/:
       # explain: {model: claude-sonnet-5-5, usd: 0.50}
     credential: {kind: subscription, file: ~/.config/airlock/claude-token}

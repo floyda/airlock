@@ -507,6 +507,15 @@ class Scenarios(_Strict):
     holdouts: Path   # a hidden-tests folder: the scenarios go to its scenarios/, as answers--<chunk>--<case>.yaml
 
 
+class Writer(_Strict):
+    """The writer of an agreement lane's test cases, which runs before the readers whenever a criterion has fewer
+    cases than `each`: the model it runs, passed as written, what one session may spend, and the shape of a case."""
+    model: str = Field(min_length=1)
+    usd: float = Field(gt=0, allow_inf_nan=False)   # one session's own cap; it also counts towards the run's ticket_usd
+    format: Path                                    # the shape of one case, as JSON Schema; handed to the writer
+    each: int = Field(default=10, ge=1, le=100)     # the fewest cases a criterion is to have
+
+
 class Explain(_Strict):
     """The explainer of a handed-back agreement run: the model it runs, passed as written, and what it may spend."""
     model: str = Field(min_length=1)
@@ -536,6 +545,7 @@ class Agree(_Strict):
     format: Path    # the shape of one answer, as JSON Schema
     readers: tuple[Reader, ...] = Field(min_length=2)
     scenarios: Scenarios | None = None   # set: a last stage writes each agreed chunk's scenarios
+    writer: Writer | None = None         # set: a worker writes cases for the criteria that have too few
     explain: Explain | None = None       # set: a handed-back run ends with the explainer's report
     recheck: Recheck | None = None       # set: a chunk agreed on an older spec agrees again only the touched cases
     relook: Relook | None = None         # set: split cases are read again by fresh readers before a hand-back
@@ -552,6 +562,13 @@ class Agree(_Strict):
     def _a_chunk_holds_its_largest_case(self) -> Agree:
         if self.chunk_kb < self.case_kb:
             raise ValueError("chunk_kb is the most a chunk's cases come to together and must not be below case_kb")
+        return self
+
+    @model_validator(mode="after")
+    def _a_writer_knows_the_criteria(self) -> Agree:
+        if self.writer is not None and self.scenarios is None:
+            raise ValueError("writer needs scenarios: the criteria it writes cases for are the ones in the manifest of "
+                             "scenarios.holdouts")
         return self
 
 
@@ -758,6 +775,9 @@ def load(path: Path) -> Config:
             paths_["scenarios"] = lane.agree.scenarios.model_copy(update={
                 key: beside(getattr(lane.agree.scenarios, key), f"{where}.scenarios.{key}")
                 for key in ("template", "holdouts")})
+        if lane.agree.writer is not None:
+            paths_["writer"] = lane.agree.writer.model_copy(update={
+                "format": beside(lane.agree.writer.format, f"{where}.writer.format")})
         if lane.agree.image is not None:
             paths_["image"] = beside(lane.agree.image, f"{where}.image")
         credential = lane.credential
@@ -966,6 +986,8 @@ def problems(config: Config, *, starting: bool = False) -> list[str]:
                 found.append(f"lane {name}: {key} is not a folder: {getattr(given, key)}")
         if not given.format.is_file():
             found.append(f"lane {name}: format is not a file: {given.format}")
+        if given.writer is not None and not given.writer.format.is_file():
+            found.append(f"lane {name}: writer.format is not a file: {given.writer.format}")
         if given.image is not None:
             if not given.image.is_file():
                 found.append(f"lane {name}: agree.image is not a file: {given.image}")

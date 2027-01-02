@@ -81,11 +81,23 @@ def _no_constant(name: str) -> object:
     raise ValueError(f"{name} is not JSON")
 
 
-def parse(data: bytes | None) -> Answer:
-    """One reader's answer to one case, from the bytes it wrote; None when it wrote none."""
+def sorted_form(canon: object) -> object:
+    """A value's compared form with each object's members in name order: two values are equal when the repr of theirs
+    is. For looking a value up among many."""
+    kind, held = canon
+    if kind == "o":
+        return kind, tuple(sorted((key, sorted_form(each)) for key, each in held.items()))
+    if kind == "l":
+        return kind, tuple(sorted_form(each) for each in held)
+    return kind, held.normalize() if kind == "n" else held
+
+
+def parse(data: bytes | None, limit: int | None = ANSWER_MAX_BYTES) -> Answer:
+    """One reader's answer to one case, from the bytes it wrote; None when it wrote none. `limit` is the most bytes
+    it may be; None when whoever took it out has held it to one."""
     if data is None:
         return Refused("missing")
-    if len(data) > ANSWER_MAX_BYTES:
+    if limit is not None and len(data) > limit:
         return Refused("too_large")
     try:
         text = data.decode("utf-8")

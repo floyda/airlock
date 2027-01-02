@@ -21,6 +21,7 @@ def test_every_kind_of_run_is_named_in_the_words_the_dashboard_s_key_explains():
     assert kind_of("T-001") == "ticket"
     assert kind_of("chunk-01", agree=True) == "agreement"
     assert kind_of("pool", agree=True) == "pool"
+    assert kind_of("case-writer", agree=True) == "case writer"
     assert [kind_of(each) for each in ("judge", "stubs", "verdict")] == ["judge", "stubs", "verdict"]
 
 

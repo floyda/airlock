@@ -82,11 +82,11 @@ Ask one question at a time. Give an example with real values, what follows from 
 - Nothing that spends starts without the owner's yes to a sum. Runs, rounds of feedback and resumed runs all spend.
 - **Ask once, for the whole job**, before the first paid run. Give one sum, how it splits between the tests and the build, and why you think so. Say that it is the most you may spend, not what you aim to spend, and that it is a guess until something has run.
 - A yes covers that job and that sum, and nothing after it. An idea they like is not a yes. Within it, do not ask again for each run.
-- No figure fits every project. Run one small chunk first, which is one folder of test cases, and work the rest out from what it cost. Do the same after the first ticket.
+- No figure fits every project. Run a few test cases first, and work the rest out from what they cost. Do the same after the first ticket.
 
 Inside the sum, these are the guardrails:
 
-- airlock limits each run, and with its meter each day, but never a whole project. You do that. **Before each run**, add what has been spent since the yes (`airlock spend` now, less what it said then) to the most this run may cost (`budgets.ticket_usd`, or `hard_usd` on a lane with `auto_raise`). If that passes the sum, ask first.
+- airlock limits each run, and with its meter each day, but never a whole project. You do that. **Before each run**, add what has been spent since the yes (`airlock spend` now, less what it said then) to the most this run may cost (`budgets.ticket_usd`, or `hard_usd` on a lane with `auto_raise`). One `airlock run` on an agreement lane can make several runs: add `writer.usd` when criteria are short of cases, and count that limit once for each run that the waiting cases will take. If that passes the sum, ask first.
 - Keep each run's own limit low: a little over what you expect that run to cost, so that a run which goes wrong stops early.
 - **Stop and tell the owner, though money is left,** when a run cost more than twice what you expected, when the same chunk or ticket has been paid for three times, or when what has been spent and what is still to come would pass the sum. Say why, what you would do, and what it would cost. Do not wait until the sum is gone.
 - Each time you write to the owner about a result, say in one line what is spent and what is left.
@@ -133,7 +133,7 @@ Write the specification with the owner: what it is for, its inputs and outputs, 
 
 - Check what the machine has against "What is needed" in `docs/getting-started.md`. What is missing is the owner's to install: say what, and why. Logins and tokens are theirs too. Check that a token's file exists. Never open it.
 - `airlock init` writes the lane file, the tickets folder, the build script and the image definitions. Fill them in for the project: the build, its checks (format, lint, types, its own tests), and its CI, which decides a pass beside the hidden tests by default.
-- Add an agreement lane, which is the one that works out the answers, with `scenarios`, `explain` and `recheck` on. Use a different model for each reader. Set the budgets low for a first run.
+- Add an agreement lane, which is the one that works out the answers, with `scenarios`, `writer`, `explain` and `recheck` on. Use a different model for each reader. Set the budgets low for a first run.
 - `airlock features` lists every setting. Turn on what the project needs, and say what in one line.
 - **Messages when you are not there.** Write a small program for the lane file's `notify` setting that shows `kind` and `run_id` on this machine, and try it with `airlock notify --test`. It must pass those values as arguments and never build a command from them. It tells the owner that a run ended even when this session has died. If they want it sent anywhere else, such as a chat, that is theirs to agree first.
 - Claude Code's Remote Control, where the owner's account allows it, can also send your questions to their phone. Turning it on is theirs.
@@ -143,14 +143,16 @@ End by saying what was made and that nothing has been paid for.
 
 ### 4. The tests
 
-A test case is an input alone, such as one rota. **You write the tickets that the worker reads, so do not write the cases, and do not open them.** Whoever knows a hidden test can let it slip. Someone else writes them:
+A test case is an input alone, such as one rota. **You write the tickets that the worker reads, so do not write the cases, and do not open them.** Whoever knows a hidden test can let it slip. The lane's `writer` does: a model in a sandbox of its own, which airlock starts before the readers whenever a criterion has too few cases.
 
-- a person on the team; or
-- a separate agent that you start fresh, with the specification, the shape of an input, the list of criteria and the cases folder, and nothing else. Tell it to write inputs only, to cover each criterion on both sides of every limit, never to write what the result should be, and to report back only how many cases each criterion has.
+- Set `writer` in the agreement lane, with the shape of one input as a JSON Schema (`writer.format`). You may write that shape, from the specification. Set its `usd` low for a first run.
+- Cases that the team wrote by hand go in the same folder, in folders of their own. The writer fills the gaps around them. Do not read those either.
+- After its run, `airlock report RUN` gives the count for each criterion and how many are at a limit. Show the owner that. Name each criterion with too few and say what you think it means: most often its rule is too thin to try in more ways, or hard to try from outside.
+- When a rule that already had cases changes, no new ones are written for it. Ask the owner for an example of the new limit, and have someone on the team write it in.
 
-You may write the answer format and the template that turns answers into tests: neither needs a case. Show the owner the count for each criterion, and name any with few.
+You may also write the answer format and the template that turns answers into tests: neither needs a case.
 
-Then, when the owner has allowed the sum, run one small chunk. Say what is happening: two readers work out every answer apart, and where they differ the rules can be read two ways. Run the other chunks once the first has shown what one costs.
+Then, when the owner has allowed the sum, run the lane with a small `writer.each`, such as 3, so that the first run is cheap. Raise it once you know what one costs. Say what is happening: two readers work out every answer apart, and where they differ the rules can be read two ways.
 
 ### 5. They disagree
 
