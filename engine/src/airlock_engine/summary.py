@@ -83,6 +83,8 @@ class Summary:
     went_back: bool = False        # the branch went back to an attempt that had passed and was sent round all the same
     proved: list[str] | None = None   # what the stubs record the run started on proved; None: no record
     pooled: dict[str, str | None] = field(default_factory=dict)   # a pool's chunks, each with its latest comparison
+    mapped: dict | None = None     # an agreement run's map of marks: its counts and signal, or why there was none; never a test
+    packs: dict[str, dict] = field(default_factory=dict)   # the checkers of what the map picked, by stage: output and signal
     checks: dict[str, dict] = field(default_factory=dict)   # a pool's checkers, by chunk: output and signal
 
 
@@ -149,10 +151,12 @@ def summarise(events: list[Event]) -> Summary:
             found.round_from = body.get("from_iteration", found.round_from)
             found.carried_on = body.get("carried_on") is True
             found.result, found.reason, found.closed = None, "", False
-            found.agreement, found.explained, found.rechecked = None, None, None
-            found.checks = {}
+            found.agreement, found.explained, found.rechecked, found.mapped = None, None, None, None
+            found.checks, found.packs = {}, {}
             for chunk in _chunks(body):
                 found.pooled[chunk] = None
+        if event.kind == "run_started" and isinstance(body.get("map"), dict) and body["map"].get("unused"):
+            found.mapped = {"signal": "unused", "reason": body["map"]["unused"]}
         if event.kind == "stage_started":
             row = StageRow(seq=event.seq, stage=body["stage"], iteration=body["iteration"], at=event.at,
                            mode=body.get("mode"), trajectory=body.get("trajectory"))
@@ -196,6 +200,10 @@ def summarise(events: list[Event]) -> Summary:
                 found.explained = output
             if body.get("stage") == "write_cases" and isinstance(output.get("counts"), dict):
                 found.wrote = output
+            if body.get("stage") == "map":
+                found.mapped = {**output, "signal": body.get("signal")}
+            if str(body.get("stage")).startswith("pack-"):
+                found.packs[body["stage"]] = {**output, "signal": body.get("signal")}
             if body.get("stage") == "recheck":
                 found.rechecked = {**output, "signal": body.get("signal")}
             if str(body.get("stage")).startswith("recheck-") and isinstance(output.get("chunk"), str):

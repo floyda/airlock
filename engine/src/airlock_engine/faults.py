@@ -81,6 +81,9 @@ RESPONSES: dict[str, Response] = {
     "pipeline_unfinished": Response("stop"),
     # An agreement lane's scenarios could not be written from its agreed answers; the hidden tests are as they were.
     "scenarios_invalid": Response("fail"),
+    # The sample showed that the map left out a test whose answer changed: nothing the map left out is carried. The same
+    # command agrees the run's other chunks again, and those marks are not used again.
+    "map_wrong": Response("fail"),
     # A scenario it wrote passed a stub it may not: too weak to judge a build. The hidden tests are as they were.
     "scenarios_weak": Response("fail"),
     # Every hidden test an attempt failed was carried by recheck and never read again: the test may be wrong, so the

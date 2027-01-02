@@ -19,10 +19,15 @@ HARNESS = ["airlock-harness", "run", "--seal", "--holdouts", "/sandbox/holdouts"
            "--out", "/sandbox/out/scorecard.json"]
 MUTANTS = ("airlock-harness mutants --seal --holdouts /sandbox/holdouts --good /sandbox/built --seed {seed} "
            "> /sandbox/out/mutants.json")
-RESULT_FILES = ("scorecard.json", "mutants.json")
+# The hidden tests played to see which functions each one runs, in place of a judged run: what to play, and the owner's
+# own tracer when there is one, which a sealed program may read and nothing else of ours beside it.
+WANTED, TRACER = "/sandbox/wanted.json", "/sandbox/tracer/trace"
+TRACE = ["airlock-harness", "trace", "--seal", "--holdouts", "/sandbox/holdouts", "--build", "/sandbox/built",
+         "--wanted", WANTED, "--out", "/sandbox/out/trace.json"]
+RESULT_FILES = ("scorecard.json", "mutants.json", "trace.json")
 # Copy only the result files into a fresh folder, so that nothing else the test stage left behind is pulled out.
 RESULTS = "/sandbox/results"
-COLLECT = ('rm -rf "$1" && mkdir -p "$1" && for f in scorecard.json mutants.json; do '
+COLLECT = ('rm -rf "$1" && mkdir -p "$1" && for f in scorecard.json mutants.json trace.json; do '
            'if [ -f "/sandbox/out/$f" ]; then cp "/sandbox/out/$f" "$1/$f"; fi; done')
 BUILD_BRANCH = "airlock-build"                       # the branch a commit's bundle names
 SOURCE_BUNDLE = "/tmp/airlock-src.bundle"
@@ -66,7 +71,7 @@ class NoResults(SandboxError):
     """The test stage ended without a result file that can be read. Its message can quote the harness,
     which ran beside the hidden tests, so it is for the operator only. kind says which fault it was:
     "seal_unavailable" (the harness would not run the program unsealed), "seal_unknown" (the image's harness
-    is older than --seal) or "no_results" (anything else)."""
+    is older than --seal), "trace_unknown" (it is older than `trace`) or "no_results" (anything else)."""
 
     def __init__(self, message: str, kind: str = "no_results") -> None:
         super().__init__(message)
@@ -82,6 +87,8 @@ def _fault_kind(said: bytes) -> str:
     if any(line.startswith("airlock-harness") and "unrecognized arguments:" in line and "--seal" in line.split()
            for line in lines):
         return "seal_unknown"
+    if any(line.startswith("airlock-harness") and "invalid choice: 'trace'" in line for line in lines):
+        return "trace_unknown"
     return "no_results"
 
 
@@ -96,8 +103,12 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
              bundle: Path | None = None, branch: str = BUILD_BRANCH, image: str | None = None,
              label: str = "unlabelled", seed: int = 0, mutants: bool = False,
              on_start: Callable[[str, str], None] | None = None, test_limit: int = 3600, max_mb: int = 200,
-             build_policy: str | None = None, build_limit: int = 1800, test_image: str | None = None) -> int:
+             build_policy: str | None = None, build_limit: int = 1800, test_image: str | None = None,
+             wanted: Path | None = None, tracer: Path | None = None) -> int:
     """Build in one sandbox, test in another. Returns the harness's exit status.
+
+    With wanted, a file that says which hidden tests to play and which functions are asked about, the tests are traced
+    in place of a judged run, and out/trace.json says what each one ran. tracer is the owner's own program for it.
 
     The source is a folder on the host, uploaded as it is, or a git bundle, cloned inside the build sandbox.
     The built folder goes from the build sandbox to the test sandbox as one archive that is never opened on
@@ -130,7 +141,7 @@ def validate(*, build_cmd: str, built_dir: str, holdouts: Path, out: Path, sourc
                        build_limit=build_limit, log=log, on_start=on_start)
         return _test([(built, BUILT, cap, None, log)], tmp=Path(tmp), image=test_image or image, policy=policy,
                      holdouts=holdouts, out=out, label=label, seed=seed, mutants=mutants, test_limit=test_limit,
-                     on_start=on_start)
+                     on_start=on_start, wanted=wanted, tracer=tracer)
 
 
 def _build(tmp: Path, *, key: str, image: str, policy: Path, source: Path | None, bundle: Path | None, branch: str,
@@ -206,7 +217,7 @@ def _build(tmp: Path, *, key: str, image: str, policy: Path, source: Path | None
 
 def _test(archives: Sequence[tuple[Path, str, int, str | None, Path]], *, tmp: Path, image: str, policy: Path,
           holdouts: Path, out: Path, label: str, seed: int, mutants: bool, test_limit: int,
-          on_start: Callable[[str, str], None] | None) -> int:
+          on_start: Callable[[str, str], None] | None, wanted: Path | None = None, tracer: Path | None = None) -> int:
     """Unpack each archive (its path, the folder it goes to, its size cap in bytes, the part it came from and that
     part's build log) in one fresh sandbox, under the harness's seal, then bring in the hidden tests and run them.
     Every archive is opened before the hidden tests arrive, so there is nothing of theirs for a member to land on."""
@@ -233,13 +244,22 @@ def _test(archives: Sequence[tuple[Path, str, int, str | None, Path]], *, tmp: P
                 raise BuildFailed(why, part)
         transfer.push_dir(sb, holdouts, "/sandbox/holdouts")
         openshell.exec(sb, ["mkdir", "-p", "/sandbox/out"])
-        runs = [openshell.exec(sb, [*HARNESS, f"--build-label={label}", "--seed", str(seed)], timeout=test_limit)]
+        if wanted is not None:
+            transfer.push_file(sb, wanted, WANTED)
+            if tracer is not None:
+                transfer.push_file(sb, tracer, TRACER)
+                openshell.exec(sb, ["chmod", "755", TRACER])
+            argv = [*TRACE, *(["--tracer", TRACER] if tracer is not None else [])]
+        else:
+            argv = [*HARNESS, f"--build-label={label}", "--seed", str(seed)]
+        runs = [openshell.exec(sb, argv, timeout=test_limit)]
         if mutants:
             runs.append(openshell.exec(sb, ["sh", "-c", MUTANTS.format(seed=seed)], timeout=3600))
         openshell.exec(sb, ["sh", "-c", COLLECT, "sh", RESULTS])
         transfer.pull_dir(sb, RESULTS, pulled)
     try:
-        _keep_results(pulled, out, mutants)
+        _keep_results(pulled, out, ["trace.json"] if wanted is not None
+                      else ["scorecard.json", *(["mutants.json"] if mutants else [])])
     except SandboxError as exc:
         # The harness's own words are the only clue to why it wrote nothing. They are kept for the operator
         # beside the build log, through a cap, and never go to a worker: the harness ran beside the hidden tests.
@@ -341,9 +361,8 @@ def validate_joint(*, parts: Sequence[Part], holdouts: Path, out: Path, test_ima
                      label=label, seed=seed, mutants=False, test_limit=test_limit, on_start=on_start)
 
 
-def _keep_results(pulled: Path, out: Path, mutants: bool) -> None:
+def _keep_results(pulled: Path, out: Path, wanted: list[str]) -> None:
     """Copy the result files into out, once each one is a JSON object. Nothing is copied on error."""
-    wanted = ["scorecard.json", *(["mutants.json"] if mutants else [])]
     checked: dict[str, bytes] = {}
     for name in wanted:
         if not (pulled / name).is_file():

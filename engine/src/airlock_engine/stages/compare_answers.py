@@ -8,10 +8,11 @@ import os
 from decimal import Decimal
 from pathlib import Path
 
-from .. import agreement_files, compare, pool, sessions
+from .. import agreement_files, compare, maps, pool, sessions
 from ..context import Context
 from ..faults import REFUSED, Fault
 from ..graph import StageNode
+from . import play_map
 
 
 def _readers(ctx: Context, iteration: int) -> list[dict]:
@@ -70,7 +71,11 @@ def _carried(ctx: Context, chunk: str, chunk_hash: str, read_again: set[str]) ->
         raise Fault("misconfigured", "the answers the checker carried cannot be read again, or their cases have "
                                      "changed; run the chunk again with --whole") from None
     kept = {ident: value for ident, value in answers.items() if ident not in read_again}
-    return {"answers": kept, "cases": len(kept), "from_run": old.get("run"), "spec_hash_before": old.get("spec_hash"),
+    by_map = {}
+    if play_map.relies(ctx, chunk):   # which of them no checker saw, and the marks they hang on
+        out = set(json.loads(Path(checked["left_file"]).read_text()))
+        by_map = {"map": {"marks": play_map.used(ctx).get("marks"), "ids": sorted(out & set(kept))}}
+    return {"answers": kept, **by_map, "cases": len(kept), "from_run": old.get("run"), "spec_hash_before": old.get("spec_hash"),
             "change_hash": checked.get("change_hash"), "checked_by": checked.get("model"),
             "check_file": checked.get("touched_file"), "carried_ids": sorted(kept)}
 
@@ -105,7 +110,7 @@ def _sampled(ctx: Context, chunk: str, agreed: dict, chunk_hash: str) -> dict | 
 
 HELD = "held_answers"   # an output's path to the answers this run agreed in its earlier iterations
 SPLIT = "split_file"     # an output's path to the cases a round split on, read again on a second look
-COUNTS = ("sampled", "differed", "read_whole", "relooked", "split_again")
+COUNTS = ("sampled", "sampled_left", "differed", "read_whole", "relooked", "split_again")
 
 
 def _held(earlier: dict) -> dict:
@@ -219,6 +224,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         raise Fault("misconfigured", f"the format checker could not run on the host ({type(exc).__name__}); run the "
                                      "chunk again") from None
     states: dict[str, dict] = {}
+    unsure = _map_stands(ctx, left, given)
     for chunk in pool.chunks(ctx):
         if chunk in done:
             states[chunk] = done[chunk]
@@ -236,6 +242,12 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
         except (KeyError, TypeError):
             raise Fault("misconfigured", "a reader of this round has no record of a chunk's cases; run the pool "
                                          "again") from None
+        if unsure and play_map.relies(ctx, chunk):
+            # What the map left out of this chunk is carried only once the whole sample of what it left out has been
+            # compared: it is compared again, from what its readers wrote, in the iteration that finishes the sample.
+            states[chunk] = {"signal": "more", "round": len(ctx.rounds), "waiting": 0, "disagreed": 0,
+                             "cases": len(own), "undecided": 0, "report": None, "answers": None}
+            continue
         signal, output = _chunk(ctx, chunk, readers, own, mine, hashed)
         states[chunk] = {"signal": signal, **output}
     if not pool.pooled(ctx):
@@ -249,6 +261,70 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                and isinstance(state.get("report"), str)]
     return signal, {"round": len(ctx.rounds), **summed, "report": reports[0] if reports else None, "answers": None,
                     "chunks": states}
+
+
+def _map_stands(ctx: Context, left: dict[str, tuple[set[str], list[int]]],
+                given: dict[str, list[compare.Answer]]) -> bool:
+    """Hold the map to the sample of the tests it left out, over every chunk. One whose answer changed shows the map
+    wrong: the run ends with nothing it left out carried, and the marks are not used again. Returns whether some of the
+    sample is still to be compared, which no chunk that relies on the map may be agreed before."""
+    if play_map.used(ctx) is None:
+        return False
+    unsure, sampled, wrong = False, 0, 0
+    for chunk, (waits, read) in left.items():
+        if not play_map.relies(ctx, chunk) or not (drawn := _left_out(ctx, chunk)):
+            continue
+        if waits:
+            unsure = True
+            continue
+        _, before, earlier = pool.settled(ctx, chunk, ctx.iteration)
+        mine = {ident: given[pool.case_id(ctx, chunk, ident)] for number in read
+                for ident in sessions.read_in(ctx, chunk, number)}
+        result = compare.compare(mine)
+        held = _held(earlier) if before in ("sample_differs", "split") else {}
+        agreed = {**held, **result.part}
+        sampled += len(drawn & set(agreed))
+        wrong += len(drawn & set(_differed(ctx, chunk, sorted(drawn), agreed)))
+        # Split on one of them, and to be looked at again by fresh readers: not known yet.
+        again = before != "split" and _looks_again(ctx, earlier, result)
+        unsure = unsure or (again and bool(drawn - set(agreed)))
+    if wrong:
+        output = play_map.used(ctx)
+        ctx.event(maps.WRONG, {"marks": output.get("marks"), "lane": output.get("lane"), "sampled": sampled,
+                               "differed": wrong})
+        raise Fault("map_wrong", f"{wrong} of the {sampled} sampled tests that the map left out now have another answer: "
+                                 "the marks miss something. Nothing the map left out was carried, and these marks are "
+                                 "not used again")
+    return unsure
+
+
+def _left_out(ctx: Context, chunk: str) -> set[str]:
+    """The chunk's sampled cases that the map had left out."""
+    _, checked = pool.rechecked(ctx, chunk)
+    try:
+        return (set(json.loads(Path(checked["sampled_file"]).read_text()))
+                & set(json.loads(Path(checked["left_file"]).read_text())))
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Fault("misconfigured", "the sample of what the map left out cannot be read from the run's folder; run the "
+                                     "lane again") from None
+
+
+def _differed(ctx: Context, chunk: str, drawn: list[str], agreed: dict) -> list[str]:
+    """Those of the cases whose agreed answer is not the one the chunk was agreed on before."""
+    _, checked = pool.rechecked(ctx, chunk)
+    before = ctx.lane.agree.answers / chunk / str(checked.get("from_run")) / "agreed.json"
+    try:
+        old = json.loads(before.read_text(encoding="utf-8"), parse_float=Decimal)["answers"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Fault("misconfigured", "the answers agreed before cannot be read again; run the lane again") from None
+    return [ident for ident in drawn if ident in agreed and ident in old
+            and compare._canon(agreed[ident]) != compare._canon(old[ident])]
+
+
+def _looks_again(ctx: Context, earlier: dict, result: compare.Result) -> bool:
+    """Whether a round that split on these cases has them read once more by fresh readers, before it is handed back."""
+    relook = ctx.lane.agree.relook
+    return relook is not None and "relooked" not in earlier and 0 < len(result.disagreed) <= relook.max
 
 
 def _chunk(ctx: Context, chunk: str, readers: list[dict], ids: list[str],
@@ -280,11 +356,10 @@ def _chunk(ctx: Context, chunk: str, readers: list[dict], ids: list[str],
                 said["model"] = models[said["reader"] - 1]
             each["readers"] = [{"reader": said.pop("reader"), "model": said.pop("model"), **said}
                                for said in each["readers"]]
-        relook = ctx.lane.agree.relook
         second = before == "split"
         report = folder / f"disagreements-{round_}{'-second-look' if second else ''}.json"
         _write(report, {**record, "cases": len(ids), "undecided": result.undecided, "disagreed": result.disagreed})
-        if relook is not None and "relooked" not in output and len(result.disagreed) <= relook.max:
+        if _looks_again(ctx, output, result):
             # Split on a few cases: before handing back, two fresh readers read only those, in the next iteration.
             split = ctx.folder / f"split-{ctx.iteration}{_own(ctx, chunk)}.json"
             split.write_text(json.dumps(sorted(each["case"] for each in result.disagreed)) + "\n")
@@ -293,6 +368,8 @@ def _chunk(ctx: Context, chunk: str, readers: list[dict], ids: list[str],
         return "not_agreed", {**output, "report": str(report)}
     if "sampled" not in output and (sample := _sampled(ctx, chunk, agreed, chunk_hash)):
         output.update(sampled=sample["sampled"], differed=len(sample["differed"]))
+        if play_map.relies(ctx, chunk):
+            output["sampled_left"] = pool.rechecked(ctx, chunk)[1].get("sampled_left")
         record["sample"] = {"sampled": sample["sampled"], "differed": len(sample["differed"]), "seed": sample["seed"]}
         if sample["differed"]:
             # The checker missed a case the change altered: nothing it carried is trusted. What was agreed now is kept

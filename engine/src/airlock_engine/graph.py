@@ -1,7 +1,7 @@
 """The flow a lane runs: a sequence of stages, one kind of loop, and a choice on how a loop ended."""
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 
 
@@ -50,6 +50,13 @@ class Together:
 
 
 @dataclass(frozen=True)
+class Later:
+    """Nodes that depend on what the stages before them gave: `make` is asked for them, with the run's context, when the
+    walk gets there, and gives the same ones when a resumed run asks again. Only airlock's own graphs have it."""
+    make: Callable[[object], tuple[StageNode | Together, ...]]
+
+
+@dataclass(frozen=True)
 class Fail:
     reason: str
 
@@ -75,7 +82,7 @@ class Choice:
                 *((("stuck", self.stuck),) if self.stuck is not None else ()))
 
 
-Node = StageNode | Together | Loop | Choice | Fail
+Node = StageNode | Together | Later | Loop | Choice | Fail
 KINDS = ("stage", "loop", "choice", "fail")
 
 

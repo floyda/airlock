@@ -522,6 +522,13 @@ class Explain(_Strict):
     usd: float = Field(gt=0, allow_inf_nan=False)   # its own cap; it also counts towards the run's ticket_usd
 
 
+class Mapped(_Strict):
+    """Exceptions for the map of marks, which picks the older tests the checkers look at. Most lanes need none."""
+    lane: str | None = None     # the ticket lane whose product is played, when several use these hidden tests
+    marks: Path | None = None   # the marks; None: marks.json beside the cases folder
+    trace: Path | None = None   # the owner's own tracer, for a language airlock cannot trace; None: airlock's
+
+
 class Recheck(_Strict):
     """After a spec edit, one checker says which of a chunk's cases the change could alter, and only those are agreed
     again: the model it runs, passed as written, and what it may spend."""
@@ -529,6 +536,13 @@ class Recheck(_Strict):
     usd: float = Field(gt=0, allow_inf_nan=False)   # its own cap; it also counts towards the run's ticket_usd
     # The share of the cases it carries that are read again as a check on it, at least 2 when above 0; 0: none.
     sample: float = Field(default=0.10, ge=0, le=1, allow_inf_nan=False)
+    map: Literal["off"] | Mapped = Mapped()   # off: the checkers always look at every older test
+
+    @field_validator("map", mode="before")
+    @classmethod
+    def _plain_words(cls, value: object) -> object:
+        """YAML reads a bare off as false, and on as true."""
+        return "off" if value is False else {} if value is True or value is None or value == "on" else value
 
 
 class Relook(_Strict):
@@ -778,6 +792,10 @@ def load(path: Path) -> Config:
         if lane.agree.writer is not None:
             paths_["writer"] = lane.agree.writer.model_copy(update={
                 "format": beside(lane.agree.writer.format, f"{where}.writer.format")})
+        if lane.agree.recheck is not None and isinstance(mapped := lane.agree.recheck.map, Mapped):
+            paths_["recheck"] = lane.agree.recheck.model_copy(update={"map": mapped.model_copy(update={
+                key: beside(getattr(mapped, key), f"{where}.recheck.map.{key}")
+                for key in ("marks", "trace") if getattr(mapped, key) is not None})})
         if lane.agree.image is not None:
             paths_["image"] = beside(lane.agree.image, f"{where}.image")
         credential = lane.credential
@@ -996,6 +1014,15 @@ def problems(config: Config, *, starting: bool = False) -> list[str]:
                     found.append(f"lane {name}: agree.image is inside the lane's {key} folder")
             if any(inside(given.image.parent, each) for each in hidden_tests(config)):
                 found.append(f"lane {name}: agree.image is inside hidden tests")
+        if given.recheck is not None and isinstance(mapped := given.recheck.map, Mapped):
+            if mapped.lane is not None and mapped.lane not in config.lanes:
+                found.append(f"lane {name}: recheck.map.lane names {mapped.lane}, and there is no ticket lane of that name")
+            if mapped.trace is not None and not mapped.trace.is_file():
+                found.append(f"lane {name}: recheck.map.trace is not a file: {mapped.trace}")
+            for key in ("marks", "trace"):
+                if (own := getattr(mapped, key)) is not None and inside(own.parent, given.spec):
+                    found.append(f"lane {name}: recheck.map.{key} is inside the specification, which every reader and "
+                                 "worker is handed")
         if given.scenarios is not None:
             if not given.scenarios.template.is_file():
                 found.append(f"lane {name}: scenarios.template is not a file: {given.scenarios.template}")

@@ -653,9 +653,18 @@ def _main(args: argparse.Namespace) -> int:
              f"it counts for lane {args.lane} only; --also-lane NAME counts it for another lane of the same repository")
         return 0
     if args.command == "stubs":
-        from . import proof
+        from . import maps, proof
         run_id, result, reason = proof.start(config, args.lane, services=SERVICES)
-        return _ended(run_id, result, reason)
+        code = _ended(run_id, result, reason)
+        ledger = _ledger(config)
+        if ledger is not None:
+            try:
+                for event in ledger.events(run_id):
+                    if event.kind == maps.SAID:
+                        _say(event.body["line"])
+            finally:
+                ledger.close()
+        return code
     if args.command == "judge":
         from . import judge
         begin, finish = _live(config, args.quiet)
