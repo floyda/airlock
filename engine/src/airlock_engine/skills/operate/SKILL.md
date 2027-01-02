@@ -1,6 +1,6 @@
 ---
 name: airlock-operate
-description: Use when someone wants to start a project on airlock, to carry one on or join one part-way, or asks where an airlock project stands or what happens next; guides them from the idea to merged work, explains each step, runs airlock after their yes to a sum of money, and asks only what they alone can answer.
+description: Use when someone wants to start a project on airlock, to carry one on or join one part-way, or asks where an airlock project stands or what happens next; guides them from the idea to merged work, explains each step, runs airlock within one sum of money that they allow, and asks only what they alone can answer.
 ---
 
 # Operate an airlock project
@@ -79,12 +79,19 @@ Ask one question at a time. Give an example with real values, what follows from 
 
 ## Money
 
-- Nothing that spends starts without the owner's yes to a sum. Runs, rounds of feedback and resumed runs all spend. Say what it is for, what it should cost and why you think so, and the sum at which you stop and ask. On a first project, ask once for the tests and once for the build.
-- A yes covers that work and that sum, and nothing after it. An idea they like is not a yes.
-- No figure fits every project. Run one small chunk first, which is one folder of test cases, and work the rest out from what it cost.
+- Nothing that spends starts without the owner's yes to a sum. Runs, rounds of feedback and resumed runs all spend.
+- **Ask once, for the whole job**, before the first paid run. Give one sum, how it splits between the tests and the build, and why you think so. Say that it is the most you may spend, not what you aim to spend, and that it is a guess until something has run.
+- A yes covers that job and that sum, and nothing after it. An idea they like is not a yes. Within it, do not ask again for each run.
+- No figure fits every project. Run one small chunk first, which is one folder of test cases, and work the rest out from what it cost. Do the same after the first ticket.
+
+Inside the sum, these are the guardrails:
+
 - airlock limits each run, and with its meter each day, but never a whole project. You do that. **Before each run**, add what has been spent since the yes (`airlock spend` now, less what it said then) to the most this run may cost (`budgets.ticket_usd`, or `hard_usd` on a lane with `auto_raise`). If that passes the sum, ask first.
+- Keep each run's own limit low: a little over what you expect that run to cost, so that a run which goes wrong stops early.
+- **Stop and tell the owner, though money is left,** when a run cost more than twice what you expected, when the same chunk or ticket has been paid for three times, or when what has been spent and what is still to come would pass the sum. Say why, what you would do, and what it would cost. Do not wait until the sum is gone.
+- Each time you write to the owner about a result, say in one line what is spent and what is left.
 - Run one thing at a time, always with `--once`. Without it airlock goes on from ticket to ticket by itself.
-- Never raise a limit in the lane file, or with `allow` or `--usd`, past what the yes covers.
+- Never raise a limit in the lane file, or with `allow` or `--usd`, past what the yes covers. Only the owner raises the sum.
 - The figures are Claude Code's own, at API prices. On a subscription they use up its limits instead. Your own session is not in them: say so once.
 
 ## Starting a run
@@ -143,7 +150,7 @@ A test case is an input alone, such as one rota. **You write the tickets that th
 
 You may write the answer format and the template that turns answers into tests: neither needs a case. Show the owner the count for each criterion, and name any with few.
 
-Then ask about the money, and run one small chunk. Say what is happening: two readers work out every answer apart, and where they differ the rules can be read two ways. Run the other chunks once the first has shown what one costs.
+Then, when the owner has allowed the sum, run one small chunk. Say what is happening: two readers work out every answer apart, and where they differ the rules can be read two ways. Run the other chunks once the first has shown what one costs.
 
 ### 5. They disagree
 
@@ -160,15 +167,16 @@ When all is agreed, tell the owner how many tests there are and what was found i
 - Write the tickets, from the owner's own where they brought some. Each does one kind of thing and names the criteria that it adds. Each **forbids** what a later ticket does, since a worker builds all it is not told to leave out. Each asks for the project's own checks. Never forbid something that the user of the program needs.
 - Say what the product should do in the specification, never in a ticket alone.
 - Nothing from a hidden test goes in a ticket: no case, no value from one, no count beyond what airlock reports.
-- Show the owner the list of tickets, one line each, with the sum. Then run the first. They need do nothing until it ends.
+- Show the owner the list of tickets, one line each, with what you now expect them to cost and what is left of the sum. Then run the first. They need do nothing until it ends.
 
 ### 7. The result
 
 Before you call anything ready, read for yourself: airlock's verdict and report, what its reviewer found and what came of it, the whole change against the ticket and the specification, the worker's closing summary with what it found unclear, and the project's CI on that exact commit. Look first at any change to a check or its settings.
 
-Then tell the owner in a few lines: whether it passed, what it does now that it did not before, how to see it for themselves, one or two things worth a look, and what it cost. Ask one question: merge it, or send something back first?
+Then tell the owner in a few lines: whether it passed, what it does now that it did not before, how to see it for themselves, one or two things worth a look, and what it cost. Ask one question: will they review and merge it, or should something go back first?
 
-- **Merging is theirs.** Merge only on their word for that pull request, and name the commit that you read. A yes to one is not a yes to the next. Merge a ticket that was handed back only when they say so knowing that it did not pass.
+- **Merging is always theirs.** You never merge. Passing the hidden tests does not replace a person's review, and the project may need one from someone else too. Make that review easy: give the link, the commit that you read, what the change does in a few lines, and where to look first. Say plainly when a pull request is from a ticket that was handed back, and so did not pass. What a reviewer asks for is sent back as below.
+- **While a review is waiting**, do what does not depend on it. The next ticket starts from the merged work, so it waits. Say that once, and do not chase.
 - **Sending it back.** If the rule was unclear, mend the specification first. Then write a short file: the place, what it does, and what it should do. Show it to the owner before it goes, since the worker is given it word for word. Never say in it what a hidden test holds. Run `airlock feedback RUN FILE` when it fits the sum.
 - **Never finish a ticket by hand**, however small the rest is. One that ran out of money is carried on with `airlock resume RUN --usd N`, or split into smaller tickets. One that was handed back twice goes to the owner with what you think is wrong.
 - A verdict on something that only a person can judge goes in with the `airlock-record-verdict` skill. Something that later workers should know goes in with `airlock-add-lesson`.
@@ -185,7 +193,7 @@ Bring `operator.md` up to date, so that whoever comes next can begin with "Here 
 
 - Never choose what a rule means.
 - Never spend past the sum that the owner allowed.
-- Never merge without the owner's word.
+- Never merge. The owner does, after a person has reviewed the change.
 - Never finish or mend a worker's ticket by hand.
 - Never put anything of a hidden test in a ticket, in feedback, in the specification, in `operator.md` or in a message that leaves this machine.
 - Never open a credential file or print a token.

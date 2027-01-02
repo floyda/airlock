@@ -56,20 +56,27 @@ def test_the_operate_skill_starts_a_paid_run_only_after_the_owner_s_yes_to_a_sum
     text = skills.shipped()["operate"]["SKILL.md"].decode()
     assert text.startswith("---\nname: airlock-operate\ndescription: ")
     assert "Nothing that spends starts without the owner's yes to a sum" in text
-    assert "A yes covers that work and that sum, and nothing after it" in text
+    assert "A yes covers that job and that sum, and nothing after it" in text
     assert "If that passes the sum, ask first" in text
     started = [line for line in text.splitlines() if "airlock run --lanes" in line]
     assert started and all(" --once " in line for line in started)
 
 
-def test_the_operate_skill_never_chooses_a_meaning_merges_unasked_mends_a_ticket_or_writes_the_cases():
+def test_the_operate_skill_never_chooses_a_meaning_merges_mends_a_ticket_or_writes_the_cases():
     text = skills.shipped()["operate"]["SKILL.md"].decode()
     never = text.split("\n## Never\n")[1]
-    for rule in ("choose what a rule means", "spend past the sum", "merge without the owner's word",
+    for rule in ("choose what a rule means", "spend past the sum", "merge. The owner does",
                  "finish or mend a worker's ticket by hand", "put anything of a hidden test in a ticket",
                  "open a credential file or print a token", "change airlock itself"):
         assert f"- Never {rule}" in never
     assert "do not write the cases, and do not open them" in text
+
+
+def test_the_operate_skill_asks_once_for_the_whole_job_and_stops_early_when_the_money_goes_wrong():
+    text = skills.shipped()["operate"]["SKILL.md"].decode()
+    money = text.split("\n## Money\n")[1].split("\n## ")[0]
+    assert "**Ask once, for the whole job**" in money and "Only the owner raises the sum" in money
+    assert "**Stop and tell the owner, though money is left,**" in money
 
 
 def test_the_operate_skill_starts_from_a_specification_and_tickets_the_owner_brings():
