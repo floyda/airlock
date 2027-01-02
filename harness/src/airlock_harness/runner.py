@@ -42,34 +42,42 @@ class Outcome:
     cut: bool = field(default=False, compare=False)   # a fail whose reason is a Cut
 
 
+@dataclass(frozen=True)
+class Trace:
+    """What notes the functions a scenario runs (trace.py), and where it puts them."""
+    tracer: object
+    played: object
+
+
 def run_scenario(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, *, seal: bool = False,
-                 beside: bool = False) -> Outcome:
+                 beside: bool = False, trace: Trace | None = None) -> Outcome:
     """Never raises: a fault in the harness or a twin is an "error" outcome. With seal, the program runs under a
     Landlock rule set: it can read the built folder and write its working folder, and nothing else of ours. With
     beside, other scenarios are running: a sealed program may then use no TCP port, since a port is the machine's and
     not the scenario's own."""
     try:
-        return _run(scenario, holdouts, Path(build).resolve(), Path(scratch).resolve(), seal, beside)
+        return _run(scenario, holdouts, Path(build).resolve(), Path(scratch).resolve(), seal, beside, trace)
     except Exception as exc:
         return Outcome("error", None, f"harness: {type(exc).__name__}: {exc}")
 
 
-def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool, beside: bool) -> Outcome:
+def _run(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool, beside: bool,
+         trace: Trace | None) -> Outcome:
     (scratch / "work").mkdir(parents=True)
     with recorder.Broker() as broker:
-        outcome = _steps(scenario, holdouts, build, scratch, seal, beside, broker)
+        outcome = _steps(scenario, holdouts, build, scratch, seal, beside, broker, trace)
         return dataclasses.replace(outcome, refused_calls=broker.refused)
 
 
 def _steps(scenario: Scenario, holdouts: Holdouts, build: Path, scratch: Path, seal: bool, beside: bool,
-           broker: recorder.Broker) -> Outcome:
+           broker: recorder.Broker, trace: Trace | None) -> Outcome:
     manifest, root = holdouts.manifest, holdouts.root.resolve()
     twins_dir = scratch / "twins"
     for name, rel in manifest.twins.items():
         broker.install(twins_dir, name, root / rel, scenario.twin_env.get(name, {}))
     for index, step in enumerate(scenario.steps, start=1):
         before = {name: len(broker.calls(name)) for name in manifest.twins}
-        reason = _step(step, index, holdouts, build, scratch, broker, seal, beside)
+        reason = _step(step, index, holdouts, build, scratch, broker, seal, beside, trace)
         if broker.unchecked:
             return Outcome("error", index, CALLER_UNCHECKED)
         for name in manifest.twins:
@@ -189,7 +197,7 @@ def _judge(where: str, match: Match, actual: bytes, holdouts: Holdouts, folder: 
 
 def _step(
     step: Step, index: int, holdouts: Holdouts, build: Path, scratch: Path, broker: recorder.Broker, seal: bool,
-    beside: bool,
+    beside: bool, trace: Trace | None = None,
 ) -> str | None:
     manifest, fixtures = holdouts.manifest, holdouts.fixtures
     work, twins_dir = scratch / "work", scratch / "twins"
@@ -215,7 +223,12 @@ def _step(
     status_read, status_write = os.pipe()
     # The broker listens on a path, not an abstract name (Landlock refuses those), in a folder the program may read.
     twins_read = [twins_dir, Path(broker.address).parent] if twins_dir.is_dir() else []
-    argv = sealed.command([str(entry), *map(fill, step.args)], read=[build, *twins_read], write=[work], seal=seal,
+    program, read, write = [str(entry), *map(fill, step.args)], [build, *twins_read], [work]
+    if trace is not None:
+        traced = trace.tracer.folder(scratch, index)
+        env, program = trace.tracer.env(env, traced), trace.tracer.command(program)
+        read, write = [*read, *trace.tracer.reads()], [*write, traced]
+    argv = sealed.command(program, read=read, write=write, seal=seal,
                           fsize=2 * OUTPUT_LIMIT, status_fd=status_write, tcp=not beside)
     with (_create(scratch, f"stdout-{index}") as out, _create(scratch, f"stderr-{index}") as err,
           tempfile.TemporaryFile() as given):
@@ -246,6 +259,10 @@ def _step(
             broker.end_step()
             # Then kill the whole group, so children the program left behind go too, and reap the program.
             procs.kill_tree(proc)
+        if trace is not None:
+            ran = trace.tracer.take(traced)
+            trace.played.exits.append(proc.returncode)
+            trace.played.ran = None if ran is None or trace.played.ran is None else trace.played.ran | ran
         with os.fdopen(status_read, "rb") as status:
             os.set_blocking(status.fileno(), False)   # a child the program left may still hold the other end
             failed = status.read(1) or b""
