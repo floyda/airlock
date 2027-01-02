@@ -95,6 +95,8 @@ RESPONSES: dict[str, Response] = {
     "connection_lost": Response("stop"),
     # A reader that ran and wrote no answer at all has not read the spec: run once more, then stop. Never compared.
     "reader_failed": Response("retry", 1),
+    # A writer of test cases that ran and gave none that can be used: run once more, then stop. No reader has started.
+    "writer_failed": Response("retry", 1),
     "meter_unreachable": Response("stop"),           # the meter is registered at the gateway but not answering
     "daily_limit": Response("stop"),                 # the meter's daily limit is reached; resumable
     "meter_fault": Response("stop"),                 # the meter could not count or book a call; it refuses the run until restarted

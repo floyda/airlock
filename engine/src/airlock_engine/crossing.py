@@ -29,6 +29,13 @@
   inputs of each of its chunks, in a folder by chunk, and the fixed sentence POOLED_FOR_READERS (airlock-lab design
   note 2026-12-18-airlock-pooled-reading-design.md, merged 18 December 2026). Never the owner's feedback, another
   reader's answers, an earlier round's answers, or which cases disagreed;
+- to the writer of an agreement lane's test cases, on a lane with `writer`, and to no reader or build worker: the
+  specification, the shape of a case, the inputs of the cases that are there already, the ids of the criteria in the
+  hidden tests' manifest and which of them need more cases, how many, and the fixed prompt (writer_prompt). Never the
+  repository, a ticket, an answer, an agreed result, a hidden test, a scenario or the owner's feedback. What it writes
+  is inputs, each with the ids of the criteria it tries. They are checked on the host and given names of the host's
+  own, and a reader is handed the inputs alone, as it is handed any case. Agreed by the owner by name,
+  2 January 2027;
 - to the explainer of a handed-back agreement run, and to no reader or build worker: the specification, the answer
   format, the inputs of at most EXPLAIN_MAX_CASES cases that did not agree, each reader's answer, undecided
   paragraph or refusal reason for those cases with the readers named by number and never by model, and the fixed
@@ -714,6 +721,12 @@ def reader_prompt(round_: int, pooled: bool = False) -> str:
 
 
 EXPLAIN_MAX_CASES = 50
+
+
+def writer_prompt() -> str:
+    """What the writer of an agreement lane's cases is told: fixed words, the same every time. Nothing of the lane,
+    the cases or the criteria is put in: it reads them from its sandbox."""
+    return (PROMPTS / "write_cases.md").read_text()
 
 
 def explainer_prompt() -> str:

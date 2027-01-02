@@ -86,6 +86,17 @@ class Real:
                                     answer_format=answer_format, credential=held, on_start=on_start,
                                     policy=self.policy(meter), image=image or self.base)
 
+    def open_writer(self, *, spec: Path, cases: Path, shape: Path, wanted: Path, credential: lanes.Credential | None,
+                    on_start: Callable[[str], None], meter: dict | None = None,
+                    image: str | None = None) -> session.WorkerSession:
+        """The case writer's sandbox: as a reader's, holding every chunk's cases, the shape of a case and what is
+        wanted in place of one chunk and the answer format."""
+        held = None
+        if credential is not None:
+            held = session.Credential(credential.kind, secret(credential))
+        return session.open_writer(spec=spec, cases=cases, shape=shape, wanted=wanted, credential=held,
+                                   on_start=on_start, policy=self.policy(meter), image=image or self.base)
+
     def open_explainer(self, *, spec: Path, disagreements: Path, answer_format: Path,
                        credential: lanes.Credential | None, on_start: Callable[[str], None],
                        meter: dict | None = None, image: str | None = None) -> session.WorkerSession:

@@ -30,7 +30,7 @@ Some steps stay with people: writing the cases and the scenarios template, provi
 
 The worker never holds the hidden tests, the tests never see the network, and the host never runs what a worker wrote. Code is built in one sandbox and tested in another, so the worker's build never runs beside the tests. The model token stays at the gateway, which adds it to each call on the way out; the worker holds a placeholder. Only the host pushes, to GitHub or GitLab.
 
-An agreement lane adds two more kinds of sandbox, not drawn here: a reader's, which holds the specification, one chunk's case inputs and the answer format, and an explainer's, for a round that did not agree. Neither holds a repository, and neither meets a worker's sandbox. Every zone, and what it can reach, is in [The clean room](clean-room.md#the-zones).
+An agreement lane adds more kinds of sandbox, not drawn here. The two that matter most are a reader's, which holds the specification, one chunk's case inputs and the answer format, and an explainer's, for a round that did not agree; with `writer` set, another holds the model that writes case inputs, and it never sees an answer. None of them holds a repository, and none meets a worker's sandbox. Every zone, and what it can reach, is in [The clean room](clean-room.md#the-zones).
 
 ## One ticket's path
 

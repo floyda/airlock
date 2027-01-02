@@ -384,6 +384,8 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
         kept = {"cases": given.cases, "answers": given.answers, "format": given.format}
         if given.scenarios is not None:
             kept["scenarios.template"] = given.scenarios.template
+        if given.writer is not None:
+            kept["writer.format"] = given.writer.format
         for key, folder in kept.items():
             if not (folder.is_dir() if key in ("cases", "answers") else folder.is_file()):
                 continue
@@ -405,7 +407,7 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
                 found.append(f"lane {name}: {exc}")
         if given.cases.is_dir():
             listed = agreement_files.chunks(given.cases)
-            if not listed:
+            if not listed and given.writer is None:
                 found.append(f"lane {name}: cases holds no chunk: a chunk is a folder of case files")
             for chunk in listed:
                 try:
@@ -415,6 +417,17 @@ def _agreement_problems(config: lanes.Config, meter: object | None, ask_meter: b
         for reader in given.readers:
             if prices.find(reader.model) is None:
                 found.append(f"lane {name}: model {reader.model} has no price; add it to airlock_engine/prices.json")
+        if (writer := given.writer) is not None:
+            if writer.format.is_file():
+                try:
+                    agreement_files.load_format(writer.format)
+                except agreement_files.FormatError as exc:
+                    found.append(f"lane {name}: writer.format: {exc}")
+            if prices.find(writer.model) is None:
+                found.append(f"lane {name}: writer model {writer.model} has no price; add it to airlock_engine/prices.json")
+            if writer.usd > lane.budgets.most():
+                found.append(f"lane {name}: writer.usd (${writer.usd:.2f}) is above {_ceiling(lane.budgets)} "
+                             f"(${lane.budgets.most():.2f})")
         if (explain := given.explain) is not None:
             if prices.find(explain.model) is None:
                 found.append(f"lane {name}: explainer model {explain.model} has no price; add it to "
@@ -874,6 +887,16 @@ def _same_model_note(name: str, lane: lanes.Lane, raw: object) -> list[str]:
     return []
 
 
+def _writer_notes(name: str, given: lanes.Agree) -> list[str]:
+    """Which criteria a lane's case writer will be paid to write for in the next run."""
+    from .stages import write_cases   # here: the stage is heavy
+    if given.writer is None or not (wanted := write_cases.due(given)):
+        return []
+    shown = ", ".join(wanted[:10]) + (f" and {len(wanted) - 10} more" if len(wanted) > 10 else "")
+    return [f"lane {name}: before the readers start, {given.writer.model} is given the spec and every case input, and writes "
+            f"cases for the criteria with fewer than {given.writer.each} ({shown}), for at most ${given.writer.usd:.2f} a session"]
+
+
 def _recheck_notes(name: str, given: lanes.Agree) -> list[str]:
     """What the next run of a lane with `recheck` will read, before it is paid for: the stale chunks it will read
     whole, and how large the change to the specification is. Never a case."""
@@ -981,6 +1004,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
         found.append(f"lane {name}: an agreement lane; {len(readers)} readers ({', '.join(readers)}) read the spec and "
                      "each chunk's cases, with web search off; case inputs cross to them, and nothing else of the "
                      "hidden tests")
+        found += _writer_notes(name, lane.agree)
         if lane.agree.recheck is not None and lane.agree.recheck.sample == 0:
             found.append(f"lane {name}: recheck has sample: 0, so what recheck carries is never checked")
         if lane.agree.recheck is not None and not old_git and not _in_checkout(lane.agree.spec):

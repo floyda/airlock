@@ -69,7 +69,7 @@ def test_the_operate_skill_never_chooses_a_meaning_merges_mends_a_ticket_or_writ
                  "finish or mend a worker's ticket by hand", "put anything of a hidden test in a ticket",
                  "open a credential file or print a token", "change airlock itself"):
         assert f"- Never {rule}" in never
-    assert "do not write the cases, and do not open them" in text
+    assert "do not write the cases, and do not open them" in text and "Set `writer` in the agreement lane" in text
 
 
 def test_the_operate_skill_asks_once_for_the_whole_job_and_stops_early_when_the_money_goes_wrong():

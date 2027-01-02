@@ -35,6 +35,10 @@ EVIDENCE = "/sandbox/evidence"              # the drafter's: what keeps happenin
 DRAFT = "/sandbox/lessons-draft.md"         # where the drafter writes the lessons it suggests
 TICKET = "/sandbox/ticket.md"               # the reviewer's: the ticket the change was written for
 REVIEW = "/sandbox/review.json"             # where the reviewer writes its findings
+CASE_FORMAT = "/sandbox/case.schema.json"   # the case writer's: the shape of one case
+WANTED = "/sandbox/wanted.json"             # the case writer's: the criteria that need cases, and how many
+NEW_CASES = "/sandbox/new"                  # where the case writer writes its cases, one file each
+WRITTEN_CASES = "/sandbox/written.jsonl"    # where it says which criteria each case tries, one line each
 TOUCHED = "/sandbox/touched.json"           # where the checker writes the ids of the cases the change could alter
 
 
@@ -447,6 +451,28 @@ def open_checker(*, spec: Path, cases: Path, change: Path, format_change: Path |
             transfer.push_file(name, answer_format, ANSWER_FORMAT)
 
     return _opened("airlock-check", credential=credential, image=image, on_start=on_start,
+                   stale_after=stale_after, policy=policy, fill=fill, folder=READER)
+
+
+def open_writer(*, spec: Path, cases: Path, shape: Path, wanted: Path, credential: Credential | None = None,
+                image: str | None = None, on_start: Callable[[str], None] | None = None,
+                stale_after: int = STALE_AFTER_S, policy: str | None = None) -> WorkerSession:
+    """Start the sandbox of an agreement lane's case writer: the spec at /sandbox/spec, the inputs of the cases that
+    are there already at /sandbox/cases, a folder for each chunk, the shape of a case at /sandbox/case.schema.json,
+    the criteria that need cases at /sandbox/wanted.json, and an empty /sandbox/new for the cases it writes. It also
+    writes /sandbox/written.jsonl. There is no repository, no ticket, no answer, no hidden test and no reader's
+    sandbox. The worker's policy and supervisor."""
+
+    def fill(name: str) -> None:
+        transfer.push_dir(name, spec, "/sandbox/spec")
+        transfer.push_dir(name, cases, "/sandbox/cases")
+        transfer.push_file(name, shape, CASE_FORMAT)
+        transfer.push_file(name, wanted, WANTED)
+        made = openshell.exec(name, ["mkdir", "-p", NEW_CASES], timeout=60)
+        if made.returncode != 0:
+            raise SandboxError(f"the folder for new cases could not be made in sandbox {name}")
+
+    return _opened("airlock-cases", credential=credential, image=image, on_start=on_start,
                    stale_after=stale_after, policy=policy, fill=fill, folder=READER)
 
 

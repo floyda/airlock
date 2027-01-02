@@ -15,7 +15,7 @@ from . import (agreement, agreement_files, control, filesize, lanes, lessons, pe
                tickets, unfinished)
 from .faults import REFUSED, declined, why_not
 from .ledger import Chain, Event, Ledger, Run
-from .stages import draft_lessons, explain, recheck
+from .stages import draft_lessons, explain, recheck, write_cases
 from .stages import review as reviewer
 from .summary import READER, StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
 from .watch import LONG, one_line
@@ -87,6 +87,9 @@ def _count(value: object) -> str:
 
 def _agreement(run: Run, summary: Summary) -> list[str]:
     """An agreement run's latest comparison: its chunk, round and counts, and where it wrote. Never a case."""
+    if summary.wrote is not None:
+        return [one_line(line, LONG) if not line.startswith("  ") else "  " + one_line(line.strip(), LONG)
+                for line in write_cases.lines(summary.wrote)]
     said = summary.agreement
     if said is None:
         return []
@@ -267,7 +270,10 @@ def status_text(run: Run, events: list[Event], *, running: bool) -> str:
     lines += _left(events)
     # An agreement run that cannot be resumed is run again by its chunk, and a pool's chunks by a run of the lane.
     chunk = "" if run.ticket == pool.TICKET else f" {one_line(run.ticket, 64)}"
-    again = (f"airlock run --lane {one_line(run.lane, 64)}{chunk}" if _agreed_run(events) and not agreement.carries_on(events)
+    if run.ticket == write_cases.TICKET:
+        chunk = ""
+    again = (f"airlock run --lane {one_line(run.lane, 64)}{chunk}"
+             if run.ticket == write_cases.TICKET or _agreed_run(events) and not agreement.carries_on(events)
              else f"airlock resume {run.run_id}")
     if now == "stopped":
         lines.append(f"needs a person: {one_line(summary.reason, LONG)}. Then: {again}")
@@ -354,7 +360,7 @@ def _whose(stage: str) -> str:
         return f"Reader {stage[5:]}'s"
     if stage == "recheck" or stage.startswith("recheck-"):
         return "The checker's"
-    return {"explain": "The explainer's", "sabotage": "The saboteur's",
+    return {"explain": "The explainer's", "write_cases": "The case writer's", "sabotage": "The saboteur's",
             "review": "The reviewer's", "review_whole": "The reviewer's",
             "draft_lessons": "The drafter's"}.get(stage, "Worker's")
 
@@ -694,10 +700,22 @@ def list_text(config: lanes.Config, ledger: Ledger | None,
             rounded = f", round {summary.round}" if summary.round > 1 else ""
             said = chunk_state(summary, chunk, running) if summary.pooled else state(summary, running)
             lines.append(f"  {chunk}  {said} ({latest.run_id}{rounded})")
-        lines += _agreed_specs(lane.agree)
+        lines += _agreed_specs(lane.agree) + _few_cases(lane.agree)
         if lane.agree.recheck is not None and (found := _sample_totals(ledger, [r for r in runs if r.lane == name])):
             lines.append(found)
     return "\n".join(lines) + "\n"
+
+
+def _few_cases(lane: lanes.Agree) -> list[str]:
+    """On a lane with a case writer, the criteria with fewer cases than it asks for, each with how many it has."""
+    if lane.writer is None:
+        return []
+    try:
+        found = write_cases.counts(lane)
+    except tickets.TicketError:
+        return []   # `check` says why
+    few = [f"{name} {each['cases']}" for name, each in found.items() if each["cases"] < lane.writer.each]
+    return [f"  cases  fewer than {lane.writer.each}: {one_line(', '.join(few), LONG)}"] if few else []
 
 
 def _agreed_specs(lane: lanes.Agree) -> list[str]:

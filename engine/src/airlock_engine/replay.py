@@ -15,7 +15,7 @@ from airlock_sandbox import guard
 from . import control, forge, gitio, graph, lanes, sandboxes, specs, tickets, view, watch
 from .faults import Fault
 from .ledger import Chain, Ledger, Run
-from .stages import deliver
+from .stages import deliver, write_cases
 
 PAGE = Path(__file__).parent / "viewer" / "index.html"
 SLOT = '<script type="application/json" id="run">null</script>'
@@ -193,7 +193,9 @@ class Reader:
                 self._nodes = specs.placed(graph.parse(config.graphs[self._ticket_lane.graph]), self._ticket_lane)
             except (graph.GraphError, KeyError):
                 self._nodes = None
-        if self._agreeing is not None and config.agree_hash(run.lane) == run.graph_hash:
+        if self._agreeing is not None and run.ticket == write_cases.TICKET:
+            self._nodes = write_cases.graph()
+        elif self._agreeing is not None and config.agree_hash(run.lane) == run.graph_hash:
             from . import agreement   # the agreement lane's fixed graph, as its runner walks it
             agree = self._agreeing.agree
             self._nodes = agreement.graph(len(agree.readers), agree.scenarios is not None, agree.explain is not None,

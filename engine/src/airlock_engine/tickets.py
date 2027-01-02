@@ -144,6 +144,14 @@ def _names(data: bytes) -> frozenset[str]:
     return _NAMED[key]
 
 
+def named_in(scenario: Path) -> frozenset[str]:
+    """The criteria one written scenario names; none when the file is not there or cannot be read."""
+    try:
+        return _names(scenario.read_bytes())
+    except OSError:
+        return frozenset()
+
+
 def written_criteria(holdouts: Path) -> tuple[set[str], bool]:
     """The criteria the written scenarios name, read from their files and running nothing, and whether the manifest
     has generators, whose scenarios cannot be known without running them. A file that cannot be read names nothing:
