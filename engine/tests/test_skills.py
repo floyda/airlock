@@ -80,6 +80,14 @@ def test_the_operate_skill_starts_from_a_specification_and_tickets_the_owner_bri
     assert "A criterion with no such sentence is a question, not a criterion" in brought
 
 
+def test_the_operate_skill_makes_what_the_owner_brings_usable_by_airlock_and_proves_it_with_check():
+    text = skills.shipped()["operate"]["SKILL.md"].decode()
+    brought = text.split("**Make sure that airlock can use them.**")[1].split("\n### ")[0]
+    assert "run `airlock check`, and mend what it says" in brought
+    assert all(f"`{field}`" in brought for field in ("id", "title", "gate"))   # the header tickets.load asks for
+    assert "no network" in brought
+
+
 def test_the_operate_skill_names_only_skills_and_commands_airlock_has(capsys):
     text = skills.shipped()["operate"]["SKILL.md"].decode()
     named = set(re.findall(r"`airlock-([a-z-]+)`", text)) - {"sandbox"}

@@ -35,6 +35,15 @@ Often the specification is written already, and perhaps high-level tickets. Star
 4. Set the tickets beside the criteria in one table: each ticket, and the criteria it would add. Tell the owner of a criterion that no ticket covers, a ticket that no criterion judges, two tickets that do the same thing, and one too large for a single run. A rule that stands only in a ticket belongs in the specification, where the tests are made from it: ask whether it is meant, then move it.
 5. Keep their tickets' aims, order and names. A high-level ticket is not yet one that a worker can be given. Stage 6 says what each needs, and one may become several. Show which of theirs each of yours comes from.
 
+**Make sure that airlock can use them.** What people wrote for people is seldom ready as it is. That is your job and not the owner's:
+
+- *The specification*: plain text or Markdown files in one folder, kept in git. Turn documents and wiki pages into that, and compare the result with the original, since tables, numbering and footnotes are what gets lost. Write out in words what only a picture, a diagram or a link says: a worker and a reader have this folder and no network. Take out passwords, names of people and anything else that they do not need.
+- *The criteria*: each has an id such as `AC-01`, and a test can judge it from outside the program. One that only a person can judge goes under `by_person` in the hidden tests' manifest, and never in a ticket's gate.
+- *The tickets*: one `.md` file each in the tickets folder, which run in the order of their names. Each starts with a header between two lines of `---`, with `id`, `title` and `gate`, the list of criteria that it adds. Each criterion is in the gate of one ticket. What stands below the header reaches the worker word for word, so it has to make sense to someone who has only that and the specification.
+- *Proof*: once the lane file is there (stage 3), run `airlock check`, and mend what it says about the specification and the tickets until nothing is left. It will still say that there are no hidden tests for the criteria: stage 4 makes them. It checks the form and not the sense. So also read each ticket as a worker would, with the specification and nothing else, and list what you would have to guess.
+
+Tell the owner when that is done, in one line, with what you had to change in their words.
+
 Give the owner the result as one list: what is ready, what you would change, and the questions, with the ones that stop the work first. Then ask them one at a time. The specification has to be settled before the tests are paid for. The tickets can wait until the tests are agreed.
 
 ### `operator.md`
