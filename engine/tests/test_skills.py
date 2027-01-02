@@ -79,6 +79,14 @@ def test_the_operate_skill_asks_once_for_the_whole_job_and_stops_early_when_the_
     assert "**Stop and tell the owner, though money is left,**" in money
 
 
+def test_the_operate_skill_asks_its_questions_in_one_list_and_settles_only_those_the_owner_hands_over():
+    text = skills.shipped()["operate"]["SKILL.md"].decode()
+    asking = text.split("\n## How to ask, and how to tell\n")[1].split("\n## ")[0]
+    assert "**Gather your questions and ask them together**" in asking and "one question at a time" not in text.lower()
+    assert "Nothing said is not a yes" in asking and "What the owner hands over you may choose" in asking
+    assert "unless the owner has handed that choice to you" in text.split("\n## Never\n")[1]
+
+
 def test_the_operate_skill_starts_from_a_specification_and_tickets_the_owner_brings():
     text = skills.shipped()["operate"]["SKILL.md"].decode()
     brought = text.split("\n### When they bring a specification or tickets\n")[1].split("\n### ")[0]

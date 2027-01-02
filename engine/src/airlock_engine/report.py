@@ -365,6 +365,13 @@ def _whose(stage: str) -> str:
             "draft_lessons": "The drafter's"}.get(stage, "Worker's")
 
 
+def _met_cases(stage: str) -> bool:
+    """Whether the stage's worker was given case inputs, every one or those of a chunk. Its closing summary can then
+    name what the hidden tests try, and whoever reads a report may write the tickets. The explainer's is no such
+    summary: it speaks of a round that the owner has to settle."""
+    return stage == "write_cases" or stage.startswith(("read-", "recheck"))
+
+
 def _closing(row: StageRow) -> list[str]:
     """What the worker wrote at the end of an iteration, line by line and each line plain and capped."""
     try:
@@ -533,6 +540,10 @@ def report_text(run: Run, events: list[Event], *, running: bool = False,
     lines += _explanation(summary)
     kept = [row for row in summary.rows if row.summary]
     for row in reversed(kept):
+        if _met_cases(row.stage):
+            lines += ["", f"{_whose(row.stage)} closing summary may speak of what the hidden tests try, so it is not "
+                          f"shown to whoever writes the tickets: {one_line(row.summary, LONG)}"]
+            break
         if closing := _closing(row):
             lines += closing
             break

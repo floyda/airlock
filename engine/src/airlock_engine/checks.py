@@ -710,12 +710,14 @@ def _plain_body_tickets(lane: lanes.Lane, matcher: words.Matcher) -> list[tuple[
 def _quote_notes(name: str, given: lanes.Agree) -> list[str]:
     """A spec folder that already holds a case's input, said but not refused: a specification written before the lane
     may hold one innocently, and the owner decides. Only a piece one case alone holds counts here, since a value many
-    cases share is the specification's own vocabulary. Fixed words and the owner's file and line; never the case."""
+    cases share is the specification's own vocabulary. A case that a writer made from the specification holds its words
+    by right, and is left out. Fixed words and the owner's file and line; never the case."""
+    from .stages import write_cases   # here: the stage is heavy
     if not (given.spec.is_dir() and given.cases.is_dir()):
         return []
     try:
         found = clarify.spec_quotes(given.spec, clarify.case_pieces(given.cases, given.quote_min, only_one_case=True,
-                                                                        limit=agreement_files.limits(given)))
+                                                                        but=write_cases.written(given), limit=agreement_files.limits(given)))
     except (agreement_files.CasesError, clarify.Unreadable, OSError):
         return []   # said by problems, where it stops a run
     if found is None:

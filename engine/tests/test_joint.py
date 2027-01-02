@@ -125,7 +125,7 @@ def test_check_list_status_and_report_all_know_a_joint_lane(pair, tmp_path, monk
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: f"the image {name} is not built")
     assert checks.problems(pair / "lanes.yaml") == [
         f"lane together: input first: images.{role}: the image airlock-layer:{role} is not built for the base "
-        f"branch's images/{role}.Dockerfile; run `airlock images`" for role in ("dev", "run")]
+        f"branch's images/{role}.Dockerfile; run `airlock images --lane NAME`" for role in ("dev", "run")]
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
     box = FakeSandboxes(tmp_path / "boxes")
     box.cards.append(ALL_MET)
