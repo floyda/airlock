@@ -63,14 +63,16 @@ def browser(request):
         launched.close()
 
 
-def opened(browser, tmp_path, made):
+def opened(browser, tmp_path, made, view="details"):
+    """The page with the run inside it, at one of its views: most of these tests are of the details."""
     path = tmp_path / "run.html"
     path.write_text(replay.page(made), encoding="utf-8")
     page = browser.new_page()
     asked = []
     page.on("request", lambda request: asked.append(request.url))
-    page.goto(path.as_uri())
-    return page, asked, path.as_uri()
+    own = path.as_uri() + ("?view=details" if view == "details" else "")
+    page.goto(own)
+    return page, asked, own
 
 
 def test_what_a_worker_wrote_is_shown_as_text_and_never_runs(browser, tmp_path):
@@ -383,12 +385,12 @@ def served(project):
     server.server_close()
 
 
-def live_page(browser, server, where=""):
+def live_page(browser, server, where="", view="details"):
     page = browser.new_page()
     asked = []
     page.on("request", lambda request: asked.append(request.url))
     base = f"http://127.0.0.1:{server.server_address[1]}/"
-    page.goto(base + where)
+    page.goto(base + ("?view=details" if view == "details" else "") + where)
     return page, asked, base
 
 
@@ -961,3 +963,152 @@ def test_a_broken_chain_puts_a_banner_on_the_list_of_runs_and_on_the_run(browser
     sync.expect(page.locator(".banner.broken")).to_contain_text("its hash chain is broken", timeout=10_000)
     page, _, _ = opened(browser, tmp_path, an_export(ledger={"intact": True, "links": 3, "head": "sha256:0"}))
     assert page.locator(".banner").count() == 0
+
+
+def a_lane_s_graph():
+    from airlock_engine.graph import Choice, Fail, Loop, StageNode
+    return (StageNode("intake"), StageNode("prepare"),
+            Loop("repair", 6, tuple(StageNode(each) for each in ("implement", "collect", "validate", "filter", "pipeline")),
+                 ("pipeline", "passed")),
+            Choice("repair", (StageNode("deliver"),), (StageNode("hand_back"), Fail("attempts_exhausted"))))
+
+
+def a_run_on_its_second_attempt(*more):
+    """One attempt that did not pass, then whatever `more` says happened, each a kind and its body."""
+    events = []
+
+    def add(kind, body):
+        seq = len(events) + 1
+        events.append(Event(seq, f"2026-12-11T10:{seq:02d}:00+00:00", kind, body))
+
+    def stage(name, iteration, signal, *, cost=0.0, **output):
+        add("stage_started", {"stage": name, "iteration": iteration})
+        add("stage_finished", {"stage": name, "iteration": iteration, "signal": signal, "cost_usd": cost, "duration_s": 60,
+                               "output": output})
+    add("run_started", {"resumed": False, "budgets": {"ticket_usd": 2, "hard_usd": 3, "cap": "meter", "iterations": 6,
+                                                      "stage_minutes": 30, "pipeline_minutes": 10}})
+    stage("intake", 0, "accepted")
+    stage("prepare", 0, "ready")
+    stage("implement", 1, "done", cost=0.4)
+    stage("collect", 1, "collected")
+    stage("validate", 1, "validated")
+    stage("filter", 1, "not_passed", verdicts=[
+        {"id": "AC-01", "verdict": "met", "failing": 0, "checks": 3},
+        {"id": "AC-02", "verdict": "not_met", "failing": 2, "checks": 5}], failing_all=2)
+    for kind, body in more:
+        add(kind, body)
+    run = Run(run_id="T-001-1", ticket="T-001", lane="toy", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    return view.export(run, events, title="A made-up ticket", body="b", forge="github", graph=a_lane_s_graph(),
+                       sources=view.Sources())
+
+
+AT_WORK = (("stage_started", {"stage": "implement", "iteration": 2}), ("sandbox_started", {"role": "worker"}))
+
+
+def to_the_end(page):
+    page.locator("input[type=range]").evaluate(
+        "each => { each.value = each.max; each.dispatchEvent(new Event('input')); }")
+
+
+def states(page):
+    return dict(page.locator(".stage[data-stage]").evaluate_all(
+        "all => all.map(each => [each.dataset.stage, each.querySelector('.state').textContent])"))
+
+
+def test_the_page_opens_on_the_factory_which_says_what_is_done_what_is_happening_and_what_is_to_come(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK), view="factory")
+    to_the_end(page)
+    said = states(page)
+    assert said["intake"] == said["prepare"] == "Done" and said["implement"] == "Happening now"
+    assert said["validate"] == said["filter"] == "To do again" and said["deliver"] == "Still to come"
+    assert "Write the code" in page.inner_text(".side") and "Attempt 2 of at most 6" in page.inner_text(".side")
+    assert asked == [own]
+
+
+def test_the_sandbox_at_work_is_the_one_lit_and_only_the_test_sandbox_shows_the_hidden_tests(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK), view="factory")
+    to_the_end(page)
+    assert page.locator(".room.on h4").all_inner_texts() == ["Worker's sandbox a model"]
+    assert page.locator(".room:has(.vault) h4").all_inner_texts() == ["Test sandbox no model, no network"]
+
+
+def test_the_cost_grows_as_the_run_is_played(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK), view="factory")
+    assert page.inner_text(".side .cost") == "$0.00"
+    to_the_end(page)
+    assert page.inner_text(".side .cost") == "$0.40" and "spent of $2.00 at most" in page.inner_text(".side")
+
+
+def test_the_other_way_out_is_not_needed_once_the_work_is_handed_back(browser, tmp_path):
+    made = a_run_on_its_second_attempt(
+        ("stage_started", {"stage": "hand_back", "iteration": 0}),
+        ("stage_finished", {"stage": "hand_back", "iteration": 0, "signal": "handed_back"}),
+        ("graph_result", {"result": "failed", "code": "graph", "fail": "attempts_exhausted"}))
+    page, _, _ = opened(browser, tmp_path, made, view="factory")
+    to_the_end(page)
+    assert states(page)["deliver"] == "Not needed"
+    assert "Finished: it did not pass" in page.inner_text(".side")
+
+
+def test_a_pool_shows_how_many_questions_are_carried_over_and_how_many_are_answered(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_pool_with_two_checkers(), view="factory")
+    to_the_end(page)
+    assert "10 older questions checked: 8 carried over, 2 to answer again" in page.inner_text("[data-stage=recheck]")
+    assert "8 carried over from before" in page.inner_text(".cases") and "10 questions" in page.inner_text(".cases")
+    assert page.locator("[data-stage=read] .room").count() == 2
+
+
+def test_the_limits_view_draws_the_money_against_its_limits_and_counts_the_attempts(browser, tmp_path):
+    made = a_run_on_its_second_attempt(("allowed", {"usd": 2.5, "from_usd": 2.0, "by": "someone"}), *AT_WORK)
+    page, asked, own = opened(browser, tmp_path, made, view="factory")
+    to_the_end(page)
+    page.get_by_role("button", name="Limits", exact=True).click()
+    drawn = page.text_content(".limits svg")
+    assert "$2.50: it is stopped here (raised from $2.00)" in drawn and "$3.00: the meter refuses every call" in drawn
+    said = page.inner_text(".limits")
+    assert "the owner allowed it more, from $2.00 to $2.50" in said and "2 of 6 used" in said
+    assert "1 min of 30 min" in said and "waiting for ci" in said.lower()
+    assert page.locator(".attempts span.n, .attempts span.y").count() == 1
+    assert asked == [own]
+
+
+def test_the_views_keep_the_moment_of_the_run_that_was_on_screen(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK), view="factory")
+    to_the_end(page)
+    page.get_by_role("button", name="Details", exact=True).click()
+    assert page.locator(".steps").count() == 1
+    page.get_by_role("button", name="Factory view", exact=True).click()
+    assert states(page)["implement"] == "Happening now"
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_nothing_in_the_factory_or_the_limits_runs_off_the_side(browser, tmp_path, width):
+    for number, made in enumerate((a_run_on_its_second_attempt(*AT_WORK), a_pool_with_two_checkers())):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        page, _, _ = opened(browser, folder, made, view="factory")
+        page.set_viewport_size({"width": width, "height": 800})
+        to_the_end(page)
+        for name in ("Factory view", "Limits"):
+            page.get_by_role("button", name=name, exact=True).click()
+            assert page.evaluate("document.documentElement.scrollWidth") <= width, name
+
+
+def test_live_the_cost_of_a_worker_at_work_grows_before_its_stage_ends(browser, project, served, monkeypatch):
+    sync = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setattr(serve.Site, "_metered", lambda self: (None, {"usd": 30.5, "limit_usd": 100.0}))
+    run = Writing(project)
+    run.implement(1)
+    page, asked, base = live_page(browser, served, view="factory")
+    page.locator(".runrow").first.click()
+    sync.expect(page.locator("[data-stage=implement] .state")).to_have_text("Happening now", timeout=10_000)
+    assert page.get_by_role("button", name="Play").count() == 0
+    run.add("model_call", {"stage": "implement", "iteration": 1, "session": "s-1", "model": "claude-sonnet-5-5",
+                           "input": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 100_000})
+    sync.expect(page.locator(".side .cost")).to_have_text(re.compile(r"about \$0\.[1-9]"), timeout=10_000)
+    page.get_by_role("button", name="Limits", exact=True).click()
+    sync.expect(page.locator(".limits")).to_contain_text("$30.50 of $100.00", timeout=10_000)
+    run.finish()
+    page.get_by_role("button", name="Factory view", exact=True).click()
+    sync.expect(page.locator(".side .cost")).to_have_text("$0.30", timeout=10_000)
+    assert all(url.startswith(base) for url in asked)

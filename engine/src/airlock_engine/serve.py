@@ -60,7 +60,7 @@ class Site:
     _stamps: dict[int, tuple[int, int] | None] = field(default_factory=dict)
     _chains: dict[Path, tuple[int, float, Chain]] = field(default_factory=dict)   # each ledger's last walk
     _walking: threading.Lock = field(default_factory=threading.Lock)
-    _burn: tuple[float, dict | None] | None = None   # when the meter was last asked, and what it said
+    _burn: tuple[float, tuple[dict | None, dict | None]] | None = None   # when the meter was last asked, and what it said
 
     def __post_init__(self) -> None:
         self._stamps = {index: _stamp(config.path) for index, config in enumerate(self.configs)}
@@ -204,15 +204,23 @@ class Site:
     def burn(self) -> dict | None:
         """How fast all lanes together are spending, as the meter has it, and the figure above which the owner is told.
         None when no lane here is metered, or the meter does not answer or is of an older airlock."""
+        return self._metered()[0]
+
+    def day(self) -> dict | None:
+        """What all lanes together have spent today, as the meter has it, and its daily limit. None as for burn."""
+        return self._metered()[1]
+
+    def _metered(self) -> tuple[dict | None, dict | None]:
         if not any(lane.budgets.cap == "meter" for config in self.fresh()
                    for lane in (*config.lanes.values(), *config.agree.values())):
-            return None
+            return None, None
         now = time.monotonic()
         if self._burn is None or now - self._burn[0] >= BURN_S:
             try:
-                self._burn = (now, view.burning(client.status().get("burn")))
+                said = client.status()
+                self._burn = (now, (view.burning(said.get("burn")), view.spent_today(said)))
             except client.MeterDown:
-                self._burn = (now, None)
+                self._burn = (now, (None, None))
         return self._burn[1]
 
     def lessons(self) -> list[dict]:
@@ -337,6 +345,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._run(found.group(1))
             elif (found := re.fullmatch(r"/runs/([^/]+)/items", path)) is not None:
                 self._items(found.group(1), query)
+            elif (found := re.fullmatch(r"/runs/([^/]+)/spending", path)) is not None:
+                self._spending(found.group(1))
             elif (found := re.fullmatch(r"/runs/([^/]+)/explanation", path)) is not None:
                 self._explanation(found.group(1))
             elif (found := re.fullmatch(r"/runs/([^/]+)/review", path)) is not None:
@@ -417,6 +427,19 @@ class Handler(BaseHTTPRequestHandler):
             self._json(replay.Reader(config, ledger, run, chain=chain).export(), [secret])
         finally:
             ledger.close()
+
+    def _spending(self, run_id: str) -> None:
+        """What the stages at work have called their models for so far, which the stream gives only once a worker's
+        actions are all read, and the meter's figures for every lane together."""
+        opened = self._open(run_id)
+        if opened is None:
+            return
+        _, ledger, run, secret = opened
+        try:
+            working = view.working(ledger.events(run.run_id))
+        finally:
+            ledger.close()
+        self._json({"working": working, "day": self.server.site.day(), "burn": self.server.site.burn()}, [secret])
 
     def _review(self, run_id: str) -> None:
         """What the reviewers of a ticket run found, as plain text, for the page's folded panel: one of

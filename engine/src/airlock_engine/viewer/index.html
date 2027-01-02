@@ -132,6 +132,88 @@ a{color:var(--teal)}
 .cyclerow>.facts{min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px 28px;align-items:start}
 .spend{display:flex;flex-direction:column;gap:6px}
 @media (max-width:900px){.split{grid-template-columns:1fr}}
+/* The factory view and the limits view */
+:root{--room:#2B2F36;--roomink:#ECEFF2;--roommute:#B4BBC4;--wall:#14161A;--lit:#FFD968;--hot:#C4410C;--wait:#C3CAD3}
+@media (prefers-color-scheme: dark){:root{--room:#05070A;--wall:#59626E;--lit:#F2C94C;--hot:#E0622B;--wait:#3A4453}}
+.views{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.floor{display:grid;grid-template-columns:minmax(290px,350px) minmax(0,1fr);gap:22px;align-items:start}
+.side{position:sticky;top:12px;display:flex;flex-direction:column;gap:12px;min-width:0;max-height:calc(100vh - 24px);overflow:auto}
+.side h2.what{font-size:21px;line-height:1.2;margin:0}
+.side .tell{margin:0;font-size:15px;min-height:4.3em}
+.side .cost{font-size:30px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+.side input[type=range]{width:100%;height:28px;margin:0;accent-color:var(--amber)}
+.side .controls{gap:8px}.side .controls button{padding:0 10px}.side .controls{flex-wrap:nowrap}.side .controls .primary{flex:1 1 70px}
+.tiny{font-size:13px;color:var(--mute)}
+.route{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:0}
+.route li{font-size:13px;font-weight:600;padding:5px 10px;border-radius:999px;border:1.5px dashed var(--wait);color:var(--offink);background:none}
+.route li.done{border:1.5px solid var(--teal);background:var(--tealbg);color:var(--teal)}
+.route li.now{border:1.5px solid var(--hull);background:var(--amber);color:#1A2029}
+.route li.back{border:1.5px solid var(--orange);background:var(--orangebg);color:var(--orange)}
+.route li.skip{opacity:.55;text-decoration:line-through}
+.graph{position:relative;padding-left:40px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.graph::before{content:"";position:absolute;left:15px;top:8px;bottom:20px;width:4px;border-radius:2px;background:var(--wait)}
+.ball{position:absolute;left:5px;top:0;width:24px;height:24px;border-radius:50%;background:var(--amber);border:4px solid var(--hull);z-index:4;transition:transform .7s cubic-bezier(.5,.05,.3,1);box-shadow:0 0 0 4px var(--ground)}
+.ball.still{background:var(--teal)}
+.sect{font-size:17px;font-weight:700;margin:12px 0 0}
+.stage{position:relative;background:var(--panel);border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;min-width:0;display:flex;flex-direction:column;gap:8px;scroll-margin:90px}
+.stage::before{content:"";position:absolute;left:-30px;top:15px;width:12px;height:12px;border-radius:50%;background:var(--ground);border:3px solid var(--wait);z-index:2;box-sizing:content-box}
+.stage.done::before{background:var(--teal);border-color:var(--teal)}.stage.back::before{background:var(--orange);border-color:var(--orange)}
+.stage.now{border-color:var(--hull);box-shadow:0 0 0 4px var(--lit)}
+.stage.todo{border-style:dashed}.stage.skip{opacity:.55}
+.stage.outside{border-style:dashed;border-width:2px}
+.stage h3{margin:0;font-size:17px;line-height:1.25}
+.stage p{margin:0;font-size:14.5px;max-width:74ch}
+.stage .top2{display:flex;flex-wrap:wrap;gap:2px 10px;align-items:baseline}
+.stage .name{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;color:var(--mute)}
+.stage .state{margin-left:auto;font-size:13px;font-weight:700;color:var(--offink);white-space:nowrap}
+.stage.done .state{color:var(--teal)}.stage.back .state{color:var(--orange)}.stage.now .state{background:var(--amber);color:#1A2029;padding:2px 9px;border-radius:999px}
+.count{font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.count.soft{font-weight:400;color:var(--mute);font-size:13.5px}
+.fine{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.fine b{color:var(--ink)}
+.rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px}
+.room{background:var(--room);color:var(--roomink);border:4px solid var(--wall);border-radius:5px;padding:8px 11px 9px;min-width:0;transition:background .3s;font-size:13.5px;line-height:1.4}
+.room h4{margin:0;font-size:14.5px}.room h4 small{font-weight:400;color:var(--roommute)}
+.room .never{color:#FF9D70}.room .live2{font-weight:700;margin-top:4px;overflow-wrap:anywhere}
+.room .vault{display:block;background:var(--hot);color:#FFFFFF;border-radius:6px;padding:3px 8px;margin:5px 0;font-weight:700}
+.room.on{background:var(--lit);color:#1A1A18}.room.on .never{color:#8A2600}.room.on h4 small{color:#4A4020}
+.room .tag2{float:right;font-size:12px;font-weight:700}
+.ring{border:2.5px dashed var(--mute);border-radius:16px;padding:12px 10px 14px;margin:0 -10px 0 -8px;display:flex;flex-direction:column;gap:14px}
+.ring>.stage::before{left:-32px}
+.ring .lh{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;font-weight:700;font-size:15px;padding:0 4px}
+.tiles{display:flex;flex-wrap:wrap;gap:4px}
+.tiles i{width:16px;height:16px;border-radius:4px;border:1.5px solid var(--wait);background:none;display:block}
+.tiles i.y{background:var(--teal);border-color:var(--teal)}.tiles i.n{background:var(--orangebar);border-color:var(--orangebar)}
+.tiles i.w{background:var(--amber);border-color:var(--hull)}.tiles i.c{background:var(--tealbg);border-color:var(--teal)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--mute)}
+.legend span{display:flex;align-items:center;gap:6px}.legend i{width:12px;height:12px;border-radius:3px;display:block;flex:none}
+.stackbar{display:flex;gap:2px;height:22px;border-radius:5px;overflow:hidden;background:var(--panel)}
+.stackbar i{display:block;min-width:3px;height:100%}
+.s-pale{background:var(--tealbg);border:1.5px solid var(--teal)}.s-carried{background:#8FA3B5}.s-agreed{background:var(--teal)}.s-reading{background:var(--amber)}.s-left{background:var(--wait)}.s-split{background:var(--orangebar)}
+.gauge{display:flex;flex-direction:column;gap:3px;font-size:13.5px;min-width:0}
+.gauge .g1{display:flex;justify-content:space-between;gap:10px}.gauge .g1 span:last-child{font-variant-numeric:tabular-nums;white-space:nowrap}
+.gauge .g1 .who{overflow-wrap:anywhere;min-width:0}
+.track{position:relative;height:12px;background:var(--done);border-radius:4px;overflow:hidden}
+.track i{display:block;height:100%;background:var(--teal);border-radius:0 4px 4px 0}
+.track i.hi{background:var(--orangebar)}.track i.going{background:var(--amber)}
+.limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,390px),1fr));gap:18px;align-items:start}
+.limits .wide{grid-column:1/-1}
+.limits .card p{margin:0}
+.plot2{position:relative;width:100%}
+.plot2 svg{display:block;width:100%;height:auto;overflow:visible}
+.plot2 text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;fill:var(--mute)}
+.plot2 text.strong{fill:var(--ink);font-weight:700}
+.tip{position:absolute;pointer-events:none;background:var(--hull);color:var(--hullink);font-size:12.5px;padding:5px 9px;border-radius:6px;white-space:nowrap;transform:translate(-50%,-130%)}
+.attempts{display:flex;flex-wrap:wrap;gap:5px}
+.attempts span{min-width:34px;height:34px;padding:0 6px;border-radius:7px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;border:1.5px dashed var(--wait);color:var(--offink)}
+.attempts .y{background:var(--teal);border:1.5px solid var(--teal);color:var(--panel)}.attempts .n{background:var(--orangebar);border:1.5px solid var(--orangebar);color:#FFFFFF}
+.attempts .w{background:var(--amber);border:1.5px solid var(--hull);color:#1A2029}
+ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
+@media (prefers-reduced-motion: no-preference){.stage.now .state::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#1A2029;margin-right:7px;animation:beat 1.4s infinite}
+@keyframes beat{50%{opacity:.2}}}
+@media (prefers-reduced-motion: reduce){.ball,.room{transition:none}}
+@media (max-width:900px){.floor{display:flex;flex-direction:column;align-items:stretch}.side{position:sticky;top:auto;bottom:6px;order:2;z-index:9;max-height:56vh;box-shadow:0 0 0 6px var(--ground)}.side .card{padding:10px 12px;gap:7px}
+.side .tell{min-height:0;font-size:14px}.side h2.what{font-size:17px}.side .cost{font-size:20px}.side .spend{flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:2px 10px}.side .spend .track{flex:1 1 100%}.side .onlywide{display:none}.graph{padding-left:32px}.graph::before{left:9px}.ball{left:-1px}.stage::before{left:-28px}.ring>.stage::before{left:-30px}main{padding:14px 12px 30px}header{padding:14px 16px}}
 </style>
 </head>
 <body>
@@ -145,6 +227,7 @@ a{color:var(--teal)}
 </div></header>
 <div class="hz"></div>
 <main><div class="wrap col" id="app"></div></main>
+<svg id="drawn" hidden></svg>
 <script type="application/json" id="run">null</script>
 <script type="application/json" id="mode">"replay"</script>
 <script>
@@ -283,8 +366,17 @@ a{color:var(--teal)}
     steps = [];
     // On an agreement run a reader beginning is a step too: there is little else to step between.
     // CI beginning is one too: the wait for it can be long.
+    // The factory and limits views step at every stage and sandbox that starts, and a dozen times through a stage's
+    // model calls, so that its cost climbs as it works.
+    const close = state.view !== "details", calls = {}, met = {};
+    if (close) items.forEach((each) => { if (each.kind === "model_call") { const key = each.stage + " " + each.iteration; calls[key] = (calls[key] || 0) + 1; } });
     items.forEach((each, index) => {
-      if (STEP.has(each.kind) || (each.kind === "stage_started" && (agreeing || each.stage === "pipeline"))) steps.push(index);
+      if (close && each.kind === "model_call") {
+        const key = each.stage + " " + each.iteration;
+        met[key] = (met[key] || 0) + 1;
+        if (met[key] % Math.ceil(calls[key] / (groupOf(each.stage) === "recheck" ? 1.5 : 12)) === 0) steps.push(index);
+      } else if (close && ["stage_started", "sandbox_started", "limit_raised"].includes(each.kind)) steps.push(index);
+      else if (STEP.has(each.kind) || (each.kind === "stage_started" && (agreeing || each.stage === "pipeline"))) steps.push(index);
     });
     path = Array.isArray(data.graph) ? pathFromGraph(data.graph) : pathFromItems();
     first = items[0] && items[0].at;
@@ -296,6 +388,9 @@ a{color:var(--teal)}
       if (item.resumed) return "Resumed" + (item.round > 1 ? " · round " + item.round : "");
       return item.round > 1 ? "Round " + item.round : "Started";
     }
+    if (item.kind === "model_call") return "A model is called";
+    if (item.kind === "sandbox_started") return "A sandbox starts" + (item.role ? " (" + item.role + ")" : "");
+    if (item.kind === "limit_raised") return "A limit goes up";
     if (item.kind === "feedback") return item.carried_on ? "Carried on" : "Feedback";
     if (item.kind === "stage_started" && item.stage === "pipeline") return "Waiting on CI";
     if (item.kind === "stage_started") return (item.stage || "stage") + " begins";
@@ -331,7 +426,7 @@ a{color:var(--teal)}
   }
   const known = (n) => typeof n === "number";
 
-  const state = { step: 0, playing: false, speed: 1, fold: null, timer: null, follow: true, feedFollow: true, feedTop: 0 };
+  const state = { view: new URLSearchParams(location.search).get("view") === "details" ? "details" : "factory", step: 0, playing: false, speed: 1, fold: null, timer: null, follow: true, feedFollow: true, feedTop: 0 };
   // A person who steps back stops following the newest step; stepping to the last one follows again.
   function goTo(step) { stop(); state.step = Math.max(0, Math.min(steps.length - 1, step)); state.follow = state.step === steps.length - 1; render(); }
 
@@ -388,15 +483,16 @@ a{color:var(--teal)}
     document.getElementById("statustext").textContent = status;
 
     const parts = [];
-    if (live) {
-      const all = el("button", null, "◀ All runs");
-      all.type = "button";
-      all.addEventListener("click", () => { location.hash = ""; });
-      parts.push(add(el("div", "controls"), all));
-    }
     if (data.source === "simulated") parts.push(el("div", "banner", "A simulated run: a fake worker, made for showing. Nothing here was built by a model."));
 
     if (data.ledger && data.ledger.intact === false) parts.push(el("div", "banner broken", "The ledger that holds this run was changed after it was written: its hash chain is broken."));
+
+    if (state.view !== "details") {
+      (state.view === "limits" ? renderLimits : renderFactory)(now, seen, done, ended, latest, following, parts);
+      return;
+    }
+    floor.root = null;
+    parts.unshift(viewBar());
 
     // The path
     const lit = (name) => {
@@ -1115,6 +1211,679 @@ a{color:var(--teal)}
     return null;
   }
 
+  // ------------------------------------------------------------------------------------------------------------------
+  // The factory view: every stage of the run down the page, with its sandboxes, as done, happening now or still to
+  // come. It is drawn from the same path and the same items as the details, so a stage it has no words for still has
+  // a card. Counts, ids and airlock's own words only; a ticket worker's latest action is text, as in the details.
+  const VIEWS = [["factory", "Factory view"], ["limits", "Limits"], ["details", "Details"]];
+  const PLACES = {
+    intake: { title: "Check the ticket", now: "airlock checks that every criterion of the ticket has hidden tests.", text: "Each criterion must have hidden tests, or there is no way to mark it. Criteria that earlier tickets met are added, so new work cannot break old work." },
+    prepare: { title: "Make a branch", now: "A fresh copy of the project is made, with a branch for this ticket.", text: "A fresh copy of the project, with a branch of its own for this ticket." },
+    implement: { title: "Write the code", now: "A model is writing the code in a sealed sandbox. It is never told what the hidden tests are.", text: "The worker, a model, reads the ticket and the specification, writes the program and saves it as a commit.",
+      rooms: [{ role: "worker", name: "Worker's sandbox", kind: "a model", holds: "the ticket, the specification and the branch", never: "the hidden tests" }] },
+    collect: { title: "Collect the code", now: "airlock takes the saved code out of the sandbox and checks that nothing protected was changed.", text: "airlock takes the commits out of the sandbox, checks that nothing protected was changed, and pushes the branch. It never runs the code on this machine." },
+    validate: { title: "Build it and test it", now: "The code is built in one sandbox. A second sandbox then gives the built program every hidden test.", text: "One sandbox turns the code into a working program. A second one gives that program every hidden test.",
+      rooms: [{ role: "build", name: "Build sandbox", kind: "no model", holds: "that one commit", never: "the hidden tests" },
+        { role: "test", name: "Test sandbox", kind: "no model, no network", holds: "the built program", vault: true }] },
+    filter: { title: "Decide what the worker may know", now: "airlock reads the results and keeps back everything but the verdicts.", text: "The full results would give the tests away, so they stay on this machine. The worker hears which criteria are met, and how many checks failed." },
+    pipeline: { title: "Wait for the project's own CI", now: "Every hidden test passed. airlock is waiting for the project's own checks to run.", text: "CI is the set of checks the project runs on every change, such as code style and types. Those have to pass too.", outside: true },
+    size: { title: "Check the length of the files", now: "airlock counts the lines of the files that the ticket made longer.", text: "A file that grew over the limit goes back to the worker to be split." },
+    review: { title: "Review the change", now: "Another model is reading the change for what tests cannot see.", text: "The reviewer, another model, reads the change for what tests cannot see, such as code that nothing needs. What matters goes back to the worker.",
+      rooms: [{ role: "reviewer", name: "Reviewer's sandbox", kind: "a model", holds: "the project and the change", never: "the hidden tests" }] },
+    review_whole: { title: "Review the whole project", now: "Another model is reading the whole project, as it does every few tickets.", text: "Every few tickets the reviewer reads the whole project, not only the change.",
+      rooms: [{ role: "reviewer", name: "Reviewer's sandbox", kind: "a model", holds: "the whole project", never: "the hidden tests" }] },
+    sabotage: { title: "Try to break it", now: "A model breaks a criterion on purpose, in a copy, to see whether the hidden tests notice.", text: "A model breaks one criterion on purpose, in a copy of the code. The copy is built and tested, and the hidden tests should notice. Then it is thrown away.",
+      rooms: [{ role: "saboteur", name: "Saboteur's sandbox", kind: "a model", holds: "the passed code and one criterion", never: "the hidden tests" },
+        { role: "build", name: "Build sandbox", kind: "no model", holds: "the broken copy" }, { role: "test", name: "Test sandbox", kind: "no model, no network", holds: "the broken program", vault: true }] },
+    restore: { title: "Go back to the attempt that passed", now: "No later attempt passed, so the one that did is put back.", text: "No attempt after the one that passed did pass, so its files are put back on the branch." },
+    deliver: { title: "Open the pull request", now: "airlock opens a pull request for a person to review.", text: "The code is offered to a person for review, with the verdict on each criterion and what it cost. airlock never merges it.", outside: true },
+    hand_back: { title: "Hand it back to a person", now: "airlock puts the work up as a draft that says why it needs a person.", text: "The work so far is put up as a draft marked as not passing. It says why it needs a person.", outside: true },
+    draft_lessons: { title: "Draft lessons for the next worker", now: "A model looks for what keeps going wrong.", text: "When the same trouble comes up on several tickets, a model drafts advice for later workers. The owner decides whether to use it.",
+      rooms: [{ role: "drafter", name: "Drafter's sandbox", kind: "a model" }] },
+    write_cases: { title: "Write more questions", now: "A model is writing test questions for the criteria that have too few. It never says what the answers should be.", text: "A case is a question to try the rules on, with the answer left blank. A model writes more of them for each criterion that has too few.",
+      rooms: [{ role: "writer", name: "Case writer's sandbox", kind: "a model", holds: "the specification", never: "any answer" }] },
+    map: { title: "Find the old tests a change could touch", now: "airlock runs the older tests against what changed, to find the ones it could touch.", text: "When the rules change, most older tests are not affected. airlock works out which ones could be, so only those are looked at.",
+      rooms: [{ role: "build", name: "Build sandbox", kind: "no model" }, { role: "test", name: "Test sandbox", kind: "no model, no network", vault: true }] },
+    pack: { title: "Check the tests that were picked", now: "Models are going through the picked tests and listing those whose answer could change.", text: "The picked tests are handed out in packs. A checker reads each pack beside the change to the specification.", each: "pack", room: { role: "checker", name: "Checkers' sandboxes", kind: "a model in each", holds: "the specification, the change and the questions", never: "any answer" } },
+    recheck: { title: "Find the questions a change affects", now: "Checkers are reading what changed in the specification, and listing the questions whose answer could change.", text: "The specification changed since these answers were agreed. A checker, a model, lists the questions the change could affect. Only those are answered again; the rest are carried over.", each: "chunk",
+      room: { role: "checker", name: "Checkers' sandboxes", kind: "a model in each", holds: "the specification, the change and the questions", never: "any answer" } },
+    read: { title: "Work out the answers", now: "Models are answering the questions from the specification alone. Neither can see the other's answers.", text: "The readers are different models. Each reads the specification and answers every question alone: what should the program do here? If they agree, the specification is probably clear." },
+    compare: { title: "Compare the answers", now: "airlock compares the readers' answers. No model is used.", text: "Did the readers give the same answer to each question? Plain code checks. Two different answers mean that a reader slipped, or that the specification can be read two ways." },
+    explain: { title: "Explain why the answers differ", now: "A model is working out which words in the specification led to two answers.", text: "A model compares the answers that differ and points to the words in the specification that caused it. It never says which is right.",
+      rooms: [{ role: "explainer", name: "Explainer's sandbox", kind: "a model", holds: "the specification and the answers that differ" }] },
+    scenarios: { title: "Turn the answers into hidden tests", now: "Each question and its agreed answer becomes a hidden test. Each test is then tried on a fake program, which it must fail.", text: "Each question and its agreed answer becomes one hidden test. The tests are then tried on fake programs that do nothing useful, and every one must fail.",
+      rooms: [{ role: "test", name: "Test sandbox", kind: "no model, no network", holds: "fake programs", vault: true }] },
+    judge: { title: "Try the new tests on today's code", now: "The new hidden tests are run on the code there is already.", text: "Shows whether a change of the rules has left the finished code out of date. It changes nothing.",
+      rooms: [{ role: "build", name: "Build sandbox", kind: "no model", holds: "the finished code", never: "the hidden tests" }, { role: "test", name: "Test sandbox", kind: "no model, no network", holds: "the built program", vault: true }] },
+    stubs: { title: "Try the hidden tests on fake programs", now: "Every hidden test is tried on programs that do nothing useful. Every one must fail.", text: "A hidden test that a do-nothing program can pass is too weak to trust.",
+      rooms: [{ role: "test", name: "Test sandbox", kind: "no model, no network", holds: "fake programs", vault: true }] },
+    take: { title: "Take the code to judge", now: "airlock takes a copy of the code to be judged.", text: "A copy of the branch to be judged. No worker takes part." },
+    try_build: { title: "Build it and test it", now: "The code is built, then given every hidden test.", text: "One sandbox builds the code. A second gives it every hidden test.",
+      rooms: [{ role: "build", name: "Build sandbox", kind: "no model", never: "the hidden tests" }, { role: "test", name: "Test sandbox", kind: "no model, no network", vault: true }] },
+    judgement: { title: "Mark each criterion", now: "airlock works out which criteria are met.", text: "Which criteria the code meets, as the hidden tests have it." },
+  };
+  const BACK = new Set(["no_commit", "build_failed", "not_passed", "failed", "send_back", "over", "split", "sample_differs", "not_agreed", "held", "refused", "untestable", "scenarios_weak"]);
+  const SAID = { accepted: "Accepted", ready: "Ready", done: "Finished", new_commit: "New code collected and pushed", no_commit: "No new code was saved", scored: "Built, and every hidden test run",
+    build_failed: "It did not build", refused: "Refused: a person has to look", untestable: "A hidden test is at fault: a person has to look", delivered: "Opened", taken: "Copied", written: "Written", met: "Every criterion met", not_met: "Some criteria are not met", handed_back: "Handed back", judged: "Done" };
+  const groupOf = (stage) => { const found = /^(read|recheck|pack)-[0-9]+$/.exec(stage || ""); return found ? found[1] : stage; };
+  const count = (n, one, many) => n.toLocaleString("en-GB") + " " + (n === 1 ? one : many || one + "s");
+  const placeOf = (group) => PLACES[group] || { title: String(group).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), now: "airlock is at this stage.", text: "" };
+  const feeds = { id: null, working: [], day: null, burn: null, days: [], burns: [] };   // live: what the server says of the stages at work, and the meter's figures
+
+  // Each start of a stage that has not finished, and what its model calls come to so far.
+  function openStages(seen) {
+    const open = new Map();
+    seen.forEach((each) => {
+      if (each.kind === "run_started" || each.kind === "result") open.clear();
+      const key = each.stage + " " + each.iteration;
+      if (each.kind === "stage_started") open.set(key, { stage: each.stage, iteration: each.iteration, at: each.at, seq: each.seq, usd: 0, calls: 0 });
+      else if (each.kind === "stage_finished") open.delete(key);
+      else if (each.kind === "model_call" && open.has(key)) { open.get(key).usd += Number(each.usd) || 0; open.get(key).calls += 1; }
+    });
+    return [...open.values()].map((each) => {
+      const said = workingOf(each);
+      if (said && said.calls.length > each.calls) { each.usd = said.calls.reduce((sum, call) => sum + (Number(call[1]) || 0), 0); each.calls = said.calls.length; }
+      return each;
+    });
+  }
+  function workingOf(open) {
+    return live && !runClosed && feeds.id === openId && feeds.working.find((each) => each.stage === open.stage && each.iteration === open.iteration && each.started === open.seq) || null;
+  }
+
+  // Where the run stands at the step shown: each card's state, and the figures the cards and the limits share.
+  function standing(seen, done, ended) {
+    const fed = (last(seen, (each) => each.kind === "feedback") || { seq: 0 }).seq;
+    const open = openStages(seen);
+    const openAt = (stage) => open.find((each) => each.stage === stage);
+    const loops = seen.filter((each) => each.kind === "stage_started" && path.loop.includes(each.stage) && each.seq > fed);
+    const lap = loops.length ? loops[loops.length - 1].iteration : null;
+    const sections = [["before", path.before], ["loop", path.loop], ["after", path.after]];
+    const order = [], cards = {};
+    const converged = Array.isArray(data.graph) ? data.graph.filter((each) => each.choice).flatMap((each) => each.converged || []).map((each) => each.stage) : null;
+    const good = (name) => converged && converged.length ? converged.includes(name) || !["hand_back", "explain"].includes(name) : !["hand_back", "explain"].includes(name);
+    sections.forEach(([section, names]) => names.forEach((name) => {
+      if (name.startsWith("stop: ")) return;
+      const group = groupOf(name);
+      if (!cards[group]) { cards[group] = { group, section, stages: [], good: section !== "after" || good(name) }; order.push(cards[group]); }
+      if (!cards[group].stages.includes(name)) cards[group].stages.push(name);
+    }));
+    const began = (card) => seen.some((each) => each.kind === "stage_started" && groupOf(each.stage) === card.group && (card.section === "before" && !agreeing || each.seq > fed));
+    order.forEach((card, at) => {
+      const from = card.section === "before" && !agreeing ? 0 : fed;
+      card.runs = card.stages.map((stage) => {
+        const start = last(seen, (each) => each.kind === "stage_started" && each.stage === stage && each.seq > from);
+        const finish = start && last(seen, (each) => each.kind === "stage_finished" && each.stage === stage && each.seq > start.seq);
+        return { stage, start, finish, open: openAt(stage) };
+      }).filter((each) => each.start);
+      const stale = card.section === "loop" && lap !== null && card.runs.length && card.runs.every((each) => each.start.iteration < lap);
+      const later = order.slice(at + 1).some((each) => began(each) && !(each.section === "after" && card.section === "after" && each.good !== card.good));
+      if (card.runs.some((each) => each.open)) card.state = "now";
+      else if (!card.runs.length || stale) card.state = done || (card.section === "loop" ? order.slice(at + 1).some((each) => each.section === "loop" && seen.some((one) => one.kind === "stage_started" && groupOf(one.stage) === each.group && one.iteration === lap && one.seq > fed)) : later) ? (stale ? "done" : "skip") : "todo";
+      else if (card.runs.some((each) => !each.finish || !each.finish.signal)) card.state = done ? "back" : "todo";
+      else card.state = card.runs.some((each) => BACK.has(each.finish.signal)) ? "back" : "done";
+      card.stale = stale;
+      // A pool's checkers work a few at a time: between two of them the card is still at work.
+      if (card.section === "before" && card.runs.length > 1 && card.state !== "now" && !later && !done) card.state = "now";
+    });
+    // Once one way out is taken, the other is not needed.
+    const taken = order.find((each) => each.section === "after" && each.runs.length);
+    if (taken) order.forEach((each) => { if (each.section === "after" && !each.runs.length && each.good !== taken.good) each.state = "skip"; });
+    const spent = seen.filter((each) => each.kind === "stage_finished").reduce((sum, each) => sum + (Number(each.cost_usd) || 0), 0);
+    return { order, cards, open, lap, fed, spent, going: open.reduce((sum, each) => sum + each.usd, 0), done, ended };
+  }
+  const STATES = { done: "Done", now: "Happening now", todo: "Still to come", back: "Sent back", skip: "Not needed" };
+  function stateWord(card, where) {
+    if (card.state === "back" && (where.done || ["split", "sample_differs"].includes((card.runs[0] && card.runs[0].finish || {}).signal))) return where.done ? "Stopped here" : "Needs another look";
+    if (card.stale && card.state !== "now") return card.state === "todo" ? "To do again" : "Not reached again";
+    return STATES[card.state];
+  }
+
+  // The figures of an agreement run: what is carried, read, being read and left.
+  function caseCount(seen, where) {
+    const round = seen.filter((each) => each.seq > where.fed);
+    const checks = {};
+    round.forEach((each) => { if (each.kind === "stage_finished" && groupOf(each.stage) === "recheck" && known(each.cases)) checks[each.chunk || each.stage] = each; });
+    const list = Object.values(checks);
+    const started = last(seen, (each) => each.kind === "run_started" && Array.isArray(each.chunks));
+    const compared = last(round, (each) => each.kind === "stage_finished" && each.stage === "compare" && known(each.cases));
+    const read = compared ? compared.cases : 0;
+    const split = compared && compared.signal !== "more" && known(compared.disagreed) ? compared.disagreed : 0;
+    const carried = list.reduce((sum, each) => sum + (known(each.carried) ? each.carried : 0), 0);
+    const due = list.reduce((sum, each) => sum + each.cases - (known(each.carried) ? each.carried : 0), 0);
+    const readers = round.filter((each) => each.kind === "stage_finished" && isRead(each.stage) && known(each.cases) && (!compared || each.seq > compared.seq));
+    const reading = where.open.some((each) => isRead(each.stage)) || readers.length ? readers.reduce((most, each) => Math.max(most, each.cases), 0) : 0;
+    const settled = compared && compared.signal === "agreed";
+    const need = settled ? read : Math.max(due, read + reading);
+    const chunks = started ? started.chunks : null;
+    return { list, chunks, compared, read, split, carried, need, reading, left: Math.max(0, need - read - reading), settled,
+      fresh: chunks && list.length && !settled ? chunks.filter((each) => !checks[each]).length : 0 };
+  }
+  function legend(...parts) { return add(el("div", "legend"), ...parts.filter(Boolean).map(([cls, words]) => add(el("span"), el("i", cls), document.createTextNode(words)))); }
+  function caseBar(said) {
+    const total = said.carried + said.need;
+    if (!total) return null;
+    const bar = el("div", "stackbar");
+    [["s-carried", said.carried], ["s-agreed", said.read - said.split], ["s-split", said.split], ["s-reading", said.reading], ["s-left", said.left]].forEach(([cls, n]) => {
+      if (!n) return;
+      const part = el("i", cls);
+      part.style.flex = n + " 0 0";
+      part.title = count(n, "question");
+      add(bar, part);
+    });
+    return add(el("section", "card cases"), add(el("div", "head"), el("h2", "sign", "All the questions"), el("span", "count", count(total, "question") + (said.fresh ? ", and " + count(said.fresh, "new chunk") + " not counted yet" : ""))), bar,
+      legend(said.carried && ["s-carried", said.carried.toLocaleString("en-GB") + " carried over from before"], said.read - said.split > 0 && ["s-agreed", (said.read - said.split).toLocaleString("en-GB") + (said.settled ? " answered, and the readers agree" : " answered and compared")],
+        said.split && ["s-split", said.split.toLocaleString("en-GB") + " the readers disagree on"], said.reading && ["s-reading", said.reading.toLocaleString("en-GB") + " being answered"], said.left && ["s-left", said.left.toLocaleString("en-GB") + " still to answer"]));
+  }
+  function tiles(list) {
+    const made = el("div", "tiles");
+    list.forEach(([cls, words]) => { const one = el("i", cls); one.title = words; add(made, one); });
+    return made;
+  }
+
+  // What a card shows besides its words: counts, tiles, sandboxes, cost and time.
+  function roomCard(room, on, words, done) {
+    const made = add(el("div", "room" + (on ? " on" : "")), on ? el("span", "tag2", "at work") : done ? el("span", "tag2", "done") : null,
+      add(el("h4", null, room.name + " "), el("small", null, room.kind || "")));
+    if (room.vault) add(made, el("span", "vault", "Hidden tests, copied in"));
+    if (room.holds) add(made, el("div", null, "Holds " + room.holds + "."));
+    if (room.never) add(made, el("div", "never", "Never " + room.never + "."));
+    if (words) add(made, el("div", "live2", words));
+    return made;
+  }
+  function roomsOf(card, seen, at) {
+    const place = placeOf(card.group), run1 = card.runs[card.runs.length - 1];
+    if (card.group === "read") {
+      const round = seen.filter((each) => each.seq > (run1 && !card.stale ? Math.min(...card.runs.map((each) => each.start.seq)) - 1 : 0));
+      const made = [];
+      for (let number = 1; number <= (run.readers || card.stages.length); number++) {
+        const mine = card.runs.find((each) => each.stage === "read-" + number), on = Boolean(mine && mine.open);
+        const reading = mine ? readerState(round, number, false, at) : null;
+        const model = modelOf(number, mine && mine.finish);
+        made.push(roomCard({ name: "Reader " + number + "'s sandbox", kind: model || "a model", holds: "the specification and the questions", never: "the other's answers" }, on,
+          on ? count(mine.open.calls, "model call") + " so far" : mine && mine.finish && reading ? reading.main : null, Boolean(mine && mine.finish)));
+      }
+      return made;
+    }
+    if (place.room) {
+      const busy = card.runs.filter((each) => each.open).length;
+      return [roomCard(place.room, busy > 0, busy ? busy + " at work, each in a sandbox of its own" : null, card.state === "done")];
+    }
+    if (!place.rooms) return [];
+    const open = card.runs.find((each) => each.open);
+    const begun = run1 ? seen.filter((each) => each.kind === "sandbox_started" && each.seq > run1.start.seq && (!run1.finish || each.seq < run1.finish.seq)).map((each) => each.role) : [];
+    const role = open ? begun[begun.length - 1] || place.rooms[0].role : null;
+    return place.rooms.map((room) => roomCard(room, role === room.role || (open && place.rooms.length === 1), room.role === "worker" && open && open.start.mode === "resumed" ? "The same worker carries on" : null,
+      !card.stale && begun.includes(room.role) && role !== room.role));
+  }
+  function facts(card, seen, where, at, ticking) {
+    const made = [], say = (words, soft) => made.push(el("div", "count" + (soft ? " soft" : ""), words));
+    const one = card.runs[card.runs.length - 1], finish = one && one.finish, open = card.runs.find((each) => each.open);
+    const group = card.group;
+    if (group === "implement" && one) {
+      const acts = seen.filter((each) => each.kind === "action" && each.iteration === one.start.iteration && !["says", "thinks", "done", "failed", "skipped"].includes(each.tool) && !(new Date(each.at) > new Date(at)));
+      if (open) {
+        const latest = acts[acts.length - 1];
+        say(acts.length ? count(acts.length, "action") + " so far" : open.open.calls ? count(open.open.calls, "model call") + " so far" : "The worker is starting");
+        if (latest) say("Latest: " + (VERBS[latest.tool] || latest.tool) + " " + String(latest.text).split("\n")[0].slice(0, 110), true);
+      } else if (finish) say((finish.signal === "done" ? "Finished" : "Stopped by a limit") + (acts.length ? " after " + count(acts.length, "action") : ""));
+    } else if (group === "filter") {
+      const tested = finish && Array.isArray(finish.verdicts) ? finish : last(seen, (each) => each.kind === "stage_finished" && each.stage === "filter" && Array.isArray(each.verdicts));
+      if (tested) {
+        const met = tested.verdicts.filter((each) => each.met).length, checks = tested.verdicts.reduce((sum, each) => sum + (Number(each.checks) || 0), 0);
+        say((card.stale ? "Last time: " : "") + met + " of " + count(tested.verdicts.length, "criterion", "criteria") + " met" + (checks ? ", from " + count(checks, "check") : "") + (tested.failing_all ? ". " + count(tested.failing_all, "check") + (tested.failing_all === 1 ? " fails" : " fail") : ""));
+        made.push(tiles(tested.verdicts.map((each) => [each.met ? (each.carried ? "c" : "y") : "n", (each.criterion || "?") + (each.met ? ": met" : ": not met") + (each.carried ? ", from earlier work" : "")])));
+        made.push(legend(tested.verdicts.some((each) => !each.carried && each.met) && ["s-agreed", "met"], tested.verdicts.some((each) => each.carried && each.met) && ["s-pale", "met by earlier work, and still met"], met < tested.verdicts.length && ["s-split", "not met"]));
+      }
+    } else if (group === "pipeline" && one) {
+      const panel = ciPanel(seen, where.done, ticking, at);
+      if (panel) made.push(panel);
+    } else if (group === "sabotage" && finish && Array.isArray(finish.tried)) {
+      finish.tried.forEach((each) => say((each.criterion || "?") + ": " + (each.result === "caught" ? "the hidden tests caught it" + (known(each.failing) && known(each.checks) ? " (" + each.failing + " of " + each.checks + " failed)" : "") : each.result === "escaped" ? "no hidden test noticed, so a test is weak" : "could not be tried")));
+    } else if (group === "sabotage" && open) {
+      const tries = seen.filter((each) => each.kind === "sandbox_started" && each.role === "saboteur" && each.seq > open.start.seq).length;
+      if (tries) say("Try " + tries + (data.limits && data.limits.tries ? " of up to " + data.limits.tries : ""));
+    } else if (group === "recheck" || group === "pack") {
+      const said = caseCount(seen, where), finished = card.runs.filter((each) => each.finish);
+      const unit = placeOf(group).each, known1 = group === "recheck" && said.chunks ? said.chunks : null;
+      if (group === "recheck" && said.list.length) {
+        say(count(said.list.reduce((sum, each) => sum + each.cases, 0), "older question") + " checked: " + said.carried.toLocaleString("en-GB") + " carried over, " + said.list.reduce((sum, each) => sum + each.cases - (each.carried || 0), 0).toLocaleString("en-GB") + " to answer again");
+      }
+      if (group === "pack" && finished.length) say(count(finished.reduce((sum, each) => sum + (each.finish.cases || 0), 0), "question") + " checked, " + finished.reduce((sum, each) => sum + (each.finish.touched || 0), 0).toLocaleString("en-GB") + " could change");
+      if (card.runs.length > 1 || known1) {
+        const list = known1 || card.runs.map((each) => each.stage);
+        const after = card.state === "done" || card.state === "skip";
+        made.push(tiles(list.map((name, index) => {
+          const mine = card.runs.find((each) => known1 ? each.stage === "recheck-" + (index + 1) : each.stage === name);
+          const end = mine && mine.finish;
+          return [end ? (end.signal === "touched" ? "y" : "n") : mine && mine.open ? "w" : "", name + (end ? (end.signal === "touched" ? ": checked" + (known(end.touched) ? ", " + end.touched + " could change" : "") : ": to be read whole") : mine && mine.open ? ": being checked" : after ? ": new, so nothing to check" : ": waiting")];
+        })));
+        made.push(el("div", "count soft", "One square for each " + unit + ": " + finished.length + " checked" + (open ? ", " + card.runs.filter((each) => each.open).length + " being checked" : "") +
+          (known1 && list.length > card.runs.length ? ", " + (list.length - card.runs.length) + (after ? " new, with nothing to check" : " waiting or new") : "") + "."));
+      } else if (finish && finish.whole) say("Every question is to be answered again (" + because(finish.whole) + ")");
+    } else if (group === "compare") {
+      const compared = finish || last(seen, (each) => each.kind === "stage_finished" && each.stage === "compare" && each.seq > where.fed);
+      if (compared) {
+        say(compared.signal === "more" ? count(compared.cases || 0, "question") + " compared so far, and more to read" : compared.signal === "split" ? count(compared.disagreed || 0, "question") + (compared.disagreed === 1 ? " differs" : " differ") + ": fresh readers try " + (compared.disagreed === 1 ? "it" : "them") + " once more" :
+          compared.signal === "sample_differs" ? "An answer carried over turned out to be out of date: the rest are read too" : label(compared));
+        if (compared.chunks && typeof compared.chunks === "object") {
+          const names = Object.keys(compared.chunks).sort(), agreed = names.filter((name) => compared.chunks[name].signal === "agreed").length;
+          if (names.length > 1) made.push(tiles(names.map((name) => { const signal = (compared.chunks[name] || {}).signal; return [signal === "agreed" ? "y" : signal === "more" ? "" : "n", name + ": " + (signal === "agreed" ? "agreed" : signal === "more" ? "more to read" : "not agreed")]; })),
+            el("div", "count soft", "One square for each chunk of questions: " + agreed + " of " + names.length + " agreed."));
+        }
+        if (known(compared.sampled) && compared.sampled) say("As a check on the checkers, " + count(compared.sampled, "carried question") + " " + (compared.sampled === 1 ? "was" : "were") + " answered too: " + (compared.differed ? compared.differed + " differed" : "none differed"), true);
+        if (known(compared.relooked) && compared.relooked) say("Second look at " + count(compared.relooked, "question") + ": " + (compared.split_again ? compared.split_again + " still differ" : "all agree now"), true);
+      }
+    } else if (group === "read" && card.stale) say("Ready for the next set of questions", true);
+    else if (group === "scenarios" && finish && known(finish.written)) say(count(finish.written, "hidden test") + " written" + (finish.removed ? ", in place of " + finish.removed.toLocaleString("en-GB") : ""));
+    else if (group === "explain" && finish) say(finish.explained ? "The report is written" + (live ? ": it is under Details" : ", on the machine that ran it") : "No report" + (finish.unexplained ? " (" + because(finish.unexplained) + ")" : ""));
+    else if (group === "deliver" && finish && finish.pull_request) made.push(add(el("div", "count"), finish.pull_request.url ? safeLink("Open the pull request", finish.pull_request.url) : document.createTextNode("Opened")));
+    else if (group === "hand_back" && finish && finish.pull_request) made.push(add(el("div", "count"), finish.pull_request.url ? safeLink("Open the draft", finish.pull_request.url) : document.createTextNode("Handed back")));
+    else if (group === "map" && finish) say(known(finish.picked) ? count(finish.picked, "older test") + " picked" + (known(finish.older) ? " of " + finish.older.toLocaleString("en-GB") : "") : label(finish));
+    else if (finish && group !== "read") say(SAID[finish.signal] || label(finish));
+    const pulled = group === "implement" && last(seen, (each) => each.kind === "work_kept");
+    if (pulled && pulled.text) say("A limit stopped a worker: " + pulled.text + ".", true);
+    return made;
+  }
+  // What a card has cost and taken, and the limit that holds it.
+  function fine(card, seen, where, at, ticking) {
+    const all = seen.filter((each) => each.kind === "stage_finished" && groupOf(each.stage) === card.group && (card.section === "before" || each.seq > where.fed || !agreeing));
+    const going = where.open.filter((each) => groupOf(each.stage) === card.group);
+    const cost = all.reduce((sum, each) => sum + (Number(each.cost_usd) || 0), 0) + going.reduce((sum, each) => sum + each.usd, 0);
+    const line = el("div", "fine"), limits = data.limits || {};
+    const first1 = going.length ? going.reduce((a, b) => a.at < b.at ? a : b) : null;
+    if (first1) {
+      add(line, add(el("span", null, "At it for "), add(el("b"), lasting(first1.at, at, ticking)), document.createTextNode(card.group === "pipeline" ? (known(budgets.pipeline_minutes) ? " of at most " + budgets.pipeline_minutes + " min" : "") : known(budgets.stage_minutes) && !(card.runs.length > 1 && card.section === "before") ? " of at most " + budgets.stage_minutes + " min" : "")));
+    } else if (all.length) {
+      const took = all.reduce((sum, each) => sum + (Number(each.duration_s) || 0), 0);
+      if (took >= 1) add(line, add(el("span", null, all.length > 1 && card.runs.length === 1 ? all.length + " times, " : "Took "), el("b", null, minutes(0, took * 1000)), document.createTextNode(card.runs.length > 1 ? " of work in all" : "")));
+    }
+    if (cost > 0) add(line, add(el("span", null, "Cost "), el("b", null, (going.length ? "about " : "") + money(cost) + (going.length ? " so far" : ""))));
+    const cap = limits.stages && limits.stages[card.group === "pack" ? "recheck" : card.group];
+    if (known(cap)) add(line, el("span", null, "Limit " + money(capNow(card.group, cap, seen)) + (["recheck", "pack"].includes(card.group) ? " for each checker" : card.group === "sabotage" ? " for each saboteur" : "")));
+    return line.childElementCount ? line : null;
+  }
+  function capNow(stage, cap, seen) { const up = last(seen, (each) => each.kind === "limit_raised" && each.stage === stage && known(each.usd)); return up ? Math.max(cap, up.usd) : cap; }
+
+  function stageCard(card, seen, where, at, ticking) {
+    const place = placeOf(card.group);
+    const made = add(el("section", "stage " + card.state + (place.outside ? " outside" : "")),
+      add(el("div", "top2"), el("h3", null, place.title), el("span", "name", card.group === "read" ? "read" : card.group), el("span", "state", stateWord(card, where))),
+      place.text ? el("p", null, place.text) : null);
+    made.dataset.stage = card.group;
+    const said = facts(card, seen, where, at, ticking), rooms = roomsOf(card, seen, at), small = fine(card, seen, where, at, ticking);
+    if (rooms.length) add(made, add(el("div", "rooms"), ...rooms));
+    return add(made, ...said, small);
+  }
+
+  // One sentence on what is happening, for the panel that stays in view.
+  function telling(where, seen, now, done, ended) {
+    if (done) {
+      if (ended.result === "passed") return agreeing ? ["Finished: the answers are agreed", "The readers agree on every question" + (where.cards.scenarios ? ", and the hidden tests are written." : ".")] :
+        ["Finished: it passed", (run.kind === "ticket" ? "Every criterion is met and the work is offered for review." : "The run is over.")];
+      const money1 = ["over_budget", "budget_spent"].includes(ended.reason);
+      return [ended.result === "stopped" ? "Stopped: a person has to look" : agreeing && !money1 ? "Finished: handed back to a person" : "Finished: it did not pass",
+        run.no_further || (money1 ? "It reached its money limit. What was done is kept." : ended.fail === "not_agreed" ? "The readers read the specification in two ways. A person has to make it clearer." : "The reason is: " + String(ended.fail || ended.reason || "not known").replace(/_/g, " ") + ".")];
+    }
+    if (now.kind === "feedback") return ["A person answered", "The owner's note is in, and a new round begins."];
+    if (now.kind === "network_waiting") return ["Waiting for the network", describe(now) || ""];
+    const at = where.order.filter((each) => each.state === "now");
+    if (at.length) return [placeOf(at[0].group).title, placeOf(at[0].group).now];
+    const latest = last(seen, (each) => each.kind === "stage_finished");
+    if (latest) return [placeOf(groupOf(latest.stage)).title, sentence(latest)];
+    return ["Starting", "The run has just begun."];
+  }
+  function sentence(item) {
+    const back = { no_commit: "The worker saved nothing new, so it is asked again.", build_failed: "The code did not build. The worker is told so and tries again.", not_passed: "Some criteria are not met yet. The worker is told which, and tries again.", failed: "The project's own checks failed. The worker is told which, and tries again.",
+      send_back: "The reviewer found something to put right. It goes back to the worker.", over: "A file is too long. The worker is asked to split it.", more: "These are done, and there are more questions to read.", split: "A few answers differ. Fresh readers try those once more.", not_agreed: "The answers differ, so a person has to make the specification clearer." };
+    return back[item.signal] || "This stage is done. The next one begins.";
+  }
+
+  function spendLine(where) {
+    const most = known(budgets.ticket_usd) ? budgets.ticket_usd : null, total = where.spent + where.going;
+    const hard = data.limits && data.limits.auto_raise && known(budgets.hard_usd) ? budgets.hard_usd : null;
+    const line = add(el("div", "spend"), add(el("div"), el("span", "cost", (where.going ? "about " : "") + money(total))), el("span", "tiny", most !== null ? "spent of " + money(Math.max(most, hard || 0)) + " at most" : "spent"));
+    if (most === null) return line;
+    const fill = el("i", total >= 0.8 * Math.max(most, hard || 0) ? "hi" : null);
+    fill.style.width = Math.min(100, total / Math.max(most, hard || 0) * 100).toFixed(1) + "%";
+    return add(line, add(el("div", "track"), fill));
+  }
+
+  // The page is kept between steps and only what changed is put in, so a room lights and the ball rolls without the
+  // rest of the page blinking, and the slider can be dragged.
+  const floor = { root: null, at: null, hold: false };
+  function keep(parent, wanted) {
+    wanted.filter(Boolean).forEach((each, i) => {
+      const old = parent.children[i];
+      if (!old) parent.appendChild(each);
+      else if (each === old || old.isEqualNode(each)) return;
+      else if (old.classList.contains("ring") && each.classList.contains("ring")) keep(old, [...each.children]);
+      else old.replaceWith(each);
+    });
+    while (parent.children.length > wanted.filter(Boolean).length) parent.lastElementChild.remove();
+  }
+  function controlsFor(following) {
+    if (following) return [el("p", "tiny", "Following the run as it happens. It can be played back once it has ended.")];
+    const back = el("button", null, "◀"), play = el("button", "primary", state.playing ? "Pause" : "Play"), next = el("button", null, "▶");
+    back.setAttribute("aria-label", "Back"); next.setAttribute("aria-label", "Next");
+    back.addEventListener("click", () => goTo(state.step - 1));
+    next.addEventListener("click", () => goTo(state.step + 1));
+    play.addEventListener("click", () => { state.playing ? stop() : start(); floor.hold = false; render(); });
+    const row = add(el("div", "controls"), back, play, next);
+    [1, 4, 16].forEach((speed) => {
+      const choose = el("button", "chip", speed + "×");
+      choose.setAttribute("aria-pressed", String(state.speed === speed));
+      choose.addEventListener("click", () => { state.speed = speed; if (state.playing) { stop(); start(); } render(); });
+      add(row, choose);
+    });
+    row.querySelectorAll("button").forEach((each) => { each.type = "button"; });
+    return [row];
+  }
+  function viewBar() {
+    const bar = el("div", "views");
+    if (live) {
+      const all = el("button", null, "◀ All runs");
+      all.type = "button";
+      all.addEventListener("click", () => { location.hash = ""; });
+      add(bar, all);
+    }
+    VIEWS.forEach(([key, words]) => {
+      const chip = el("button", "chip", words);
+      chip.type = "button";
+      chip.setAttribute("aria-pressed", String(state.view === key));
+      chip.addEventListener("click", () => show(key));
+      add(bar, chip);
+    });
+    return bar;
+  }
+  // The views step at different moments, so the place is kept by the item shown.
+  function show(view) {
+    if (state.view === view) return;
+    const at = steps[state.step], ended = state.step === steps.length - 1;
+    state.view = view;
+    recount();
+    let step = steps.length - 1;
+    if (!ended) { step = 0; steps.forEach((each, i) => { if (each <= at) step = i; }); }
+    state.step = step;
+    floor.at = null;
+    if (state.playing) { stop(); start(); }
+    render();
+  }
+
+  function renderFactory(now, seen, done, ended, latest, following, banners) {
+    const where = standing(seen, done, ended);
+    const ticking = following && !done;
+    if (!floor.root || !app.contains(floor.root)) {
+      const slider = el("input"), side = el("div", "side"), main = el("div", "stack");
+      slider.type = "range"; slider.min = "0"; slider.setAttribute("aria-label", "Step");
+      slider.addEventListener("input", () => { floor.hold = false; goTo(Number(slider.value)); });
+      floor.now = el("section", "card"); floor.slider = slider; floor.head = el("div", "stack"); floor.graph = el("div", "graph"); floor.ball = el("div", "ball");
+      floor.cards = el("div", "stack"); floor.cards.style.gap = "14px"; floor.bar = el("div");
+      floor.root = add(el("div", "col"), floor.bar, add(el("div", "floor"), add(side, floor.now), add(main, floor.head, add(floor.graph, floor.ball, floor.cards))), keyCard(false));
+      ["wheel", "touchmove"].forEach((kind) => floor.root.addEventListener(kind, () => { floor.hold = true; }, { passive: true }));
+      app.replaceChildren(floor.root);
+    }
+    floor.slider.max = String(steps.length - 1);
+    if (floor.slider.value !== String(state.step)) floor.slider.value = String(state.step);
+    floor.bar.replaceChildren(viewBar(), ...banners);
+    const [what, tell] = telling(where, seen, now, done, ended);
+    const needed = where.order.filter((each) => each.state !== "skip"), through = needed.filter((each) => each.state === "done" || (each.state === "back" && each.section !== "loop")).length;
+    const laps = path.loop.length && where.lap !== null ? (agreeing ? "" : "Attempt " + cycleIn(now, where.lap) + (known(budgets.iterations) ? " of at most " + budgets.iterations : "")) : "";
+    const follow = el("button", "chip", "Follow the action");
+    follow.type = "button";
+    follow.addEventListener("click", () => { floor.hold = false; floor.at = null; render(); });
+    const parts = [el("h2", "sign", done ? "How it ended" : "Happening now"), el("h2", "what", what), el("p", "tell", tell), spendLine(where),
+      el("div", "tiny", [done ? null : through + " of " + needed.length + " stages done", laps, roundStarts.length ? "Round " + roundOf(now) : ""].filter(Boolean).join(" · ")),
+      add(el("div", "tiny onlywide", clock(latest) + " · "), lasting(first, latest, ticking), document.createTextNode(" since it began")),
+      ...(following ? [] : [floor.slider]), ...controlsFor(following), floor.hold ? follow : null].filter(Boolean);
+    keep(floor.now, parts);
+    // Every stage in one line, so that what is done and what is left can be seen at once.
+    const route = el("ol", "route");
+    where.order.forEach((each) => {
+      const one = el("li", each.state, (each.state === "done" ? "✓ " : each.state === "back" ? "↺ " : "") + placeOf(each.group).title);
+      one.title = stateWord(each, where);
+      add(route, one);
+    });
+    const map = add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "Where it is"), add(el("span", "legend"), ...[["s-agreed", "done"], ["s-reading", "happening now"], ["s-left", "still to come"]].map(([cls, words]) => add(el("span"), el("i", cls), document.createTextNode(words))))), route);
+    keep(floor.head, [map, agreeing ? caseBar(caseCount(seen, where)) : null]);
+    const list = [], card = (each) => stageCard(each, seen, where, latest, ticking);
+    where.order.filter((each) => each.section === "before").forEach((each) => list.push(card(each)));
+    const loop = where.order.filter((each) => each.section === "loop");
+    if (loop.length) {
+      const words = agreeing ? "Answering, until there are no questions left" : run.kind === "ticket" ? "Repair loop: round again until everything passes" : "The work";
+      list.push(add(el("div", "ring"), add(el("div", "lh"), el("span", null, words), el("span", null, agreeing && where.lap ? "Reading session " + cycleIn(now, where.lap) : laps)), ...loop.map(card)));
+    }
+    const after = where.order.filter((each) => each.section === "after");
+    [[true, agreeing ? "When the readers agree" : "When everything passes"], [false, agreeing ? "If the readers do not agree" : "If it does not pass"]].forEach(([good, words]) => {
+      const some = after.filter((each) => each.good === good);
+      if (some.length) list.push(el("p", "sect", words), ...some.map(card));
+    });
+    list.push(endCard(where, done, ended));
+    keep(floor.cards, list);
+    const active = floor.cards.querySelector(done ? ".stage.end" : ".stage.now") || [...floor.cards.querySelectorAll(".stage.done,.stage.back")].pop();
+    requestAnimationFrame(() => {
+      if (!active || !active.isConnected) return;
+      const y = active.getBoundingClientRect().top - floor.graph.getBoundingClientRect().top + 9;
+      floor.ball.style.transform = "translateY(" + Math.round(y) + "px)";
+      floor.ball.className = "ball" + (done ? " still" : "");
+      const key = active.dataset.stage + " " + where.lap;
+      if (floor.at !== key && !floor.hold && (state.playing || following || floor.at !== null)) {
+        const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        active.scrollIntoView({ block: active.offsetHeight > window.innerHeight * 0.7 ? "start" : "center", behavior: calm || state.speed > 4 ? "auto" : "smooth" });
+      }
+      floor.at = key;
+    });
+  }
+  function endCard(where, done, ended) {
+    const made = el("section", "stage end " + (done ? (ended.result === "passed" ? "done" : "back") : "todo"));
+    made.dataset.stage = "end";
+    add(made, add(el("div", "top2"), el("h3", null, done ? (ended.result === "passed" ? "Passed" : ended.result === "stopped" ? "Stopped" : "Not passed") : "The end"), el("span", "state", done ? "Done" : "Still to come")));
+    if (done) add(made, el("div", "count", money(where.spent) + " in " + minutes(first, ended.at)), run.no_further ? el("p", null, run.no_further) : null);
+    else add(made, el("p", null, agreeing ? "Hidden tests that two models agree on, ready for the tickets that will be marked by them." : run.kind === "ticket" ? "A person reviews the work and decides whether to merge it." : "The result is recorded."));
+    return made;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The limits view: everything that may stop or hold back this run, each beside how near it is.
+  function svg(tag, set, text) {
+    const made = document.createElementNS(document.getElementById("drawn").namespaceURI, tag);
+    Object.entries(set || {}).forEach(([key, value]) => made.setAttribute(key, String(value)));
+    if (text !== undefined) made.textContent = text;
+    return made;
+  }
+  // The run's spending as it grew: a point at each model call, put right when its stage ends. Time the run was not at
+  // work, between being stopped and being carried on, is left out.
+  function spendPoints(seen) {
+    const points = [], going = new Map();
+    let base = 0, away = 0, before = null;
+    const put = (at, extra) => {
+      const when = new Date(at).getTime();
+      if (isNaN(when)) return;
+      points.push([when - away, base + [...going.values()].reduce((sum, each) => sum + each.usd, 0), extra || null, at]);
+    };
+    // A ticket worker's calls stand after its actions in the record, in order of their own time.
+    seen.forEach((each) => {
+      if (each.kind === "action" || !each.at) return;
+      if (each.kind === "run_started" && before !== null) { away += Math.max(0, new Date(each.at) - new Date(before)); going.clear(); }
+      before = each.at;
+      const key = each.stage + " " + each.iteration;
+      if (each.kind === "stage_started") { going.set(key, { usd: 0, seq: each.seq, calls: 0, stage: each.stage, iteration: each.iteration }); put(each.at); }
+      else if (each.kind === "model_call" && going.has(key)) { going.get(key).usd += Number(each.usd) || 0; going.get(key).calls += 1; put(each.at); }
+      else if (each.kind === "stage_finished") { going.delete(key); base += Number(each.cost_usd) || 0; put(each.at); }
+      else if (each.kind === "run_started" || each.kind === "result") put(each.at);
+      else if (each.kind === "limit_raised" && !each.stage) put(each.at, each);
+    });
+    going.forEach((each) => {
+      const said = workingOf(each);
+      if (!said || said.calls.length <= each.calls) return;
+      said.calls.slice(each.calls).forEach((call) => { each.usd += Number(call[1]) || 0; put(call[0]); });
+    });
+    return points;
+  }
+  // A line over time, with a labelled line for each limit. lines: [value, words, strong].
+  function graph(points, lines, format, name) {
+    const W = Math.max(320, Math.min(1180, (app.clientWidth || 900) - 40)), H = W < 560 ? 230 : 280, left = 46, right = 12, top = 20, bottom = 26;
+    const from = points[0][0], to = Math.max(points[points.length - 1][0], from + 1000);
+    const high = Math.max(...points.map((each) => each[1]), ...lines.map((each) => each[0]), 0.01) * 1.08;
+    const x = (t) => left + (t - from) / (to - from) * (W - left - right), y = (v) => H - bottom - v / high * (H - top - bottom);
+    const made = svg("svg", { viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": name + ": " + format(points[points.length - 1][1]) + " now" + lines.map((each) => "; " + each[1]).join("") });
+    const unit = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50, 100].find((each) => high / each <= 5) || high / 4;
+    for (let v = 0; v <= high; v += unit) {
+      made.appendChild(svg("line", { x1: left, x2: W - right, y1: y(v), y2: y(v), stroke: "var(--line)", "stroke-width": 1 }));
+      made.appendChild(svg("text", { x: left - 7, y: y(v) + 4, "text-anchor": "end" }, format(v)));
+    }
+    const span = (to - from) / 60000, each1 = [1, 2, 5, 10, 15, 30, 60, 120, 240].find((each) => span / each <= (W < 560 ? 4 : 8)) || 480;
+    for (let m = 0; m <= span; m += each1) made.appendChild(svg("text", { x: x(from + m * 60000), y: H - 8, "text-anchor": m ? "middle" : "start" }, m >= 60 && m % 60 === 0 ? m / 60 + " h" : m + " min"));
+    let d = "M" + x(points[0][0]).toFixed(1) + " " + y(points[0][1]).toFixed(1);
+    points.forEach((each) => { d += "L" + x(each[0]).toFixed(1) + " " + y(each[1]).toFixed(1); });
+    made.appendChild(svg("path", { d: d + "L" + x(points[points.length - 1][0]).toFixed(1) + " " + y(0) + "L" + left + " " + y(0) + "Z", fill: "var(--teal)", opacity: 0.12 }));
+    const taken = [];
+    lines.slice().sort((a, b) => b[0] - a[0]).forEach(([value, words, strong]) => {
+      made.appendChild(svg("line", { x1: left, x2: W - right, y1: y(value), y2: y(value), stroke: strong ? "var(--orangebar)" : "var(--mute)", "stroke-width": strong ? 2 : 1.5, "stroke-dasharray": strong ? "none" : "5 4" }));
+      let at = y(value) - 6;
+      while (taken.some((each) => Math.abs(each - at) < 15)) at += 15;
+      taken.push(at);
+      made.appendChild(svg("text", { x: left + 8, y: at, class: "strong" }, words));
+    });
+    made.appendChild(svg("path", { d, fill: "none", stroke: "var(--teal)", "stroke-width": 2, "stroke-linejoin": "round" }));
+    points.filter((each) => each[2]).forEach((each) => made.appendChild(svg("circle", { cx: x(each[0]), cy: y(each[1]), r: 5, fill: "var(--orangebar)", stroke: "var(--panel)", "stroke-width": 2 })));
+    const end = points[points.length - 1];
+    made.appendChild(svg("circle", { cx: x(end[0]), cy: y(end[1]), r: 5, fill: "var(--teal)", stroke: "var(--panel)", "stroke-width": 2 }));
+    const box = add(el("div", "plot2"), made), tip = el("div", "tip"), cross = svg("line", { y1: top, y2: H - bottom, stroke: "var(--mute)", "stroke-width": 1, visibility: "hidden" });
+    made.appendChild(cross);
+    tip.hidden = true;
+    add(box, tip);
+    made.addEventListener("pointermove", (event) => {
+      const edge = made.getBoundingClientRect(), at = from + ((event.clientX - edge.left) / edge.width * W - left) / (W - left - right) * (to - from);
+      let near = points[0];
+      points.forEach((each) => { if (each[0] <= at) near = each; });
+      cross.setAttribute("x1", x(near[0])); cross.setAttribute("x2", x(near[0])); cross.setAttribute("visibility", "visible");
+      tip.hidden = false;
+      tip.textContent = format(near[1]) + " at " + clock(near[3]);
+      tip.style.left = Math.max(70, Math.min(edge.width - 70, x(near[0]) / W * edge.width)) + "px";
+      tip.style.top = y(near[1]) / H * edge.height + "px";
+    });
+    made.addEventListener("pointerleave", () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); });
+    return box;
+  }
+  function gauge(who, value, limit, format, going) {
+    const share1 = limit > 0 ? value / limit : 0, fill = el("i", share1 >= 0.8 ? "hi" : going ? "going" : null);
+    fill.style.width = Math.min(100, share1 * 100).toFixed(1) + "%";
+    return add(el("div", "gauge"), add(el("div", "g1"), el("span", "who", who), el("span", null, format(value) + " of " + format(limit))), add(el("div", "track"), fill));
+  }
+  const inMinutes = (value) => value < 1 && value > 0 ? Math.round(value * 60) + " s" : (Math.round(value * 10) / 10) + " min";
+  function panelOf(title, what, ...inside) { return add(el("section", "card"), el("h2", "sign", title), el("p", "note", what), ...inside); }
+  const nameOf = (each) => { const number = /-([0-9]+)$/.exec(each.stage || ""), group = groupOf(each.stage);
+    return (group === "read" ? "Reader " + (number ? number[1] : "") + " answering" : placeOf(group).title) + (known(each.iteration) && each.iteration > 0 ? (agreeing ? ", session " : ", attempt ") + cycleIn(each, each.iteration) : ""); };
+
+  function renderLimits(now, seen, done, ended, latest, following, banners) {
+    const where = standing(seen, done, ended), limits = data.limits || {}, stages = limits.stages || {};
+    const parts = [viewBar(), ...banners], ticking = following && !done, grid = el("div", "limits");
+    const finished = seen.filter((each) => each.kind === "stage_finished");
+    // Money
+    const ups = seen.filter((each) => each.kind === "limit_raised" && known(each.usd));
+    const whole = ups.filter((each) => !each.stage);
+    const first1 = known(limits.ticket_usd) ? limits.ticket_usd : budgets.ticket_usd, allowed = whole.reduce((most, each) => Math.max(most, each.usd), first1 || 0);
+    const points = spendPoints(seen), lines = [];
+    if (known(first1)) {
+      if (limits.auto_raise && known(budgets.hard_usd) && budgets.hard_usd > first1) {
+        lines.push([first1, money(first1) + ": what it should cost"], [budgets.hard_usd, money(budgets.hard_usd) + ": it is stopped here", true]);
+      } else {
+        lines.push([allowed, money(allowed) + ": it is stopped here" + (allowed > first1 ? " (raised from " + money(first1) + ")" : ""), true]);
+        if (known(limits.near)) lines.push([allowed * limits.near, money(allowed * limits.near) + ": the owner is told"]);
+        if (limits.cap === "meter" && known(budgets.hard_usd) && budgets.hard_usd > allowed) lines.push([budgets.hard_usd, money(budgets.hard_usd) + ": the meter refuses every call"]);
+      }
+    }
+    const total = where.spent + where.going;
+    const money1 = add(el("section", "card wide"), add(el("div", "head"), el("h2", "sign", "Money spent by this run"), el("span", "big", (where.going ? "about " : "") + money(total))),
+      el("p", "note", "Every model call counts, in every stage. " + (limits.auto_raise ? "Near the first line the limit goes up by itself, and the owner is told." : "At the top line the run stops, and what was done is kept.")));
+    if (points.length > 1) add(money1, graph(points, lines, (v) => "$" + (v >= 10 && v % 1 === 0 ? v : v.toFixed(2)), "Money spent"));
+    ups.forEach((each) => add(money1, el("p", "count", clock(each.at) + ": " + (each.stage ? "the limit of one stage (" + placeOf(groupOf(each.stage)).title.toLowerCase() + ") went up" : each.by === "owner" ? "the owner allowed it more" : "the limit went up by itself") + (known(each.from_usd) ? ", from " + money(each.from_usd) + " to " : ", to ") + money(each.usd) + ".")));
+    const held = last(seen, (each) => each.kind === "work_kept");
+    if (held && held.text) add(money1, el("p", "count", clock(held.at) + ": a limit stopped the worker. " + held.text.charAt(0).toUpperCase() + held.text.slice(1) + "."));
+    add(grid, money1);
+    // Attempts
+    if (!agreeing && known(budgets.iterations)) {
+      const fed = roundStarts.filter((seq) => seq <= now.seq).pop() || 0, judged = {};
+      seen.forEach((each) => { if (each.kind === "attempt_judged" && each.seq > fed) judged[each.iteration] = each; });
+      const offset = fed ? items.filter((each) => each.seq < fed && known(each.iteration)).reduce((most, each) => Math.max(most, each.iteration), 0) : 0;
+      const row = el("div", "attempts");
+      const used = seen.filter((each) => each.kind === "stage_started" && path.loop.includes(each.stage) && each.seq > fed).reduce((most, each) => Math.max(most, each.iteration || 0), 0) - offset;
+      for (let n = 1; n <= Math.max(budgets.iterations, used); n++) {
+        const said = judged[n + offset], box1 = el("span", said ? (said.further ? "y" : "n") : n <= used ? "w" : "", String(n));
+        box1.title = said ? (said.further ? "Brought it further" : "Brought it no further") : n <= used ? (done ? "Not finished" : "Happening now") : "Not used";
+        add(row, box1);
+      }
+      const latest1 = Object.values(judged).pop(), without = latest1 ? latest1.without : 0;
+      add(grid, panelOf("Attempts" + (roundStarts.length ? " in this round" : ""), "How many times the worker may try before a person is asked.", el("div", "count", Math.max(0, used) + " of " + budgets.iterations + " used"), row,
+        legend(["s-agreed", "brought it further"], ["s-split", "did not"], ["s-reading", "not judged yet"]),
+        known(limits.no_further) ? gauge("Attempts in a row that got no further", without, limits.no_further, (v) => String(v)) : null, run.no_further && done ? el("p", "count", run.no_further) : null));
+    }
+    // Time
+    if (known(budgets.stage_minutes)) {
+      const bars = [];
+      where.open.filter((each) => each.stage !== "pipeline").forEach((each) => bars.push([nameOf(each), (new Date(ticking ? Date.now() : latest) - new Date(each.at)) / 60000, true]));
+      const timed = finished.filter((each) => each.stage !== "pipeline" && known(each.duration_s) && each.duration_s >= 20 && !["recheck", "pack"].includes(groupOf(each.stage)));
+      timed.slice(-8).reverse().forEach((each) => bars.push([nameOf(each), each.duration_s / 60, false]));
+      const many = finished.filter((each) => ["recheck", "pack"].includes(groupOf(each.stage)) && known(each.duration_s));
+      if (many.length) bars.push(["The slowest of " + count(many.length, "checker"), Math.max(...many.map((each) => each.duration_s)) / 60, false]);
+      add(grid, panelOf("Time for each stage", "A stage that works longer than " + budgets.stage_minutes + " minutes is stopped. The newest are first.", ...bars.map(([who, value, going]) => gauge(who, Math.max(0, value), budgets.stage_minutes, inMinutes, going)), bars.length ? null : el("p", "note", "No stage has taken long enough to show.")));
+    }
+    // Money for one stage
+    const capped = Object.keys(stages).filter((stage) => stage !== "write_cases" || run.kind === "case writer");
+    if (capped.length) {
+      const rows = [];
+      capped.forEach((stage) => {
+        const mine = finished.filter((each) => groupOf(each.stage) === stage || (stage === "recheck" && groupOf(each.stage) === "pack")), cap = stages[stage];
+        where.open.filter((each) => groupOf(each.stage) === stage).forEach((each) => rows.push(gauge(nameOf(each), each.usd, capNow(stage, cap, seen) * (stage === "sabotage" ? limits.tries || 1 : 1), money, true)));
+        if (stage === "recheck" && mine.length > 1) rows.push(gauge("The dearest of " + count(mine.length, "checker"), Math.max(...mine.map((each) => each.cost_usd || 0)), cap, money));
+        else if (mine.length) mine.slice(-3).reverse().forEach((each) => { const up = last(ups, (one) => one.stage === each.stage && one.iteration === each.iteration); rows.push(gauge(nameOf(each), each.cost_usd || 0, (up ? up.usd : cap) * (stage === "sabotage" ? limits.tries || 1 : 1), money)); });
+        else if (!where.open.some((each) => groupOf(each.stage) === stage)) rows.push(el("p", "tiny", placeOf(stage).title + ": " + money(cap) + (stage === "recheck" ? " for each checker" : stage === "sabotage" ? " for each try" : "") + ", not used yet"));
+      });
+      add(grid, panelOf("Money for one stage", "Some stages have a limit of their own, as the lane's file has it now. It counts towards the run's money too.", ...rows));
+    }
+    // CI
+    if (known(budgets.pipeline_minutes)) {
+      const waits = finished.filter((each) => each.stage === "pipeline" && known(each.duration_s)), going = where.open.find((each) => each.stage === "pipeline");
+      add(grid, panelOf("Waiting for CI", "How long airlock waits for the project's own checks before a person is asked. It costs nothing to wait.",
+        going ? gauge("Waiting now", Math.max(0, (new Date(ticking ? Date.now() : latest) - new Date(going.at)) / 60000), budgets.pipeline_minutes, inMinutes, true) : null,
+        ...waits.slice(-4).reverse().map((each) => gauge("Attempt " + cycleIn(each, each.iteration), each.duration_s / 60, budgets.pipeline_minutes, inMinutes)), !waits.length && !going ? el("p", "note", "CI has not been waited for yet.") : null));
+    }
+    // Every lane together: the meter's, live only
+    if (live && (feeds.day || feeds.burn)) {
+      const card = panelOf("Every run on this machine together", "From the spend meter. These are for all lanes, not only this run.");
+      if (feeds.day) add(card, known(feeds.day.limit_usd) ? gauge("Spent today", feeds.day.usd, feeds.day.limit_usd, money) : el("p", "count", money(feeds.day.usd) + " spent today. There is no daily limit."));
+      if (feeds.burn) add(card, known(feeds.burn.limit_usd_per_hour) ? gauge("Spending in an hour, over the last two", feeds.burn.usd_per_hour, feeds.burn.limit_usd_per_hour, money) : el("p", "count", money(feeds.burn.usd_per_hour) + " an hour over the last two hours."));
+      if (feeds.burn && known(feeds.burn.limit_usd_per_hour)) add(card, el("p", "tiny", "Nothing stops at the hourly figure: the owner is told."));
+      if (feeds.days.length > 2 && known(feeds.day && feeds.day.limit_usd)) add(card, el("p", "tiny", "Spent today, since this page was opened"), graph(feeds.days, [[feeds.day.limit_usd, money(feeds.day.limit_usd) + ": every lane stops for the day", true]], (v) => "$" + v.toFixed(v < 10 ? 2 : 0), "Spent today by every lane"));
+      add(grid, card);
+    }
+    // The rest, in words
+    const rules = [], reruns = seen.filter((each) => each.kind === "network_back").length;
+    if (known(limits.wait_minutes)) rules.push("If the network drops, the run waits up to " + limits.wait_minutes + " minutes for it." + (known(limits.reruns) ? " It runs a stage again at most " + limits.reruns + " times: " + reruns + " so far." : ""));
+    if (known(limits.file_lines)) rules.push("A file the worker made longer than " + limits.file_lines.toLocaleString("en-GB") + " lines goes back to be split.");
+    if (known(limits.added_lines)) rules.push("A change that adds more than " + limits.added_lines.toLocaleString("en-GB") + " lines is marked as large on its pull request. It is not stopped.");
+    if (limits.cap) rules.push(limits.cap === "meter" ? "The spend meter counts every call at the door, outside the sandboxes, so a worker cannot get round it." : "airlock counts the calls itself, from what each worker's program prints.");
+    if (rules.length) add(grid, add(panelOf("Other limits", "As the lane's file has them now."), add(el("ul", "rules"), ...rules.map((each) => el("li", null, each)))));
+    parts.push(...(following ? [] : [add(el("section", "card"), ...controlsFor(false), el("span", "tiny", "Step " + (state.step + 1) + " of " + steps.length + " · " + label(now) + " · " + clock(now.at)))]), grid);
+    floor.root = null;
+    app.replaceChildren(...parts);
+  }
+  // Live, what the stages at work have spent so far and the meter's figures: the stream gives a worker's calls only
+  // once its stage ends.
+  function ask() {
+    const id = openId;
+    if (!live || id === null || runClosed || state.view === "details") return;
+    fetch("/runs/" + encodeURIComponent(id) + "/spending", SAME).then((answer) => answer.ok ? answer.json() : null, () => null).then((said) => {
+      if (!said || openId !== id) return;
+      if (feeds.id !== id) Object.assign(feeds, { id, days: [] });
+      feeds.working = Array.isArray(said.working) ? said.working.filter((each) => each && Array.isArray(each.calls)) : [];
+      feeds.day = said.day && known(said.day.usd) ? said.day : null;
+      feeds.burn = said.burn && known(said.burn.usd_per_hour) ? said.burn : null;
+      if (feeds.day) { feeds.days.push([Date.now(), feeds.day.usd, null, new Date().toISOString()]); feeds.days = feeds.days.slice(-1200); }
+      schedule();
+    });
+  }
+
   function stop() { state.playing = false; if (state.timer) clearInterval(state.timer); state.timer = null; }
   function start() {
     if (state.step >= steps.length - 1) state.step = 0;
@@ -1123,7 +1892,7 @@ a{color:var(--teal)}
       if (state.step >= steps.length - 1) { stop(); render(); return; }
       state.step += 1;
       render();
-    }, 1600 / state.speed);
+    }, (state.view === "details" ? 1600 : Math.max(250, Math.min(1400, 150000 / steps.length))) / state.speed);
   }
   if (!live) {
     if (data === null) return refuse("This page holds no run. Make one with `airlock export RUN --html`.");
@@ -1492,6 +2261,7 @@ a{color:var(--teal)}
         }
         adopt(made);
         connect(id);
+        ask();
       }, () => { if (openId === id) app.replaceChildren(note("There is no run " + id + " here, or it could not be read.")); });
   }
   function route() {
@@ -1499,6 +2269,7 @@ a{color:var(--teal)}
     try { id = location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : null; } catch (error) { id = null; }
     if (id) openRun(id); else showList();
   }
+  setInterval(ask, 3000);
   window.addEventListener("hashchange", route);
   route();
 })();
