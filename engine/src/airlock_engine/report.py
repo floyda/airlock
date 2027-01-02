@@ -15,6 +15,7 @@ from . import (agreement, agreement_files, control, filesize, lanes, lessons, pe
                tickets, unfinished)
 from .faults import REFUSED, declined, why_not
 from .ledger import Chain, Event, Ledger, Run
+from . import maps
 from .stages import draft_lessons, explain, recheck, write_cases
 from .stages import review as reviewer
 from .summary import READER, StageRow, Summary, chunk_state, clock, judge_line, sabotage_lines, summarise
@@ -98,7 +99,28 @@ def _agreement(run: Run, summary: Summary) -> list[str]:
     lines = [f"agreement: chunk {one_line(run.ticket, 64)}, round {_count(said.get('round'))}: "
              f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
              f"{_count(said.get('undecided'))} undecided"]
-    return lines + _compared(summary.rechecked, said) + _explained(summary.explained)
+    return lines + _mapped(summary) + _compared(summary.rechecked, said) + _explained(summary.explained)
+
+
+def _mapped(summary: Summary) -> list[str]:
+    """What the map of marks did in an agreement run: how many older tests it picked and how many it left out, and what
+    the checkers of those it picked cost; or why every older test was checked. Counts only."""
+    said = summary.mapped
+    if said is None:
+        return []
+    if said.get("signal") != "picked":
+        detail = said.get("detail")
+        why = maps.said(said.get("reason"), one_line(detail, LONG) if isinstance(detail, str) else "")
+        return [f"map: not used, the checkers looked at every older test ({why})"]
+    spent = sum(row.cost_usd for row in summary.rows if str(row.stage).startswith("pack-"))
+    packs = _count(said.get("packs"))
+    lines = [f"map: {_count(said.get('picked'))} of {_count(said.get('older'))} older tests picked, {_count(said.get('left'))} "
+             f"left out; {packs} {'checker' if str(packs) == '1' else 'checkers'} ${spent:.2f}"]
+    for name, each in summary.packs.items():
+        if each.get("signal") != "touched":
+            lines.append(f"{one_line(name, 24)}: no list, so every test of it was read again "
+                         f"({why_not(each, recheck.REASONS, 'the check did not finish')})")
+    return lines
 
 
 def _sessions(summary: Summary) -> list[str]:
@@ -122,7 +144,7 @@ def _pool(summary: Summary, said: dict) -> list[str]:
     states = said["chunks"]
     lines = [f"agreement: pool of {len(states)} chunks, round {_count(said.get('round'))}: "
              f"{_count(said.get('cases'))} cases, {_count(said.get('disagreed'))} disagreed, "
-             f"{_count(said.get('undecided'))} undecided"]
+             f"{_count(said.get('undecided'))} undecided", *_mapped(summary)]
     explained = summary.explained or {}
     each_explained = explained.get("chunks") if isinstance(explained.get("chunks"), dict) else {}
     for chunk in sorted(states):
@@ -184,19 +206,23 @@ def _rechecked(checked: dict | None, compared: dict) -> list[str]:
         carried = 0
     touched = checked.get("touched")
     lines = [f"rechecked: {_count(touched)} {'case' if touched == 1 else 'cases'} listed and read again, "
-             f"{_count(carried)} carried; checker {spent}"]
+             f"{_count(carried)} carried" + (f"; the map left out {_count(checked.get('left'))}" if checked.get("mapped")
+                                               else f"; checker {spent}")]
     if checked.get("format_fits") is not None:
         lines.append(f"answer format changed: all {_count(checked['format_fits'])} agreed answers fit it")
     sampled = compared.get("sampled", checked.get("sampled"))
     if isinstance(sampled, int) and not isinstance(sampled, bool) and sampled > 0:
         differed = compared.get("differed")
+        left = checked.get("sampled_left") if checked.get("mapped") else None
+        by_map = f" ({left} of them left out by the map)" if isinstance(left, int) and left else ""
+        who = "checker and the map" if by_map else "checker"
         if compared.get("read_whole") or (isinstance(differed, int) and differed > 0):
-            lines.append(f"sample: {_count(sampled)} cases the checker left out read as well, {_count(differed)} "
+            lines.append(f"sample: {_count(sampled)} cases the {who} left out read as well{by_map}, {_count(differed)} "
                          "differed, so every case was read")
         elif differed == 0:
-            lines.append(f"sample: {_count(sampled)} cases the checker left out read as well, none differed")
+            lines.append(f"sample: {_count(sampled)} cases the {who} left out read as well{by_map}, none differed")
         else:
-            lines.append(f"sample: {_count(sampled)} cases the checker left out drawn to read as well")
+            lines.append(f"sample: {_count(sampled)} cases the {who} left out drawn to read as well{by_map}")
     return lines
 
 
@@ -358,7 +384,7 @@ def _whose(stage: str) -> str:
     """Who wrote a stage's closing summary, as the report names them: on an agreement run, a reader or the checker."""
     if stage.startswith("read-") and stage[5:].isdigit():
         return f"Reader {stage[5:]}'s"
-    if stage == "recheck" or stage.startswith("recheck-"):
+    if stage == "recheck" or stage.startswith(("recheck-", "pack-")):
         return "The checker's"
     return {"explain": "The explainer's", "write_cases": "The case writer's", "sabotage": "The saboteur's",
             "review": "The reviewer's", "review_whole": "The reviewer's",
@@ -836,8 +862,8 @@ def breakdown(ledger: Ledger | None, *, today: date | None = None, days: int = 7
     rows: dict[tuple[str, str], dict] = {}
 
     def row(stage: object, model: object) -> dict:
-        if isinstance(stage, str) and re.fullmatch(r"recheck-[1-9][0-9]*", stage):
-            stage = "recheck"   # a pool's checkers, one for each chunk, are one line
+        if isinstance(stage, str) and re.fullmatch(r"(recheck|pack)-[1-9][0-9]*", stage):
+            stage = "recheck"   # a pool's checkers, one for each chunk or each pack, are one line
         key = (one_line(stage, 24) if stage else "?", one_line(model, 40) if model else "?")
         return rows.setdefault(key, {"stage": key[0], "model": key[1], "sessions": set(), "input": 0, "cache_read": 0,
                                      "cache_write": 0, "cache_write_1h": 0, "output": 0,

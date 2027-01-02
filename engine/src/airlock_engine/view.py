@@ -355,6 +355,11 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                                # the checker's: how many cases it listed and carried, or why every case was read, in
                                # one fixed word. Never a case or the change.
                                "touched", "carried", "whole",
+                               # the map of marks': how many older tests there were, how many it picked, and why, and left
+                               # out, for how many checkers; or why it was not used, in one fixed word. Never a test, and
+                               # never the name of a function.
+                               "older", "edits", "places", "picked", "ran", "not_passed", "untraced", "refused", "left",
+                               "packs", "unmapped", "sampled_left",
                                # the comparison's recheck sample and second look, as counts, and in a pool each
                                # chunk's own counts by the chunk's name; a pool's checker names its chunk.
                                "sampled", "differed", "relooked", "split_again", "chunks", "chunk",
@@ -574,11 +579,18 @@ def _finished(event: Event, sources: Sources) -> dict:
         fields.update(cases=_int(output.get("cases")), left_out=_int(output.get("left_out")),
                       explained=output.get("explained") if isinstance(output.get("explained"), bool) else None,
                       unexplained=reason if isinstance(reason, str) and reason in REASONS else None)
-    elif stage is not None and re.fullmatch(r"recheck(-[1-9][0-9]*)?", stage):   # a pool's checkers: recheck-<n>
+    elif stage == "map":
+        from .maps import REASONS as UNMAPPED   # here: it goes by the lane file, which goes by this module
+        reason = output.get("reason")
+        fields.update({key: _int(output.get(key)) for key in (
+            "older", "edits", "places", "picked", "ran", "not_passed", "untraced", "refused", "left", "packs")})
+        fields.update(unmapped=reason if isinstance(reason, str) and reason in UNMAPPED else None)
+    elif stage is not None and re.fullmatch(r"(recheck|pack)(-[1-9][0-9]*)?", stage):   # a pool's checkers: recheck-<n>
         from .stages.recheck import REASONS as WHOLE   # here: the stage's module is heavy
         reason = output.get("reason")
         fields.update(cases=_int(output.get("cases")), touched=_int(output.get("touched")),
-                      carried=_int(output.get("carried")), chunk=_plain_name(output.get("chunk")),
+                      carried=_int(output.get("carried")), left=_int(output.get("left")),
+                      sampled_left=_int(output.get("sampled_left")), chunk=_plain_name(output.get("chunk")),
                       whole=reason if isinstance(reason, str) and reason in WHOLE else None)
     elif stage in ("deliver", "hand_back") and isinstance(output.get("url"), str):
         draft = output.get("draft")

@@ -48,8 +48,11 @@
   since the chunk was agreed, also a list, made on the host, of what changed in it, the format as it is now (which a
   reader is handed)
   and one more fixed paragraph (agreed by the owner, 28 December 2026). Never an answer, an agreed result, a
-  hidden test, the owner's feedback or which reader said what. What it writes is a list of case ids, checked on the
-  host against the chunk's own and given to no model. Agreed by the owner with airlock-lab design note
+  hidden test, the owner's feedback or which reader said what. When a map of marks picked the cases, they may come from
+  several chunks agreed on one older specification, and the checker is told nothing of the map: not that there is
+  one, not a mark, nor how the cases were picked (agreed by the owner with airlock-lab design note
+  2027-01-01-airlock-map-of-marks-design.md, merged 2 January 2027). What it writes is a list of case ids, checked on
+  the host against those it was handed and given to no model. Agreed by the owner with airlock-lab design note
   2026-12-14-airlock-recheck-touched-cases-design.md, merged 14 December 2026;
 - to a saboteur, on a lane with `sabotage`, after an attempt met its gate and before it is delivered, and to no
   reader or ticket worker: the repository at the attempt's commit, the specification and the build, as a ticket's

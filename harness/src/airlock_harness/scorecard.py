@@ -9,11 +9,13 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TypeVar
 
 from . import generators, runner, sealed
 from .loader import Holdouts
 from .models import Scenario, ScenarioResult, Scorecard
 
+R = TypeVar("R", runner.Outcome, ScenarioResult)
 MOST_AT_ONCE = 4   # each scenario's programs need memory of their own, and a test sandbox has little
 
 
@@ -61,18 +63,18 @@ def side_by_side(holdouts: Holdouts, sealed_: bool) -> int:
     return min(processors, MOST_AT_ONCE, holdouts.manifest.at_once or MOST_AT_ONCE)
 
 
-def _outcomes(scenarios: list[Scenario], at_once: int, one: Callable[[int, bool], ScenarioResult],
-              stands: Callable[[ScenarioResult], bool]) -> list[ScenarioResult]:
+def in_turn(scenarios: list[Scenario], at_once: int, one: Callable[[Scenario, bool], R], stands: Callable[[R], bool],
+            again: Callable[[R, R], R] = lambda first, alone: alone) -> list[R]:
     """Every scenario's result, in order. Those that run beside others count when they pass. Any other is run again
     with nothing beside it, and that result counts, unless `stands` says the first one does: a busy machine or a
     neighbour can keep good work from passing, and must never decide."""
     if at_once == 1:
-        return [one(number, False) for number in range(len(scenarios))]
+        return [one(each, False) for each in scenarios]
     with ThreadPoolExecutor(at_once) as pool:
-        results = list(pool.map(lambda number: one(number, True), range(len(scenarios))))
+        results = list(pool.map(lambda each: one(each, True), scenarios))
     for number, first in enumerate(results):
         if first.result != "pass" and not stands(first):
-            results[number] = one(number, False).model_copy(update={"beside": first.reason or first.result})
+            results[number] = again(first, one(scenarios[number], False))
     return results
 
 
@@ -96,8 +98,10 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, s
     cut: set[str] = set()   # the scenarios whose program was ended from outside, or never started
     # A process the program left behind may still be writing in its folder while this one is cleared.
     with tempfile.TemporaryDirectory(prefix="airlock-", ignore_cleanup_errors=True) as tmp:
-        def one(number: int, beside: bool) -> ScenarioResult:
-            scenario, began = scenarios[number], time.monotonic()
+        places = {id(scenario): number for number, scenario in enumerate(scenarios)}
+
+        def one(scenario: Scenario, beside: bool) -> ScenarioResult:
+            number, began = places[id(scenario)], time.monotonic()
             scratch = Path(tmp) / (f"{number:05d}-beside" if beside else f"{number:05d}")
             outcome = runner.run_scenario(scenario, holdouts, build, scratch, seal=seal, beside=beside)
             if outcome.cut:
@@ -108,8 +112,9 @@ def run_suite(holdouts: Holdouts, build: Path, *, build_label: str, seed: int, s
                 duration_s=round(time.monotonic() - began, 3),
             )
 
-        results = _outcomes(scenarios, at_once, one,
-                            lambda first: plain and first.result == "fail" and first.id not in cut)
+        results = in_turn(scenarios, at_once, one,
+                          lambda first: plain and first.result == "fail" and first.id not in cut,
+                          lambda first, alone: alone.model_copy(update={"beside": first.reason or first.result}))
     try:
         after = holdouts_hash(holdouts.root)
     except OSError:

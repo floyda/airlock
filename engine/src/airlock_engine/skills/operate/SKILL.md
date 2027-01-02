@@ -167,6 +167,8 @@ This is the lane doing its work, not a failure: say so. Follow the `airlock-fix-
 - That skill leaves `airlock feedback RUN FILE` to the owner. Here you run it, once they have read the edit and the note and said yes, or had handed that choice to you, and when it fits the sum.
 - If only one reader slipped and the words are clear, change nothing and say so.
 
+- After an edit to rules that already have tests, run `airlock check`. When it lists edits with no entry in the marks, follow the `airlock-write-marks` skill before the run: it saves most of the cost of checking the older tests.
+
 When all is agreed, tell the owner how many tests there are and what was found in the rules on the way.
 
 ### 6. The build

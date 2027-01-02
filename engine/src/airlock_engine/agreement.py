@@ -9,9 +9,9 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import agreement_files, clarify, control, forge, lanes, notify, pool, proof, sessions
+from . import agreement_files, clarify, control, forge, lanes, maps, marks, notify, pool, proof, sessions
 from .context import Context, Services, allowed
-from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
+from .graph import Choice, Fail, Later, Loop, Node, StageNode, StageSpec, Together
 from .ledger import Ledger, Run
 from .runner import Runner
 from .sandboxes import Real
@@ -23,6 +23,8 @@ from .stages import (
     compare_answers,
     explain,
     implement,
+    packs,
+    play_map,
     read,
     recheck,
     judge_bases,
@@ -35,7 +37,7 @@ from .summary import summarise
 def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck: bool = False,
           judge: bool = False, relook: bool = False, pooled: tuple[str, ...] = (),
           checked: tuple[str, ...] = (), judge_all: bool = False,
-          most: int = 1) -> tuple[Node, ...]:
+          most: int = 1, mapped: bool = False) -> tuple[Node, ...]:
     """Each reader once, side by side, then the comparison. A round that does not agree fails the run as handed back. With
     `scenarios`, an agreed chunk's scenarios are then written into the hidden tests. With `explain`, a round that does
     not agree is explained first; the explainer has one signal, so the run is handed back whatever it did. With
@@ -50,6 +52,10 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
     With `judge_all`, earlier pools of the same `airlock run` have left scenarios to judge with, so the last one
     judges whether or not it agrees.
 
+    With `mapped`, the `map` stage comes before the checkers and says which tests they look at. When it gives `picked`,
+    those are shared out to as many checkers as it says, pack-<n>, and each chunk's own stage then gathers its list from
+    them; on `unused` the checkers are as they are without it.
+
     Each iteration of the loop is one session: every reader once, on the same cases (sessions.py). `most` is the most
     sessions one look at every case can take; the comparison says `more` while cases are left to read."""
     reads = tuple(StageNode(f"read-{number}", {"reader": number}) for number in range(1, readers + 1))
@@ -57,12 +63,22 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
         checks = tuple(StageNode(f"recheck-{place}", {"chunk": chunk})
                        for place, chunk in enumerate(pooled, start=1) if chunk in checked)
         recheck = bool(checks)
-        checks = (Together(checks),) if len(checks) > 1 else checks
     else:
         checks = (StageNode("recheck"),) if recheck else ()
+    as_ever = (Together(checks),) if len(checks) > 1 else checks
+    first: tuple[Node, ...] = as_ever
+    if mapped and checks:
+
+        def after(ctx: object) -> tuple[StageNode | Together, ...]:
+            if (found := play_map.used(ctx)) is None:
+                return as_ever
+            packed = tuple(StageNode(packs.stage(number), {"pack": number}) for number in range(1, found["packs"] + 1))
+            return (*((Together(packed),) if packed else ()), *checks)
+
+        first = (StageNode(play_map.STAGE, {"chunks": list(checked)} if pooled else {}), Later(after))
     written = (StageNode("scenarios"),) if scenarios else ()
     judged = (StageNode("judge"),) if judge and scenarios else ()
-    return (*checks,
+    return (*first,
             # A look at more cases than one session holds takes several. With recheck, a sample of the carried cases that differs reads the rest of the chunk in another
             # iteration; with relook, the cases a round split on are read by fresh readers in another. A round that
             # did not agree reads nothing more.
@@ -76,14 +92,16 @@ def graph(readers: int, scenarios: bool = False, explain: bool = False, recheck:
                     *(judged if pooled and judge_all else ()), Fail("not_agreed"))))
 
 
-def stages(readers: int, pooled: int = 0) -> dict[str, Stage]:
+def stages(readers: int, pooled: int = 0, packed: int = 0) -> dict[str, Stage]:
     return {**STAGES, **{f"read-{number}": Stage(read.run) for number in range(1, readers + 1)},
             "compare": Stage(compare_answers.run), "scenarios": Stage(write_scenarios.run), "explain": Stage(explain.run),
             "recheck": Stage(recheck.run), "judge": Stage(judge_bases.run),
-            **{f"recheck-{place}": Stage(recheck.run) for place in range(1, pooled + 1)}}
+            **{f"recheck-{place}": Stage(recheck.run) for place in range(1, pooled + 1)},
+            play_map.STAGE: Stage(play_map.run),
+            **{packs.stage(number): Stage(packs.run) for number in range(1, packed + 1)}}
 
 
-def specs(readers: int, pooled: int = 0) -> dict[str, StageSpec]:
+def specs(readers: int, pooled: int = 0, packed: int = 0) -> dict[str, StageSpec]:
     # Not a worker stage to the runner: every way the checker ends goes on to the readers.
     checker = StageSpec(("touched", "whole"), continues=frozenset({"whole"}))
     return {**SPECS, **{f"read-{number}": StageSpec(("done",), worker=True) for number in range(1, readers + 1)},
@@ -92,6 +110,9 @@ def specs(readers: int, pooled: int = 0) -> dict[str, StageSpec]:
             # handed-back run into a failed one.
             "explain": StageSpec(("done",)),
             "recheck": checker, **{f"recheck-{place}": checker for place in range(1, pooled + 1)},
+            # Whatever the map finds, the run goes on: without it, every older test is checked.
+            play_map.STAGE: StageSpec(("picked", "unused"), continues=frozenset({"unused"})),
+            **{packs.stage(number): checker for number in range(1, packed + 1)},
             # Always judged: what the judge runs find is for the owner, and never decides the agreement run.
             "judge": StageSpec(("judged",))}
 
@@ -168,11 +189,13 @@ def context(config: lanes.Config, name: str, run_id: str, chunk: str, ledger: Le
 
 def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, spent: float = 0.0,
        rounds: list[int] | None = None, meter_key: str | None = None, rechecked: bool = False,
-       checked: tuple[str, ...] = (), before: list | None = None, swept: dict | None = None) -> tuple[str, str]:
+       checked: tuple[str, ...] = (), before: list | None = None, swept: dict | None = None,
+       mapped: dict | None = None) -> tuple[str, str]:
     """Walk the lane's graph for the run in ctx, from the round's first iteration. The caller holds the run's lock.
     With `rechecked`, the checker runs first; in a pool, the chunks in `checked` each have a checker of their own. A
     feedback round never checks the chunk it was given feedback on: the spec changed again, and every case is
-    read. `before` is what a resumed run's round has recorded: what it finished is not run again."""
+    read. `before` is what a resumed run's round has recorded: what it finished is not run again. `mapped` is what the
+    run records of its map (maps.asked): one that has a use for it starts with the `map` stage."""
     lane = config.agree[name]
     ctx.batch = ctx.batch or Batch()
     ctx.rounds = rounds or [1]
@@ -188,7 +211,7 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
                               "budgets": _budgets(lane), "resumed": resumed,
                               "agree": {"readers": [each.model for each in lane.agree.readers],
                                         **({"recheck": lane.agree.recheck.model} if rechecked or checked else {})},
-                              **pooled, **keyed, **rounded, **_inputs(lane, pool.chunks(ctx)),
+                              **({"map": mapped} if mapped is not None else {}), **pooled, **keyed, **rounded, **_inputs(lane, pool.chunks(ctx)),
                               **({"swept": swept} if swept is not None else {})})
     control._sweep(ctx)
     count = len(lane.agree.readers)
@@ -196,14 +219,17 @@ def go(config: lanes.Config, name: str, ctx: Context, *, resumed: bool = False, 
                  lane.agree.judge and ctx.batch.last, lane.agree.relook is not None, ctx.chunks, checked,
                  judge_all=bool(ctx.batch.done or ctx.batch.owed),
                  most=sessions.many((size for chunk in pool.chunks(ctx) for size in _sizes(lane, chunk)),
-                                    agreement_files.limits(lane.agree).chunk_bytes))
+                                    agreement_files.limits(lane.agree).chunk_bytes),
+                 mapped=mapped is not None and "unused" not in mapped)
     ctx.config = config
     places = len(ctx.chunks)
+    # As many packs as there could be: a pack ends at so many tests, at a chunk's bytes, or where the older rules change.
+    packed = 0 if mapped is None else mapped.get("older", 0)
     before = before or []
     ctx.tally.warned = control.warned(before)
     restarts = [event.body.get("allowance") for event in before
                 if event.kind == "fault" and event.body["response"] == "fresh_worker"]
-    return Runner(ctx, made, stages=stages(count, places), specs=specs(count, places), spent=spent,
+    return Runner(ctx, made, stages=stages(count, places, packed), specs=specs(count, places, packed), spent=spent,
                   recorded=control.recorded(before), fresh_restarts=restarts.count(None),
                   sleeps=restarts.count("heartbeat"),
                   reruns=sum(1 for event in before if event.kind == "network_back")).run()
@@ -340,6 +366,9 @@ def resume(config: lanes.Config, run: Run, ledger: Ledger, services: Services | 
     if changed := _changed(lane, list(chunks) or [run.ticket], start):
         raise control.CannotStart("other", [f"run {run.run_id} is not resumed, since {' and '.join(changed)} changed after "
                                             f"it began: what it kept would not go with it; agree again: {again}"])
+    if _marks_changed(lane, start, events):
+        raise control.CannotStart("other", [f"run {run.run_id} is not resumed, since the marks changed after it began: "
+                                            f"what its map left out would not go with them; agree again: {again}"])
     key = control._meter_key(events)
     control._meter_ready(lane, services, f"{key}:{run.run_id}" if key is not None else None)
     ctx = context(config, name, run.run_id, run.ticket, ledger, services, chunks)
@@ -360,7 +389,23 @@ def resume(config: lanes.Config, run: Run, ledger: Ledger, services: Services | 
     said = start.get("agree") if isinstance(start.get("agree"), dict) else {}
     return go(config, name, ctx, resumed=True, spent=spent, rounds=rounds, meter_key=key,
               rechecked="recheck" in said and not chunks, checked=tuple(start.get("checked") or ()),
-              before=events[latest + 1:], swept=swept)
+              before=events[latest + 1:], swept=swept,
+              mapped=start.get("map") if isinstance(start.get("map"), dict) else None)
+
+
+def _marks_changed(lane: lanes.Agreement, start: dict, events: list) -> bool:
+    """Whether the marks are not what they were when a run that goes by them began. What a map found, and so its trace,
+    is kept with the run."""
+    was = start.get("map") if isinstance(start.get("map"), dict) else {}
+    unused = any(event.kind == "stage_finished" and event.body.get("stage") == play_map.STAGE
+                 and event.body.get("signal") == "unused" for event in events)
+    if "marks" not in was or unused:
+        return False
+    try:
+        now = marks.load(maps.marks_file(lane.agree)) if maps.setting(lane.agree) is not None else None
+    except marks.MarksError:
+        now = None
+    return (now.hash if now is not None else None) != was["marks"]
 
 
 def start(config: lanes.Config, name: str, chunk: str | None = None, *, services: Services | None = None,
@@ -428,6 +473,18 @@ def start(config: lanes.Config, name: str, chunk: str | None = None, *, services
 
 def _one(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...], services: Services | None,
          on_run: Callable[[str], None] | None, whole: bool, batch: Batch | None = None) -> tuple[str, str, str]:
+    """`_run` of the chunks, and once more for those not agreed when its sample showed the map wrong. The marks are then
+    not used again, so the second run's checkers look at every older test."""
+    made = _run(config, name, ledger, chunks, services, on_run, whole, batch)
+    if made[1] != "failed" or _code(ledger.events(made[0])) != "map_wrong":
+        return made
+    answers = config.agree[name].agree.answers
+    still = tuple(each for each in chunks if not (answers / each / made[0] / "agreed.json").exists())
+    return _run(config, name, ledger, still, services, on_run, whole, batch)
+
+
+def _run(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...], services: Services | None,
+         on_run: Callable[[str], None] | None, whole: bool, batch: Batch | None) -> tuple[str, str, str]:
     """One run of the chunks: the chunk itself when there is one, a pool when there are more."""
     lane = config.agree[name]
     ticket = chunks[0] if len(chunks) == 1 else pool.TICKET
@@ -441,11 +498,13 @@ def _one(config: lanes.Config, name: str, ledger: Ledger, chunks: tuple[str, ...
         if ticket != pool.TICKET:
             ctx = context(config, name, run_id, ticket, ledger, services)
             ctx.batch = batch
-            return run_id, *go(config, name, ctx, rechecked=rechecks(lane, ticket, whole))
+            rechecked = rechecks(lane, ticket, whole)
+            return run_id, *go(config, name, ctx, rechecked=rechecked,
+                               mapped=maps.asked(lane.agree, [ticket] if rechecked else []))
         ctx = context(config, name, run_id, ticket, ledger, services, chunks)
         ctx.batch = batch
         checked = tuple(each for each in chunks if rechecks(lane, each, whole))
-        return run_id, *go(config, name, ctx, checked=checked)
+        return run_id, *go(config, name, ctx, checked=checked, mapped=maps.asked(lane.agree, list(checked)))
 
 
 def _write(config: lanes.Config, name: str, ledger: Ledger, services: Services | None,

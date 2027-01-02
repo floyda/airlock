@@ -163,6 +163,8 @@ a{color:var(--teal)}
     ["verdict", "A person's verdict on a criterion that a person judges, recorded with airlock judged."],
     ["reader", "A model in its own sandbox that answers an agreement run's cases from the specification."],
     ["checker", "On an agreement lane with recheck: a model that reads a change to the specification and lists the cases it could alter, so only those are read again. (A hidden checker, inside the tests, is something else: a program of the project's that judges an output.)"],
+    ["map", "With recheck, after a change to the rules: the product plays the older tests, and only those that run a function the change is marked as touching go to the checkers. Every other test keeps its answer, and a sample of them is read again. Used by itself when it can be."],
+    ["pack", "A checker's share of the tests the map picked, whichever chunks they come from."],
     ["sample", "With recheck: a share of the cases the checker did not list, read again anyway. If one differs, the whole chunk is read."],
     ["second look", "With relook: when readers split on a few cases, fresh readers read only those once more before the chunk is handed back."],
     ["explainer", "A model that writes the owner a short account of why readers disagreed, without saying which is right."],
@@ -244,8 +246,12 @@ a{color:var(--teal)}
       } else if (node.stage) after.push(node.stage);
     });
     // A pool has a checker for each chunk where the graph as declared has one: their boxes stand in its place.
-    const checks = [...new Set(items.filter((each) => each.kind === "stage_started" && /^recheck-[0-9]+$/.test(each.stage || ""))
-      .map((each) => each.stage))].sort((a, b) => Number(a.slice(8)) - Number(b.slice(8)));
+    const ran = (shape) => [...new Set(items.filter((each) => each.kind === "stage_started" && shape.test(each.stage || ""))
+      .map((each) => each.stage))].sort((a, b) => Number(a.split("-")[1] || 0) - Number(b.split("-")[1] || 0));
+    const mapped = [...ran(/^map$/), ...ran(/^pack-[0-9]+$/)];   // before the chunks' own boxes, where they ran
+    const checks = ran(/^recheck-[0-9]+$/);
+    if (mapped.length && !checks.length) checks.push("recheck");
+    checks.unshift(...mapped);
     if (checks.length) {
       const at = before.indexOf("recheck");
       before.splice(at < 0 ? before.length : at, at < 0 ? 0 : 1, ...checks);
@@ -449,6 +455,23 @@ a{color:var(--teal)}
           el("span", "note", cases !== null ? " of " + cases + " cases" + (more ? " read · more to read" : compared ? "" : " · compared when every reader is done") :
             " of ? cases · counted when the first reader is done"))));
       const isCheck = (stage) => typeof stage === "string" && /^recheck(-[0-9]+)?$/.test(stage);
+      const map = last(round, (each) => each.kind === "stage_started" && each.stage === "map");
+      if (map) {
+        const made = last(round, (each) => each.kind === "stage_finished" && each.stage === "map");
+        const picked = made && made.signal === "picked";
+        add(crit, add(el("div", "crit " + (!made ? "untested" : picked ? "met" : "notmet")), el("span", "id mono", "map"),
+          el("span", "v", !made ? "at work" : picked ? "picked" : "not used"),
+          el("span", null, !made ? "the product plays the older tests" : picked ?
+            made.picked + " of " + made.older + " older tests go to the checkers, " + made.left + " left out" :
+            "every older test is checked" + (made.unmapped ? " (" + because(made.unmapped) + ")" : ""))));
+      }
+      round.filter((each) => each.kind === "stage_finished" && /^pack-[0-9]+$/.test(each.stage || "")).forEach((each) => {
+        const listed = each.signal === "touched";
+        add(crit, add(el("div", "crit " + (listed ? "met" : "notmet")), el("span", "id mono", each.stage),
+          el("span", "v", listed ? "checked" : "every test"),
+          el("span", null, listed ? (each.touched || 0) + " of its " + (each.cases || 0) + " tests listed" :
+            "every test of it is read again" + (each.whole ? " (" + because(each.whole) + ")" : ""))));
+      });
       const checkers = round.filter((each) => each.kind === "stage_finished" && isCheck(each.stage) && /^recheck-/.test(each.stage));
       const checked = last(round, (each) => each.kind === "stage_finished" && each.stage === "recheck");
       const checking = !checked && last(round, (each) => each.kind === "stage_started" && isCheck(each.stage) &&

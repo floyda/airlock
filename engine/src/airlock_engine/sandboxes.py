@@ -147,6 +147,17 @@ class Real:
                                  build_policy=policies.build(packages) if packages else None,
                                  build_limit=build_limit)
 
+    def trace(self, *, bundle: Path, build_cmd: str, built_dir: str, holdouts: Path, out: Path, wanted: Path,
+              tracer: Path | None, test_limit: int, max_mb: int, on_start: Callable[[str, str], None],
+              build_image: str | None = None, test_image: str | None = None, packages: Sequence[str] = (),
+              build_limit: int = 1800) -> None:
+        """Build and test as `validate` does, with the hidden tests played to see which functions each one runs:
+        out/trace.json. Nothing is judged."""
+        launcher.validate(bundle=bundle, build_cmd=build_cmd, built_dir=built_dir, holdouts=holdouts, out=out,
+                          test_limit=test_limit, max_mb=max_mb, on_start=on_start, image=build_image or self.base,
+                          test_image=test_image, build_policy=policies.build(packages) if packages else None,
+                          build_limit=build_limit, wanted=wanted, tracer=tracer)
+
     def validate_joint(self, *, parts: Sequence[launcher.Part], holdouts: Path, out: Path, test_image: str, label: str,
                        test_limit: int, on_start: Callable[[str, str], None]) -> int:
         return launcher.validate_joint(parts=parts, holdouts=holdouts, out=out, test_image=test_image, label=label,

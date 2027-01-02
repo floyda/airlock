@@ -52,6 +52,20 @@ def test_the_review_spec_skill_says_it_is_quick_feedback_and_never_stands_in_for
     assert "It never stands in for the two readers" in text
 
 
+def test_the_write_marks_skill_gives_the_form_airlock_reads_and_forbids_opening_the_answers(tmp_path):
+    import json
+    import re
+    from airlock_engine import marks
+    text = (skills.SHIPPED / "write-marks" / "SKILL.md").read_text()
+    example, = re.findall(r"```json\n(.*?)```", text, re.S)
+    (tmp_path / "marks.json").write_text(json.dumps(json.loads(example)))
+    found = marks.load(tmp_path / "marks.json")
+    assert len(found.edits) == 2 and not found.refused_inputs
+    for words in ("Never open the tests' answers", "Never take a mark out to make the count smaller",
+                  "When you are not sure, mark it", "airlock check"):
+        assert words in text
+
+
 def test_the_operate_skill_starts_a_paid_run_only_after_the_owner_s_yes_to_a_sum_and_one_at_a_time():
     text = skills.shipped()["operate"]["SKILL.md"].decode()
     assert text.startswith("---\nname: airlock-operate\ndescription: ")

@@ -96,6 +96,7 @@ def start(config, name: str, *, services=None) -> tuple[str, str, str]:
     from .context import Services
     from .sandboxes import Real
     from . import forge
+    from . import maps
     from .stages import write_scenarios
     if name in config.lanes:
         holdouts, limit = config.lanes[name].holdouts, config.lanes[name].budgets.stage_minutes * 60
@@ -128,6 +129,13 @@ def start(config, name: str, *, services=None) -> tuple[str, str, str]:
             else:
                 ledger.add(run_id, EVENT, {**record, "ok": True})
                 result, reason = "passed", ""
+                # Early, before a change to the rules needs it: can the map of marks be used on this product? Whatever
+                # it finds, the stubs check has passed.
+                if name in config.lanes and (line := maps.try_it(
+                        config, name, folder / "map", sandboxes=sandboxes, ledger=ledger,
+                        forge=services.forge if services is not None else None,
+                        event=lambda kind, body: ledger.add(run_id, kind, body))):
+                    ledger.add(run_id, maps.SAID, {"line": line})
             ledger.add(run_id, "graph_result", {"result": result, "reason": reason, "stopped_at": None,
                                                 "code": "" if result == "passed" else "other"})
             ledger.add(run_id, "run_closed", {})

@@ -194,12 +194,12 @@ def change_hash(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def draw(carried: list[str], share: float, seed: int) -> list[str]:
-    """The cases read again as a sample of those carried: `share` of them, at least 2 when share is above 0, all of
-    them when there are fewer. The same seed draws the same cases."""
+def draw(carried: list[str], share: float, seed: int, least: int = 2) -> list[str]:
+    """The cases read again as a sample of those carried: `share` of them, at least `least` when share is above 0, all
+    of them when there are fewer. The same seed draws the same cases."""
     if share <= 0 or not carried:
         return []
-    wanted = min(len(carried), max(2, math.ceil(share * len(carried))))
+    wanted = min(len(carried), max(least, math.ceil(share * len(carried))))
     return sorted(random.Random(seed).sample(sorted(carried), wanted))
 
 
@@ -282,7 +282,14 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
     """Put what the checker is handed in the stage's folder: the specification as it is now, the chunk's cases, the
     change and, when the answer format has changed, its change and the format as it is now. Returns the chunk's ids, the change, the bytes of cases handed over, and how many agreed answers were
     held to a changed format (held_to). Raises Whole when the answers cannot be carried."""
-    given = ctx.lane.agree
+    schema, listed = _still(ctx.lane.agree, record, chunk)
+    made, fitted = _shown(ctx, folder, record, schema)
+    read._copy_cases(listed, folder / "cases", agreement_files.limits(ctx.lane.agree))
+    return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed), fitted
+
+
+def _still(given, record: dict, chunk: str) -> tuple[object, list[tuple[str, Path]]]:
+    """The answer format, and the chunk's cases, which must be what they were when it was agreed."""
     try:
         schema = agreement_files.load_format(given.format)
         listed = agreement_files.case_files(given.cases, chunk, agreement_files.limits(given))
@@ -291,7 +298,13 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
         raise Whole("cases_changed") from None
     if cases_hash != record.get("chunk_hash"):
         raise Whole("cases_changed")
-    fitted = None
+    return schema, listed
+
+
+def _shown(ctx: Context, folder: Path, record: dict, schema: object) -> tuple[bytes, int | None]:
+    """Put the specification and the change in the stage's folder, for cases agreed as this record says. Returns the
+    change, and how many agreed answers were held to a changed format."""
+    given, fitted = ctx.lane.agree, None
     if (held := held_to(given.format, schema, record)) is not None:
         fitted, shown = held
         _write_parts(shown, folder / "format-change", ".txt")
@@ -308,8 +321,7 @@ def _given(ctx: Context, folder: Path, record: dict, chunk: str) -> tuple[list[s
         raise Whole("too_large")
     (folder / "change.diff").write_bytes(made)
     _write_parts(made, folder / "change")
-    read._copy_cases(listed, folder / "cases", agreement_files.limits(given))
-    return [ident for ident, _ in listed], made, sum(path.stat().st_size for _, path in listed), fitted
+    return made, fitted
 
 
 def carries(given, chunk: str) -> bool:
@@ -505,6 +517,10 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
                     **({"chunk": chunk} if pool.pooled(ctx) else {})}
     ctx.drop_session()
     ctx.metered = None
+    if ctx.signals.get(("map", 0)) == "picked":
+        from . import packs, play_map   # here: both lead back to this module
+        if chunk in play_map.read(ctx)["picked"]:
+            return packs.gather(ctx, chunk)   # its tests were shared out to checkers already
     try:
         record = agreed(ctx.lane.agree.answers, chunk)
         output["from_run"] = record.get("run") if isinstance(record.get("run"), str) else None

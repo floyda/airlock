@@ -899,7 +899,74 @@ def _writer_notes(name: str, given: lanes.Agree) -> list[str]:
             f"cases for the criteria with fewer than {given.writer.each} ({shown}), for at most ${given.writer.usd:.2f} a session"]
 
 
-def _recheck_notes(name: str, given: lanes.Agree) -> list[str]:
+def _map_notes(config: lanes.Config, name: str, given: lanes.Agree, records: dict[str, dict]) -> list[str]:
+    """Whether the lane's map of marks can be used, said from the first day, since it hangs on the sandboxes and the
+    product; and when enough older tests are to be checked, what its marks still lack. `records` is the latest agreement
+    of each chunk whose checker will be asked. Never a case."""
+    from . import maps, marks   # here: they lead back to this module
+    from .stages import recheck
+    if maps.setting(given) is None:
+        return [f"lane {name}: map: off; the checkers look at every older test"]
+    head = f"lane {name}: map: "
+    try:
+        product = maps.product(config, given)
+    except maps.Unused as why:
+        return [f"{head}cannot be used, so the checkers look at every older test: {maps.said(why.reason, why.detail)}"]
+    path, tried, delivered, wrong = config.dir / ".airlock" / "ledger.db", None, {}, False
+    marked: marks.Marks | None = None
+    unread = None
+    try:
+        marked = marks.load(maps.marks_file(given))
+    except marks.MarksError as exc:
+        unread = str(exc)
+    if path.is_file():
+        try:
+            ledger = Ledger(path, readonly=True)
+        except sqlite3.Error:
+            return []   # said elsewhere
+        try:
+            tried = maps.trial(ledger, product, maps.tracer(given))
+            delivered = carry.delivered(ledger, carry.same_product(config, product), "")
+            wrong = marked is not None and maps.was_wrong(ledger, marked.hash)
+        finally:
+            ledger.close()
+    if tried is not None and tried.get("ok"):
+        found = [f"{head}ready; the trial on lane {product} passed"]
+    elif tried is not None:
+        found = [f"{head}cannot be used as things are, so the checkers look at every older test: "
+                 f"{maps.said(tried.get('reason'))}; the next run that has a use for it tries again"]
+    elif not delivered:
+        found = [f"{head}not tried yet: lane {product} has delivered nothing it could play"]
+    else:
+        found = [f"{head}not tried yet; `airlock stubs --lane {product}` tries it, or the next run that has a use for it"]
+    limit = agreement_files.limits(given)
+    older = sum(len(agreement_files.case_files(given.cases, chunk, limit)) for chunk in records)
+    if older <= maps.MANY:
+        return found
+    how = "the airlock-write-marks skill says how to write them"
+    where = maps.marks_file(given)
+    if unread is not None:
+        return [*found, f"lane {name}: the marks cannot be used: {unread}; {how}"]
+    try:
+        every = maps.every(maps.edits(given, records))
+    except (recheck.Whole, agreement_files.FormatError, gitio.GitError, OSError):
+        return found   # the run says why
+    missing = marked.missing(every) if marked is not None else every
+    if missing:
+        found.append(f"lane {name}: {older} older tests will be checked, and {len(missing)} of the {len(every)} edits of the "
+                     f"rules have no entry in {where}, so the map will not be used; {how}:")
+        found += [f"lane {name}:   edit {each.name} in {each.where}: {each.words[:100]}" for each in missing]
+    elif wrong:
+        found.append(f"lane {name}: {maps.said('wrong_before')}, so the map will not be used; look for the function that is "
+                     f"missing from {where}; {how}")
+    names = maps.kept_names(config, product)
+    if marked is not None and names and (unknown := [each for each in marked.places(every) if each not in names]):
+        found.append(f"lane {name}: the product had no function of these names when airlock last looked, so the marks may be "
+                     f"wrong: {', '.join(unknown[:20])}")
+    return found
+
+
+def _recheck_notes(config: lanes.Config, name: str, given: lanes.Agree) -> list[str]:
     """What the next run of a lane with `recheck` will read, before it is paid for: the stale chunks it will read
     whole, and how large the change to the specification is. Never a case."""
     from . import agreement   # here: it reads this module, and the stage is heavy
@@ -910,16 +977,16 @@ def _recheck_notes(name: str, given: lanes.Agree) -> list[str]:
         stale = agreement.stale_chunks(given, implement.spec_hash(given.spec))
     except implement._Unfit:
         return []   # the readers' stage says why
-    found, records = [], []
+    found, records = [], {}
     whole: dict[str, list[str]] = {}
     for chunk, why in recheck.uncarried_each(given, stale).items():
         if why is not None:
             whole.setdefault(why, []).append(chunk)
         else:
-            records.append(recheck.agreed(given.answers, chunk))
+            records[chunk] = recheck.agreed(given.answers, chunk)
     found += [f"lane {name}: every case will be read again of {', '.join(chunks)}: {recheck.REASONS[why]}"
               for why, chunks in whole.items()]
-    size, limit = max(recheck.change_sizes(given.spec, records), default=0), recheck.MAX_CHANGE_BYTES
+    size, limit = max(recheck.change_sizes(given.spec, list(records.values())), default=0), recheck.MAX_CHANGE_BYTES
     if size:
         said = f"lane {name}: the change to the specification its checkers will be handed is {size / 1024:.0f} KB"
         if size > limit:
@@ -928,7 +995,7 @@ def _recheck_notes(name: str, given: lanes.Agree) -> list[str]:
         elif size > limit * 3 // 4:
             said += (f", near the limit of {limit // 1024} KB; over it, every case is read again")
         found.append(said)
-    return found
+    return [*found, *_map_notes(config, name, given, records)]
 
 
 def reading(path: Path) -> list[str]:
@@ -941,7 +1008,7 @@ def reading(path: Path) -> list[str]:
         return []
     if gitcheck.problem() is not None:
         return [SKIPPED]
-    return [said for name, lane in config.agree.items() for said in _recheck_notes(name, lane.agree)]
+    return [said for name, lane in config.agree.items() for said in _recheck_notes(config, name, lane.agree)]
 
 
 def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
@@ -1013,7 +1080,7 @@ def notes(path: Path, *, actions: Callable[[str], bool | None] | None = None,
             found.append(f"lane {name}: recheck is set, but the spec folder is not in a git checkout, so the agreed "
                          "answers name no commit of it and recheck reads every case; commit the spec in a checkout")
         if not old_git:
-            found += _recheck_notes(name, lane.agree)
+            found += _recheck_notes(config, name, lane.agree)
         if lane.budgets.cap == "meter":
             found.append(f"lane {name}: hard cap at the gateway, ${lane.budgets.hard():.2f} a run")
         else:

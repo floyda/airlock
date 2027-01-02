@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from . import crossing, lessons, network, progress, raised, review, tickets, unfinished
 from .context import CalledOff, Context, Turns
 from .faults import RESPONSES, SLEEPS, Fault, Response
-from .graph import Choice, Fail, Loop, Node, StageNode, StageSpec, Together
+from .graph import Choice, Fail, Later, Loop, Node, StageNode, StageSpec, Together
 from .specs import SPECS
 from .stages import STAGES, Stage, implement
 from .stages.filter import also_met
@@ -190,6 +190,8 @@ class Runner:
                     self._routed(node, 0)
             elif isinstance(node, Together):
                 self._side_by_side(node, 0)
+            elif isinstance(node, Later):
+                self._walk(node.make(self.ctx))
             elif isinstance(node, Loop):
                 self.endings[node.name] = self._loop(node)
             elif isinstance(node, Choice):

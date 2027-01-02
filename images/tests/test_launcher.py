@@ -725,6 +725,26 @@ def test_the_harness_is_always_told_to_seal_the_program_under_test(fake, tmp_pat
     assert len(runs) == 2 and all(" --seal" in text for text in runs)
 
 
+def test_a_traced_run_plays_the_hidden_tests_sealed_and_judges_nothing(fake, tmp_path):
+    wanted, tracer = tmp_path / "wanted.json", tmp_path / "own-tracer"
+    wanted.write_text("{}")
+    tracer.write_text("#!/bin/sh\n")
+    fake.results = {"trace.json": b"{}", "scorecard.json": b"{}"}
+    assert validate(tmp_path, wanted=wanted, tracer=tracer) == 0
+    runs = [entry[1] for entry in fake.log if entry[0] == "exec" and "airlock-harness" in entry[1]]
+    assert len(runs) == 1 and "airlock-harness trace --seal" in runs[0] and f"--tracer {launcher.TRACER}" in runs[0]
+    assert (tmp_path / "result" / "trace.json").is_file() and not (tmp_path / "result" / "scorecard.json").exists()
+
+
+def test_an_image_whose_harness_is_older_than_the_trace_says_so(fake, tmp_path):
+    (tmp_path / "wanted.json").write_text("{}")
+    fake.results = {}
+    fake.stderr = b"airlock-harness: error: argument command: invalid choice: 'trace' (choose from 'run', 'stubs')\n"
+    with pytest.raises(launcher.NoResults) as caught:
+        validate(tmp_path, wanted=tmp_path / "wanted.json")
+    assert caught.value.kind == "trace_unknown"
+
+
 def test_the_test_sandbox_starts_from_its_own_image_when_one_is_given(fake, tmp_path):
     validate(tmp_path, image="airlock-layer:dev0", test_image="airlock-layer:run0")
     assert [each["image"] for each in fake.created] == ["airlock-layer:dev0", "airlock-layer:run0"]

@@ -431,6 +431,10 @@ class FakeSandboxes:
         self.joined: list[dict] = []
         self.stub_reports: list = []  # one per stubs check: (exit status, report), or an exception; none: all fail
         self.stubbed: list[dict] = []
+        self.traced: list[dict] = []  # what each play for the map was asked
+        self.plays = lambda ident: {}   # by hidden test: result, refused, ran (names of marked functions, or None)
+        self.trial: dict = {}         # what the trial found, when not that all went well
+        self.functions: list[str] = []   # the product's functions, as the trace names them
 
     def stubs(self, *, holdouts, out, image, test_limit, on_start):
         """As the real one: the harness's stubs report written to out/stubs.json, and its exit status."""
@@ -641,6 +645,25 @@ class FakeSandboxes:
             {"id": "SCN-second", "criteria": ["AC-02"], "result": "pass" if card.get("AC-02") == "met" else "fail",
              "step": None, "reason": None}]}))
         return 0 if all(value == "met" for value in card.values()) else 1
+
+    def trace(self, *, bundle, build_cmd, built_dir, holdouts, out, wanted, tracer, test_limit, max_mb, on_start,
+              build_image=None, test_image=None, packages=(), build_limit=1800):
+        """Play the hidden tests: what each one ran is what `self.plays` says of its id, or what it raises."""
+        asked = json.loads(wanted.read_text())
+        self.traced.append({**asked, "bundle": bundle.is_file(), "holdouts": holdouts, "tracer": tracer,
+                            "build_cmd": build_cmd, "test_image": test_image})
+        on_start("build", f"airlock-build-map-{len(self.traced)}")
+        on_start("test", f"airlock-test-map-{len(self.traced)}")
+        tests = {}
+        for ident in asked["tests"]:
+            each = {"result": "pass", "refused": False, "ran": [], **self.plays(ident)}
+            if each["ran"] is not None:
+                each["ran"] = [asked["places"].index(place) for place in each["ran"] if place in asked["places"]]
+            tests[ident] = each
+        trial = {"tests": len(asked["trial"]), "changed": 0, "passed": len(asked["trial"]),
+                 "traced": len(asked["trial"]), **self.trial} if asked["trial"] else None
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "trace.json").write_text(json.dumps({"names": self.functions, "tests": tests, "trial": trial}))
 
     def validate_joint(self, *, parts, holdouts, out, test_image, label, test_limit, on_start):
         self.joined.append({"parts": [(p.name, p.build_cmd, p.built_dir, p.image, p.policy, p.max_mb, p.build_limit)
