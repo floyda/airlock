@@ -39,6 +39,7 @@ TURNS_A_CASE = 3
 LIST_MAX_BYTES = 1024 * 1024
 TAKE_S = 60                       # the longest a writer stopped for money is kept to take out what it wrote
 DROPPED = ("bad_line", "missing", "too_large", "not_json", "not_in_shape", "repeated", "over_most")
+OWN = re.compile(r"written-[0-9]+/w[0-9]+-[0-9]+\.json")   # the host's names for them, as _keep gives them
 RECORD = re.compile(re.escape(TICKET) + r"-([0-9]+)\.json")
 
 
@@ -61,9 +62,29 @@ def _records(cases: Path) -> list[dict]:
     return [said for _, said in sorted(found, key=lambda each: each[0])]
 
 
+def _said_of(cases: Path) -> dict[str, dict]:
+    """What the writers together said of each case. Each is asked only about the criteria that were short at the time,
+    so a later one adds to what was said of a case and takes nothing from it."""
+    found: dict[str, dict] = {}
+    for kept in _records(cases):
+        for name, said in kept["cases"].items():
+            if not isinstance(said, dict):
+                continue
+            own = found.setdefault(name, {"tries": [], "at_limit": False})
+            tries = said.get("tries") if isinstance(said.get("tries"), list) else []
+            own["tries"] += [each for each in dict.fromkeys(map(str, tries)) if each not in own["tries"]]
+            own["at_limit"] = own["at_limit"] or said.get("at_limit") is True
+    return found
+
+
 def record(given, run_id: str) -> Path:
     """Where a writer's run keeps what it said the cases try."""
     return given.cases / RECORDS / f"{run_id}.json"
+
+
+def written(given) -> set[str]:
+    """The cases that a writer made, each as <chunk>/<case id>."""
+    return {name for name in _said_of(given.cases) if OWN.fullmatch(name)}
 
 
 def graph() -> tuple[StageNode, ...]:
@@ -88,19 +109,17 @@ def counts(given) -> dict[str, dict[str, int]]:
     limit: by what a writer said of a case, or else by the scenario written from it. Raises tickets.TicketError when
     the hidden tests' manifest cannot be read."""
     found = {each: {"cases": 0, "at_limit": 0} for each in tickets.standing(given.scenarios.holdouts).judged()}
-    said: dict[str, dict] = {}
-    for kept in _records(given.cases):
-        said.update({name: each for name, each in kept["cases"].items() if isinstance(each, dict)})
+    said = _said_of(given.cases)
     for chunk, ident, _ in _there(given):
         own = said.get(f"{chunk}/{ident}")
         if own is not None:
-            tried = own.get("tries") if isinstance(own.get("tries"), list) else []
+            tried = own["tries"]
         else:
             tried = tickets.named_in(given.scenarios.holdouts / "scenarios" / scenarios.file_name(chunk, ident))
         for each in tried:
             if isinstance(each, str) and each in found:
                 found[each]["cases"] += 1
-                found[each]["at_limit"] += own is not None and own.get("at_limit") is True
+                found[each]["at_limit"] += own is not None and own["at_limit"]
     return found
 
 
@@ -111,17 +130,22 @@ def short(given) -> list[str]:
 
 def due(given) -> list[str]:
     """The criteria a writer is to be asked about now: those that are short, and that no writer has been asked about
-    on the specification as it is. One it could not find enough for is not asked about again at every run. Nothing when
-    the lane has no writer, or what it goes by cannot be read: the run that follows says why."""
+    for as many cases on the specification as it is. One it could not find enough for is not asked about again at every
+    run, until the specification changes or the lane asks for more. Nothing when the lane has no writer, or what it goes by cannot be read: the run that follows says why."""
     if given.writer is None:
         return []
     try:
         now = implement.spec_hash(given.spec)
-        asked = {each for kept in _records(given.cases) if kept.get("spec_hash") == now for each in kept["asked"]
-                 if isinstance(each, str)}
+        asked = {each for kept in _records(given.cases) for each in kept["asked"]
+                 if kept.get("spec_hash") == now and isinstance(each, str) and _enough(kept, given)}
         return [each for each in short(given) if each not in asked]
     except (tickets.TicketError, implement._Unfit, OSError):
         return []
+
+
+def _enough(kept: dict, given) -> bool:
+    """Whether that writer was asked for as many cases a criterion as the lane asks for now."""
+    return isinstance(kept.get("each"), int) and kept["each"] >= given.writer.each
 
 
 @dataclass
@@ -304,7 +328,7 @@ def _keep(ctx: Context, given, taken: Taken, asked: list[str], spec_hash: str) -
     kept.parent.mkdir(exist_ok=True)
     with open(kept, "x", encoding="utf-8") as file:
         file.write(json.dumps({"run": ctx.run_id, "model": given.writer.model, "spec_hash": spec_hash, "asked": asked,
-                               "cases": tried}, indent=1, sort_keys=True) + "\n")
+                               "each": given.writer.each, "cases": tried}, indent=1, sort_keys=True) + "\n")
     return made
 
 
@@ -459,6 +483,7 @@ def run(ctx: Context, node: StageNode) -> tuple[str, dict]:
     chunks = _keep(ctx, given, taken, asked, handed_over["spec_hash"])
     found = counts(given)
     return "written", {"model": given.writer.model, "asked": asked, "written": len(taken.new), "chunks": chunks,
+                       "cases": len(_there(given)),
                        "counts": found, "few": [name for name, each in found.items() if each["cases"] < given.writer.each],
                        "each": given.writer.each, "dropped": taken.dropped, "spec_hash": handed_over["spec_hash"],
                        **worked, "cost_usd": round(cost, 6), "took_s": round(time.monotonic() - began, 1),
@@ -487,13 +512,14 @@ def lines(output: dict) -> list[str]:
     few = output.get("few") if isinstance(output.get("few"), list) else []
     chunks = output.get("chunks") if isinstance(output.get("chunks"), list) else []
     said = [f"cases written: {output.get('written')}" + (f", in {', '.join(map(str, chunks))}" if chunks else "")]
+    if found:
+        said.append(f"what the lane's {output.get('cases', '?')} cases try, by the writers' own word; one may try several:")
     for name, each in found.items():
         if isinstance(each, dict):
             said.append(f"  {name}: {each.get('cases')} case{'s' if each.get('cases') != 1 else ''}, {each.get('at_limit')} at a limit"
                         + (f"   too few: the lane asks for {output.get('each')}" if name in few else ""))
     dropped = output.get("dropped") if isinstance(output.get("dropped"), dict) else {}
-    if dropped:
-        said.append(f"not used: {sum(dropped.values())}{_dropped(dropped)}")
+    said.append(f"not used: {sum(dropped.values()) or 'none'}{_dropped(dropped)}")
     if output.get("ended_by") == "budget":
         said.append("the writer reached its limit, writer.usd; what it had written by then was kept")
     elif output.get("ended_by") == "time":

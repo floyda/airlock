@@ -313,7 +313,7 @@ def test_prepare_faults_when_an_image_is_not_built_for_the_base_commit(project, 
     ctx = make_context(project, sandboxes=FakeSandboxes(tmp_path / "boxes"))
     with pytest.raises(Fault) as caught:
         run(ctx, "prepare")
-    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+    assert caught.value.kind == "misconfigured" and "run `airlock images --lane NAME`" in str(caught.value)
 
 
 def test_a_lane_without_images_prepares_as_before(project, tmp_path):
@@ -351,7 +351,7 @@ def test_validate_refuses_an_image_that_went_stale_after_prepare_and_starts_noth
                         lambda name: f"the image {name} holds an older harness than this checkout")
     with pytest.raises(Fault) as caught:
         run(ctx, "validate", iteration=1)
-    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+    assert caught.value.kind == "misconfigured" and "run `airlock images --lane NAME`" in str(caught.value)
     assert boxes.validated == []
 
 

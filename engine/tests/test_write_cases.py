@@ -196,6 +196,64 @@ def test_a_criterion_it_could_not_find_enough_for_is_named_and_not_asked_about_a
     assert write_cases.due(given(path)) == ["AC-02"]
 
 
+def test_a_lane_that_asks_for_more_cases_than_before_has_a_writer_asked_again_on_the_same_spec(project, box):
+    path = lane(project)
+    box.rounds += [writes(ENOUGH), agrees(), agrees()]
+    assert run(path, box)[1] == "passed" and write_cases.due(given(path)) == []
+    path.write_text(path.read_text().replace("each: 2", "each: 3"))
+    assert write_cases.due(given(path)) == ["AC-01", "AC-02"]
+    more = {"e.json": (case("5"), ["AC-01", "AC-02"], False)}
+    box.rounds += [writes(more), agrees(), agrees()]
+    assert run(path, box)[1] == "passed" and write_cases.due(given(path)) == []
+
+
+def test_a_later_writer_adds_to_what_is_said_of_a_case_and_takes_nothing_from_it(project, box):
+    """A later writer is asked about the criteria that are short then, and may name those alone for an older case."""
+    path = lane(project)
+    both = {name: (data, ["AC-01", "AC-02"], limit) for name, (data, _, limit) in list(ENOUGH.items())[:2]}
+    box.rounds += [writes(both), agrees(), agrees()]
+    assert run(path, box)[1] == "passed"
+    manifest = project / "holdouts" / "airlock.yaml"
+    manifest.write_text(manifest.read_text().replace("AC-02]", "AC-02, AC-03]"))
+    said = [json.dumps({"case": f"written-01/w01-00{n}.json", "tries": ["AC-03"], "at_limit": False}) for n in (1, 2)]
+    box.rounds += [writes({}, said)]
+    assert run(path, box)[1] == "passed"
+    assert write_cases.counts(given(path)) == {each: {"cases": 2, "at_limit": 1} for each in ("AC-01", "AC-02", "AC-03")}
+    assert write_cases.due(given(path)) == []
+
+
+def test_a_report_says_where_a_reader_s_closing_summary_is_and_never_shows_it(project, box):
+    """Whoever reads a report may write the tickets, and a reader that met the cases can name what they try."""
+    def told(act):
+        def acted(root, command):
+            _, ran = act(root, command)
+            return says(text="I met MARKER-88"), ran
+        return acted
+    path = lane(project)
+    box.rounds += [told(writes(ENOUGH)), told(agrees()), told(agrees())]
+    run(path, box)
+    ledger = Ledger(project / ".airlock" / "ledger.db")
+    try:
+        texts = {each.run_id: report.report_text(each, ledger.events(each.run_id)) for each in ledger.runs()}
+    finally:
+        ledger.close()
+    assert len(texts) == 2 and "MARKER-88" not in "".join(texts.values())
+    assert "so it is not shown to whoever writes the tickets" in texts["written-01-1"]
+
+
+def test_check_does_not_hold_the_spec_s_own_words_in_a_written_case_against_the_spec(project, box):
+    path = lane(project)
+    (project / "spec" / "SPEC.md").write_text("Such as the word peculiar-value.\n")
+    quoting = {**ENOUGH, "a.json": (case("peculiar-value"), ["AC-01"], True)}
+    box.rounds += [writes(quoting), agrees(), agrees()]
+    run(path, box)
+    assert not [each for each in checks.notes(path) if "word for word" in each]
+    (project / "cases" / "by-hand").mkdir()
+    (project / "cases" / "by-hand" / "one.json").write_text(case("another-value"))
+    (project / "spec" / "SPEC.md").write_text("Such as the word peculiar-value, or another-value.\n")
+    assert [each for each in checks.notes(path) if "word for word" in each]
+
+
 def test_a_lane_with_enough_cases_starts_no_writer_and_neither_does_a_named_chunk(project, box):
     path = lane(project)
     box.rounds += [writes(ENOUGH), agrees(), agrees()]
@@ -373,5 +431,6 @@ def test_the_ledger_and_the_export_hold_counts_and_never_a_case_or_what_the_writ
     assert made["run"]["kind"] == "case writer" and made["graph"] == [{"stage": "write_cases"}]
     done = next(each for each in made["items"] if each["kind"] == "stage_finished")
     assert (done["written"], done["few"]) == (4, [])
-    assert "cases written: 4, in written-01" in text and "  AC-01: 2 cases, 1 at a limit" in text
+    assert "cases written: 4, in written-01\nwhat the lane's 4 cases try" in text
+    assert "  AC-01: 2 cases, 1 at a limit" in text and "not used: none" in text
     assert "fewer than" not in listed

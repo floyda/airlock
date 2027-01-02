@@ -10,7 +10,7 @@ import difflib
 import json
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,18 +76,22 @@ def _pieces_of(text: str) -> set[str]:
     return found
 
 
-def case_pieces(cases: Path, quote_min: int, *, only_one_case: bool = False,
+def case_pieces(cases: Path, quote_min: int, *, only_one_case: bool = False, but: Container[str] = (),
                 limit: agreement_files.Limits = agreement_files.DEFAULT) -> set[str]:
     """Every piece of every case input of the lane, in every chunk, at least quote_min characters long. With
     only_one_case, only the pieces that one case alone holds: a value many cases share is the specification's own
-    vocabulary (a service's name, a field's name), not one case's."""
+    vocabulary (a service's name, a field's name), not one case's. `but` holds cases to leave out, each as
+    <chunk>/<case id>; what they hold still shows that a value is shared."""
     seen: dict[str, int] = {}
+    left_out: set[str] = set()
     for chunk in agreement_files.chunks(cases):
-        for _, path in agreement_files.case_files(cases, chunk, limit):
+        for ident, path in agreement_files.case_files(cases, chunk, limit):
             for piece in _pieces_of(path.read_bytes().decode(errors="replace")):
                 if len(piece) >= quote_min:
                     seen[piece] = seen.get(piece, 0) + 1
-    return {piece for piece, count in seen.items() if not only_one_case or count == 1}
+                    if f"{chunk}/{ident}" in but:
+                        left_out.add(piece)
+    return {piece for piece, count in seen.items() if (not only_one_case or count == 1) and piece not in left_out}
 
 
 def quoted(lines: Iterable[tuple[int, str]], pieces: set[str]) -> int | None:

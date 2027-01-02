@@ -192,7 +192,7 @@ def test_a_lane_whose_image_is_not_built_for_the_base_branch_is_a_problem(projec
     good = "ARG AIRLOCK_BASE\nFROM ${AIRLOCK_BASE}\n"
     found = checks.problems(project / "lanes.yaml", files=lambda repo, path: good)
     assert found == [f"lane toy: images.{role}: the image airlock-layer:feedfeedfeedfeedfeed is not built for the "
-                     f"base branch's images/{role}.Dockerfile; run `airlock images`" for role in ("dev", "run")]
+                     f"base branch's images/{role}.Dockerfile; run `airlock images --lane NAME`" for role in ("dev", "run")]
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: None)
     assert checks.problems(project / "lanes.yaml", files=lambda repo, path: good) == []
 
