@@ -44,7 +44,7 @@ Often the specification is written already, and perhaps high-level tickets. Star
 
 Tell the owner when that is done, in one line, with what you had to change in their words.
 
-Give the owner the result as one list: what is ready, what you would change, and the questions, with the ones that stop the work first. Then ask them one at a time. The specification has to be settled before the tests are paid for. The tickets can wait until the tests are agreed.
+Give the owner the result in one message: what is ready, what you would change, and the questions, as "How to ask" says. The specification has to be settled before the tests are paid for. The tickets can wait until the tests are agreed.
 
 ### `operator.md`
 
@@ -69,9 +69,11 @@ Never write a hidden test's content, a token or a password in it.
 
 Decide everything else, note it under "Chosen for the owner", and list those choices at the end.
 
-Ask one question at a time. Give an example with real values, what follows from each answer, and the answer you recommend with the reason. For what a rule means, say which you would recommend only when something outside the specification supports it, such as how people do it today: otherwise say that it is theirs to choose.
+**Gather your questions and ask them together**, in one numbered list, so that the owner can answer them all in one go or only the ones they care about. Put first the few that change the most. Give each an example with real values, what follows from each answer, and what you recommend with the reason. Where nothing outside the specification supports a choice, recommend what is most useful to whoever uses the program, and say that it is only your suggestion. Keep each to a few lines. Ask later only what comes up later.
 
-> Someone finishes at 22:00 and starts again at 06:00. Is eight hours' rest enough, or must it be more than eight? If eight is enough, that rota passes. If not, it is reported. I have nothing to go on here, so it is yours to choose.
+> 1. Someone finishes at 22:00 and starts again at 06:00. Is eight hours' rest enough, or must it be more than eight? If eight is enough, that rota passes. If not, it is reported. I suggest that eight is enough, since your text asks for "eight hours' rest".
+
+End the list with: "Answer the ones you care about. For the rest, say 'go with yours'. Shall I also settle small questions like these myself if more come up?" Then wait. Nothing said is not a yes. What the owner hands over you may choose: write it into the specification, and note it under "Chosen for the owner" with the other choice. Without that, what a rule means stays theirs, and what the readers find later is asked about even when earlier questions were handed over, unless they said that it covers those too.
 
 **When the answer is someone else's**, write the question so that the owner can forward it as it is: the rule, one example, what each answer would mean, and nothing of airlock's words. Put it under "Waiting" with the name. Carry on with what does not depend on it. Never take silence as an answer.
 
@@ -86,7 +88,7 @@ Ask one question at a time. Give an example with real values, what follows from 
 
 Inside the sum, these are the guardrails:
 
-- airlock limits each run, and with its meter each day, but never a whole project. You do that. **Before each run**, add what has been spent since the yes (`airlock spend` now, less what it said then) to the most this run may cost (`budgets.ticket_usd`, or `hard_usd` on a lane with `auto_raise`). One `airlock run` on an agreement lane can make several runs: add `writer.usd` when criteria are short of cases, and count that limit once for each run that the waiting cases will take. If that passes the sum, ask first.
+- airlock limits each run, and with its meter each day, but never a whole project. You do that. **Before each run**, add what has been spent since the yes (`airlock spend` now, less what it said then) to the most this run may cost (`budgets.ticket_usd`, or `hard_usd` on a lane with `auto_raise`). One `airlock run` on an agreement lane can make several runs: add `writer.usd` for each writer's session when criteria are short of cases (one session holds 150 criteria at `each: 1` and 15 at `each: 10`, and a further one starts if criteria are left), and count the run's limit once for each run that the waiting cases will take. If that passes the sum, ask first.
 - Keep each run's own limit low: a little over what you expect that run to cost, so that a run which goes wrong stops early.
 - **Stop and tell the owner, though money is left,** when a run cost more than twice what you expected, when the same chunk or ticket has been paid for three times, or when what has been spent and what is still to come would pass the sum. Say why, what you would do, and what it would cost. Do not wait until the sum is gone.
 - Each time you write to the owner about a result, say in one line what is spent and what is left.
@@ -96,13 +98,13 @@ Inside the sum, these are the guardrails:
 
 ## Starting a run
 
-Run `airlock check` first, and start nothing while it names a problem. Then start airlock outside the conversation, so that the run goes on if the conversation ends:
+Run `airlock check` first, and start nothing on a lane while it names a problem there. Until the first answers are agreed, it always says that the ticket lane has no hidden tests and no stubs run: that does not hold up the agreement lane, which makes them. Then start airlock outside the conversation, so that the run goes on if the conversation ends:
 
 ```
 nohup caffeinate -i uv run airlock run --lanes FILE --lane NAME --once > LOG 2>&1 &
 ```
 
-Put LOG beside the lane file. Read the run's id from it, write it in `operator.md`, then follow the run with `airlock watch --lanes FILE RUN` as a background command, which returns when the run ends. Do not look at it over and over: nothing you do makes it quicker. Offer the owner `airlock serve --lanes FILE`, a page on this machine that shows the run as it goes.
+Put LOG beside the lane file, and read it a few seconds after the start: a run that is refused ends at once, and only LOG says why. Read the run's id from it, write it in `operator.md`, then follow the run with `airlock watch --lanes FILE RUN` as a background command, which returns when the run ends. Do not look at it over and over: nothing you do makes it quicker. Offer the owner `airlock serve --lanes FILE`, a page on this machine that shows the run as it goes.
 
 Tell the owner that the machine must stay on, with its lid open. If it slept or the run was cut short, `airlock resume RUN` carries it on. Never start the same work again in place of resuming it: everything is paid for twice.
 
@@ -124,8 +126,8 @@ Ask what it does, for whom, and what would make them say that it works. Then say
 
 Write the specification with the owner: what it is for, its inputs and outputs, and numbered acceptance criteria (`AC-01`, `AC-02`), each one something that a test can judge from outside. Start from what they have. "The specification" in `docs/your-project.md` says what makes a good one.
 
-- List what is not decided, and ask about those one at a time. Look at limits, ties, order, empty and malformed input, and the exact words of an error.
-- Never fill a gap in silence. Where the owner does not mind, choose, write it in, and note it as chosen for them.
+- List what is not decided, and ask about it all in one list. Look at limits, ties, order, empty and malformed input, and the exact words of an error.
+- Never fill a gap in silence. Where the owner hands a choice to you, choose, write it in, and note it as chosen for them.
 - Then use the `airlock-review-spec` skill, and settle what it finds. It misses some of what is missing.
 - Put the specification in a folder of its own, kept in git, outside the project's repository. The worker is given all of it: nothing about the hidden tests may be in it.
 
@@ -133,11 +135,12 @@ Write the specification with the owner: what it is for, its inputs and outputs, 
 
 - Check what the machine has against "What is needed" in `docs/getting-started.md`. What is missing is the owner's to install: say what, and why. Logins and tokens are theirs too. Check that a token's file exists. Never open it.
 - `airlock init` writes the lane file, the tickets folder, the build script and the image definitions. Fill them in for the project: the build, its checks (format, lint, types, its own tests), and its CI, which decides a pass beside the hidden tests by default.
-- Add an agreement lane, which is the one that works out the answers, with `scenarios`, `writer`, `explain` and `recheck` on. Use a different model for each reader. Set the budgets low for a first run.
-- `airlock features` lists every setting. Turn on what the project needs, and say what in one line.
+- Add an agreement lane, which is the one that works out the answers, with `scenarios`, `writer`, `explain` and `recheck` on. Use a different model for each reader. Set the budgets low for a first run. `airlock init` does not make this lane, nor the git repository that the specification is kept in, nor the hidden-tests folder: make those yourself. The folder needs its manifest, `airlock.yaml`, with the project's name, its criteria and the programs under test, before `check` can pass ("A hidden-tests folder" in `docs/interfaces.md`).
+- `airlock features` lists every setting. Turn on what the project needs, and say what in one line. `quality.review` also reads the whole project every fifth ticket, for up to $1.50 more, and `check` refuses that when a ticket's limit is lower: on a small project set its `whole_every` to 0.
+- With `forge: local`, a bare repository on this machine, there is no CI, so nobody but the worker says that the project's own checks passed. Tell the owner that with each result. A repository on GitHub or GitLab is better for real work.
 - **Messages when you are not there.** Write a small program for the lane file's `notify` setting that shows `kind` and `run_id` on this machine, and try it with `airlock notify --test`. It must pass those values as arguments and never build a command from them. It tells the owner that a run ended even when this session has died. If they want it sent anywhere else, such as a chat, that is theirs to agree first.
 - Claude Code's Remote Control, where the owner's account allows it, can also send your questions to their phone. Turning it on is theirs.
-- Building images takes some minutes and costs no model money. Say so, then run `airlock images` and `airlock-sandbox build-image` when `check` asks for them.
+- Building images takes some minutes and costs no model money. Say so, then run `airlock images --lane NAME` and `airlock-sandbox build-image` when `check` asks for them.
 
 End by saying what was made and that nothing has been paid for.
 
@@ -147,19 +150,21 @@ A test case is an input alone, such as one rota. **You write the tickets that th
 
 - Set `writer` in the agreement lane, with the shape of one input as a JSON Schema (`writer.format`). You may write that shape, from the specification. Set its `usd` low for a first run.
 - Cases that the team wrote by hand go in the same folder, in folders of their own. The writer fills the gaps around them. Do not read those either.
-- After its run, `airlock report RUN` gives the count for each criterion and how many are at a limit. Show the owner that. Name each criterion with too few and say what you think it means: most often its rule is too thin to try in more ways, or hard to try from outside.
+- After its run, `airlock report RUN` gives the count for each criterion and how many are at a limit. Show the owner that. The count is the writers' own word, and one case can count for several criteria. The hidden tests made later are counted by your template, so those numbers differ: say which you mean. Name each criterion with too few and say what you think it means: most often its rule is too thin to try in more ways, or hard to try from outside.
 - When a rule that already had cases changes, no new ones are written for it. Ask the owner for an example of the new limit, and have someone on the team write it in.
 
-You may also write the answer format and the template that turns answers into tests: neither needs a case.
+You may also write the answer format and the template that turns answers into tests: neither needs a case. In the template ("The scenarios template" in `docs/interfaces.md`), each rule says which answers it is for and which criteria they judge. The usual way is a member in the answer format for each rule of the specification that can apply, such as `overlap: true`, which the readers fill in, so that a test names only the criteria it is about. A test that names them all makes one fault look like several.
 
-Then, when the owner has allowed the sum, run the lane with a small `writer.each`, such as 3, so that the first run is cheap. Raise it once you know what one costs. Say what is happening: two readers work out every answer apart, and where they differ the rules can be read two ways.
+An answers run's report says where the readers' closing words are and does not show them, since they can name what a case holds. Do not open them, nor a case that `check` or a log names.
+
+Then, when the owner has allowed the sum, run the lane with a small `writer.each`, such as 3, so that the first run is cheap. The writer may give up to twice that for each criterion. Raise it once you know what one costs: the next run writes the rest. Say what is happening: two readers work out every answer apart, and where they differ the rules can be read two ways.
 
 ### 5. They disagree
 
 This is the lane doing its work, not a failure: say so. Follow the `airlock-fix-agreement-spec` skill. Open only the cases that the readers did not agree on, which is the one time that you see any: leave out its check against the rest of the chunk, since the next round does that.
 
-- The owner chooses what the rule means. Put each reading to them with one example, in the form above. Never choose, and never say that one reading is the usual one because a reader gave it.
-- That skill leaves `airlock feedback RUN FILE` to the owner. Here you run it, once they have read the edit and the note and said yes, and when it fits the sum.
+- The owner chooses what the rule means. Put the readings to them in one list, with an example for each, in the form above. Choose only what they have handed to you, and never say that one reading is the usual one because a reader gave it.
+- That skill leaves `airlock feedback RUN FILE` to the owner. Here you run it, once they have read the edit and the note and said yes, or had handed that choice to you, and when it fits the sum.
 - If only one reader slipped and the words are clear, change nothing and say so.
 
 - After an edit to rules that already have tests, run `airlock check`. When it lists edits with no entry in the marks, follow the `airlock-write-marks` skill before the run: it saves most of the cost of checking the older tests.
@@ -179,7 +184,7 @@ Before you call anything ready, read for yourself: airlock's verdict and report,
 
 Then tell the owner in a few lines: whether it passed, what it does now that it did not before, how to see it for themselves, one or two things worth a look, and what it cost. Ask one question: will they review and merge it, or should something go back first?
 
-- **Merging is always theirs.** You never merge. Passing the hidden tests does not replace a person's review, and the project may need one from someone else too. Make that review easy: give the link, the commit that you read, what the change does in a few lines, and where to look first. Say plainly when a pull request is from a ticket that was handed back, and so did not pass. What a reviewer asks for is sent back as below.
+- **Merging is always theirs.** You never merge. Passing the hidden tests does not replace a person's review, and the project may need one from someone else too. Make that review easy: give the link (with `forge: local` there is none, so give the command that shows the change, `git -C REPOSITORY diff BASE BRANCH`), the commit that you read, what the change does in a few lines, and where to look first. Say plainly when a pull request is from a ticket that was handed back, and so did not pass. What a reviewer asks for is sent back as below.
 - **While a review is waiting**, do what does not depend on it. The next ticket starts from the merged work, so it waits. Say that once, and do not chase.
 - **Sending it back.** If the rule was unclear, mend the specification first. Then write a short file: the place, what it does, and what it should do. Show it to the owner before it goes, since the worker is given it word for word. Never say in it what a hidden test holds. Run `airlock feedback RUN FILE` when it fits the sum.
 - **Never finish a ticket by hand**, however small the rest is. One that ran out of money is carried on with `airlock resume RUN --usd N`, or split into smaller tickets. One that was handed back twice goes to the owner with what you think is wrong.
@@ -195,7 +200,7 @@ Bring `operator.md` up to date, so that whoever comes next can begin with "Here 
 
 ## Never
 
-- Never choose what a rule means.
+- Never choose what a rule means, unless the owner has handed that choice to you.
 - Never spend past the sum that the owner allowed.
 - Never merge. The owner does, after a person has reviewed the change.
 - Never finish or mend a worker's ticket by hand.

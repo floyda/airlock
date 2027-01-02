@@ -65,7 +65,7 @@ def resolve(where: str, images: lanes.Images | None, read: Callable[[str], str |
             found.append(f"{said}{exc}")   # airlock's own words, safe to show
             continue
         if why := layers.missing(name):
-            found.append(f"{said}{why} for {'' if host else 'the base branch' + chr(39) + 's '}{path}; run `airlock images`")
+            found.append(f"{said}{why} for {'' if host else 'the base branch' + chr(39) + 's '}{path}; run `airlock images --lane NAME`")
             continue
         tags[role] = name
     return tags, found
@@ -115,7 +115,7 @@ def readers(where: str, definition: Path | None, base: str = paths.DEFAULT_IMAGE
     except layers.LayerError as exc:
         return None, [f"{said}{exc}"]
     if why := layers.missing(name):
-        return None, [f"{said}{why} for {definition}; run `airlock images`"]
+        return None, [f"{said}{why} for {definition}; run `airlock images --lane NAME`"]
     return name, []
 
 
