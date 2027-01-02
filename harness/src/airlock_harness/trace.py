@@ -29,6 +29,11 @@ HOOK = Path(__file__).with_name("trace_hook.py")
 FILES = 200                       # the most trace files one step may leave
 FILE_BYTES = 32 * 1024 * 1024     # the most one of them may hold
 NAMES = 200_000                   # the most names of functions kept
+WRITTEN = {   # how a function with a name of its own is written, by the ending of its file
+    **dict.fromkeys((".js", ".mjs", ".cjs"), re.compile(
+        r"\bfunction\s*\*?\s*([\w$]{1,120})\s*\("
+        r"|\b(?:const|let|var)\s+([\w$]{1,120})\s*=\s*(?:async\b\s*)?(?:function\b|\([^()]{0,1000}\)\s*=>|[\w$]{1,120}\s*=>)")),
+    ".py": re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(\w{1,120})[ \t]*\(", re.M)}
 PLACE = re.compile(r"[\w.$#@+-]{1,120}:[\w$#]{1,120}")   # file:function, the file's name without its extension
 
 
@@ -47,6 +52,28 @@ def place(path: str, function: str) -> str | None:
     stem = os.path.splitext(os.path.basename(path))[0]
     made = f"{stem}:{name}"
     return made if PLACE.fullmatch(made) else None
+
+
+def written(build: Path) -> set[str]:
+    """The functions that the product's files hold as they are written. No trace names a function of a file that no test
+    loads, or one that Node never had to read, and a mark on it is no mistake: no test ran it. Only forms whose name a
+    trace would give as it stands here are looked for, so nothing that did run is taken for one that did not."""
+    found: set[str] = set()
+    for folder, _, names in os.walk(build):
+        for name in names:
+            path = Path(folder) / name
+            if (form := WRITTEN.get(path.suffix)) is None:
+                continue
+            try:
+                text = _read(path).decode("utf-8", "replace")
+            except (OSError, ValueError):
+                continue
+            for match in form.finditer(text):
+                if (made := place(name, match[match.lastindex])) is not None:
+                    found.add(made)
+                if len(found) > NAMES:
+                    return found
+    return found
 
 
 @dataclass
@@ -201,8 +228,9 @@ def play(holdouts: Holdouts, build: Path, wanted: object, *, own: Path | None = 
             if changed or not tried["passed"] or not tried["traced"]:
                 tests = []
         outcomes = _all(tests, at_once, one)
+        names = tracer.known | (written(tracer.build) if own is None and tracer.known else set())
         return {"harness_version": scorecard.source_hash(), "tracer": tracer_hash(own), "trial": tried,
-                "names": sorted(tracer.known),
+                "names": sorted(names)[:NAMES],
                 "tests": {each.id: {"result": outcome.result,
                                     "refused": any(said[each.id].exits),
                                     "ran": None if said[each.id].ran is None or not said[each.id].exits

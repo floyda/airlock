@@ -201,6 +201,25 @@ def test_a_program_in_a_language_airlock_cannot_trace_has_no_trace(tmp_path):
     assert said["tests"]["one"] == {"result": "pass", "refused": False, "ran": None} and said["names"] == []
 
 
+def unloaded(tmp_path, build, entry, name, text):
+    put(build / "lib" / name, text)
+    places = ["page:shown", "page:drawn", "page:held", "page:gone"]
+    given = holdouts(tmp_path / "holdouts", RUNS, entry_points={"prog": entry})
+    said = trace.play(given, build, wanted(RUNS, places=places))
+    assert all(each["ran"] == [] for each in said["tests"].values())
+    return [each for each in places if each in said["names"]]
+
+
+def test_a_node_function_of_a_file_that_no_test_loads_is_known_by_name_and_one_that_is_nowhere_is_not(tmp_path, node):
+    text = "export const shown = (n) => `$${n}`;\nexport async function drawn() {}\nconst held = wrapped(() => 1);\n"
+    assert unloaded(tmp_path, node, "bin/main.js", "page.js", text) == ["page:shown", "page:drawn"]
+
+
+def test_a_python_function_of_a_file_that_no_test_loads_is_known_by_name_and_one_that_is_nowhere_is_not(tmp_path, python):
+    text = "def shown(n):\n    return n\nclass A:\n    async def drawn(self): ...\nheld = shown\n"
+    assert unloaded(tmp_path, python, "bin/main.py", "page.py", text) == ["page:shown", "page:drawn"]
+
+
 def test_the_owner_s_own_tracer_is_started_in_the_program_s_place(tmp_path):
     put(tmp_path / "build" / "bin" / "main", "#!/bin/sh\nexit $1\n")
     put(tmp_path / "tracer", '#!/bin/sh\n"$@"\ns=$?\n'

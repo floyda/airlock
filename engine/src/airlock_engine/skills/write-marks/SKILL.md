@@ -25,12 +25,16 @@ Read the product's code on its base branch, where the change is **not** built ye
 | How is it written? | `file` is the name of the file that runs, with no folder and no extension. `function` is the bare name, for a method too. A function with no name cannot be marked: mark the named one around it. If the product is built into one file, `file` is that file |
 | Where do I find the names? | In the code. After the first run, `.airlock/map/<ticket lane>.json` beside the lane file holds every name airlock saw, and `airlock check` names each mark that is not in it |
 | Which function? | The narrowest one whose result could change **for an older test**. Ask: which function works this rule out today? |
-| A changed number or table? | It has no function of its own. Mark every function that uses it: search for its name |
-| A new rule? | Mark the function that would have to behave differently, for an input that was already possible |
+| A changed number or table? | It has no function of its own. Mark every function that uses it: search for its name. That means a function that reads the number itself, one that only shows it too. A function that is handed a result worked out from it needs no mark |
+| A new rule? | Mark the function that would have to behave differently, for an input that was already possible. For a new step between two others, mark the one beside it that runs just as often, not the one around them that runs every time. A new number that the code does not have yet goes with its rule |
 | What gets no mark? | Something that happens only for a new input, and a place that only joins new code to old. Put no places, and say why |
-| A reworded sentence? | It needs an entry like any other. If the meaning is the same, put no places and say so |
+| A reworded sentence? | It needs an entry like any other. If the meaning is the same, put no places and say so. A worked example whose figures follow from a rule you marked is the same |
 | A changed answer format? | It is one edit. Mark the functions that make the changed part, or say why no older answer changes |
 | When is `refused_inputs` true? | When the change lets in an input that was refused before, or changes what a refusal looks like |
+
+A mark cannot hold a condition, such as "only in the last hour": every test that runs the function is picked. When the rule sits in a function that nearly every test runs, and all that the rule changes happens in narrower functions it calls, mark each of those instead. Be sure that you have them all; if you are not, mark the wide one.
+
+A mark on a function that no older test runs does no harm.
 
 Follow each rule to the end of the code that uses it. Two functions may each work out the same thing: mark both. Look for a second copy before you go on.
 
