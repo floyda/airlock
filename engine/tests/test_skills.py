@@ -1,6 +1,7 @@
 """airlock's skills for the owner: shipped inside airlock, copied by `airlock skills install` into the owner's own
 Claude Code skills, never into a folder a worker or reader is handed. Installing copies text and runs nothing."""
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,37 @@ def test_the_review_spec_skill_says_it_is_quick_feedback_and_never_stands_in_for
     text = skills.shipped()["review-spec"]["SKILL.md"].decode()
     assert "Quick feedback on the quality of a specification" in text and "found 3 of 6 missing rules each time" in text
     assert "It never stands in for the two readers" in text
+
+
+def test_the_operate_skill_starts_a_paid_run_only_after_the_owner_s_yes_to_a_sum_and_one_at_a_time():
+    text = skills.shipped()["operate"]["SKILL.md"].decode()
+    assert text.startswith("---\nname: airlock-operate\ndescription: ")
+    assert "Nothing that spends starts without the owner's yes to a sum" in text
+    assert "A yes covers that work and that sum, and nothing after it" in text
+    assert "If that passes the sum, ask first" in text
+    started = [line for line in text.splitlines() if "airlock run --lanes" in line]
+    assert started and all(" --once " in line for line in started)
+
+
+def test_the_operate_skill_never_chooses_a_meaning_merges_unasked_mends_a_ticket_or_writes_the_cases():
+    text = skills.shipped()["operate"]["SKILL.md"].decode()
+    never = text.split("\n## Never\n")[1]
+    for rule in ("choose what a rule means", "spend past the sum", "merge without the owner's word",
+                 "finish or mend a worker's ticket by hand", "put anything of a hidden test in a ticket",
+                 "open a credential file or print a token", "change airlock itself"):
+        assert f"- Never {rule}" in never
+    assert "do not write the cases, and do not open them" in text
+
+
+def test_the_operate_skill_names_only_skills_and_commands_airlock_has(capsys):
+    text = skills.shipped()["operate"]["SKILL.md"].decode()
+    named = set(re.findall(r"`airlock-([a-z-]+)`", text)) - {"sandbox"}
+    assert named == set(skills.shipped()) - {"operate"}
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    commands = set(re.search(r"\{([a-z,]+)\}", capsys.readouterr().out)[1].split(","))
+    used = set(re.findall(r"(?:`|uv run )airlock ([a-z]+)", text))
+    assert used and used <= commands
 
 
 @pytest.mark.parametrize("name", ["spec", "the spec"])
