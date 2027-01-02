@@ -20,26 +20,15 @@ header{background:var(--hull);color:var(--hullink);padding:16px 28px}
 .hz{height:6px;background:repeating-linear-gradient(135deg,#F2A900 0 10px,#1A2029 10px 20px)}
 .wrap{max-width:1296px;margin:0 auto}
 .top{display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between}
-h1{margin:4px 0 2px;font-size:22px;color:#FFFFFF}
+h1{margin:4px 0 2px;font-size:22px;color:#FFFFFF;overflow-wrap:anywhere}
 .sub{color:#B7C0CC;font-size:14px}
 .badge{font-size:12px;font-weight:600;background:#3A2F12;color:#FFD77A;padding:3px 8px;border-radius:999px;margin-left:8px}
 .status{display:flex;align-items:center;gap:10px;font-weight:600;padding:10px 14px;border-radius:8px;border:1px solid var(--amber)}
 .lamp{width:11px;height:11px;border-radius:50%;flex:none;display:inline-block}
 main{padding:22px 28px 40px}
 .col{display:flex;flex-direction:column;gap:18px}
-.row{display:flex;flex-wrap:wrap;gap:18px;align-items:stretch}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:12px;min-width:0}
 .head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
-.path{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
-.box{min-width:84px;text-align:center;padding:10px;border-radius:8px;border:2px solid var(--line);font-size:13px;font-weight:600}
-.box.on{background:var(--amber);border-color:var(--hull);color:#1A2029}
-.box.done{background:var(--done);border-color:#9AA6BA;color:var(--soft)}
-.box.off{background:var(--off);color:var(--offink)}
-.box.sealed{background:var(--teal);border-color:var(--teal);color:#FFFFFF}
-.box.back{background:var(--orangebg);border-color:var(--orange);color:var(--orange)}
-.chamber{display:flex;flex-direction:column;gap:8px;padding:10px 12px 12px;border:3px double var(--hull);border-radius:14px;background:var(--chamber)}
-.chamber .path{gap:8px}
-.arrow{color:#8A93A2}
 .crit{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:center;padding:7px 10px;border-radius:6px;font-size:13px}
 .crit .id{width:120px;flex:none}
 .crit .v{width:80px;flex:none;font-weight:600}
@@ -52,22 +41,12 @@ main{padding:22px 28px 40px}
 .why{margin-top:8px;font-size:13px}.why summary{cursor:pointer;font-weight:600}
 .whytext{white-space:pre-wrap;overflow-wrap:anywhere;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;max-height:480px;overflow:auto;margin:8px 0 0}
 .crit .lines{display:flex;flex-direction:column;gap:2px;min-width:0}
-.progress{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
-.progress span.p{padding:6px 10px;border-radius:999px;background:var(--done);color:var(--offink);font-weight:600}
-.progress span.p.done{background:var(--tealbg);color:var(--teal)}.progress span.p.on{background:var(--amber);color:#1A2029}
 .big{font-size:22px;font-weight:700}
+.spend{display:flex;flex-direction:column;gap:6px}
 .note{font-size:12px;color:var(--mute);margin:0}
 .key{font-size:13px}.key summary{cursor:pointer;font-weight:600}.key dl{display:grid;grid-template-columns:minmax(110px,max-content) 1fr;gap:4px 14px;margin:8px 0 0}.key dt{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}.key dd{margin:0;color:var(--mute)}
 .subhead{font-size:12px;font-weight:600;color:var(--mute);margin:10px 0 2px}
 .crit.nested .id{padding-left:12px}
-.chart{overflow-x:auto;max-width:100%}
-.bars{display:flex;align-items:flex-end;gap:10px;height:130px;width:max-content;min-width:100%;box-sizing:border-box;border-bottom:1px solid var(--line);padding:0 4px}
-.bar{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px;height:100%;width:54px;font-size:12px;font-weight:600;text-align:center}
-.bar i{display:block;width:38px;border-radius:4px 4px 0 0}
-.labels{display:flex;width:max-content;gap:10px;padding:0 4px;font-size:12px;color:var(--mute)}
-.labels span{flex:none;width:54px;text-align:center}
-.meter{height:8px;background:var(--done);border-radius:4px}.meter i{display:block;height:8px;background:var(--teal);border-radius:4px}
-.kv{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mute)}
 .ci{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;font-size:13px;background:var(--done)}
 .ci .one{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
 .ci .what{font-weight:600}
@@ -84,30 +63,11 @@ main{padding:22px 28px 40px}
 .md hr{border:0;border-top:1px solid var(--line);margin:12px 0}
 .md .mdtable{overflow-x:auto}.md table{border-collapse:collapse;font-size:13px}
 .md th,.md td{border:1px solid var(--line);padding:4px 8px;text-align:left;vertical-align:top}
-.feed{background:var(--hull);color:var(--hullink);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:10px;min-width:0}
-.feed .sign{color:var(--amber)}
-.line{display:flex;gap:10px;font-size:12.5px;min-width:0}
-.line .t{color:#8F99A8;flex:none}.line .tool{color:#F2B36B;width:64px;flex:none}.line .tool.engine{color:#7FD8C8}
-.line .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.log{max-height:560px;overflow-y:auto;display:flex;flex-direction:column;gap:9px;padding-right:6px}
-.log .t{color:#8F99A8;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;padding-top:2px}
-.say,.think,.call{display:grid;grid-template-columns:62px 1fr;gap:10px;min-width:0}
-.say p{margin:0;font-size:14.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--hullink)}
-.think span{font-style:italic;font-size:13px;color:#7E8796;white-space:pre-wrap;overflow-wrap:anywhere}
-.call div{display:flex;gap:10px;min-width:0;font-size:12.5px}
-.call .verb{color:#F2B36B;width:64px;flex:none}.call .verb.engine{color:#7FD8C8}
-.call .x{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
-.outcome{margin-left:146px;font-size:12px;color:#8F99A8}.outcome.failed{color:#FFB36B}
 .controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 button{font:inherit;cursor:pointer;min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
 button.primary{background:var(--hull);color:var(--amber);border-color:var(--hull);font-weight:600}
 button.chip{min-height:38px;border-radius:999px;font-size:13px;font-weight:600}
 button.chip[aria-pressed="true"]{background:var(--hull);color:var(--amber);border-color:var(--hull)}
-.steps{display:flex;flex-wrap:wrap;gap:6px}
-.steps .step{flex:1 1 84px;min-height:48px;padding:6px 8px;font-size:12px;text-align:left;line-height:1.3;border-radius:6px;box-sizing:border-box}
-.steps div.step{border:1px solid var(--line)}
-.steps .step.now{background:var(--amber);color:#1A2029;border-color:var(--hull)}
-.steps .step.past{background:var(--done);color:var(--soft)}
 .live.on{background:#123A34;color:#7FD8C8}.live.off{background:#3A2A14;color:#FFC98A}
 .runs{display:flex;flex-direction:column;gap:8px}
 .runrow{display:grid;grid-template-columns:14px minmax(90px,140px) minmax(0,1fr) 110px 80px 90px;gap:12px;align-items:center;text-align:left;width:100%;min-height:48px}
@@ -124,13 +84,7 @@ input.find{font:inherit;height:40px;flex:1 1 260px;align-self:center;padding:0 1
 .banner{background:var(--orangebg);color:var(--orange);font-weight:600;padding:10px 14px;border-radius:8px}
 .banner.broken{background:#9B1C2E;color:#FFFFFF}
 a{color:var(--teal)}
-.grow1{flex:1 1 360px}.grow2{flex:1 1 260px}
-.split{display:grid;grid-template-columns:minmax(280px,1fr) minmax(0,2.4fr);gap:18px;align-items:stretch}
 .stack{display:flex;flex-direction:column;gap:18px;min-width:0}
-.cyclerow{display:flex;flex-direction:column;gap:14px}
-.cyclerow>.plot{min-width:0;display:flex;flex-direction:column;gap:10px}
-.cyclerow>.facts{min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px 28px;align-items:start}
-.spend{display:flex;flex-direction:column;gap:6px}
 @media (max-width:900px){.split{grid-template-columns:1fr}}
 /* The factory view and the limits view */
 :root{--room:#2B2F36;--roomink:#ECEFF2;--roommute:#B4BBC4;--wall:#14161A;--lit:#FFD968;--hot:#C4410C;--wait:#C3CAD3}
@@ -214,6 +168,41 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
 @media (prefers-reduced-motion: reduce){.ball,.room{transition:none}}
 @media (max-width:900px){.floor{display:flex;flex-direction:column;align-items:stretch}.side{position:sticky;top:auto;bottom:6px;order:2;z-index:9;max-height:56vh;box-shadow:0 0 0 6px var(--ground)}.side .card{padding:10px 12px;gap:7px}
 .side .tell{min-height:0;font-size:14px}.side h2.what{font-size:17px}.side .cost{font-size:20px}.side .spend{flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:2px 10px}.side .spend .track{flex:1 1 100%}.side .onlywide{display:none}.graph{padding-left:32px}.graph::before{left:9px}.ball{left:-1px}.stage::before{left:-28px}.ring>.stage::before{left:-30px}main{padding:14px 12px 30px}header{padding:14px 16px}}
+/* The details: a list of what happened, and the one thing chosen from it */
+.reading{display:grid;grid-template-columns:minmax(290px,350px) minmax(0,1fr);gap:22px;align-items:start}
+.hcard{position:sticky;top:12px;padding:8px}
+.happened{position:relative;display:flex;flex-direction:column;gap:1px;max-height:calc(100vh - 42px);overflow-y:auto}
+.happened h3{margin:14px 10px 4px;font-size:13px;color:var(--mute);font-weight:600}
+.hrow{display:flex;align-items:flex-start;gap:10px;width:100%;flex:none;min-height:44px;padding:7px 10px;border:0;background:none;text-align:left;border-radius:8px}
+.hrow:hover{background:var(--done)}
+.hrow[aria-current="true"]{background:var(--hull);color:var(--hullink)}
+.hrow .dot{flex:none;width:10px;height:10px;border-radius:50%;margin-top:6px;border:2px solid var(--wait);box-sizing:border-box}
+.hrow.done .dot{background:var(--teal);border-color:var(--teal)}.hrow.back .dot{background:var(--orangebar);border-color:var(--orangebar)}.hrow.now .dot{background:var(--amber);border-color:var(--amber)}
+.hrow .h1x{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;overflow-wrap:anywhere}.hrow b{font-size:14.5px;font-weight:600;line-height:1.35}
+.hrow .h1x span,.hrow .h2x{font-size:13px;color:var(--mute)}.hrow .h2x{flex:none;padding-top:1px;font-variant-numeric:tabular-nums}
+.hrow[aria-current="true"] span span,.hrow[aria-current="true"] .h2x{color:#B7C0CC}
+.card.page{padding:24px 28px 30px;gap:14px;min-height:320px;scroll-margin:10px}
+.page p{margin:0;max-width:72ch;font-size:15px;line-height:1.55;overflow-wrap:anywhere}
+.page .what2{margin:0;font-size:24px;line-height:1.2}
+.top3{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}
+.pill{font-size:13px;font-weight:700;padding:3px 10px;border-radius:999px;background:var(--tealbg);color:var(--teal)}.pill.back{background:var(--orangebg);color:var(--orange)}.pill.now{background:var(--amber);color:#1A2029}
+.page .facts2{color:var(--mute);font-size:14px;font-variant-numeric:tabular-nums}.page .why2,.page .note2{color:var(--mute)}
+.page .lead{font-size:17px;font-weight:600}
+.page .sub2{margin:12px 0 0;font-size:16px}
+.col2{display:flex;flex-direction:column;gap:10px}
+.kv2{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 24px;margin:4px 0;font-size:15px}.kv2 dt{color:var(--mute)}.kv2 dd{margin:0;overflow-wrap:anywhere}
+.page ul.rules{font-size:15px;line-height:1.55;max-width:72ch;overflow-wrap:anywhere}
+.scroll{overflow-x:auto}
+table.plain{border-collapse:collapse;font-size:14.5px}table.plain th{font-size:13px;font-weight:600;color:var(--mute)}
+table.plain th,table.plain td{text-align:left;vertical-align:top;padding:8px 28px 8px 0;border-bottom:1px solid var(--line)}table.plain .bad td:first-child{color:var(--orange);font-weight:700}
+.ids{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 18px;font-size:14px}
+.idcell{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--line)}.idcell b{font-weight:600}.idcell span{color:var(--mute)}
+details.more{border:1px solid var(--line);border-radius:8px;padding:0 14px;min-width:0}details.more>summary{cursor:pointer;padding:11px 0;font-size:14.5px;font-weight:600}details.more[open]{padding-bottom:12px}
+.said{display:flex;flex-direction:column;gap:2px}.said .t{font-size:12.5px;color:var(--mute)}.page .md,.page .md p{font-size:15.5px;line-height:1.55}.page .md>*+*{margin-top:10px}
+.act{margin-top:10px;min-width:0}.act .t{font-size:12.5px;color:var(--mute)}
+.act pre{margin:3px 0 0;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--done);border-radius:6px;padding:8px 10px;max-height:180px;overflow-y:auto}
+.page p.act{font-size:13px;color:var(--mute);margin-top:4px;white-space:pre-wrap}.page p.act.failed{color:var(--orange)}.page p.thought{font-style:italic}
+@media (max-width:900px){.reading{display:flex;flex-direction:column;align-items:stretch}.hcard{position:static}.happened{max-height:46vh}.card.page{padding:16px 14px 22px}.page .what2{font-size:21px}table.plain th,table.plain td{padding-right:16px}.kv2{column-gap:14px}}
 </style>
 </head>
 <body>
@@ -359,24 +348,21 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
   let path = { before: [], loop: [], after: [] };
 
   // Steps: the moments a person steps between. Worker actions are not steps; they fill the feed.
-  const STEP = new Set(["run_started", "feedback", "stage_finished", "pipeline_started", "pipeline_state", "fault", "network_waiting", "network_back", "result"]);
+  const STEP = new Set(["run_started", "feedback", "stage_started", "sandbox_started", "limit_raised", "stage_finished", "pipeline_started", "pipeline_state", "fault", "network_waiting", "network_back", "result"]);
   let steps = [], first = null, roundStarts = [];
   // Worked out again whenever items come: the steps, the path when there is no graph, and where rounds start.
   function recount() {
     steps = [];
-    // On an agreement run a reader beginning is a step too: there is little else to step between.
-    // CI beginning is one too: the wait for it can be long.
-    // The factory and limits views step at every stage and sandbox that starts, and a dozen times through a stage's
-    // model calls, so that its cost climbs as it works.
-    const close = state.view !== "details", calls = {}, met = {};
-    if (close) items.forEach((each) => { if (each.kind === "model_call") { const key = each.stage + " " + each.iteration; calls[key] = (calls[key] || 0) + 1; } });
+    // A step at every stage and sandbox that starts, and a dozen times through a stage's model calls, so that its cost
+    // climbs as it works.
+    const calls = {}, met = {};
+    items.forEach((each) => { if (each.kind === "model_call") { const key = each.stage + " " + each.iteration; calls[key] = (calls[key] || 0) + 1; } });
     items.forEach((each, index) => {
-      if (close && each.kind === "model_call") {
+      if (each.kind === "model_call") {
         const key = each.stage + " " + each.iteration;
         met[key] = (met[key] || 0) + 1;
         if (met[key] % Math.ceil(calls[key] / (groupOf(each.stage) === "recheck" ? 1.5 : 12)) === 0) steps.push(index);
-      } else if (close && ["stage_started", "sandbox_started", "limit_raised"].includes(each.kind)) steps.push(index);
-      else if (STEP.has(each.kind) || (each.kind === "stage_started" && (agreeing || each.stage === "pipeline"))) steps.push(index);
+      } else if (STEP.has(each.kind)) steps.push(index);
     });
     path = Array.isArray(data.graph) ? pathFromGraph(data.graph) : pathFromItems();
     first = items[0] && items[0].at;
@@ -426,7 +412,7 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
   }
   const known = (n) => typeof n === "number";
 
-  const state = { view: new URLSearchParams(location.search).get("view") === "details" ? "details" : "factory", step: 0, playing: false, speed: 1, fold: null, timer: null, follow: true, feedFollow: true, feedTop: 0 };
+  const state = { view: new URLSearchParams(location.search).get("view") === "details" ? "details" : "factory", step: 0, playing: false, speed: 1, timer: null, follow: true, pick: null, open: {} };
   // A person who steps back stops following the newest step; stepping to the last one follows again.
   function goTo(step) { stop(); state.step = Math.max(0, Math.min(steps.length - 1, step)); state.follow = state.step === steps.length - 1; render(); }
 
@@ -446,21 +432,20 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
   function render() {
     const following = live && !runClosed;
     if (following) { stop(); state.step = steps.length - 1; state.follow = true; }
-    const index = steps[state.step];
+    // The details are of the whole run: they are for reading, and nothing is played there.
+    const reading = state.view === "details";
+    const index = reading ? items.length - 1 : steps[state.step];
     const now = items[index];
     // Live, at the newest step, the page shows everything come so far: the worker's actions since that step too.
-    const newest = live && state.step === steps.length - 1;
+    const newest = reading || (live && state.step === steps.length - 1);
     // On an agreement run a step also holds what came after it and before the next: a reader's model calls.
     const nextStep = steps[state.step + 1];
     const seen = newest ? items.slice() : !agreeing ? upTo(index) : nextStep === undefined ? items.slice() : items.slice(0, nextStep);
-    const finished = seen.filter((each) => each.kind === "stage_finished");
-    const cost = finished.reduce((sum, each) => sum + (Number(each.cost_usd) || 0), 0);
     const ended = last(seen, (each) => each.kind === "result");
     const reopened = ended && seen.some((each) => each.kind === "feedback" && each.seq > ended.seq);
     const done = ended && !reopened;
     const started = last(seen, (each) => each.kind === "stage_started");
     const current = (newest && started && started.seq > now.seq ? started.stage : now.stage) || (started && started.stage) || null;
-    const iteration = (last(seen, (each) => typeof each.iteration === "number" && each.iteration > 0) || {}).iteration || 1;
     // The newest time seen; live, a worker's actions or a reader's model calls keep it moving. Never before the step.
     const tail = (newest || agreeing) && seen.length ? seen[seen.length - 1].at : null;
     const latest = tail && new Date(tail) > new Date(now.at) ? tail : now.at;
@@ -478,7 +463,7 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
       status = (ended.result === "stopped" ? "Stopped" : "Not passing") + (why ? " · " + why : "");
       lamp.style.background = "#C86A00";
     }
-    else if (state.step === steps.length - 1 && !live) { status = "No result recorded"; lamp.style.background = "#9AA3AF"; }
+    else if ((reading || state.step === steps.length - 1) && !live) { status = "No result recorded"; lamp.style.background = "#9AA3AF"; }
     else { status = "Cycling · " + (current || "starting"); lamp.style.background = "#F2A900"; }
     document.getElementById("statustext").textContent = status;
 
@@ -487,350 +472,7 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
 
     if (data.ledger && data.ledger.intact === false) parts.push(el("div", "banner broken", "The ledger that holds this run was changed after it was written: its hash chain is broken."));
 
-    if (state.view !== "details") {
-      (state.view === "limits" ? renderLimits : renderFactory)(now, seen, done, ended, latest, following, parts);
-      return;
-    }
-    floor.root = null;
-    parts.unshift(viewBar());
-
-    // The path
-    const lit = (name) => {
-      if (done && name === current) return ended.result === "passed" ? "sealed" : "back";
-      if (name === current) return "on";
-      const passed = seen.some((each) => each.kind === "stage_finished" && each.stage === name &&
-        (path.loop.includes(name) ? each.iteration === iteration : true));
-      return passed ? "done" : "off";
-    };
-    const box = (name) => el("div", "box " + lit(name), name.replace(/_/g, " "));
-    const arrow = (text) => el("span", "arrow", text);
-    const pathCard = add(el("section", "card"),
-      add(el("div", "head"), el("h2", "sign", "The path · host and sandboxes"),
-        add(el("span", null), el("b", null, clock(now.at)), document.createTextNode(" · " + label(now)))));
-    const row = el("div", "path");
-    path.before.forEach((name) => add(row, box(name), arrow("→")));
-    if (path.loop.length) {
-      const inner = el("div", "path");
-      path.loop.forEach((name, i) => add(inner, box(name), arrow(i === path.loop.length - 1 ? "↺" : "→")));
-      const max = typeof budgets.iterations === "number" ? " of " + budgets.iterations : "";
-      add(row, add(el("div", "chamber"), add(el("div", "head"), el("span", "sign", agreeing ? "Sealed chambers · readers, then the host compares" : "Sealed chamber · repair loop"),
-        el("span", null, agreeing ? "round " + roundOf(now) : (roundStarts.length ? "round " + roundOf(now) + " · " : "") + "cycle " + cycleIn(now, iteration) + max)), inner), arrow("→"));
-    }
-    const ends = el("div", "col");
-    ends.style.gap = "8px";
-    // Once the run has ended, only the way it went: a passed run shows no stop, and a run that did not pass shows
-    // no stage it never reached and only the stop it came to.
-    const reached = (name) => seen.some((each) => each.kind === "stage_started" && each.stage === name);
-    path.after.filter((name) => !done || (ended.result === "passed" ? !name.startsWith("stop: ") :
-      (name.startsWith("stop: ") ? name === "stop: " + ended.fail : reached(name)))).forEach((name) => add(ends, box(name)));
-    add(row, ends);
-    parts.push(add(pathCard, row));
-
-    // Criteria, chart and spend, and the worker's actions
-    const tested = last(seen, (each) => each.kind === "stage_finished" && each.stage === "filter" && Array.isArray(each.verdicts));
-    const anyTested = items.find((each) => each.kind === "stage_finished" && each.stage === "filter" && Array.isArray(each.verdicts));
-    const crit = add(el("section", "card grow1"));
-    if (agreeing) {
-      // This round's items: every round reads every case afresh, so a reader's state is its state since the
-      // latest feedback.
-      const since = (last(seen, (each) => each.kind === "feedback") || { seq: 0 }).seq;
-      const round = seen.filter((each) => each.seq > since);
-      const compared = last(round, (each) => each.kind === "stage_finished" && each.stage === "compare");
-      const counted = compared || last(round, (each) => each.kind === "stage_finished" && isRead(each.stage) && known(each.cases));
-      const cases = counted && known(counted.cases) ? counted.cases : null;
-      const more = compared && compared.signal === "more";   // a session was read, and cases are left for the next
-      const split = compared && !more && !compared.declined && known(compared.disagreed) ? compared.disagreed : null;
-      add(crit, add(el("div", "head"), el("h2", "sign", "Readers agree"),
-        add(el("span", "big", cases !== null && split !== null ? String(cases - split) : "–"),
-          el("span", "note", cases !== null ? " of " + cases + " cases" + (more ? " read · more to read" : compared ? "" : " · compared when every reader is done") :
-            " of ? cases · counted when the first reader is done"))));
-      const isCheck = (stage) => typeof stage === "string" && /^recheck(-[0-9]+)?$/.test(stage);
-      const checkers = round.filter((each) => each.kind === "stage_finished" && isCheck(each.stage) && /^recheck-/.test(each.stage));
-      const checked = last(round, (each) => each.kind === "stage_finished" && each.stage === "recheck");
-      const checking = !checked && last(round, (each) => each.kind === "stage_started" && isCheck(each.stage) &&
-        !round.some((done) => done.kind === "stage_finished" && done.stage === each.stage && done.seq > each.seq));
-      checkers.forEach((each) => {
-        const listed = each.signal === "touched";
-        add(crit, add(el("div", "crit " + (listed ? "met" : "notmet")), el("span", "id mono", "recheck " + (each.chunk || each.stage)),
-          el("span", "v", listed ? "checked" : "every case"),
-          el("span", null, listed ? (known(each.touched) ? each.touched + " read again" : "") + (known(each.carried) ? ", " + each.carried + " carried" : "") :
-            "every case is read again" + (each.whole ? " (" + because(each.whole) + ")" : ""))));
-      });
-      if (checked || checking) {
-        const listed = checked && checked.signal === "touched";
-        add(crit, add(el("div", "crit " + (checking ? "untested" : listed ? "met" : "notmet")), el("span", "id mono", "recheck"),
-          el("span", "v", checking ? "at work" : listed ? "checked" : "every case"),
-          el("span", null, checking ? "the checker reads the change to the specification" : listed ?
-            (known(checked.touched) ? checked.touched + " read again" : "") + (known(checked.carried) ? ", " + checked.carried + " carried" : "") :
-            "every case is read again" + (checked.whole ? " (" + because(checked.whole) + ")" : ""))));
-      }
-      for (let number = 1; number <= run.readers; number++) {
-        const reading = readerState(round, number, done, latest);
-        add(crit, add(el("div", "crit reader " + reading.kind), el("span", "id mono", "reader " + number),
-          el("span", "v", reading.word), add(el("span", "lines"), el("span", null, reading.main),
-            reading.more ? el("span", "note", reading.more) : null)));
-      }
-      if (compared) {
-        add(crit, add(el("div", "crit " + (split || compared.declined ? "notmet" : more ? "untested" : "met")), el("span", "id mono", "compare"),
-          el("span", "v", split ? "not agreed" : compared.declined ? "handed back" : more ? "more to read" : "agreed"),
-          el("span", null, (split !== null ? split + " disagree" : compared.declined ? "a reader's model declined" : "") + (known(compared.undecided) && compared.undecided ? ", " + compared.undecided + " undecided" : ""))));
-        if (known(compared.sampled) && compared.sampled > 0) {
-          const differed = known(compared.differed) ? compared.differed : 0;
-          add(crit, add(el("div", "crit " + (differed ? "notmet" : "met")), el("span", "id mono", "sample"),
-            el("span", "v", differed ? "differed" : "matched"),
-            el("span", null, compared.sampled + " cases the checker left out read as well" + (differed ? ", " + differed + " differed, so every case was read" : ", none differed"))));
-        }
-        if (known(compared.relooked) && compared.relooked > 0) {
-          const again = known(compared.split_again) ? compared.split_again : 0;
-          add(crit, add(el("div", "crit " + (again ? "notmet" : "met")), el("span", "id mono", "second look"),
-            el("span", "v", again ? "split again" : "agreed"),
-            el("span", null, compared.relooked + " cases split; on a second look " + (compared.relooked - again) + " agreed and " + again + " split again")));
-        }
-        if (compared.chunks && typeof compared.chunks === "object") {
-          const names = Object.keys(compared.chunks).sort();
-          if (names.length) add(crit, el("p", "subhead", "Each chunk in this pool"));
-          names.forEach((name) => {
-            const one = compared.chunks[name] || {};
-            const agreed = one.signal === "agreed";
-            add(crit, add(el("div", "crit nested " + (agreed ? "met" : one.signal ? "notmet" : "untested")), el("span", "id mono", name),
-              el("span", "v", agreed ? "agreed" : one.signal === "not_agreed" ? "handed back" : one.signal ? one.signal.replace(/_/g, " ") : "?"),
-              el("span", null, (known(one.cases) ? one.cases + " cases" : "") + (known(one.disagreed) && one.disagreed ? ", " + one.disagreed + " disagree" : "") +
-                (one.declined ? "; a reader's model declined" : "") + (known(one.undecided) && one.undecided ? ", " + one.undecided + " undecided" : "") +
-                (known(one.relooked) && one.relooked ? "; second look on " + one.relooked + (known(one.split_again) ? ", " + one.split_again + " split again" : "") : ""))));
-          });
-        }
-      }
-      const explained = last(round, (each) => each.kind === "stage_finished" && each.stage === "explain");
-      const explaining = !explained && last(round, (each) => each.kind === "stage_started" && each.stage === "explain");
-      if (explained || explaining) {
-        add(crit, add(el("div", "crit " + (explained && explained.explained ? "met" : "untested")), el("span", "id mono", "explain"),
-          el("span", "v", explaining ? "at work" : explained.explained ? "written" : "none"),
-          el("span", null, explaining ? "the explainer reads the cases that did not agree" :
-            (known(explained.cases) ? explained.cases + " cases explained" : "") + (explained.left_out ? ", " + explained.left_out + " left out" : ""))));
-        if (live && openId) add(crit, whyPanel(openId, explained ? explained.seq : 0));
-      }
-      add(crit, el("p", "note", "Through the airlock: counts only. No case, input or answer leaves the host, and a reader's actions are not shown."));
-    } else {
-    const metCount = tested ? tested.verdicts.filter((v) => v.met).length : 0;
-    const total = anyTested ? anyTested.verdicts.length : 0;
-    add(crit, add(el("div", "head"), el("h2", "sign", "Criteria met"),
-      add(el("span", "big", String(metCount)), el("span", "note", " of " + total))));
-    (anyTested ? anyTested.verdicts : []).forEach((shape, i) => {
-      const v = tested ? tested.verdicts[i] : null;
-      const kind = !v ? "untested" : v.met ? "met" : "notmet";
-      const count = !v ? (known(shape.checks) ? shape.checks + " checks" : "") :
-        v.met ? (known(v.checks) ? v.checks + " of " + v.checks + " pass" : "") :
-        (known(v.failing) && known(v.checks) ? v.failing + " of " + v.checks + " checks fail" : "");
-      add(crit, add(el("div", "crit " + kind + (shape.carried ? " carried" : "")), el("span", "id mono", shape.criterion || "?"),
-        el("span", "v", !v ? "not tested" : v.met ? "met" : "not met"),
-        el("span", null, count + (shape.carried ? (count ? " · " : "") + "from earlier work" : ""))));
-    });
-    if (Array.isArray(run.carried) && (run.carried.length || (Array.isArray(run.left_out) && run.left_out.length))) {
-      const from = Array.isArray(run.carried_from) && run.carried_from.length ?
-        (run.carried_from.length === 1 ? run.carried_from[0] : run.carried_from[0] + " to " + run.carried_from[run.carried_from.length - 1]) : "earlier tickets";
-      add(crit, el("p", "note carried-line", run.carried.length + " carried from " + from +
-        (Array.isArray(run.left_out) && run.left_out.length ? "; left out: " + run.left_out.join(", ") : "") + "."));
-    }
-    const sabotaged = last(seen, (each) => each.kind === "stage_finished" && each.stage === "sabotage");
-    const sabotaging = !sabotaged && last(seen, (each) => each.kind === "stage_started" && each.stage === "sabotage");
-    if (sabotaging) {
-      add(crit, add(el("div", "crit untested"), el("span", "id mono", "sabotage"), el("span", "v", "at work"),
-        el("span", null, "saboteurs try to break a few criteria of this attempt")));
-    }
-    if (sabotaged && Array.isArray(sabotaged.tried)) {
-      add(crit, el("p", "subhead", "Sabotage: could the hidden tests catch a break?"));
-      sabotaged.tried.forEach((each) => {
-        const counted = known(each.failing) && known(each.checks);
-        add(crit, add(el("div", "crit nested " + (each.result === "caught" ? "met" : each.result === "escaped" ? "notmet" : "untested")),
-          el("span", "id mono", each.criterion || "?"),
-          el("span", "v", each.result === "escaped" ? "ESCAPED" : each.result || "?"),
-          el("span", null, each.result === "caught" ? (counted ? each.failing + " of " + each.checks + " hidden tests failed" : "the hidden tests failed") :
-            each.result === "escaped" ? "no hidden test failed: a weak test" : "not tried" + (each.reason ? " (" + because(each.reason) + (each.reason === "refused" && each.model ? ": " + each.model : "") + ")" : ""))));
-      });
-    }
-    const sized = last(seen, (each) => each.kind === "stage_finished" && each.stage === "size");
-    if (sized && sized.over) {
-      add(crit, el("p", "note size", sized.over + (sized.over === 1 ? " file is" : " files are") + " over the size limit of " + (known(sized.limit) ? sized.limit : "?") + " lines" +
-        (sized.signal === "over" ? "; the worker is asked to split " + (sized.over === 1 ? "it" : "them") : "") + "."));
-    }
-    ["review", "review_whole"].forEach((stage) => {
-      const read = last(seen, (each) => each.kind === "stage_finished" && each.stage === stage);
-      const reading = !read && last(seen, (each) => each.kind === "stage_started" && each.stage === stage);
-      if (!read && !reading) return;
-      add(crit, add(el("div", "crit untested"), el("span", "id mono", "review"), el("span", "v", reading ? "at work" : "done"),
-        el("span", null, (stage === "review" ? "of the change: " : "of the whole project: ") + (reading ? "the reviewer reads it" : reviewed(read)))));
-    });
-    const notes = last(seen, (each) => each.kind === "stage_finished" && (each.stage === "review" || each.stage === "review_whole"));
-    if (live && openId && notes) add(crit, whyPanel(openId, notes.seq, "What the reviewer found", "review"));
-    if (run.suspect && typeof run.suspect === "object" && Object.keys(run.suspect).length) {
-      add(crit, el("p", "note suspect", "Every failing hidden test was carried by recheck, not read again. Agree these chunks whole: " +
-        Object.keys(run.suspect).sort().map((name) => name + " (" + run.suspect[name] + (run.suspect[name] === 1 ? " test)" : " tests)")).join(", ") +
-        ". Then run the ticket again."));
-    }
-    if (Array.isArray(run.unproved) && run.unproved.length) {
-      add(crit, el("p", "note unproved", "Not proved by stubs: " + run.unproved.join(", ") + " (a stub may pass some of " +
-        (run.unproved.length === 1 ? "its" : "their") + " tests)."));
-    }
-    if (Array.isArray(run.by_person) && run.by_person.length) {
-      add(crit, el("p", "note by-person", "For a person to judge: " + run.by_person.join(", ") + "."));
-    }
-    if (typeof run.judged === "string" && run.judged) {
-      add(crit, el("p", "note judged", run.judged));
-    }
-    if (typeof run.lessons === "string" && run.lessons) {
-      add(crit, el("p", "note lessons", "Workers were given the owner's lessons " + run.lessons + "."));
-    }
-    const drafted = last(seen, (each) => each.kind === "stage_finished" && each.stage === "draft_lessons");
-    if (drafted) {
-      add(crit, el("p", "note drafted", drafted.suggested ? "After the run, " + drafted.suggested + (drafted.suggested === 1 ? " lesson was" : " lessons were") + " drafted for the owner." :
-        "After the run, no lesson was drafted" + (drafted.undrafted ? " (" + because(drafted.undrafted) + ")" : "") + "."));
-    }
-    if (run.without_ci === true) {
-      add(crit, el("p", "note without-ci", "Delivered without waiting for the project's own CI."));
-    }
-    if (Array.isArray(run.also_met) && run.also_met.length) {
-      add(crit, el("p", "note also-met", "Outside its gate, this work also meets " + run.also_met.join(", ") + "."));
-    }
-    add(crit, el("p", "note", "Through the airlock: ids, verdicts and counts only. No scenario names, inputs or outputs cross."));
-    }
-
-    const middle = add(el("section", "card"), el("h2", "sign", agreeing ? "Each round: how many disagree" : "Each cycle: what stopped it"));
-    const plot = el("div", "plot"), facts = el("div", "facts");
-    add(middle, add(el("div", "cyclerow"), plot, facts));
-    const bars = el("div", "bars"), labels = el("div", "labels");
-    finished.forEach((each) => {
-      let value = null, height = 6, colour = "var(--teal)";
-      if (each.stage === "filter" && each.signal === "not_passed") { value = (each.failing_all ?? "?") + " fail"; height = Math.max(8, Math.min(110, (each.failing_all || 1) * 14)); colour = "var(--orangebar)"; }
-      else if (each.stage === "pipeline" && each.signal === "failed") { value = "CI red"; height = 40; colour = "var(--pipered)"; }
-      else if (each.stage === "validate" && each.signal === "build_failed") { value = "build failed"; height = 40; colour = "var(--orangebar)"; }
-      else if (each.stage === "compare" && each.signal === "not_agreed" && each.declined) { value = "declined"; height = 40; colour = "var(--orangebar)"; }
-      else if (each.stage === "compare" && each.signal === "not_agreed") { value = (each.disagreed ?? "?") + " disagree"; height = Math.max(8, Math.min(110, (each.disagreed || 1) * 14)); colour = "var(--orangebar)"; }
-      else if (each.stage === "compare" && each.signal === "agreed") { value = "all agree"; }
-      else if (each.stage === "scenarios" && each.signal === "written") { value = (each.written ?? "?") + " written"; }
-      else if (each.stage === "collect" && each.signal === "no_commit") { value = "no commit"; height = 20; colour = "var(--offink)"; }
-      else if ((each.stage === "pipeline" && each.signal === "passed") || (each.stage === "filter" && each.signal === "passed" && !path.loop.includes("pipeline"))) { value = "all green"; }
-      if (value === null) return;
-      const bar = add(el("div", "bar"), el("span", null, value));
-      const fill = el("i");
-      fill.style.height = height + "px";
-      fill.style.background = colour;
-      add(bars, add(bar, fill));
-      const cycle = typeof each.iteration === "number" ? cycleIn(each, each.iteration) : "?";
-      add(labels, el("span", null, agreeing ? "round " + roundOf(each) : roundStarts.length ? "R" + roundOf(each) + " · " + cycle : "cycle " + cycle));
-    });
-    // A cycle whose tests all passed and whose CI has not ended yet has not stopped: it shows as waiting.
-    const greenTests = last(finished, (each) => each.stage === "filter" && each.signal === "passed");
-    if (!agreeing && greenTests && path.loop.includes("pipeline") &&
-        !finished.some((each) => each.stage === "pipeline" && each.iteration === greenTests.iteration)) {
-      const bar = add(el("div", "bar"), el("span", null, done ? "CI did not end" : "CI running"));
-      const fill = el("i");
-      fill.style.height = "20px";
-      fill.style.background = done ? "var(--offink)" : "var(--amber)";
-      add(bars, add(bar, fill));
-      const cycle = typeof greenTests.iteration === "number" ? cycleIn(greenTests, greenTests.iteration) : "?";
-      add(labels, el("span", null, roundStarts.length ? "R" + roundOf(greenTests) + " · " + cycle : "cycle " + cycle));
-    }
-    const chart = add(el("div", "chart"), bars, labels);
-    if (bars.childElementCount || !agreeing) add(plot, chart);
-    if (!bars.childElementCount && !agreeing) add(plot, el("p", "note", "No cycle has ended yet. A bar appears as each one ends."));
-    if (agreeing && !done) add(plot, progress(seen, done, latest));
-    requestAnimationFrame(() => {
-      chart.scrollLeft = chart.scrollWidth;
-      if (chart.scrollWidth > chart.clientWidth + 1) chart.after(el("p", "note", "The latest cycles are shown: scroll sideways for earlier ones."));
-    });
-    if (!agreeing) add(plot, ciPanel(seen, done, newest && following, latest));
-    const share = typeof budgets.ticket_usd === "number" && budgets.ticket_usd > 0 ? Math.min(100, cost / budgets.ticket_usd * 100) : 0;
-    const meter = el("div", "meter"), fill = el("i");
-    fill.style.width = Math.max(1, share).toFixed(1) + "%";
-    add(facts, add(el("div", "spend"), add(el("div", "kv"), el("b", null, "Spend"), el("span", null, money(cost) + (typeof budgets.ticket_usd === "number" ? " of " + money(budgets.ticket_usd) : ""))),
-      add(meter, fill)), add(el("div", "kv"), el("span", null, "Elapsed"), el("span", null, minutes(first, latest) + (roundOf(now) > 1 ? ", with waits for feedback" : ""))),
-      add(el("div", "kv"), el("span", null, "Time in stages"), el("span", null, minutes(0, finished.reduce((sum, each) => sum + (Number(each.duration_s) || 0), 0) * 1000))));
-    if (agreeing) add(facts, add(el("div", "kv"), el("span", null, "Chunk"), el("span", "mono", run.ticket || "unknown")));
-    else add(facts, add(el("div", "kv"), el("span", null, "Branch"), el("span", "mono", run.branch || "unknown")));
-    if (done && run.pull_request && run.pull_request.url) {
-      add(facts, add(el("div", "kv"), el("span", null, run.pull_request.draft ? "Draft pull request" : "Pull request"),
-        safeLink("open it", run.pull_request.url)));
-    }
-
-    const feed = add(el("section", "feed"), add(el("div", "head"), el("h2", "sign", "Inside the chamber"),
-      el("span", "note", (current === "implement" || isRead(current)) && !done ? (agreeing ? "sealed · reader active" : "sealed · worker active") : (agreeing ? "sealed · reader idle" : "sealed · worker idle"))));
-    // The worker's own words are the main content; its thinking is marked apart; each tool call is a plain verb
-    // and its input, with ok or failed after it. Only the last 40 are shown, newest at the bottom.
-    const log = el("div", "log");
-    add(feed, log);
-    if (agreeing) {
-      add(log, engineLine("", "What a reader does stays on the host: it holds the cases and the answers. This is the engine's log: counts and times only."));
-      engineLog(seen).slice(-40).forEach((line) => add(log, engineLine(clock(line[0]), line[1])));
-    } else {
-      const shown = seen.filter((each) => each.kind === "action").slice(-40);
-      if (!shown.length) add(log, engineLine(clock(now.at), label(now)));
-      shown.forEach((each) => add(log, entry(each)));
-    }
-    feedLog = log;
-    parts.push(add(el("div", "split"), crit, add(el("div", "stack"), middle, feed)));
-
-    // Controls and the timeline. While a run is being followed live there is nothing to play: the page keeps to the
-    // newest step and the timeline is only a record of the steps so far. Once it has ended it can be replayed.
-    if (following) {
-      const timeline = el("div", "steps");
-      steps.forEach((at, i) => add(timeline, add(el("div", "step " + (i === steps.length - 1 ? "now" : "past")),
-        el("b", null, clock(items[at].at)), el("br"), document.createTextNode(label(items[at])))));
-      parts.push(add(el("section", "card"), add(el("div", "head"), el("h2", "sign", "So far"),
-        el("span", "note", "Following the run as it happens. It can be replayed step by step once it has ended.")), timeline));
-    } else {
-    const controls = add(el("div", "controls"));
-    const back = el("button", null, "◀ Back"), play = el("button", "primary", state.playing ? "Pause" : "Play"), next = el("button", null, "Next ▶");
-    back.type = play.type = next.type = "button";
-    back.addEventListener("click", () => goTo(state.step - 1));
-    next.addEventListener("click", () => goTo(state.step + 1));
-    play.addEventListener("click", () => { state.playing ? stop() : start(); render(); });
-    add(controls, back, play, next);
-    [1, 4, 16].forEach((speed) => {
-      const choose = el("button", "chip", speed + "×");
-      choose.type = "button";
-      choose.setAttribute("aria-pressed", String(state.speed === speed));
-      choose.addEventListener("click", () => { state.speed = speed; if (state.playing) { stop(); start(); } render(); });
-      add(controls, choose);
-    });
-    add(controls, el("span", "note", "Step " + (state.step + 1) + " of " + steps.length));
-    const timeline = el("div", "steps");
-    steps.forEach((at, i) => {
-      const step = el("button", "step" + (i === state.step ? " now" : i < state.step ? " past" : ""));
-      step.type = "button";
-      add(step, el("b", null, clock(items[at].at)), el("br"), document.createTextNode(label(items[at])));
-      step.addEventListener("click", () => goTo(i));
-      add(timeline, step);
-    });
-    parts.push(add(el("section", "card"), controls, timeline));
-    }
-
-    // Folded text: open one at a time
-    const summary = last(seen, (each) => each.kind === "summary");
-    const feedback = last(seen, (each) => each.kind === "feedback");
-    const size = items.find((each) => each.kind === "size");
-    const stepText = describe(now);
-    // The ticket, the feedback and the summary are Markdown, shown as such; the rest is plain text.
-    const folds = [["ticket", "Ticket text", run.body, true], ["summary", "Worker's summary", summary && summary.text, true],
-      ["feedback", "Owner's feedback", feedback && feedback.text, true], ["size", "Size of the change", size && size.text],
-      ["step", "This step", stepText]].filter((each) => each[2]);
-    if (folds.length) {
-      const bar = add(el("div", "controls"), el("span", "sign", "More, when you want it"));
-      folds.forEach(([key, words]) => {
-        const chip = el("button", "chip", words);
-        chip.type = "button";
-        chip.setAttribute("aria-pressed", String(state.fold === key));
-        chip.addEventListener("click", () => { state.fold = state.fold === key ? null : key; render(); });
-        add(bar, chip);
-      });
-      const card = add(el("section", "card"), bar);
-      const open = folds.find((each) => each[0] === state.fold);
-      if (open) add(card, open[3] ? add(el("div", "fold"), el("b", null, open[1]), markdown(open[2])) :
-        add(el("div", "fold"), el("b", null, open[1]), el("br"), document.createTextNode(open[2])));
-      parts.push(card);
-    }
-    parts.push(keyCard(false));
-    app.replaceChildren(...parts);
-    placeFeed();
+    ({ limits: renderLimits, details: renderDetails }[state.view] || renderFactory)(now, seen, done, ended, latest, following, parts);
   }
 
   // A reader's model, as the lane names it: from its finish, else from the run's start.
@@ -862,82 +504,8 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
   }
   // A reader's state as one line, for the engine's log.
   function said(state) { state.said = state.main + (state.more ? " · " + state.more : ""); return state; }
-  // The round under way: each reader, then the host's comparison.
-  function progress(seen, ended, latest) {
-    const since = (last(seen, (each) => each.kind === "feedback") || { seq: 0 }).seq;
-    const round = seen.filter((each) => each.seq > since);
-    const strip = add(el("div", "progress"), el("span", "note", "This round:"));
-    for (let number = 1; number <= run.readers; number++) {
-      const reading = readerState(round, number, ended, latest);
-      add(strip, el("span", "p " + (reading.kind === "met" ? "done" : reading.kind === "active" ? "on" : ""),
-        "reader " + number + (reading.kind === "met" ? " ✓" : reading.kind === "active" ? " · reading" : " · " + reading.word)));
-    }
-    const comparing = last(round, (each) => each.kind === "stage_started" && each.stage === "compare");
-    add(strip, el("span", "p " + (comparing ? "on" : ""), "compare · " + (comparing ? "the readers' answers are being compared" : "waiting")));
-    return strip;
-  }
-  // What the engine did on an agreement run, as lines: each a time and plain words. A reader's model calls are
-  // counted, and a line is given for its first call and every tenth.
-  function engineLog(seen) {
-    const lines = [], calls = {};
-    seen.forEach((each) => {
-      const number = isRead(each.stage) ? Number(each.stage.slice(5)) : null;
-      const who = number ? "reader " + number : null;
-      if (each.kind === "run_started") lines.push([each.at, each.round > 1 ? "round " + each.round + " starts: fresh readers read every case again" :
-        "started" + (run.kind === "case writer" ? "" : " · " + run.readers + " readers") + (Array.isArray(run.models) ? " (" + run.models.map((m) => m || "?").join(", ") + ")" : "")]);
-      else if (each.kind === "feedback") lines.push([each.at, "the owner's feedback for round " + (each.round || "?") + " is kept on the host"]);
-      else if (each.kind === "stage_started" && who) { calls[each.stage] = 0; lines.push([each.at, who + (modelOf(number) ? " (" + modelOf(number) + ")" : "") + " begins"]); }
-      else if (each.kind === "sandbox_started") lines.push([each.at, "a fresh sandbox is started" + (each.role === "reader" || each.role === "checker" || each.role === "explainer" ? " for the " + each.role : each.role === "writer" ? " for the case writer" : "")]);
-      else if (each.kind === "model_call" && who) {
-        calls[each.stage] = (calls[each.stage] || 0) + 1;
-        const count = calls[each.stage];
-        if (count === 1 || count % 10 === 0) lines.push([each.at, who + ": " + count + (count === 1 ? " model call" : " model calls") + " so far"]);
-      }
-      else if (each.kind === "stage_finished" && who) {
-        const state = readerState([each], number, false, each.at);
-        lines.push([each.at, who + " " + state.word + ": " + state.said]);
-      }
-      else if (each.kind === "stage_started" && each.stage === "compare") lines.push([each.at, "the host compares the readers' answers"]);
-      else if (each.kind === "stage_finished" && each.stage === "compare") {
-        lines.push([each.at, each.signal !== "more" && !each.declined && known(each.cases) && known(each.disagreed) ? (each.disagreed ? "compare: " + each.disagreed + " of " + each.cases + " disagree" +
-          (known(each.undecided) && each.undecided ? ", " + each.undecided + " undecided" : "") : "compare: all " + each.cases + " agree") : label(each)]);
-      }
-      else if (each.kind === "stage_started" && each.stage === "write_cases") lines.push([each.at, "the case writer begins"]);
-      else if (each.kind === "stage_finished" && each.stage === "write_cases") lines.push([each.at, label(each)]);
-      else if (each.kind === "stage_started" && each.stage === "explain") lines.push([each.at, "the explainer reads the cases that did not agree"]);
-      else if (each.kind === "stage_finished" && each.stage === "explain") lines.push([each.at, each.explained ?
-        "the explainer's report is written, on this machine only" : "no explanation" + (each.unexplained ? " (" + because(each.unexplained) + ")" : "")]);
-      else if (each.kind === "fault") lines.push([each.at, label(each) + (each.response ? " · " + each.response : "")]);
-      else if (each.kind === "network_waiting" || each.kind === "network_back") lines.push([each.at, label(each)]);
-      else if (each.kind === "result") lines.push([each.at, "result: " + label(each) + (each.fail ? " (" + each.fail.replace(/_/g, " ") + ")" : "")]);
-    });
-    return lines;
-  }
   const VERBS = { bash: "runs", read: "reads", edit: "edits", multiedit: "edits", notebookedit: "edits",
     write: "writes", grep: "searches", glob: "searches", todowrite: "plans" };
-  function engineLine(at, words) {
-    return add(el("div", "call"), el("span", "t", at), add(el("div"), el("span", "verb engine", "engine"), el("span", "x", words)));
-  }
-  function entry(each) {
-    const at = el("span", "t", each.at ? clock(each.at) : "");
-    if (each.tool === "says") return add(el("div", "say"), at, el("p", null, each.text));
-    if (each.tool === "thinks") return add(el("div", "think"), at, el("span", null, each.text || "thinking"));
-    if (each.tool === "done") return el("div", "outcome", each.text);
-    if (each.tool === "failed") return el("div", "outcome failed", "failed" + (each.text ? ": " + each.text : ""));
-    return add(el("div", "call"), at, add(el("div"), el("span", "verb", VERBS[each.tool] || each.tool), el("span", "x", each.text)));
-  }
-  // The feed follows the newest entry unless the person has scrolled up in it.
-  let feedLog = null;
-  function placeFeed() {
-    if (!feedLog) return;
-    const log = feedLog;
-    log.scrollTop = state.feedFollow ? log.scrollHeight : state.feedTop;
-    log.addEventListener("scroll", () => {
-      state.feedFollow = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
-      state.feedTop = log.scrollTop;
-    });
-  }
-
   // CI under pipelines: gate: the project's own pipeline on GitLab, or the workflow runs its push started on GitHub.
   // Each one's state as airlock last saw it and since when, its address once the forge has given it a number, and on
   // a red end the failed jobs by name. Only airlock's own state words reach the page.
@@ -1262,7 +830,7 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
       rooms: [{ role: "build", name: "Build sandbox", kind: "no model", never: "the hidden tests" }, { role: "test", name: "Test sandbox", kind: "no model, no network", vault: true }] },
     judgement: { title: "Mark each criterion", now: "airlock works out which criteria are met.", text: "Which criteria the code meets, as the hidden tests have it." },
   };
-  const BACK = new Set(["no_commit", "build_failed", "not_passed", "failed", "send_back", "over", "split", "sample_differs", "not_agreed", "held", "refused", "untestable", "scenarios_weak"]);
+  const BACK = new Set(["no_commit", "build_failed", "not_passed", "failed", "send_back", "over", "split", "sample_differs", "not_agreed", "held", "refused", "untestable", "scenarios_weak", "not_met", "handed_back"]);
   const SAID = { accepted: "Accepted", ready: "Ready", done: "Finished", new_commit: "New code collected and pushed", no_commit: "No new code was saved", scored: "Built, and every hidden test run",
     build_failed: "It did not build", refused: "Refused: a person has to look", untestable: "A hidden test is at fault: a person has to look", delivered: "Opened", taken: "Copied", written: "Written", met: "Every criterion met", not_met: "Some criteria are not met", handed_back: "Handed back", judged: "Done" };
   const groupOf = (stage) => { const found = /^(read|recheck|pack)-[0-9]+$/.exec(stage || ""); return found ? found[1] : stage; };
@@ -1519,10 +1087,10 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
   function telling(where, seen, now, done, ended) {
     if (done) {
       if (ended.result === "passed") return agreeing ? ["Finished: the answers are agreed", "The readers agree on every question" + (where.cards.scenarios ? ", and the hidden tests are written." : ".")] :
-        ["Finished: it passed", (run.kind === "ticket" ? "Every criterion is met and the work is offered for review." : "The run is over.")];
+        ["Finished: it passed", (seen.some((each) => each.stage === "write_cases") ? "The new questions are written, ready for the readers." : run.kind === "ticket" ? "Every criterion is met and the work is offered for review." : "The run is over.")];
       const money1 = ["over_budget", "budget_spent"].includes(ended.reason);
       return [ended.result === "stopped" ? "Stopped: a person has to look" : agreeing && !money1 ? "Finished: handed back to a person" : "Finished: it did not pass",
-        run.no_further || (money1 ? "It reached its money limit. What was done is kept." : ended.fail === "not_agreed" ? "The readers read the specification in two ways. A person has to make it clearer." : "The reason is: " + String(ended.fail || ended.reason || "not known").replace(/_/g, " ") + ".")];
+        run.no_further || (money1 ? "It reached its money limit. What was done is kept." : ended.fail === "not_agreed" ? "The readers read the specification in two ways. A person has to make it clearer." : ended.fail === "attempts_exhausted" || ended.reason === "attempts_exhausted" ? "It used up its attempts." : "The reason is: " + String(ended.fail || ended.reason || "not known").replace(/_/g, " ") + ".")];
     }
     if (now.kind === "feedback") return ["A person answered", "The owner's note is in, and a new round begins."];
     if (now.kind === "network_waiting") return ["Waiting for the network", describe(now) || ""];
@@ -1538,13 +1106,14 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
     return back[item.signal] || "This stage is done. The next one begins.";
   }
 
+  // The most the run may cost: its limit, or where that may rise to by itself.
+  const mostOf = () => Math.max(budgets.ticket_usd, data.limits && data.limits.auto_raise && known(budgets.hard_usd) ? budgets.hard_usd : 0);
   function spendLine(where) {
     const most = known(budgets.ticket_usd) ? budgets.ticket_usd : null, total = where.spent + where.going;
-    const hard = data.limits && data.limits.auto_raise && known(budgets.hard_usd) ? budgets.hard_usd : null;
-    const line = add(el("div", "spend"), add(el("div"), el("span", "cost", (where.going ? "about " : "") + money(total))), el("span", "tiny", most !== null ? "spent of " + money(Math.max(most, hard || 0)) + " at most" : "spent"));
+    const line = add(el("div", "spend"), add(el("div"), el("span", "cost", (where.going ? "about " : "") + money(total))), el("span", "tiny", most !== null ? "spent of " + money(mostOf()) + " at most" : "spent"));
     if (most === null) return line;
-    const fill = el("i", total >= 0.8 * Math.max(most, hard || 0) ? "hi" : null);
-    fill.style.width = Math.min(100, total / Math.max(most, hard || 0) * 100).toFixed(1) + "%";
+    const fill = el("i", total >= 0.8 * mostOf() ? "hi" : null);
+    fill.style.width = Math.min(100, total / mostOf() * 100).toFixed(1) + "%";
     return add(line, add(el("div", "track"), fill));
   }
 
@@ -1595,15 +1164,16 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
     });
     return bar;
   }
-  // The views step at different moments, so the place is kept by the item shown.
   function show(view) {
     if (state.view === view) return;
-    const at = steps[state.step], ended = state.step === steps.length - 1;
+    // The details open at what was on the screen: the stage at that moment, or the whole run from its start or end.
+    if (view === "details") {
+      const at = items[steps[state.step]], mine = state.step > 0 && (state.step < steps.length - 1 || !items.some((each) => each.kind === "result" || each.kind === "run_closed")) && !(live && !runClosed) &&
+        last(entriesOf(items), (each) => each.from <= at.seq && each.kind === "stage");
+      state.pick = mine ? mine.key : null;
+      stop();
+    }
     state.view = view;
-    recount();
-    let step = steps.length - 1;
-    if (!ended) { step = 0; steps.forEach((each, i) => { if (each <= at) step = i; }); }
-    state.step = step;
     floor.at = null;
     if (state.playing) { stop(); start(); }
     render();
@@ -1868,6 +1438,265 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
     floor.root = null;
     app.replaceChildren(...parts);
   }
+  // ------------------------------------------------------------------------------------------------------------------
+  // The details: what happened, in order, in a list; and the one thing chosen from it, to read. One thing at a time.
+  // Each thing that happened, in ledger order: a stage's run, with what belongs to it, or an event between two.
+  function entriesOf(seen) {
+    const made = [], open = {};
+    const put = (each, more) => { const one = Object.assign({ key: each.kind + each.seq, from: each.seq, at: each.at, item: each }, more); made.push(one); return one; };
+    seen.forEach((each) => {
+      const key = each.stage + " " + each.iteration, group = groupOf(each.stage);
+      if (each.kind === "stage_started" || each.kind === "stage_finished") {
+        // The checkers of a pool are one line: there can be a hundred.
+        const many = ["recheck", "pack"].includes(group), mine = many ? last(made, (one) => one.group === group && one.round === roundOf(each)) : open[key];
+        let one = mine;
+        if (!one || (each.kind === "stage_started" && !many)) one = open[key] = put(each, { kind: "stage", group, stage: each.stage, iteration: each.iteration, round: roundOf(each), runs: [], start: null, finish: null });
+        if (each.kind === "stage_started") { one.start = one.start || each; one.runs.push({ stage: each.stage, start: each, finish: null }); }
+        else {
+          const ran = last(one.runs, (run1) => run1.stage === each.stage && !run1.finish);
+          if (ran) ran.finish = each; else one.runs.push({ stage: each.stage, start: null, finish: each });
+          one.finish = each;
+          delete open[key];
+        }
+      } else if (each.kind === "summary") { const one = last(made, (one1) => one1.kind === "stage" && one1.stage === each.stage && one1.iteration === each.iteration); if (one) one.summary = each; }
+      else if (["feedback", "fault", "network_waiting", "network_back", "limit_raised", "work_kept"].includes(each.kind) || (each.kind === "run_started" && each.resumed)) put(each, { kind: "event" });
+    });
+    return made;
+  }
+  // A stage's outcome in a few words, for its line in the list.
+  function outcome(one, atWork) {
+    const end = one.finish;
+    if (one.runs.length > 1 || ["recheck", "pack"].includes(one.group)) {
+      const over = one.runs.filter((each) => each.finish).length;
+      return count(one.runs.length, "checker") + (over < one.runs.length ? ", " + over + " done" : "");
+    }
+    if (!end) return atWork ? "Happening now" : "Did not finish";
+    if (end.ended_by === "killed") return label(end).replace(/^[a-z_0-9-]+: /, "").replace(/^done/, "Finished");
+    if (one.group === "read") { const reading = readerState([end], Number(one.stage.slice(5)), false, end.at); return end.signal === "done" ? known(end.taken) ? reading.main : "Finished" : "Stopped"; }
+    if (one.group === "compare" && end.signal === "more") return known(end.cases) ? count(end.cases, "question") + " read, more to read" : "More to read";
+    if (one.group === "scenarios" && known(end.written)) return count(end.written, "hidden test") + " written";
+    if (one.group === "review" || one.group === "review_whole") return sentenceCase(reviewed(end));
+    if (one.group === "sabotage" && Array.isArray(end.tried)) { const got = end.tried.filter((each) => each.result === "caught").length, slipped = end.tried.filter((each) => each.result === "escaped").length; return got + " caught" + (slipped ? ", " + slipped + " escaped" : ""); }
+    if (["filter", "compare", "pipeline", "size", "restore", "write_cases", "scenarios"].includes(one.group)) return label(end);
+    if (one.group === "draft_lessons") return end.suggested ? count(end.suggested, "lesson") + " drafted" : "None drafted";
+    if (one.group === "explain") return end.explained ? "Report written" : "No report";
+    return SAID[end.signal] || sentenceCase(String(end.signal || "no result").replace(/_/g, " "));
+  }
+  const sentenceCase = (words) => words.charAt(0).toUpperCase() + words.slice(1);
+  const titleOf = (one) => one.group === "read" ? "Reader " + one.stage.slice(5) : placeOf(one.group).title;
+  function stateOfEntry(one, atWork) {
+    const ends = one.runs.map((each) => each.finish);
+    if (ends.some((each) => !each)) return atWork ? "now" : "back";
+    return ends.some((each) => BACK.has(each.signal)) ? "back" : "done";
+  }
+  // Text folded away until it is asked for. What a person opened stays open while the page is redrawn.
+  function folded(key, title, inside, open) {
+    const panel = add(el("details", "more"), el("summary", null, title));
+    panel.open = Object.hasOwn(state.open, key) ? state.open[key] : Boolean(open);
+    let drawn = false;
+    const draw = () => { if (panel.open && !drawn) { drawn = true; add(panel, ...[].concat(inside())); } };
+    draw();
+    panel.addEventListener("toggle", () => { if (panel.open !== (Object.hasOwn(state.open, key) ? state.open[key] : Boolean(open))) state.open[key] = panel.open; draw(); });
+    return panel;
+  }
+  const sub = (words) => el("h3", "sub2", words);
+  const para = (words, cls) => el("p", cls || null, words);
+  function table(heads, rows) {
+    const made = el("table", "plain");
+    add(made, add(el("thead"), add(el("tr"), ...heads.map((each) => el("th", null, each)))));
+    const body = el("tbody");
+    rows.forEach((row) => add(body, add(el("tr", row.cls || null), ...row.cells.map((each) => typeof each === "string" ? el("td", null, each) : add(el("td"), each)))));
+    return add(el("div", "scroll"), add(made, body));
+  }
+
+  // What a worker did: its own words as paragraphs, and what it ran between them folded into one line.
+  function story(one, atWork) {
+    const until = one.finish ? one.finish.seq : Infinity;
+    const acts = items.filter((each) => each.kind === "action" && each.iteration === one.iteration && each.seq >= one.from && each.seq <= until);
+    const made = [];
+    // Its closing words are the best short account there is, so they come first.
+    const closing = one.summary && one.summary.text ? one.summary.text : one.finish && acts.length && acts[acts.length - 1].tool === "says" ? acts[acts.length - 1].text : null;
+    if (closing) {
+      if (acts.length && acts[acts.length - 1].tool === "says") acts.pop();
+      made.push(sub("What the worker says it did"), markdown(closing));
+    }
+    made.push(sub("What it ran, and what it said on the way"));
+    let pack1 = [];
+    const flush = (open) => {
+      const calls = pack1.filter((each) => !["thinks", "done", "failed"].includes(each.tool)), failed = pack1.filter((each) => each.tool === "failed").length;
+      if (calls.length || failed) {
+        const list = pack1.slice(), kinds = {};
+        calls.forEach((each) => { const word = KINDS[each.tool] || "other"; kinds[word] = (kinds[word] || 0) + 1; });
+        made.push(folded(one.key + "." + made.length, sentenceCase(Object.keys(kinds).map((word) => count(kinds[word], ...(NAMES[word] || ["other action"]))).join(", ") || "A result") + (failed ? " (" + failed + " failed)" : ""), () => list.filter((each) => each.tool !== "thinks" || each.text).map(action), open));
+      }
+      pack1 = [];
+    };
+    acts.forEach((each) => { if (each.tool === "says") { flush(false); made.push(add(el("div", "said"), el("span", "t", clock(each.at)), markdown(each.text))); } else pack1.push(each); });
+    flush(atWork);
+    if (!acts.length) made.push(para(atWork ? "Nothing to show yet." : closing ? "Nothing else was recorded." : "Nothing was recorded.", "note2"));
+    return made;
+  }
+  const KINDS = { bash: "ran", read: "read", edit: "edited", multiedit: "edited", notebookedit: "edited", write: "edited", grep: "searched", glob: "searched", todowrite: "planned" };
+  const NAMES = { ran: ["command"], read: ["file read", "files read"], edited: ["edit"], searched: ["search", "searches"], planned: ["plan"] };
+  function action(each) {
+    if (each.tool === "thinks") return el("p", "act thought", each.text);
+    if (each.tool === "done") return el("p", "act end", each.text);
+    if (each.tool === "failed") return el("p", "act end failed", "failed" + (each.text ? ": " + each.text : ""));
+    return add(el("div", "act"), el("span", "t", (each.at ? clock(each.at) + " " : "") + (VERBS[each.tool] || each.tool)), el("pre", null, each.text));
+  }
+
+  function verdictsOf(one, made) {
+    const all = one.finish.verdicts, missed = all.filter((each) => !each.met), own = all.filter((each) => each.met && !each.carried), old = all.filter((each) => each.met && each.carried);
+    const cells = (list) => add(el("div", "ids"), ...list.map((each) => add(el("span", "idcell"), el("b", null, each.criterion || "?"), known(each.checks) ? el("span", null, count(each.checks, "check")) : null)));
+    made.push(para(missed.length ? all.length - missed.length + " of " + count(all.length, "criterion", "criteria") + " met. The worker is told which are not, and how many checks failed, and nothing else." : "Every criterion is met: " + all.length + " of " + all.length + ".", "lead"));
+    if (missed.length) made.push(sub("Not met"), table(["Criterion", "Checks that fail", ""], missed.map((each) => ({ cls: "bad", cells: [each.criterion || "?", known(each.failing) && known(each.checks) ? each.failing + " of " + each.checks : "not known", each.carried ? "an earlier ticket met it" : "new in this ticket"] }))));
+    if (own.length) made.push(own.length > 24 ? folded(one.key + ".own", count(own.length, "criterion", "criteria") + " met", () => cells(own)) : add(el("div", "col2"), sub(old.length ? "Met, and new in this ticket" : "Met"), cells(own)));
+    if (old.length) made.push(folded(one.key + ".old", count(old.length, "criterion", "criteria") + " from earlier tickets, still met", () => cells(old)));
+  }
+  function checkersOf(one, made) {
+    const ends = one.runs.filter((each) => each.finish).map((each) => each.finish);
+    const whole = (each) => each.signal !== "touched", name = (each) => each.chunk || each.stage;
+    const busy = ends.filter((each) => whole(each) || each.touched).sort((a, b) => String(name(a)).localeCompare(String(name(b)))), calm = ends.filter((each) => !busy.includes(each));
+    const counted = ends.filter((each) => known(each.cases)), again = counted.reduce((sum, each) => sum + each.cases - (each.carried || 0), 0);
+    if (counted.length) made.push(para(count(counted.reduce((sum, each) => sum + each.cases, 0), "older question") + " checked. " + again.toLocaleString("en-GB") + " to answer again; the other answers are carried over.", "lead"));
+    if (busy.length) made.push(sub(one.group === "pack" ? "Packs with questions to answer again" : "Chunks with questions to answer again"), table(["Chunk", "To answer again", "Carried over"], busy.map((each) => ({ cells: [String(name(each)), whole(each) ? "all" + (each.whole ? " (" + because(each.whole) + ")" : "") : String(each.touched), known(each.carried) ? String(each.carried) : ""] }))));
+    if (calm.length) made.push(folded(one.key + ".calm", count(calm.length, "chunk") + " with nothing to answer again", () => add(el("div", "ids"), ...calm.map((each) => add(el("span", "idcell"), el("b", null, String(name(each))), known(each.carried) ? el("span", null, each.carried + " carried") : null)))));
+  }
+  function comparedOf(one, made) {
+    const end = one.finish, chunks = end.chunks && typeof end.chunks === "object" ? end.chunks : {}, names = Object.keys(chunks).sort();
+    made.push(para(end.declined ? "Handed back: a reader's model declined." : end.signal === "more" ? count(end.cases || 0, "question") + " read so far. There are more to read, so nothing is settled yet." :
+      known(end.disagreed) && known(end.cases) ? (end.disagreed ? end.disagreed + " of " + count(end.cases, "question") + (end.disagreed === 1 ? " differs" : " differ") + (end.undecided ? ", and " + end.undecided + " could not be decided" : "") + "." : "The readers agree on all " + count(end.cases, "question") + ".") : label(end), "lead"));
+    if (known(end.sampled) && end.sampled > 0) made.push(para("To check the checkers, " + count(end.sampled, "question") + " they left out " + (end.sampled === 1 ? "was" : "were") + " read as well: " + (end.differed ? end.differed + " differed, so every question is read." : "none differed.")));
+    if (known(end.relooked) && end.relooked > 0) made.push(para("Fresh readers took a second look at " + count(end.relooked, "question") + ": " + (end.relooked - (end.split_again || 0)) + " agreed and " + (end.split_again || 0) + " split again."));
+    const odd = names.filter((name) => chunks[name].signal !== "agreed" && !(chunks[name].signal === "more" && !chunks[name].disagreed)), going1 = names.filter((name) => chunks[name].signal === "more" && !chunks[name].disagreed), fine1 = names.filter((name) => chunks[name].signal === "agreed");
+    const said1 = (each) => each.signal === "more" ? "more to read" : each.declined ? "a reader's model declined" : each.signal === "not_agreed" ? "handed back" : because(String(each.signal || "not known"));
+    const named = (all) => () => add(el("div", "ids"), ...all.map((name) => add(el("span", "idcell"), el("b", null, name), known(chunks[name].cases) ? el("span", null, count(chunks[name].cases, "question")) : null)));
+    if (odd.length) made.push(sub("Chunks not agreed yet"), table(["Chunk", "State", "Questions", "Differ"], odd.map((name) => ({ cells: [name, said1(chunks[name]), known(chunks[name].cases) ? String(chunks[name].cases) : "", known(chunks[name].disagreed) ? String(chunks[name].disagreed) : ""] }))));
+    if (fine1.length) made.push(folded(one.key + ".agreed", count(fine1.length, "chunk") + " agreed", named(fine1)));
+    if (going1.length) made.push(folded(one.key + ".going", count(going1.length, "chunk") + " with more to read", named(going1)));
+  }
+
+  // The one thing chosen, to read.
+  function stagePage(one, seen, atWork, newestOf, following) {
+    const end = one.finish, made = [], until = end ? end.seq : Infinity, upto = seen.filter((each) => each.seq <= until);
+    const status = stateOfEntry(one, atWork), begun = one.runs.find((each) => each.start), cost = one.runs.reduce((sum, each) => sum + (each.finish && Number(each.finish.cost_usd) || 0), 0);
+    const open = openStages(seen).filter((each) => one.runs.some((run1) => run1.start && run1.start.seq === each.seq)), going = open.reduce((sum, each) => sum + each.usd, 0);
+    const line = el("p", "facts2"), bit = (...parts) => { if (line.childNodes.length) add(line, document.createTextNode(" · ")); parts.forEach((each) => add(line, typeof each === "string" ? document.createTextNode(each) : each)); };
+    if (begun) bit("Began " + clock(begun.start.at));
+    if (atWork && begun) bit("at it for ", lasting(begun.start.at, seen[seen.length - 1].at, following));
+    else if (end) { const took = one.runs.reduce((sum, each) => sum + (each.finish && Number(each.finish.duration_s) || 0), 0); if (took >= 1) bit("took " + minutes(0, took * 1000) + (one.runs.length > 1 ? " of work in all" : "")); }
+    if (cost + going > 0) bit((going ? "about " : "") + money(cost + going));
+    if (open.length && open[0].calls) bit(count(open.reduce((sum, each) => sum + each.calls, 0), "model call") + " so far");
+    made.push(add(el("div", "top3"), el("h2", "what2", titleOf(one)), el("span", "pill " + status, atWork && status === "now" ? "Happening now" : status === "back" ? (!end ? "Did not finish" : path.loop.includes(one.stage) && !["not_met", "handed_back", "refused", "untestable"].includes(end.signal) ? "Went back" : "Not passed") : "Done")), line, para(one.group === "read" ? PLACES.read.text : placeOf(one.group).text, "why2"));
+    if (one.group === "implement") {
+      made.push(...story(one, atWork));
+      if (end && end.signal !== "done") made.push(para(label(end)));
+    } else if (!end && one.group !== "pipeline" && !["recheck", "pack"].includes(one.group)) made.push(para(placeOf(one.group).now, "lead"));
+    else if (one.group === "filter" && Array.isArray(end.verdicts)) verdictsOf(one, made);
+    else if (one.group === "recheck" || one.group === "pack") checkersOf(one, made);
+    else if (one.group === "compare") comparedOf(one, made);
+    else if (one.group === "read") {
+      const reading = readerState([end], Number(one.stage.slice(5)), false, end.at);
+      made.push(para(sentenceCase(reading.main) + ".", "lead"), para(reading.more), para("What a reader did is not shown: it holds the questions and the answers.", "note2"));
+    } else if (one.group === "pipeline") {
+      const panel = ciPanel(upto, !atWork && !end, following && atWork, upto[upto.length - 1].at);
+      if (panel) made.push(panel);
+      if (end && describe(end)) made.push(para(describe(end)));
+    } else if (one.group === "sabotage" && Array.isArray(end.tried)) {
+      made.push(table(["Criterion", "Result", "Hidden tests that failed"], end.tried.map((each) => ({ cls: each.result === "escaped" ? "bad" : null, cells: [each.criterion || "?",
+        each.result === "caught" ? "Caught" : each.result === "escaped" ? "Escaped: a test is weak" : "Not tried" + (each.reason ? " (" + because(each.reason) + (each.reason === "refused" && each.model ? ": " + each.model : "") + ")" : ""),
+        known(each.failing) && known(each.checks) ? each.failing + " of " + each.checks : ""] }))));
+    } else {
+      made.push(para(outcome(one, atWork) + ".", "lead"));
+      if (one.group === "size" && end.over) made.push(para(count(end.over, "file") + " over the limit of " + (known(end.limit) ? end.limit : "?") + " lines."));
+      if (describe(end)) made.push(para(describe(end)));
+      if (end.unexplained || end.undrafted || end.whole) made.push(para("Why: " + because(end.unexplained || end.undrafted || end.whole) + "."));
+      if (end.pull_request && end.pull_request.url) made.push(add(el("p"), safeLink(end.pull_request.draft ? "Open the draft" : "Open the pull request", end.pull_request.url)));
+    }
+    if (live && openId && end && newestOf(one)) {
+      if (one.group === "review" || one.group === "review_whole") made.push(whyPanel(openId, end.seq, "What the reviewer found", "review"));
+      if (one.group === "explain") made.push(whyPanel(openId, end.seq));
+    }
+    return made;
+  }
+  function wholePage(seen, where, now, done, ended, latest) {
+    const [what, tell] = telling(where, seen, now, done, ended), made = [el("h2", "what2", done || (live && !runClosed) ? what : "No result recorded"), para(done || (live && !runClosed) ? tell : "The record stops before the run's end.", "lead")];
+    const list = el("dl", "kv2"), put = (name, value) => { if (value) add(list, el("dt", null, name), typeof value === "string" ? el("dd", null, value) : add(el("dd"), value)); };
+    const attempts = seen.filter((each) => each.kind === "stage_started" && each.stage === "implement").reduce((all, each) => all.add(each.iteration), new Set()).size;
+    put("Cost", (where.going ? "about " : "") + money(where.spent + where.going) + (known(budgets.ticket_usd) ? " of " + money(mostOf()) + " at most" : ""));
+    put("Time", minutes(first, latest) + (roundStarts.length ? ", with waits for feedback" : ""));
+    if (!agreeing && attempts) put("Attempts", String(attempts));
+    put(agreeing ? "Chunk" : "Branch", agreeing ? run.ticket : run.branch);
+    const size = items.find((each) => each.kind === "size");
+    if (size) put("Size of the change", size.text);
+    if (done && run.pull_request && run.pull_request.url) put("Pull request", safeLink(run.pull_request.draft ? "Open the draft" : "Open it", run.pull_request.url));
+    made.push(list);
+    const notes = [], names = (each) => Array.isArray(each) && each.length ? each.join(", ") : null;
+    if (run.suspect && typeof run.suspect === "object" && Object.keys(run.suspect).length) notes.push("Every failing hidden test was carried by recheck, not read again. Agree these chunks whole: " + Object.keys(run.suspect).sort().map((name) => name + " (" + count(run.suspect[name], "test") + ")").join(", ") + ". Then run the ticket again.");
+    if (names(run.by_person)) notes.push("For a person to judge: " + names(run.by_person) + ".");
+    if (names(run.unproved)) notes.push("Not proved by stubs: " + names(run.unproved) + " (a stub may pass some of " + (run.unproved.length === 1 ? "its" : "their") + " tests).");
+    if (run.without_ci === true) notes.push("Delivered without waiting for the project's own CI.");
+    if (names(run.also_met)) notes.push("Outside its gate, this work also meets " + names(run.also_met) + ".");
+    if (names(run.left_out)) notes.push("Left out of what earlier tickets met: " + names(run.left_out) + ".");
+    if (Array.isArray(run.carried) && run.carried.length) notes.push(count(run.carried.length, "criterion", "criteria") + " carried from " + (Array.isArray(run.carried_from) && run.carried_from.length ? run.carried_from[0] + (run.carried_from.length > 1 ? " to " + run.carried_from[run.carried_from.length - 1] : "") : "earlier tickets") + ".");
+    if (typeof run.judged === "string" && run.judged) notes.push(run.judged);
+    if (typeof run.lessons === "string" && run.lessons) notes.push("Workers were given the owner's lessons " + run.lessons + ".");
+    if (notes.length) made.push(sub("Worth knowing"), add(el("ul", "rules"), ...notes.map((each) => el("li", null, each))));
+    return made;
+  }
+  function eventPage(one) {
+    const each = one.item;
+    if (each.kind === "feedback") return [el("h2", "what2", each.carried_on ? "Carried on" : "What the owner answered"), each.text ? markdown(each.text) : para("No words were recorded.", "note2")];
+    const words = each.kind === "limit_raised" ? (each.stage ? "The limit of one stage, " + placeOf(groupOf(each.stage)).title.toLowerCase() + "," : "The run's limit") + " went up" + (known(each.from_usd) ? " from " + money(each.from_usd) : "") + " to " + money(each.usd) + (each.by === "owner" ? ", as the owner allowed." : ", by itself.") :
+      each.kind === "work_kept" ? sentenceCase(each.text || "") + "." : each.kind === "run_started" ? "The run had stopped, and was started again from where it was." : describe(each);
+    return [el("h2", "what2", label(each)), para(clock(each.at), "facts2"), para(words || "", "lead")];
+  }
+
+  function renderDetails(now, seen, done, ended, latest, following, banners) {
+    const where = standing(seen, done, ended), all = entriesOf(seen), ongoing = new Set(done ? [] : where.open.map((each) => each.seq));
+    const atWork = (one) => one.kind === "stage" && one.runs.some((each) => !each.finish && each.start && ongoing.has(each.start.seq)) && (live ? !runClosed : true);
+    const busy = last(all, atWork);
+    // With nothing chosen: the stage at work while the run goes, else the whole run.
+    const key = state.pick || (following && busy ? busy.key : "whole"), chosen = all.find((each) => each.key === key);
+    const list = el("nav", "happened");
+    list.setAttribute("aria-label", "What happened");
+    const row = (name, title, side, status, words) => {
+      const made = add(el("button", "hrow " + status), el("i", "dot"), add(el("span", "h1x"), el("b", null, title), words ? el("span", null, words) : null), side ? el("span", "h2x", side) : null);
+      made.type = "button";
+      made.dataset.key = name;
+      made.setAttribute("aria-current", String(name === key));
+      made.addEventListener("click", () => {
+        state.pick = name;
+        render();
+        const page = document.querySelector(".page");
+        if (page && matchMedia("(max-width:900px)").matches) page.scrollIntoView({ block: "start" });
+      });
+      add(list, made);
+    };
+    row("whole", "The whole run", null, done ? (ended.result === "passed" ? "done" : "back") : "plain", done ? telling(where, seen, now, done, ended)[0].replace(/^Finished: /, "").replace(/^./, (c) => c.toUpperCase()) : following ? "Going on now" : null);
+    if (run.body) row("ticket", "The ticket", null, "plain", "What was asked for");
+    let heading = null;
+    all.forEach((one) => {
+      if (one.kind === "event") { row(one.key, label(one.item), clock(one.at), one.item.kind === "fault" ? "back" : "plain", one.item.kind === "limit_raised" && known(one.item.usd) ? "to " + money(one.item.usd) : null); return; }
+      const alone = !all.some((each) => each.kind === "stage" && path.loop.includes(each.stage)), loops = path.loop.includes(one.stage), name = (roundStarts.length ? "Round " + one.round + " · " : "") + (loops && known(one.iteration) && one.iteration > 0 ? (agreeing ? "Reading session " : "Attempt ") + cycleIn(one.item, one.iteration) : alone ? "What happened" : path.after.includes(one.stage) ? "Afterwards" : "Getting ready");
+      if (name !== heading) { heading = name; add(list, el("h3", null, name)); }
+      const spent = one.runs.reduce((sum, each) => sum + (each.finish && Number(each.finish.cost_usd) || 0), 0);
+      row(one.key, titleOf(one), spent >= 0.005 ? money(spent) : null, stateOfEntry(one, atWork(one)), outcome(one, atWork(one)));
+    });
+    const newestOf = (one) => last(all, (each) => each.kind === "stage" && each.finish && (each.group === one.group || (/^review/.test(each.group) && /^review/.test(one.group)))) === one;
+    const page = add(el("section", "card page"), ...(key === "ticket" && run.body ? [el("h2", "what2", "The ticket"), markdown(run.body)] :
+      !chosen ? wholePage(seen, where, now, done, ended, latest) : chosen.kind === "event" ? eventPage(chosen) : stagePage(chosen, seen, atWork(chosen), newestOf, following)));
+    page.dataset.key = key;
+    const old = document.querySelector(".happened"), top = old ? old.scrollTop : null, focused = old && old.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    floor.root = null;
+    app.replaceChildren(viewBar(), ...banners, add(el("div", "reading"), add(el("section", "card hcard"), list), page), keyCard(false));
+    const chosenRow = [...list.querySelectorAll(".hrow")].find((each) => each.dataset.key === key);
+    if (top !== null) list.scrollTop = top;
+    else if (chosenRow) list.scrollTop = Math.max(0, chosenRow.offsetTop - list.clientHeight / 2);
+    const back = focused && [...list.querySelectorAll(".hrow")].find((each) => each.dataset.key === focused);
+    if (back) back.focus({ preventScroll: true });
+  }
+
   // Live, what the stages at work have spent so far and the meter's figures: the stream gives a worker's calls only
   // once its stage ends.
   function ask() {
@@ -1892,7 +1721,7 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
       if (state.step >= steps.length - 1) { stop(); render(); return; }
       state.step += 1;
       render();
-    }, (state.view === "details" ? 1600 : Math.max(250, Math.min(1400, 150000 / steps.length))) / state.speed);
+    }, Math.max(250, Math.min(1400, 150000 / steps.length)) / state.speed);
   }
   if (!live) {
     if (data === null) return refuse("This page holds no run. Make one with `airlock export RUN --html`.");
@@ -2246,8 +2075,8 @@ ul.rules{margin:0;padding-left:18px;font-size:14px}ul.rules li{margin:3px 0}
     runClosed = false;
     state.step = 0;
     state.follow = true;
-    state.fold = null;
-    state.feedFollow = true;
+    state.pick = null;
+    state.open = {};
     document.getElementById("status").hidden = false;
     document.getElementById("title").textContent = id;
     document.getElementById("sub").textContent = "";

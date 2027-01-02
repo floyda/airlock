@@ -63,4 +63,4 @@ def test_the_why_panel_is_folded_and_fetches_nothing_until_it_is_opened():
 
 
 def test_the_why_panel_is_drawn_only_in_live_mode():
-    assert "if (live && openId) add(crit, whyPanel(" in SCRIPT
+    assert "if (live && openId && end && newestOf(one))" in SCRIPT
