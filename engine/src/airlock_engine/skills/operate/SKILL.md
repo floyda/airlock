@@ -13,7 +13,7 @@ airlock runs from a clone of its repository: run every `airlock` command in that
 
 ## Begin: where are we?
 
-Find the lane file, which is airlock's settings for the project (`lanes.yaml` unless the owner names another). With none, this is a new project: go to stage 1.
+Find the lane file, which is airlock's settings for the project (`lanes.yaml` unless the owner names another). With none, this is a new project. When the owner brings a specification, or tickets too, go to "When they bring a specification or tickets". Otherwise go to stage 1.
 
 With one, read in this order, before you ask anything:
 
@@ -24,6 +24,18 @@ With one, read in this order, before you ask anything:
 Then open with "Here is where we are": what is done, what is waiting and for whom, what it has cost, and the next step. Carry on from the stage that fits. When you join a project with no `operator.md`, ask the owner to put right what you have wrong, then write the file.
 
 If airlock was updated since the last run, follow "After updating airlock" in `docs/operating.md` first. Tell the owner what has changed for them, and keep a copy of the `.airlock` folder before a newer airlock writes to it.
+
+### When they bring a specification or tickets
+
+Often the specification is written already, and perhaps high-level tickets. Start from those: do not begin again, and do not ask what they already answer.
+
+1. Read all of it before you say anything. Keep the originals as they are, and work on copies in the folders that the lane will name. Every change you propose to them is shown as a change, with the reason.
+2. Say in a few lines what you understand is to be built, and whether airlock suits it (stage 1). Name any part that it does not suit.
+3. Hold the specification against stage 2. If its rules have no numbered criteria, draft them from its own words, each pointing to the sentence it comes from. A criterion with no such sentence is a question, not a criterion.
+4. Set the tickets beside the criteria in one table: each ticket, and the criteria it would add. Tell the owner of a criterion that no ticket covers, a ticket that no criterion judges, two tickets that do the same thing, and one too large for a single run. A rule that stands only in a ticket belongs in the specification, where the tests are made from it: ask whether it is meant, then move it.
+5. Keep their tickets' aims, order and names. A high-level ticket is not yet one that a worker can be given. Stage 6 says what each needs, and one may become several. Show which of theirs each of yours comes from.
+
+Give the owner the result as one list: what is ready, what you would change, and the questions, with the ones that stop the work first. Then ask them one at a time. The specification has to be settled before the tests are paid for. The tickets can wait until the tests are agreed.
 
 ### `operator.md`
 
@@ -136,7 +148,7 @@ When all is agreed, tell the owner how many tests there are and what was found i
 
 ### 6. The build
 
-- Write the tickets. Each does one kind of thing and names the criteria that it adds. Each **forbids** what a later ticket does, since a worker builds all it is not told to leave out. Each asks for the project's own checks. Never forbid something that the user of the program needs.
+- Write the tickets, from the owner's own where they brought some. Each does one kind of thing and names the criteria that it adds. Each **forbids** what a later ticket does, since a worker builds all it is not told to leave out. Each asks for the project's own checks. Never forbid something that the user of the program needs.
 - Say what the product should do in the specification, never in a ticket alone.
 - Nothing from a hidden test goes in a ticket: no case, no value from one, no count beyond what airlock reports.
 - Show the owner the list of tickets, one line each, with the sum. Then run the first. They need do nothing until it ends.

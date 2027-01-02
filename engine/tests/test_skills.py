@@ -72,6 +72,14 @@ def test_the_operate_skill_never_chooses_a_meaning_merges_unasked_mends_a_ticket
     assert "do not write the cases, and do not open them" in text
 
 
+def test_the_operate_skill_starts_from_a_specification_and_tickets_the_owner_brings():
+    text = skills.shipped()["operate"]["SKILL.md"].decode()
+    brought = text.split("\n### When they bring a specification or tickets\n")[1].split("\n### ")[0]
+    assert "Keep the originals as they are" in brought
+    assert "a criterion that no ticket covers, a ticket that no criterion judges" in brought
+    assert "A criterion with no such sentence is a question, not a criterion" in brought
+
+
 def test_the_operate_skill_names_only_skills_and_commands_airlock_has(capsys):
     text = skills.shipped()["operate"]["SKILL.md"].decode()
     named = set(re.findall(r"`airlock-([a-z-]+)`", text)) - {"sandbox"}
