@@ -302,3 +302,11 @@ The words used here are explained in [How airlock works, and why](how-it-works.m
 ## Every decision, by date
 
 The full dated list, small decisions included, is the table [Decisions made](https://github.com/floyda/airlock-lab/blob/main/docs/ROADMAP.md#decisions-made) in the notebook's roadmap.
+
+## 40. A map of marks picks the older tests to check
+
+- **Chosen:** after an edit to the rules, whoever made it marks the functions of the product that each edit touches. The product, as it was before the edit, plays the older tests in sandboxes, and only those that ran a marked function, or that it cannot speak for, go to the checkers, in packs of at most 120. A sample of the tests left out is read again, and one difference there ends the use of those marks. The map turns itself on when it can be used. Whatever is missing or fails, every older test is checked, as before.
+- **Turned down:** a setting to turn it on by hand (the owner, 2 January); a model that says which older tests an edit touches with no trace, which is what the checkers are; marks in the specification, which readers are handed; a mark with a condition, which a wrong guess turns into a missed test; conditions or counters written into the product.
+- **Why:** checking older tests is most of what an edit to a grown specification costs. On the third worked example's two real edits the map missed none of the changed answers, and eight made-up edits, tried with no model, missed none either and left out more than half of the tests.
+- **What it does not promise:** a mark that is missing hides a test, and the sample is a net with holes. A product whose tests change one another, or whose functions airlock cannot see, has no map.
+- [The design note](https://github.com/floyda/airlock-lab/blob/main/docs/specs/2027-01-01-airlock-map-of-marks-design.md)

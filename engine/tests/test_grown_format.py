@@ -214,8 +214,9 @@ def test_check_says_what_the_next_run_will_read_also_when_it_refuses(project, bo
     assert "note: lane" in said.out and "every case will be read again of chunk-01" in said.out
     new_format(project, GROWN)
     assert cli.main(["check", "--lanes", str(path)]) == 2
-    out, = capsys.readouterr().out.splitlines()
+    out, mapped = capsys.readouterr().out.splitlines()
     assert out.startswith("note: lane") and "near the limit of 128 KB" in out
+    assert "map: not tried yet" in mapped
 
 
 def test_check_says_nothing_of_a_change_when_no_chunk_is_stale(project, box):

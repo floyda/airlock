@@ -41,7 +41,7 @@ def test_every_fault_kind_has_one_fixed_response():
         "push_refused": ("stop", 0), "usage_limit": ("stop", 0),
         "model_refused": ("stop", 0), "review_refused": ("fail", 0),
         "holdouts_faulty": ("stop", 0), "secret_in_repo": ("stop", 0), "misconfigured": ("stop", 0),
-        "pipeline_unfinished": ("stop", 0), "scenarios_invalid": ("fail", 0), "scenarios_weak": ("fail", 0),
+        "pipeline_unfinished": ("stop", 0), "scenarios_invalid": ("fail", 0), "scenarios_weak": ("fail", 0), "map_wrong": ("fail", 0),
         "carried_suspect": ("stop", 0),
         "budget_spent": ("fail", 0), "over_budget": ("fail", 0), "meter_unreachable": ("stop", 0),
         "model_unreachable": ("stop", 0), "connection_lost": ("stop", 0), "reader_failed": ("retry", 1), "writer_failed": ("retry", 1),
