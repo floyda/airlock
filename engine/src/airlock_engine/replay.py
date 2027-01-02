@@ -260,10 +260,10 @@ class Reader:
     def _export(self, events: list, sources: view.Sources) -> dict:
         if self._agreeing is not None:
             return view.export(self._run, events, title=None, body=None, forge=None, graph=self._nodes,
-                               sources=sources, agreement=True, chain=self._chain)
+                               sources=sources, agreement=True, chain=self._chain, lane=self._agreeing)
         return view.export(self._run, events, title=self._title, body=self._body,
                            forge=getattr(self._repo, "forge", None), graph=self._nodes, sources=sources,
-                           chain=self._chain)
+                           chain=self._chain, lane=self._ticket_lane)
 
     def _sized(self, events: list) -> str | None:
         try:

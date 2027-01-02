@@ -125,6 +125,7 @@ def test_every_item_holds_only_its_named_fields():
     made = exported()
     assert set(made) == view.EXPORT_FIELDS["export"]
     assert set(made["run"]) == view.EXPORT_FIELDS["run"] and set(made["totals"]) == view.EXPORT_FIELDS["totals"]
+    assert set(made["limits"]) == view.EXPORT_FIELDS["limits"]
     for each in made["items"]:
         assert set(each) <= view.EXPORT_FIELDS[each["kind"]], each
 
@@ -249,7 +250,7 @@ def test_an_agreement_run_never_reads_a_reader_s_actions_or_summary_whatever_it_
 
 
 
-def test_a_model_call_is_kept_as_its_stage_only_and_only_for_a_reader_of_an_agreement_run():
+def test_a_model_call_is_kept_as_its_stage_and_its_price_and_never_its_tokens_or_its_session():
     call = {"stage": "read-1", "iteration": 1, "session": "SESSION-MARKER", "message": "MESSAGE-MARKER",
             "model": "m-1", "input": 12345, "cache_read": 67890}
     led = Ledger()
@@ -259,12 +260,87 @@ def test_a_model_call_is_kept_as_its_stage_only_and_only_for_a_reader_of_an_agre
     led.add("model_call", {**call, "stage": "compare"})
     made = exported(led.events)
     calls = [each for each in made["items"] if each["kind"] == "model_call"]
-    assert calls == [{"kind": "model_call", "seq": 3, "at": led.events[2].at, "stage": "read-1", "iteration": 1}]
+    assert calls == [{"kind": "model_call", "seq": 3, "at": led.events[2].at, "stage": "read-1", "iteration": 1,
+                      "usd": calls[0]["usd"]}]
+    assert calls[0]["usd"] > 0
     for marker in ("SESSION-MARKER", "MESSAGE-MARKER", "12345", "67890"):
         assert marker not in json.dumps(made)
     events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
     events = events + [Event(len(events) + 1, events[-1].at, "model_call", {**call, "stage": "implement"})]
-    assert not [each for each in exported(events, workers)["items"] if each["kind"] == "model_call"]
+    (made,) = [each for each in exported(events, workers)["items"] if each["kind"] == "model_call"]
+    assert made["stage"] == "implement" and set(made) == view.EXPORT_FIELDS["model_call"]
+
+
+def test_the_model_calls_of_a_stage_at_work_are_priced_and_go_once_the_stage_has_ended():
+    led = Ledger()
+    led.add("run_started", {"ticket": "T-001", "lane": "toy"})
+    led.add("stage_started", {"stage": "implement", "iteration": 1, "trajectory": "trajectory-2.jsonl"})
+    led.add("model_call", {"stage": "implement", "iteration": 1, "session": "SESSION-MARKER", "model": "claude-sonnet-5-5",
+                           "input": 0, "cache_read": 0, "cache_write": 1_000_000})
+    (at_work,) = view.working(led.events)
+    assert (at_work["stage"], at_work["iteration"], at_work["started"]) == ("implement", 1, 2)
+    ((when, usd),) = at_work["calls"]
+    assert when == led.events[2].at and usd > 0 and "MARKER" not in json.dumps(at_work)
+    led.add("stage_finished", {"stage": "implement", "iteration": 1, "signal": "done", "cost_usd": 1.0})
+    assert view.working(led.events) == []
+
+
+def test_a_limit_that_went_up_says_whose_it_was_how_far_and_who_raised_it():
+    led = Ledger()
+    led.add("run_started", {"ticket": "T-001", "lane": "toy", "budgets": {"ticket_usd": 2.0, "auto_raise": True}})
+    led.add("allowed", {"usd": 6.0, "from_usd": 2.0, "by": "auto_raise"})
+    led.add("allowed", {"usd": 9.0, "from_usd": 6.0, "by": "NAME-MARKER", "why": "WHY-MARKER"})
+    led.add("cap_raised", {"stage": "review", "iteration": 1, "from_usd": 0.5, "usd": 2.5})
+    made = exported(led.events)
+    raised = [(each["stage"], each["from_usd"], each["usd"], each["by"]) for each in made["items"]
+              if each["kind"] == "limit_raised"]
+    assert raised == [(None, 2.0, 6.0, "auto_raise"), (None, 6.0, 9.0, "owner"), ("review", 0.5, 2.5, "auto_raise")]
+    assert made["limits"]["ticket_usd"] == 2.0 and made["budgets"]["ticket_usd"] == 9.0
+    assert "MARKER" not in json.dumps(made)
+
+
+def test_the_limits_of_an_export_are_its_lane_s_and_are_null_for_a_lane_not_known():
+    from types import SimpleNamespace as Of
+    lane = Of(quality=Of(review=Of(usd=0.75, whole_usd=1.5), size=Of(file_lines=800)), sabotage=Of(usd=0.4, sample=3),
+              network=Of(wait_minutes=15, reruns=2), review=Of(max_added_lines=4000))
+    events, workers = a_run_that_repairs_twice_and_meets_a_red_pipeline()
+    known = view.export(RUN, events, title="t", body="b", forge="gitlab", graph=GRAPH, sources=sources(workers),
+                        lane=lane)["limits"]
+    assert known["stages"] == {"review": 0.75, "review_whole": 1.5, "sabotage": 0.4}
+    assert (known["tries"], known["wait_minutes"], known["reruns"]) == (3, 15, 2)
+    assert (known["file_lines"], known["added_lines"]) == (800, 4000)
+    unknown = exported()["limits"]
+    assert set(unknown) == view.EXPORT_FIELDS["limits"] and unknown["stages"] == {} and unknown["tries"] is None
+
+
+def test_each_attempt_is_judged_once_when_the_next_begins_or_the_run_ends():
+    led = Ledger()
+    led.add("run_started", {"ticket": "T-001", "lane": "toy"})
+    for iteration, failing in ((1, (0, 3)), (2, (0, 3)), (3, (0, 0))):
+        if iteration == 2:   # its first worker crashed, so it began twice
+            led.add("stage_started", {"stage": "implement", "iteration": 2})
+            led.add("iteration_restarted", {"iteration": 2, "reason": "worker_crashed"})
+        led.add("stage_started", {"stage": "implement", "iteration": iteration})
+        led.add("stage_finished", finished("implement", iteration, "done"))
+        led.add("stage_finished", finished("collect", iteration, "new_commit", {"after": str(iteration) * 40}))
+        led.add("stage_finished", finished("validate", iteration, "scored"))
+        led.add("stage_finished", finished("filter", iteration, "not_passed" if any(failing) else "passed", verdicts(*failing)))
+    led.add("graph_result", {"result": "passed"})
+    events, given = led.events, sources([])
+    judged = [each for each in exported(events)["items"] if each["kind"] == "attempt_judged"]
+    assert [(each["iteration"], each["further"], each["without"]) for each in judged] == [
+        (1, True, 0), (2, False, 1), (3, True, 0)]
+    assert all(set(each) == view.EXPORT_FIELDS["attempt_judged"] for each in judged)
+    for cut in range(1, len(events)):
+        assert [each for each in pieces(events, given, [cut, len(events)]) if each["kind"] == "attempt_judged"] == judged
+
+
+def test_what_was_kept_of_a_worker_a_limit_stopped_is_one_of_airlock_s_own_lines():
+    led = Ledger()
+    led.add("run_started", {"ticket": "T-001", "lane": "toy"})
+    led.add("work_kept", {"stage": "implement", "iteration": 1, "commit": "a" * 40, "unfinished": "b" * 40})
+    (kept,) = [each for each in exported(led.events)["items"] if each["kind"] == "work_kept"]
+    assert set(kept) == view.EXPORT_FIELDS["work_kept"] and kept["text"] and "\n" not in kept["text"]
 
 
 def pieces(events, given, cuts):

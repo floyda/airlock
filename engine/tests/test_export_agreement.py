@@ -66,7 +66,7 @@ def test_an_agreement_run_shows_each_reader_s_model_calls_by_stage_and_its_model
     assert made["run"]["models"] == ["claude-sonnet-5-5", "claude-opus-5-5"]
     calls = [each for each in made["items"] if each["kind"] == "model_call"]
     assert sorted(each["stage"] for each in calls) == ["read-1", "read-2"]
-    assert all(set(each) == {"kind", "seq", "at", "stage", "iteration"} for each in calls)
+    assert all(set(each) == {"kind", "seq", "at", "stage", "iteration", "usd"} for each in calls)
     read = [each for each in made["items"] if each["kind"] == "stage_finished" and each["stage"] == "read-2"][0]
     assert (read["model"], read["turns"], read["tool_calls"]) == ("claude-opus-5-5", 3, 1)
     roles = [each["role"] for each in made["items"] if each["kind"] == "sandbox_started"]

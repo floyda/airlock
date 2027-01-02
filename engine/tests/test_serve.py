@@ -436,6 +436,31 @@ def test_spend_gives_the_last_7_days_by_stage_and_model_as_airlock_spend_prints_
     assert row["output"] == 400 and row["tool_calls"] == 2
 
 
+def test_spending_gives_the_model_calls_of_the_stages_at_work_by_price_and_the_meter_s_day(project, started, monkeypatch):
+    writer, run_id, carry_on = a_run_being_written(project)
+    writer.add(run_id, "model_call", {"stage": "implement", "iteration": 1, "session": "SESSION-MARKER",
+                                      "model": "claude-sonnet-5-5", "input": 0, "cache_read": 1_000_000})
+    monkeypatch.setattr(serve.Site, "_metered", lambda self: (
+        {"usd_per_hour": 12.0, "limit_usd_per_hour": 40.0}, {"usd": 30.5, "limit_usd": 100.0}))
+    port = started(project / "lanes.yaml")
+    status, headers, data = ask(port, f"/runs/{run_id}/spending")
+    said = json.loads(data)
+    assert status == 200 and headers["Content-Type"].startswith("application/json") and b"MARKER" not in data
+    (at_work,) = said["working"]
+    assert at_work["stage"] == "implement" and len(at_work["calls"]) == 1 and at_work["calls"][0][1] > 0
+    assert said["day"] == {"usd": 30.5, "limit_usd": 100.0} and said["burn"]["usd_per_hour"] == 12.0
+    carry_on(0)
+    writer.close()
+    assert json.loads(ask(port, f"/runs/{run_id}/spending")[2])["working"] == []
+    assert ask(port, "/runs/T-999-1/spending")[0] == 404
+
+
+def test_spending_gives_no_day_for_a_lane_that_no_meter_counts(project, box, started):
+    a_run_that_repairs_once(project, box)
+    said = json.loads(ask(started(project / "lanes.yaml"), "/runs/T-001-1/spending")[2])
+    assert said == {"working": [], "day": None, "burn": None}
+
+
 def test_runs_gives_each_by_person_criterion_s_latest_verdict_and_whether_the_base_branch_moved_since(
         project, box, started):
     from test_person_verdicts import OLDER, by_person

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from . import prices
 from .faults import REFUSED, RESPONSES
 from .graph import Choice, Fail, Loop, StageNode, Together
 from .ledger import Chain, Event
@@ -263,6 +264,33 @@ def burning(said: object) -> dict | None:
     return {"usd_per_hour": rate, "limit_usd_per_hour": _number(said.get("limit"))}
 
 
+def spent_today(said: object) -> dict | None:
+    """The meter's day as the dashboard shows it: what every lane together has spent, and the daily limit, if any."""
+    if not isinstance(said, dict) or (usd := _number(said.get("today_usd"))) is None:
+        return None
+    return {"usd": round(usd, 4), "limit_usd": _number(said.get("daily_usd"))}
+
+
+def working(events: list[Event]) -> list[dict]:
+    """Each stage at work now, with its model calls so far: when each was made and what it comes to, as an export's
+    model_call items have it."""
+    made: dict[tuple, dict] = {}
+    for event in events:
+        if event.kind in ("run_started", "graph_result", "run_closed"):
+            made = {}
+            continue
+        if event.kind not in ("stage_started", "stage_finished", "model_call"):
+            continue
+        stage, iteration = _plain_name(event.body.get("stage")), _int(event.body.get("iteration"))
+        if event.kind == "stage_started":
+            made[stage, iteration] = {"stage": stage, "iteration": iteration, "started": event.seq, "calls": []}
+        elif event.kind == "stage_finished":
+            made.pop((stage, iteration), None)
+        elif (stage, iteration) in made and stage is not None and _CALLERS.fullmatch(stage):
+            made[stage, iteration]["calls"].append([event.at, _call_usd(event.body)])
+    return list(made.values())
+
+
 def sample(kind: str, lane: str) -> dict:
     """A made-up event of the kind, with every field a real one has, for `airlock notify --test`."""
     facts = RunFacts(run_id="test", ticket="TEST-1", lane=lane, title="A made-up ticket to test the receiver")
@@ -320,7 +348,11 @@ JOB = 120           # the most of a pipeline job's name or stage
 
 _ITEM = frozenset({"kind", "seq", "at"})
 EXPORT_FIELDS: dict[str, frozenset[str]] = {
-    "export": frozenset({"schema", "source", "run", "graph", "budgets", "items", "totals", "ledger"}),
+    "export": frozenset({"schema", "source", "run", "graph", "budgets", "limits", "items", "totals", "ledger"}),
+    # What may stop or hold back the run besides its budgets: numbers and fixed words of the run's own record and of its
+    # lane. `stages` is each model stage's own cap in dollars, by the stage's name.
+    "limits": frozenset({"ticket_usd", "cap", "auto_raise", "near", "no_further", "stages", "tries", "wait_minutes",
+                         "reruns", "file_lines", "added_lines"}),
     # the ledger's hash chain when this was made: whether it was intact, how many links and the last one's hash.
     # Never the break's words, which can name another run.
     "ledger": frozenset({"intact", "links", "head"}),
@@ -328,14 +360,25 @@ EXPORT_FIELDS: dict[str, frozenset[str]] = {
                       "stage", "signal", "fail", "readers", "models", "also_met", "carried", "carried_from",
                       "left_out", "by_person", "without_ci", "judged", "kind", "unproved", "suspect",
                       # which lessons the workers were given: the start of the text's hash, never its words
-                      "lessons"}),
+                      "lessons",
+                      # of a ticket ended for getting no further: what was seen of its attempts, in airlock's words
+                      "no_further"}),
     "totals": frozenset({"wall_s", "cost_usd", "iterations", "rounds"}),
-    "run_started": _ITEM | {"round", "resumed"},
+    "run_started": _ITEM | {"round", "resumed",
+                            # a pool's: the chunks it takes, in order, by the chunks' own names
+                            "chunks"},
     "feedback": _ITEM | {"round", "text", "carried_on"},
     "stage_started": _ITEM | {"stage", "iteration", "mode"},
     "sandbox_started": _ITEM | {"role"},
-    # A reader's model call, on an agreement run only: that it happened, and in which stage. Never its tokens.
-    "model_call": _ITEM | {"stage", "iteration"},
+    # A model call: that it happened, in which stage, and what it comes to at list prices, as far as airlock saw it begin
+    # (its output is not in it, so a stage's calls come to a little less than the stage cost). Never its tokens.
+    "model_call": _ITEM | {"stage", "iteration", "usd"},
+    # A limit that went up: the run's own, by the owner or by the lane's auto_raise, or one stage's cap.
+    "limit_raised": _ITEM | {"stage", "iteration", "from_usd", "usd", "by"},
+    # What became of the work of a worker that a limit stopped, in one of airlock's own lines.
+    "work_kept": _ITEM | {"text"},
+    # An attempt whose verdict is in: whether it brought the ticket further, and how many in a row did not.
+    "attempt_judged": _ITEM | {"iteration", "further", "without"},
     "action": _ITEM | {"stage", "iteration", "tool", "text"},
     "stage_finished": _ITEM | {"stage", "iteration", "signal", "ended_by", "duration_s", "cost_usd", "verdicts",
                                "failing_all", "pipeline", "state", "url", "jobs", "pull_request",
@@ -588,22 +631,55 @@ def _finished(event: Event, sources: Sources) -> dict:
     return _item("stage_finished", event, **fields)
 
 
-def _items(events: list[Event], sources: Sources, *, agreement: bool = False) -> list[dict]:
+def _call_usd(body: dict) -> float:
+    """What a model call comes to at list prices, from the tokens it was given. Its output is left out: when a call is
+    recorded its output has only begun."""
+    return round(prices.cost(body.get("model"), **{key: _whole(body.get(key)) or 0 for key in (
+        "input", "cache_read", "cache_write", "cache_write_1h", "searches")}), 6)
+
+
+_CALLERS = re.compile(r"(read|recheck|pack)-[1-9][0-9]*|recheck|explain|write_cases|implement|sabotage|review|"
+                      r"review_whole|draft_lessons")
+
+
+def _judged(event: Event, whole: list[Event], iteration: int | None = None) -> list[dict]:
+    """The attempt that had just ended when `event` came, once its verdict is in: the one before `iteration`, which now
+    begins, or with none the last one begun. Told once, though an attempt can begin again after a fault."""
+    from . import progress   # here: it goes by the reviews, which go by the lane file, which goes by this module
+    before = [each for each in whole if each.seq < event.seq]
+    begun = [_int(each.body.get("iteration")) for each in before
+             if each.kind == "stage_started" and each.body.get("stage") == "implement"]
+    if not begun or iteration in begun:
+        return []
+    made = progress.judged(before)
+    if not made or made[-1].iteration != (begun[-1] if iteration is None else iteration - 1):
+        return []
+    return [_item("attempt_judged", event, iteration=made[-1].iteration, further=made[-1].progress,
+                  without=progress.in_a_row(made))]
+
+
+def _items(events: list[Event], sources: Sources, *, agreement: bool = False, whole: list[Event] | None = None
+           ) -> list[dict]:
     """The run's items in ledger order. On an agreement run a reader's actions and summary are never read: a reader
     is handed the cases and writes the answers, so what it did or said can hold either. That a reader called its
-    model is kept instead, as a sign that it is at work: the call's stage, and nothing of what was asked or said."""
+    model is kept instead, as a sign that it is at work: the call's stage and its price, and nothing of what was asked
+    or said. `whole` is the whole run's events when these are only a part of it."""
+    whole = events if whole is None else whole
     items: list[dict] = []
     worker: dict | None = None   # the worker stage now running: its stage_started seq, stage and iteration
     for event in events:
         body = event.body
         if event.kind == "run_started":
             items.append(_item("run_started", event, round=_int(body.get("round")) or 1,
-                               resumed=body.get("resumed") is True))
+                               resumed=body.get("resumed") is True,
+                               **({"chunks": chunks} if (chunks := _ids(body.get("chunks"))) else {})))
         elif event.kind == "feedback":
             items.append(_item("feedback", event, round=_int(body.get("round")), carried_on=body.get("carried_on") is True,
                                text=plain_text(sources.feedback(_int(body.get("round")) or 0))))
         elif event.kind == "stage_started":
             stage, iteration = _plain_name(body.get("stage")), _int(body.get("iteration"))
+            if stage == "implement" and iteration is not None and not agreement:
+                items += _judged(event, whole, iteration)
             items.append(_item("stage_started", event, stage=stage, iteration=iteration,
                                mode=_plain_name(body.get("mode"))))
             if body.get("trajectory") and not agreement:
@@ -614,10 +690,21 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
                     items.append({"kind": "action", "seq": event.seq, "at": each.at, "stage": stage,
                                   "iteration": iteration, "tool": plain_title(each.tool)[:24],
                                   "text": plain_text(each.text, limit) or ""})
-        elif event.kind == "model_call" and agreement:
+        elif event.kind == "model_call":
             stage = _plain_name(body.get("stage"))
-            if stage is not None and (stage in ("explain", "write_cases") or re.fullmatch(r"read-[1-9][0-9]*", stage)):
-                items.append(_item("model_call", event, stage=stage, iteration=_int(body.get("iteration"))))
+            if stage is not None and _CALLERS.fullmatch(stage):
+                items.append(_item("model_call", event, stage=stage, iteration=_int(body.get("iteration")),
+                                   usd=_call_usd(body)))
+        elif event.kind == "allowed":
+            items.append(_item("limit_raised", event, stage=None, iteration=None, from_usd=_number(body.get("from_usd")),
+                               usd=_number(body.get("usd")), by="auto_raise" if body.get("by") == "auto_raise" else "owner"))
+        elif event.kind == "cap_raised":
+            items.append(_item("limit_raised", event, stage=_plain_name(body.get("stage")),
+                               iteration=_int(body.get("iteration")), from_usd=_number(body.get("from_usd")),
+                               usd=_number(body.get("usd")), by="auto_raise"))
+        elif event.kind == "work_kept":
+            from . import unfinished   # here: it goes by the sandboxes
+            items.append(_item("work_kept", event, text=plain_title(unfinished.line(body))))
         elif event.kind == "sandbox_started":
             role = body.get("role")
             items.append(_item("sandbox_started", event, role=role if role in _ROLES else None))
@@ -661,6 +748,8 @@ def _items(events: list[Event], sources: Sources, *, agreement: bool = False) ->
                                url=url if isinstance(url, str) and _https(url) and sources.vouched(url) else None))
         elif event.kind == "graph_result":
             result = body.get("result")
+            if not agreement:
+                items += _judged(event, whole)
             items.append(_item("result", event, result=result if result in ("passed", "failed", "stopped") else None,
                                **_reason(body)))
         elif event.kind == "run_closed":
@@ -728,7 +817,8 @@ def items_of(events: list[Event], sources: Sources, *, agreement: bool = False, 
              ) -> list[dict]:
     """The items of these events, as export() makes them, without the size line. from_run is the whole run's events
     when these are a later part of it beginning at a worker stage's start, so that an agreement run is known."""
-    return _items(events, sources, agreement=_agreeing(from_run if from_run is not None else events, agreement))
+    return _items(events, sources, agreement=_agreeing(from_run if from_run is not None else events, agreement),
+                  whole=from_run)
 
 
 def items_after(events: list[Event], sources: Sources = Sources(), *, after: int | Place,
@@ -742,10 +832,11 @@ def items_after(events: list[Event], sources: Sources = Sources(), *, after: int
 
 def export(run, events: list[Event], *, title: str | None, body: str | None, forge: str | None,
            graph: tuple | None, sources: Sources = Sources(), agreement: bool = False,
-           chain: Chain | None = None) -> dict:
+           chain: Chain | None = None, lane: object = None) -> dict:
     """A run's whole story as the replay page reads it. graph is the lane's parsed graph when it is the one the run
     ran (its hash matches), else None. An agreement run (the caller says so, or its run_started names readers) has
-    counts only: no reader's actions or summary, no case and no answer."""
+    counts only: no reader's actions or summary, no case and no answer. lane is the lane as its file has it now, for
+    the limits that no run records."""
     started = next((each.body for each in events if each.kind == "run_started"), {})
     agree = started.get("agree") if isinstance(started.get("agree"), dict) else None
     named = agree.get("readers") if agree is not None and isinstance(agree.get("readers"), list) else None
@@ -779,13 +870,14 @@ def export(run, events: list[Event], *, title: str | None, body: str | None, for
                 "also_met": _also_met(events) if ended and ended["result"] == "passed" else None,
                 **_gate_made(events, passed=bool(ended and ended["result"] == "passed")),
                 "kind": run_kind(run.ticket, agreement), **_checked(events),
-                "lessons": lessons_short(prepared.get("lessons_hash"))}
+                "lessons": lessons_short(prepared.get("lessons_hash")),
+                "no_further": _no_further(events) if ended and ended["result"] == "failed" and not agreement else None}
     totals = {"wall_s": round(wall, 1) if wall is not None else None,
               "cost_usd": round(sum(each["cost_usd"] or 0 for each in finished), 6),
               "iterations": max((each["iteration"] or 0 for each in finished), default=0),
               "rounds": 1 + sum(1 for each in items if each["kind"] == "feedback")}
     return {"schema": EXPORT_SCHEMA, "source": "recorded", "run": run_part, "graph": _graph(graph),
-            "budgets": _limits(budgets, events), "items": items, "totals": totals,
+            "budgets": _limits(budgets, events), "limits": _held(budgets, lane, agreement), "items": items, "totals": totals,
             "ledger": chained(chain)}
 
 
@@ -794,6 +886,36 @@ def _limits(budgets: dict, events: list[Event]) -> dict:
     said = {key: _number(budgets.get(key)) for key in _BUDGETS}
     raised = [usd for event in events if event.kind == "allowed" and (usd := _number(event.body.get("usd"))) is not None]
     return {**said, "ticket_usd": max(raised)} if raised else said
+
+
+def _no_further(events: list[Event]) -> str | None:
+    from . import progress   # here, as in _judged
+    return progress.seen(events)
+
+
+def _held(budgets: dict, lane: object, agreement: bool) -> dict:
+    """What may stop or hold back a run besides its budgets. What the run recorded is given as it was; the caps of single
+    stages and the wait for the network are the lane's as its file has them now, null or empty for a lane not known."""
+    from . import progress   # here, as in _judged
+    from .context import NEAR
+
+    def of(*names: str) -> object:
+        found = lane
+        for name in names:
+            found = getattr(found, name, None)
+        return found
+    one = {"recheck": of("agree", "recheck", "usd"), "explain": of("agree", "explain", "usd"),
+           "write_cases": of("agree", "writer", "usd"), "review": of("quality", "review", "usd"),
+           "review_whole": of("quality", "review", "whole_usd"), "sabotage": of("sabotage", "usd"),
+           "draft_lessons": of("lessons", "usd")}
+    return {"ticket_usd": _number(budgets.get("ticket_usd")),
+            "cap": budgets["cap"] if budgets.get("cap") in ("engine", "meter") else None,
+            "auto_raise": budgets.get("auto_raise") is True, "near": NEAR,
+            "no_further": None if agreement else progress.MOST,
+            "stages": {stage: usd for stage, said in one.items() if (usd := _number(said)) is not None},
+            "tries": _int(of("sabotage", "sample")), "wait_minutes": _int(of("network", "wait_minutes")),
+            "reruns": _int(of("network", "reruns")), "file_lines": _int(of("quality", "size", "file_lines")),
+            "added_lines": _int(of("review", "max_added_lines"))}
 
 
 def chained(chain: Chain | None) -> dict | None:

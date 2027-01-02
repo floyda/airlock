@@ -63,34 +63,51 @@ def browser(request):
         launched.close()
 
 
-def opened(browser, tmp_path, made):
+def opened(browser, tmp_path, made, view="details"):
+    """The page with the run inside it, at one of its views: most of these tests are of the details."""
     path = tmp_path / "run.html"
     path.write_text(replay.page(made), encoding="utf-8")
     page = browser.new_page()
     asked = []
     page.on("request", lambda request: asked.append(request.url))
-    page.goto(path.as_uri())
-    return page, asked, path.as_uri()
+    own = path.as_uri() + ("?view=details" if view == "details" else "")
+    page.goto(own)
+    return page, asked, own
+
+
+def choose(page, title, which=-1):
+    """Choose one thing from the list of what happened, by its title, and give what the page then says of it."""
+    page.locator(".hrow", has=page.locator("b", has_text=re.compile(f"^{re.escape(title)}$"))).nth(which).click()
+    return page.inner_text(".page")
+
+
+def listed(page):
+    return page.locator(".hrow").all_inner_texts()
+
+
+def unfold(page):
+    page.locator(".page details.more:not([open]) summary").evaluate_all("all => all.forEach(each => each.click())")
 
 
 def test_what_a_worker_wrote_is_shown_as_text_and_never_runs(browser, tmp_path):
     page, asked, own = opened(browser, tmp_path, an_export())
     assert page.evaluate("window.__ran") is None
     assert ATTACK in page.inner_text("h1")
-    assert page.locator("img").count() == 0
-    page.locator(".steps button").last.click()   # the end, where the worker's summary has been written
-    page.get_by_role("button", name="Worker's summary").click()
-    page.get_by_role("button", name="Ticket text").click()
-    assert ATTACK in page.inner_text(".fold") and page.evaluate("window.__ran") is None
+    assert ATTACK in choose(page, "The ticket")
+    assert ATTACK in choose(page, "Write the code")   # its closing summary
+    unfold(page)
+    assert page.inner_text(".act pre") == ATTACK
+    assert page.evaluate("window.__ran") is None and page.locator("img").count() == 0
     assert asked == [own]
 
 
 def test_playing_reaches_the_result_and_the_pull_request_is_a_link(browser, tmp_path):
-    page, asked, own = opened(browser, tmp_path, an_export())
+    page, asked, own = opened(browser, tmp_path, an_export(), view="factory")
     page.get_by_role("button", name="16×").click()
     page.get_by_role("button", name="Play").click()
     sync = pytest.importorskip("playwright.sync_api")
     sync.expect(page.locator("#statustext")).to_have_text("Passed", timeout=10_000)
+    page.get_by_role("button", name="Details", exact=True).click()
     assert page.get_attribute("a", "href") == "https://example.invalid/pull/1"
     assert asked == [own]
 
@@ -98,7 +115,7 @@ def test_playing_reaches_the_result_and_the_pull_request_is_a_link(browser, tmp_
 def test_an_export_of_another_schema_is_refused_in_plain_words(browser, tmp_path):
     page, asked, own = opened(browser, tmp_path, an_export(schema=99))
     assert "another version of airlock" in page.inner_text("main")
-    assert page.locator(".steps").count() == 0
+    assert page.locator(".happened").count() == 0
 
 
 def a_run_of_three_rounds():
@@ -134,26 +151,23 @@ def a_run_of_three_rounds():
     return view.export(run, events, title="three rounds", body="", forge="local", graph=None, sources=sources)
 
 
-def test_a_cycle_is_counted_within_its_round_against_the_limit_for_one_round(browser, tmp_path):
+def test_an_attempt_is_counted_within_its_round(browser, tmp_path):
     page, asked, own = opened(browser, tmp_path, a_run_of_three_rounds())
-    page.locator(".steps button").last.click()
-    assert "round 3 · cycle 4 of 6" in page.inner_text(".chamber")
-    assert "cycle 12" not in page.inner_text("main")
+    headings = page.locator(".happened h3").all_inner_texts()
+    assert "Round 3 · Attempt 4" in headings and "Attempt 12" not in page.inner_text("main")
+    assert sum("Attempt" in each for each in headings) == 12
+    assert "Please look again." in choose(page, "Feedback")
     assert asked == [own]
 
 
-def test_every_cycle_of_a_long_run_can_be_seen_in_the_chart(browser, tmp_path):
-    page, asked, own = opened(browser, tmp_path, a_run_of_three_rounds())
-    page.locator(".steps button").last.click()
-    labels = page.locator(".chart .labels span")
-    assert labels.count() == 12
-    assert labels.last.inner_text() == "R3 · 4"
-    chart = page.locator(".chart").bounding_box()
-    for index in (0, 11):
-        labels.nth(index).scroll_into_view_if_needed()
-        shown, frame = labels.nth(index).bounding_box(), page.locator(".chart").bounding_box()
-        assert frame["x"] <= shown["x"] and shown["x"] + shown["width"] <= frame["x"] + frame["width"] + 1
-    assert chart["width"] <= page.viewport_size["width"]
+def test_every_step_of_a_long_run_can_be_reached_in_the_list_without_a_longer_page(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_run_of_three_rounds())
+    page.set_viewport_size({"width": 1280, "height": 800})
+    rows = page.locator(".hrow")
+    assert rows.count() > 24 and page.locator(".happened").bounding_box()["height"] <= 800
+    for index in (0, rows.count() - 1):
+        rows.nth(index).click()
+        assert rows.nth(index).get_attribute("aria-current") == "true"
 
 
 def test_the_page_s_policy_blocks_a_request_even_when_a_script_on_it_asks_for_one(browser, tmp_path):
@@ -194,13 +208,14 @@ def an_old_run_cut_short():
 
 def test_an_old_run_cut_short_reads_plainly(browser, tmp_path):
     page, asked, own = opened(browser, tmp_path, an_old_run_cut_short())
-    steps = page.locator(".steps button")
-    words = steps.all_inner_texts()
-    assert any("Round 2" in each for each in words) and any("Resumed · round 2" in each for each in words)
-    assert any("implement: done (killed)" in each for each in words)
-    steps.last.click()
+    words = listed(page)
+    assert any("Resumed · round 2" in each for each in words)
+    assert any("Write the code" in each and "Finished (killed)" in each for each in words)
     assert page.inner_text("#statustext") == "No result recorded"
-    assert "null" not in page.inner_text("main")
+    assert "The record stops before the run's end." in page.inner_text(".page")
+    for index in range(len(words)):
+        page.locator(".hrow").nth(index).click()
+        assert "null" not in page.inner_text("main") and "undefined" not in page.inner_text("main")
     assert asked == [own]
 
 
@@ -238,22 +253,18 @@ def an_agreement_run(ended: bool = True, declined: bool = False):
 
 def test_an_agreement_run_shows_its_readers_and_how_many_cases_agree_in_place_of_criteria(browser, tmp_path):
     page, asked, own = opened(browser, tmp_path, an_agreement_run())
-    page.locator(".steps button").last.click()
-    panel = page.inner_text(".split .card")
-    assert "READERS AGREE" in panel.upper() and "6" in panel and "of 8 cases" in panel
-    assert "reader 1" in panel and "reader 2" in panel and "2 disagree, 1 undecided" in panel
+    assert "chunk-01" in page.inner_text(".page") and "Branch" not in page.inner_text(".page")
+    assert "8 of 8 answered" in choose(page, "Reader 1") and "8 of 8 answered" in choose(page, "Reader 2")
+    assert "2 of 8 questions differ, and 1 could not be decided." in choose(page, "Compare the answers")
     assert page.inner_text("#statustext") == "Not passing · not agreed"
-    assert "Criteria met" not in page.inner_text("main") and asked == [own]
-    assert "Branch" not in page.inner_text(".facts") and "chunk-01" in page.inner_text(".facts")
+    assert "riteria" not in page.inner_text(".reading") and asked == [own]
 
 
 def test_an_agreement_run_whose_reader_s_model_declined_says_so_and_claims_no_agreement(browser, tmp_path):
     page, _, _ = opened(browser, tmp_path, an_agreement_run(declined=True))
-    page.locator(".steps button").last.click()
-    panel = page.inner_text(".split .card")
-    assert "handed back" in panel and "a reader's model declined" in panel
-    assert "agreed" not in panel and "disagree" not in panel
-    assert "Handed back: a reader's model declined" in page.locator(".steps").inner_text()
+    said = choose(page, "Compare the answers")
+    assert "Handed back: a reader's model declined." in said and "The readers agree" not in said and "differs" not in said
+    assert any("Handed back: a reader's model declined" in each for each in listed(page))
 
 
 def test_a_run_stopped_because_the_model_declined_says_so_in_airlock_s_words(browser, tmp_path):
@@ -262,15 +273,14 @@ def test_a_run_stopped_because_the_model_declined_says_so_in_airlock_s_words(bro
               Event(2, "2026-12-11T10:01:00+00:00", "fault", {"kind": "model_refused", "response": "stop", "stage": "implement"}),
               Event(3, "2026-12-11T10:01:01+00:00", "graph_result", {"result": "stopped", "code": "fault", "fault": "model_refused"})]
     page, _, _ = opened(browser, tmp_path, view.export(run, events, title="t", body="", forge="local", graph=None, sources=view.Sources()))
-    assert "Fault: model_refused (the model declined to do this work)" in page.locator(".steps").inner_text()
+    assert any("Fault: model_refused (the model declined to do this work)" in each for each in listed(page))
 
 
 def test_an_agreement_run_between_two_sessions_says_there_is_more_to_read_and_claims_no_agreement(browser, tmp_path):
     page, _, _ = opened(browser, tmp_path, an_agreement_run(ended=False))
-    page.locator(".steps button").last.click()
-    panel = page.inner_text(".split .card")
-    assert "of 8 cases read · more to read" in panel and "agreed" not in panel
-    assert "8 cases read, more to read" in page.locator(".steps button").last.inner_text()
+    said = choose(page, "Compare the answers")
+    assert "8 questions read so far. There are more to read" in said and "The readers agree" not in said
+    assert "8 questions read, more to read" in listed(page)[-1]
 
 
 def an_agreement_run_with_its_second_reader_at_work(more=()):
@@ -297,35 +307,24 @@ def an_agreement_run_with_its_second_reader_at_work(more=()):
                        agreement=True)
 
 
-def test_a_reader_at_work_shows_its_time_and_model_calls_and_the_case_count_shows_before_any_comparison(browser,
-                                                                                                        tmp_path):
+def test_a_reader_at_work_shows_its_time_and_model_calls_and_one_that_is_done_its_counts(browser, tmp_path):
     page, asked, own = opened(browser, tmp_path, an_agreement_run_with_its_second_reader_at_work())
-    page.locator(".steps button").last.click()
-    assert page.inner_text(".steps button >> nth=-1").endswith("read-2 begins")
-    panel = page.inner_text(".split .card")
-    assert "of 8 cases" in panel and "compared when every reader is done" in panel
-    assert "8 of 8 answered\nm-1 · 1 min 00 s · $0.04 · 5 turns · 7 tool calls" in panel
-    assert "reading" in panel and "38 s · 3 model calls\nm-2" in panel
-    strip = page.inner_text(".progress")
-    assert "reader 1 ✓" in strip and "reader 2 · reading" in strip and "compare · waiting" in strip
-    log = page.inner_text(".feed")
-    for line in ("started · 2 readers (m-1, m-2)", "reader 2 (m-2) begins", "a fresh sandbox is started for the reader",
-                 "reader 2: 1 model call so far",
-                 "reader 1 done: 8 of 8 answered · m-1 · 1 min 00 s · $0.04 · 5 turns · 7 tool calls"):
-        assert line in log, line
+    done = choose(page, "Reader 1")
+    assert "8 of 8 answered." in done and "m-1 · 1 min 00 s · $0.04 · 5 turns · 7 tool calls" in done
+    assert "Happening now" in listed(page)[-1]
+    at_work = choose(page, "Reader 2")
+    assert "at it for 38 s" in at_work and "3 model calls so far" in at_work
     assert asked == [own]
 
 
-def test_while_the_answers_are_compared_the_strip_says_so_in_plain_words(browser, tmp_path):
+def test_while_the_answers_are_compared_the_page_says_so_in_plain_words(browser, tmp_path):
     made = an_agreement_run_with_its_second_reader_at_work(more=[
         Event(11, "2026-12-11T10:02:00+00:00", "stage_finished",
               {"stage": "read-2", "iteration": 1, "signal": "done", "cost_usd": 0.04, "duration_s": 58.0,
                "output": {"reader": 2, "model": "m-2", "cases": 8, "taken": 8, "missing": 0}}),
         Event(12, "2026-12-11T10:02:01+00:00", "stage_started", {"stage": "compare", "iteration": 1})])
-    page, asked, own = opened(browser, tmp_path, made)
-    page.locator(".steps button").last.click()
-    strip = page.inner_text(".progress")
-    assert "compare · the readers' answers are being compared" in strip and "comparing" not in strip
+    page, _, _ = opened(browser, tmp_path, made)
+    assert "airlock compares the readers' answers. No model is used." in choose(page, "Compare the answers")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -383,12 +382,12 @@ def served(project):
     server.server_close()
 
 
-def live_page(browser, server, where=""):
+def live_page(browser, server, where="", view="details"):
     page = browser.new_page()
     asked = []
     page.on("request", lambda request: asked.append(request.url))
     base = f"http://127.0.0.1:{server.server_address[1]}/"
-    page.goto(base + where)
+    page.goto(base + ("?view=details" if view == "details" else "") + where)
     return page, asked, base
 
 
@@ -456,20 +455,22 @@ def test_a_run_being_written_appears_and_moves_on_screen_with_no_replay_controls
     page, asked, base = live_page(browser, served)
     page.locator(".runrow").first.click()
     sync.expect(page.locator("#live")).to_have_text("Live", timeout=10_000)
-    sync.expect(page.locator(".steps .step")).to_have_count(2, timeout=10_000)
+    sync.expect(page.locator(".hrow")).to_have_count(3, timeout=10_000)
     assert page.locator("#source").is_hidden()   # one lamp says live, not two badges
-    # A run being followed has nothing to play: no replay controls, only the steps so far.
-    assert page.locator(".steps button").count() == 0 and page.get_by_role("button", name="Play").count() == 0
+    # A run being followed has nothing to play: no replay controls, only what has happened so far.
+    assert page.get_by_role("button", name="Play").count() == 0
     assert page.text_content("#kind") == "airlock · live"
     run.implement(1)
     run.act(ATTACK)
-    sync.expect(page.locator(".feed")).to_contain_text(ATTACK, timeout=10_000)
+    sync.expect(page.locator(".page h2")).to_have_text("Write the code", timeout=10_000)   # it follows the stage at work
+    sync.expect(page.locator(".act pre")).to_contain_text(ATTACK, timeout=10_000)
     assert page.evaluate("window.__ran") is None and page.locator("img").count() == 0
     sync.expect(page.locator("#statustext")).to_have_text("Cycling · implement", timeout=10_000)
     run.finish()
     sync.expect(page.locator("#statustext")).to_contain_text("Not passing", timeout=10_000)
     sync.expect(page.locator("#live")).to_have_text("Run closed", timeout=10_000)
-    assert page.locator(".steps button").count() == 4 and page.evaluate("window.__ran") is None
+    assert page.evaluate("window.__ran") is None
+    page.get_by_role("button", name="Factory view", exact=True).click()
     assert page.get_by_role("button", name="Play").count() == 1   # once it has ended, it can be replayed
     assert all(url.startswith(base) for url in asked)
 
@@ -512,34 +513,44 @@ def a_talkative_export():
     return view.export(run, events, title="talk", body="", forge="local", graph=None, sources=sources)
 
 
-def test_the_chamber_shows_words_as_text_thinking_apart_and_the_last_forty_following_the_newest(browser, tmp_path):
-    made = a_talkative_export()
-    made["items"] = [each for each in made["items"] if not (each["kind"] == "action" and each["text"] == "step 57")]
-    page, asked, own = opened(browser, tmp_path, made)
-    page.locator(".steps button").last.click()
-    log = page.locator(".feed .log")
-    assert page.evaluate("document.querySelector('.feed .log').children.length") == 40
-    assert "step 56" in log.inner_text() and page.evaluate("window.__ran") is None
-    done = page.locator(".feed .outcome").first   # a quiet grey line, not boxed like the header's status
-    assert done.inner_text() == "ok, 3 lines" and done.evaluate("e => getComputedStyle(e).borderTopStyle") == "none"
-    at_bottom = page.evaluate("(() => { const l = document.querySelector('.feed .log'); "
-                              "return l.scrollHeight > l.clientHeight && l.scrollTop + l.clientHeight >= l.scrollHeight - 8; })()")
-    assert at_bottom
-    assert asked == [own]
+def test_what_a_worker_ran_is_folded_into_one_line_and_every_entry_is_there_once_it_is_opened(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_talkative_export())
+    said = choose(page, "Write the code")
+    assert "29 commands" in said and "step 0" not in said
+    unfold(page)
+    assert page.locator(".act pre").count() == 29 and page.locator(".act.end").count() == 29
+    assert page.locator(".act.end").first.inner_text() == "ok, 3 lines"
+    assert page.evaluate("window.__ran") is None and asked == [own]
 
 
-def test_what_the_worker_says_is_a_paragraph_of_text_and_thinking_is_set_apart(browser, tmp_path):
+def test_what_the_worker_says_is_paragraphs_of_text_and_thinking_is_set_apart(browser, tmp_path):
     made = a_talkative_export()
-    made["items"] = [each for each in made["items"] if each["kind"] != "action" or each["tool"] in ("says", "thinks")]
-    page, asked, own = opened(browser, tmp_path, made)
-    page.locator(".steps button").last.click()
-    paragraph = page.locator(".feed .say p")
-    assert ATTACK in paragraph.inner_text() and "First I read the spec." in paragraph.inner_text()
-    assert page.evaluate("window.__ran") is None and page.locator(".feed img").count() == 0
-    assert page.locator(".feed .outcome").count() == 0   # only words and thinking in this one
-    thinking = page.locator(".feed .think span:not(.t)")
-    assert thinking.inner_text() == "thinking" and thinking.evaluate("e => getComputedStyle(e).fontStyle") == "italic"
-    assert paragraph.evaluate("e => getComputedStyle(e).fontStyle") == "normal"
+    for each in made["items"]:
+        if each["kind"] == "action" and each["tool"] == "thinks":
+            each["text"] = "Perhaps the spec is wrong."
+    page, _, _ = opened(browser, tmp_path, made)
+    choose(page, "Write the code")
+    unfold(page)
+    words = page.locator(".said .md")
+    assert words.count() == 1 and words.locator("p").count() == 2 and ATTACK in words.inner_text() and page.locator(".page img").count() == 0
+    thinking = page.locator(".act.thought")
+    assert thinking.inner_text() == "Perhaps the spec is wrong."
+    assert thinking.evaluate("e => getComputedStyle(e).fontStyle") == "italic"
+    assert page.evaluate("window.__ran") is None
+
+
+def test_what_a_person_opened_stays_open_while_the_run_goes_on(browser, project, served):
+    sync = pytest.importorskip("playwright.sync_api")
+    run = Writing(project)
+    run.implement(1)
+    run.act("first")
+    page, _, _ = live_page(browser, served, "#" + run.run_id)
+    fold = page.locator("details.more")
+    sync.expect(fold).to_have_attribute("open", "", timeout=10_000)   # what the worker does now is shown
+    fold.locator("summary").click()
+    run.act("second", 2)
+    sync.expect(fold.locator("summary")).to_have_text("2 commands", timeout=10_000)
+    assert fold.get_attribute("open") is None
 
 
 def test_the_why_panel_shows_the_explanation_as_plain_text_only_once_it_is_opened(browser, project, tmp_path):
@@ -553,6 +564,8 @@ def test_the_why_panel_shows_the_explanation_as_plain_text_only_once_it_is_opene
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         page, asked, base = live_page(browser, server, "#" + run_id)
+        sync.expect(page.locator(".hrow").first).to_be_visible(timeout=10_000)
+        choose(page, "Explain why the answers differ")
         sync.expect(page.locator("details.why")).to_have_count(1, timeout=10_000)
         assert not [url for url in asked if url.endswith("/explanation")]
         assert not page.locator("details.why").evaluate("node => node.open")
@@ -580,8 +593,9 @@ def test_what_the_reviewer_found_is_counted_at_once_and_read_as_plain_text_only_
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         page, asked, base = live_page(browser, server, "#T-001-1")
+        sync.expect(page.locator(".hrow").first).to_be_visible(timeout=10_000)
+        assert "1 finding" in choose(page, "Review the change")
         sync.expect(page.locator("details.why summary")).to_have_text("What the reviewer found", timeout=10_000)
-        assert "of the change: 1 finding" in page.inner_text("body")
         assert not [url for url in asked if url.endswith("/review")]
         page.locator("details.why summary").click()
         sync.expect(page.locator(".whytext")).to_contain_text("thing.py:1 (said twice, low risk): Said twice", timeout=10_000)
@@ -620,7 +634,7 @@ def a_gate_run(forge, more):
 
 
 def ci(page):
-    page.locator(".steps button").last.click()
+    choose(page, "Wait for the project's own CI")
     return page.inner_text(".ci")
 
 
@@ -632,7 +646,7 @@ def test_a_gitlab_pipeline_shows_its_number_its_state_for_how_long_and_a_link_wh
     panel = ci(page)
     assert "gitlab pipeline" in panel.lower() and "Pipeline #9" in panel and re.search(r"running since \d\d:\d\d:\d\d", panel)
     assert page.get_attribute(".ci a", "href") == "https://gitlab.com/g/p/-/pipelines/9"
-    assert "#?" not in page.inner_text("main") and "CI running" in page.inner_text(".chart")
+    assert "#?" not in page.inner_text("main") and "Happening now" in listed(page)[-1]
     assert asked == [own]
 
 
@@ -649,10 +663,9 @@ def test_github_workflow_runs_show_by_name_in_github_s_words_with_the_failed_ste
     panel = ci(page)
     assert "github actions" in panel.lower() and "lint · run 11" in panel and "failed after 3 min 00 s" in panel
     assert "lint › ruff › step: Run ruff check" in panel and "pipeline" not in panel.lower()
-    assert "Pipeline" not in " ".join(page.locator(".steps button").all_inner_texts())
+    assert "Pipeline" not in " ".join(listed(page))
     assert page.get_attribute(".ci a", "href") == "https://github.com/o/r/actions/runs/11"
-    assert any("Workflow runs red" in each for each in page.locator(".steps button").all_inner_texts())
-    assert "CI red" in page.inner_text(".chart")
+    assert any("Workflow runs red" in each for each in listed(page))
     assert asked == [own]
 
 
@@ -691,9 +704,8 @@ def test_the_ticket_and_the_summary_are_shown_as_markdown_made_only_of_safe_elem
         if each["kind"] == "summary":
             each["text"] = "**Done.** Added `quote()`."
     page, asked, own = opened(browser, tmp_path, made)
-    page.locator(".steps button").last.click()
-    page.get_by_role("button", name="Ticket text").click()
-    fold = page.locator(".fold .md")
+    choose(page, "The ticket")
+    fold = page.locator(".page .md")
     assert fold.locator("h3").inner_text() == "Quote one parcel"
     assert fold.locator("strong").first.inner_text() == "in pence" and fold.locator("code").first.inner_text() == "int"
     assert [fold.locator("a").nth(n).get_attribute("href") for n in range(fold.locator("a").count())] == [
@@ -703,8 +715,8 @@ def test_the_ticket_and_the_summary_are_shown_as_markdown_made_only_of_safe_elem
     assert fold.locator("ol > li").count() == 2 and fold.locator("td").all_inner_texts() == ["1 kg", "350"]
     assert fold.locator("pre code").inner_text() == "<script>window.__ran=5</script>"
     assert fold.locator("b, script, img").count() == 0
-    page.get_by_role("button", name="Worker's summary").click()
-    assert page.locator(".fold .md strong").inner_text() == "Done." and page.locator(".fold .md code").inner_text() == "quote()"
+    choose(page, "Write the code")
+    assert page.locator(".page .md strong").inner_text() == "Done." and page.locator(".page .md code").inner_text() == "quote()"
     assert page.evaluate("window.__ran") is None
     assert asked == [own]
 
@@ -751,10 +763,26 @@ def a_run_whose_attempt_saboteurs_tried():
 
 def test_a_saboteur_s_tries_show_caught_and_escaped_and_the_criteria_the_stubs_did_not_prove(browser, tmp_path):
     page, asked, own = opened(browser, tmp_path, a_run_whose_attempt_saboteurs_tried())
-    page.locator(".steps button").last.click()
-    shown = page.inner_text("main")
-    assert "caught" in shown and "ESCAPED" in shown and "Not proved by stubs: AC-02" in shown
+    assert "Not proved by stubs: AC-02" in page.inner_text(".page")
+    shown = choose(page, "Try to break it")
+    assert "Caught" in shown and "2 of 3" in shown and "Escaped: a test is weak" in shown
     assert asked == [own]
+
+
+def test_criteria_that_are_not_met_come_first_and_those_of_earlier_tickets_are_folded(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK))
+    said = choose(page, "Decide what the worker may know")
+    assert "1 of 2 criteria met." in said and said.index("Not met") < said.index("AC-02") < said.index("AC-01")
+    assert "2 of 5" in said
+    made = an_export()
+    for item in made["items"]:
+        for verdict in item.get("verdicts") or []:
+            verdict["carried"] = True
+    page, _, _ = opened(browser, tmp_path, made)
+    said = choose(page, "Decide what the worker may know")
+    assert "1 criterion from earlier tickets, still met" in said and "AC-01" not in said
+    unfold(page)
+    assert "AC-01" in page.inner_text(".page")
 
 
 def test_the_key_says_what_each_name_means_once_it_is_opened(browser, tmp_path):
@@ -790,11 +818,12 @@ def a_pool_that_split_once_and_looked_again():
 
 def test_a_pool_shows_each_chunk_its_checker_its_sample_and_its_second_look(browser, tmp_path):
     page, asked, own = opened(browser, tmp_path, a_pool_that_split_once_and_looked_again())
-    page.locator(".steps button").last.click()
-    shown = page.inner_text("main")
-    assert "Each chunk in this pool" in shown and "chunk-01" in shown and "chunk-02" in shown
-    assert "second look" in shown and "3 cases split; on a second look 2 agreed and 1 split again" in shown
-    assert "recheck-1" in shown and asked == [own]
+    shown = choose(page, "Compare the answers")
+    assert "chunk-02" in shown and "1 chunk agreed" in shown and "chunk-01" not in shown
+    assert "4 questions they left out were read as well: none differed." in shown
+    assert "a second look at 3 questions: 2 agreed and 1 split again." in shown
+    checked = choose(page, "Find the questions a change affects")
+    assert "chunk-01" in checked and "40 older questions checked. 3 to answer again" in checked and asked == [own]
 
 
 def a_pool_with_two_checkers():
@@ -818,34 +847,22 @@ def a_pool_with_two_checkers():
                        sources=view.Sources(), agreement=True)
 
 
-def test_a_pool_s_checkers_stand_first_on_the_path_in_place_of_the_one_the_graph_names(browser, tmp_path):
+def test_a_pool_s_checkers_are_one_line_in_the_list_and_come_first(browser, tmp_path):
     page, _, _ = opened(browser, tmp_path, a_pool_with_two_checkers())
-    page.locator(".steps button").last.click()
-    boxes = page.locator(".path .box")
-    assert boxes.all_inner_texts()[:3] == ["recheck-1", "recheck-2", "read-1"]
-    assert "recheck" not in boxes.all_inner_texts()
-    assert "done" in boxes.nth(0).get_attribute("class") and "done" in boxes.nth(1).get_attribute("class")
+    titles = page.locator(".hrow b").all_inner_texts()
+    assert titles == ["The whole run", "Find the questions a change affects", "Reader 1", "Reader 2", "Compare the answers"]
+    assert "2 checkers" in listed(page)[1]
 
 
-def test_the_words_in_the_criteria_column_stay_inside_their_boxes_on_a_narrow_window(browser, tmp_path):
-    carried = an_export()
-    for item in carried["items"]:
-        for verdict in item.get("verdicts") or []:
-            verdict["carried"] = True
-    for made, words in ((carried, "from earlier work"), (a_pool_with_two_checkers(), "1 read again, 4 carried")):
+@pytest.mark.parametrize("width", [360, 920, 1440])
+def test_nothing_in_the_details_runs_off_the_side_whatever_is_chosen(browser, tmp_path, width):
+    for made in (an_export(), a_run_on_its_second_attempt(*AT_WORK), a_pool_with_two_checkers(), a_talkative_export()):
         page, _, _ = opened(browser, tmp_path, made)
-        page.locator(".steps button").last.click()
-        assert words in page.inner_text(".split .card")
-        for width in (920, 1200, 1600):
-            page.set_viewport_size({"width": width, "height": 900})
-            assert page.evaluate("""() => [...document.querySelectorAll('.crit')].filter((box) => {
-                const edge = box.getBoundingClientRect().right;
-                return [...box.children].some((each) => {
-                    const words = document.createRange();
-                    words.selectNodeContents(each);
-                    return words.getBoundingClientRect().right > edge;
-                });
-            }).map((box) => box.innerText)""") == [], (words, width)
+        page.set_viewport_size({"width": width, "height": 800})
+        for index in range(page.locator(".hrow").count()):
+            page.locator(".hrow").nth(index).click()
+            unfold(page)
+            assert page.evaluate("document.documentElement.scrollWidth") <= width, index
 
 
 def test_the_first_screen_puts_judge_stubs_and_verdict_runs_under_checks_after_the_work(browser, project, served):
@@ -939,15 +956,14 @@ def a_sabotaged_run(result: str):
     return view.export(run, events, title="sabotaged", body="", forge="local", graph=nodes, sources=view.Sources())
 
 
-def test_the_path_has_a_sabotage_box_and_once_ended_shows_only_the_way_the_run_went(browser, tmp_path):
+def test_a_run_that_was_sabotaged_lists_it_before_the_pull_request_and_one_that_failed_has_none(browser, tmp_path):
     page, _, _ = opened(browser, tmp_path, a_sabotaged_run("passed"))
-    page.locator(".steps button").last.click()
-    boxes = page.locator(".path .box").all_inner_texts()
-    assert boxes.index("sabotage") < boxes.index("deliver") and not any(each.startswith("stop") for each in boxes)
+    titles = page.locator(".hrow b").all_inner_texts()
+    assert titles.index("Try to break it") < titles.index("Open the pull request")
     page, _, _ = opened(browser, tmp_path, a_sabotaged_run("failed"))
-    page.locator(".steps button").last.click()
-    boxes = page.locator(".path .box").all_inner_texts()
-    assert "stop: attempts exhausted" in boxes and "deliver" not in boxes and "sabotage" in boxes
+    titles = page.locator(".hrow b").all_inner_texts()
+    assert "Try to break it" in titles and "Open the pull request" not in titles
+    assert "attempts" in page.inner_text(".page")
 
 
 def test_a_broken_chain_puts_a_banner_on_the_list_of_runs_and_on_the_run(browser, project, served, tmp_path):
@@ -961,3 +977,152 @@ def test_a_broken_chain_puts_a_banner_on_the_list_of_runs_and_on_the_run(browser
     sync.expect(page.locator(".banner.broken")).to_contain_text("its hash chain is broken", timeout=10_000)
     page, _, _ = opened(browser, tmp_path, an_export(ledger={"intact": True, "links": 3, "head": "sha256:0"}))
     assert page.locator(".banner").count() == 0
+
+
+def a_lane_s_graph():
+    from airlock_engine.graph import Choice, Fail, Loop, StageNode
+    return (StageNode("intake"), StageNode("prepare"),
+            Loop("repair", 6, tuple(StageNode(each) for each in ("implement", "collect", "validate", "filter", "pipeline")),
+                 ("pipeline", "passed")),
+            Choice("repair", (StageNode("deliver"),), (StageNode("hand_back"), Fail("attempts_exhausted"))))
+
+
+def a_run_on_its_second_attempt(*more):
+    """One attempt that did not pass, then whatever `more` says happened, each a kind and its body."""
+    events = []
+
+    def add(kind, body):
+        seq = len(events) + 1
+        events.append(Event(seq, f"2026-12-11T10:{seq:02d}:00+00:00", kind, body))
+
+    def stage(name, iteration, signal, *, cost=0.0, **output):
+        add("stage_started", {"stage": name, "iteration": iteration})
+        add("stage_finished", {"stage": name, "iteration": iteration, "signal": signal, "cost_usd": cost, "duration_s": 60,
+                               "output": output})
+    add("run_started", {"resumed": False, "budgets": {"ticket_usd": 2, "hard_usd": 3, "cap": "meter", "iterations": 6,
+                                                      "stage_minutes": 30, "pipeline_minutes": 10}})
+    stage("intake", 0, "accepted")
+    stage("prepare", 0, "ready")
+    stage("implement", 1, "done", cost=0.4)
+    stage("collect", 1, "collected")
+    stage("validate", 1, "validated")
+    stage("filter", 1, "not_passed", verdicts=[
+        {"id": "AC-01", "verdict": "met", "failing": 0, "checks": 3},
+        {"id": "AC-02", "verdict": "not_met", "failing": 2, "checks": 5}], failing_all=2)
+    for kind, body in more:
+        add(kind, body)
+    run = Run(run_id="T-001-1", ticket="T-001", lane="toy", graph_hash="x", created_at="2026-12-11T10:00:00+00:00")
+    return view.export(run, events, title="A made-up ticket", body="b", forge="github", graph=a_lane_s_graph(),
+                       sources=view.Sources())
+
+
+AT_WORK = (("stage_started", {"stage": "implement", "iteration": 2}), ("sandbox_started", {"role": "worker"}))
+
+
+def to_the_end(page):
+    page.locator("input[type=range]").evaluate(
+        "each => { each.value = each.max; each.dispatchEvent(new Event('input')); }")
+
+
+def states(page):
+    return dict(page.locator(".stage[data-stage]").evaluate_all(
+        "all => all.map(each => [each.dataset.stage, each.querySelector('.state').textContent])"))
+
+
+def test_the_page_opens_on_the_factory_which_says_what_is_done_what_is_happening_and_what_is_to_come(browser, tmp_path):
+    page, asked, own = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK), view="factory")
+    to_the_end(page)
+    said = states(page)
+    assert said["intake"] == said["prepare"] == "Done" and said["implement"] == "Happening now"
+    assert said["validate"] == said["filter"] == "To do again" and said["deliver"] == "Still to come"
+    assert "Write the code" in page.inner_text(".side") and "Attempt 2 of at most 6" in page.inner_text(".side")
+    assert asked == [own]
+
+
+def test_the_sandbox_at_work_is_the_one_lit_and_only_the_test_sandbox_shows_the_hidden_tests(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK), view="factory")
+    to_the_end(page)
+    assert page.locator(".room.on h4").all_inner_texts() == ["Worker's sandbox a model"]
+    assert page.locator(".room:has(.vault) h4").all_inner_texts() == ["Test sandbox no model, no network"]
+
+
+def test_the_cost_grows_as_the_run_is_played(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK), view="factory")
+    assert page.inner_text(".side .cost") == "$0.00"
+    to_the_end(page)
+    assert page.inner_text(".side .cost") == "$0.40" and "spent of $2.00 at most" in page.inner_text(".side")
+
+
+def test_the_other_way_out_is_not_needed_once_the_work_is_handed_back(browser, tmp_path):
+    made = a_run_on_its_second_attempt(
+        ("stage_started", {"stage": "hand_back", "iteration": 0}),
+        ("stage_finished", {"stage": "hand_back", "iteration": 0, "signal": "handed_back"}),
+        ("graph_result", {"result": "failed", "code": "graph", "fail": "attempts_exhausted"}))
+    page, _, _ = opened(browser, tmp_path, made, view="factory")
+    to_the_end(page)
+    assert states(page)["deliver"] == "Not needed"
+    assert "Finished: it did not pass" in page.inner_text(".side")
+
+
+def test_a_pool_shows_how_many_questions_are_carried_over_and_how_many_are_answered(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_pool_with_two_checkers(), view="factory")
+    to_the_end(page)
+    assert "10 older questions checked: 8 carried over, 2 to answer again" in page.inner_text("[data-stage=recheck]")
+    assert "8 carried over from before" in page.inner_text(".cases") and "10 questions" in page.inner_text(".cases")
+    assert page.locator("[data-stage=read] .room").count() == 2
+
+
+def test_the_limits_view_draws_the_money_against_its_limits_and_counts_the_attempts(browser, tmp_path):
+    made = a_run_on_its_second_attempt(("allowed", {"usd": 2.5, "from_usd": 2.0, "by": "someone"}), *AT_WORK)
+    page, asked, own = opened(browser, tmp_path, made, view="factory")
+    to_the_end(page)
+    page.get_by_role("button", name="Limits", exact=True).click()
+    drawn = page.text_content(".limits svg")
+    assert "$2.50: it is stopped here (raised from $2.00)" in drawn and "$3.00: the meter refuses every call" in drawn
+    said = page.inner_text(".limits")
+    assert "the owner allowed it more, from $2.00 to $2.50" in said and "2 of 6 used" in said
+    assert "1 min of 30 min" in said and "waiting for ci" in said.lower()
+    assert page.locator(".attempts span.n, .attempts span.y").count() == 1
+    assert asked == [own]
+
+
+def test_the_views_keep_the_moment_of_the_run_that_was_on_screen(browser, tmp_path):
+    page, _, _ = opened(browser, tmp_path, a_run_on_its_second_attempt(*AT_WORK), view="factory")
+    to_the_end(page)
+    page.get_by_role("button", name="Details", exact=True).click()
+    assert page.inner_text(".page h2") == "Write the code"   # the stage that was at work
+    page.get_by_role("button", name="Factory view", exact=True).click()
+    assert states(page)["implement"] == "Happening now"
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_nothing_in_the_factory_or_the_limits_runs_off_the_side(browser, tmp_path, width):
+    for number, made in enumerate((a_run_on_its_second_attempt(*AT_WORK), a_pool_with_two_checkers())):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        page, _, _ = opened(browser, folder, made, view="factory")
+        page.set_viewport_size({"width": width, "height": 800})
+        to_the_end(page)
+        for name in ("Factory view", "Limits"):
+            page.get_by_role("button", name=name, exact=True).click()
+            assert page.evaluate("document.documentElement.scrollWidth") <= width, name
+
+
+def test_live_the_cost_of_a_worker_at_work_grows_before_its_stage_ends(browser, project, served, monkeypatch):
+    sync = pytest.importorskip("playwright.sync_api")
+    monkeypatch.setattr(serve.Site, "_metered", lambda self: (None, {"usd": 30.5, "limit_usd": 100.0}))
+    run = Writing(project)
+    run.implement(1)
+    page, asked, base = live_page(browser, served, view="factory")
+    page.locator(".runrow").first.click()
+    sync.expect(page.locator("[data-stage=implement] .state")).to_have_text("Happening now", timeout=10_000)
+    assert page.get_by_role("button", name="Play").count() == 0
+    run.add("model_call", {"stage": "implement", "iteration": 1, "session": "s-1", "model": "claude-sonnet-5-5",
+                           "input": 0, "cache_read": 0, "cache_write": 0, "cache_write_1h": 100_000})
+    sync.expect(page.locator(".side .cost")).to_have_text(re.compile(r"about \$0\.[1-9]"), timeout=10_000)
+    page.get_by_role("button", name="Limits", exact=True).click()
+    sync.expect(page.locator(".limits")).to_contain_text("$30.50 of $100.00", timeout=10_000)
+    run.finish()
+    page.get_by_role("button", name="Factory view", exact=True).click()
+    sync.expect(page.locator(".side .cost")).to_have_text("$0.30", timeout=10_000)
+    assert all(url.startswith(base) for url in asked)

@@ -236,7 +236,7 @@ To show someone how a run went, write it to one file:
 airlock export T-001-1 --html --out replay.html
 ```
 
-The page opens in a browser from disk and loads nothing from anywhere. It plays the run back step by step: the path through the graph, each attempt and the criteria it met, the pipeline, the owner's feedback, what the worker did, and the time and spend. Inside the chamber shows the worker's own words as paragraphs, a dimmed mark where it thought, and each command in plain words (runs, reads, edits) with ok and a line count after it, or the start of the error when it failed; never a working command's output. Longer text (the ticket, the summary, the feedback) is folded away until asked for. Without `--html` the file is the JSON the page reads ([Replays](interfaces.md#replays)).
+The page opens in a browser from disk and loads nothing from anywhere. It plays the run back step by step in the factory view: each stage and attempt, and the time and spend. Its details list everything that happened, and show one thing at a time: the ticket, what a worker did, the criteria an attempt met, CI, the review, the owner's feedback. A worker's own words are paragraphs. The commands it ran are folded into one line; open it to see each in plain words (runs, reads, edits) with ok and a line count after it, or the start of the error when it failed; never a working command's output. Without `--html` the file is the JSON the page reads ([Replays](interfaces.md#replays)).
 
 An export holds more than a notification: the ticket's body, the owner's feedback and the worker's summary, all three already in the pull request. It never holds anything of the hidden tests but the counts a worker sees, nor a log or a fault's detail. It is not written over a file or among the run records, the hidden tests, the tickets, the spec or a credential's folder, and nothing is written if the lane's credential is in it. Check it before you send it on all the same: it is the ticket's words and the worker's.
 
@@ -249,7 +249,11 @@ airlock serve
 airlock serve --lanes lanes.yaml --lanes agree.yaml --port 8470
 ```
 
-Open the address it prints, `http://127.0.0.1:8470/`. The first screen lists every run, lane by lane, running ones first. Choose one to watch it: the same page as a replay, growing as the run goes, with a lamp that says whether it is live. Step back to look at an earlier step; step to the last one to follow again. A run already ended plays back as a replay does. Ctrl-C stops the server and leaves every run alone.
+Open the address it prints, `http://127.0.0.1:8470/`. The first screen lists every run, lane by lane, running ones first. Choose one to watch it: the same page as a replay, growing as the run goes, with a lamp that says whether it is live.
+
+The page has three views. **Factory view** opens first, and is the one to show someone: every stage in order, which are done, which one is happening now and which are still to come, the sandboxes lit while they are at work, and the cost as it grows. **Limits** shows how near the run is to each limit that could stop it, with a graph of the money. **Details** lists everything that happened on the left; choose a line to read about that one thing on the right. A cost marked "about" is for a stage still at work; it is put right when the stage ends ([The page](interfaces.md#replays)).
+
+There is nothing to play while a run goes: the page follows it. A run already ended plays back as a replay does. Ctrl-C stops the server and leaves every run alone.
 
 It answers only on this machine and only reads. A browser keeps at most six connections to one address, so follow up to about five runs at once from one browser. To show a run to people in a room, share your screen; nothing is served beyond this machine ([The live dashboard](interfaces.md#the-live-dashboard)).
 
