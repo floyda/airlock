@@ -143,7 +143,7 @@ def test_check_reports_a_reader_image_not_built_and_airlock_s_reader_layer_missi
     monkeypatch.setattr(lane_images.layers, "missing",
                         lambda name: None if name == "airlock-reader:test" else f"the image {name} is not built")
     assert lane_images.readers("lane agree-tests", definition)[1] == [
-        f"lane agree-tests: agree.image: the image airlock-layer:own is not built for {definition}; run `airlock images`"]
+        f"lane agree-tests: agree.image: the image airlock-layer:own is not built for {definition}; run `airlock images --lane NAME`"]
     monkeypatch.setattr(lane_images.layers, "missing", lambda name: f"the image {name} is not built")
     assert lane_images.readers("lane agree-tests", None)[1] == [
         "lane agree-tests: airlock's reader layer: the image airlock-reader:test is not built; build the base image "

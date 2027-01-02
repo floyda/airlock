@@ -40,7 +40,7 @@ def test_a_definition_that_is_absent_malformed_unbuilt_or_unreadable_is_a_proble
     assert problems == [
         "lane toy: images.dev: images/dev.Dockerfile: must begin with `ARG AIRLOCK_BASE`, with no default",
         f"lane toy: images.run: the image {lane_images.layers.tag(GOOD)} is not built for the base branch's "
-        "images/run.Dockerfile; run `airlock images`",
+        "images/run.Dockerfile; run `airlock images --lane NAME`",
     ]
     _, problems = lane_images.resolve("lane toy", IMAGES, {}.get)
     assert problems == ["lane toy: images.dev: images/dev.Dockerfile is not on the base branch",

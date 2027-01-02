@@ -1199,7 +1199,7 @@ def test_implement_refuses_an_image_that_went_stale_after_prepare_and_opens_noth
                         lambda name: f"the image {name} holds an older harness than this checkout")
     with pytest.raises(Fault) as caught:
         drive(ctx, "implement", 1)
-    assert caught.value.kind == "misconfigured" and "run `airlock images`" in str(caught.value)
+    assert caught.value.kind == "misconfigured" and "run `airlock images --lane NAME`" in str(caught.value)
     assert boxes.opened == []
 
 
