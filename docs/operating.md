@@ -130,7 +130,7 @@ The host needs git 2.44 or newer. airlock runs git with `--no-lazy-fetch`, so th
 | `notify --test --lane NAME` | To try the lane file's notification receiver with one made-up event |
 | `judged --lane NAME CRITERION met\|not_met "LINE"` | To keep a person's verdict on a criterion listed under `by_person`; reports then say where each one stands. It counts for that lane only; `--also-lane NAME` counts it for another lane of the same repository too |
 | `--version` | To see airlock's and the harness's versions, and the harness's hash that base images must be built for |
-| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `review-spec`, `fix-agreement-spec`, `record-verdict` and `add-lesson` |
+| `skills list`, `skills install` | To see and install airlock's Claude Code skills for the owner, such as `operate`, `review-spec`, `fix-agreement-spec`, `record-verdict` and `add-lesson` |
 | `meter ...` | The optional spend meter (below) |
 
 `run`, `resume`, `judge` and `stubs` exit 0 when the run passed, 1 when it failed, 2 when it stopped for a person or could not start.

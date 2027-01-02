@@ -4,6 +4,8 @@ For the owner of a project airlock is to build: after this page you will know wh
 
 Worker, sandbox, hidden tests, scenario, gate, iteration, handed back and round are explained in [How airlock works, and why](how-it-works.md); running airlock is in [Operating airlock](operating.md).
 
+To be taken through all of this, install airlock's skills (`uv run airlock skills install`), open Claude Code in this clone and say "help me start a project on airlock". The `operate` skill explains each step, runs airlock once you have said yes to one sum for the whole job, leaves every merge to you, and asks you only what you alone can answer. It can also join a project that has already started ([Skills](interfaces.md#skills)).
+
 ## What a project supplies
 
 | Part | Where it lives | Who sees it |
